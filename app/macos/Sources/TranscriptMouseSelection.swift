@@ -121,8 +121,8 @@ extension TranscriptDocumentView {
             return
         }
         button.isHidden = false
-        // Rows mounted since are above it otherwise. The "New" divider goes over both.
-        if subviews.last(where: { !($0 is NewDividerView) }) !== button { addSubview(button) }
+        // Rows mounted since are above it otherwise.
+        if subviews.last !== button { addSubview(button) }
         button.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         button.frame.origin = SelectionAskButton.origin(
             for: button.frame.size, beside: anchor, in: visibleRect)

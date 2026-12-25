@@ -1186,11 +1186,9 @@ extension TranscriptTests {
         #expect(payload.plainSummaryText == "10 tools · 1 edit · 4 reads · 3 shells · 2 notes")
         #expect(payload.fullSummaryText == "10 tools · 1 edit · 4 reads · 3 shells · 2 searches · 2 notes")
 
-        // Unread "New" divider targeting the first response item resolves onto the collapsed work group.
-        doc.showNewDivider(after: NewDivider.Position(prompts: 1, complete: false), scroll: false)
-        let divider = try #require(doc.subviews.compactMap { $0 as? NewDividerView }.first)
-        #expect(!divider.isHidden)
-        #expect(divider.frame.midY <= doc.layoutEngine.entries[1].yOffset + 0.5)
+        // An unread boundary at the first response item resolves onto the collapsed work group.
+        doc.showUnread(after: UnreadBoundary.Position(prompts: 1, complete: false), scroll: false)
+        #expect(doc.unreadBoundaryRowIndex() == 1)
 
         // Expanding mounts notes and every call at depth 1: the inner tool groups flatten
         // into the work group instead of repeating their own summary headers.
@@ -1768,7 +1766,7 @@ extension TranscriptTests {
         #expect(abs(noteScreenY) < 20)
     }
 
-    @Test @MainActor func workGroupDividerCopyAndFindContracts() throws {
+    @Test @MainActor func workGroupUnreadBoundaryCopyAndFindContracts() throws {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let doc = TranscriptDocumentView(typography: Typography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
@@ -1782,11 +1780,9 @@ extension TranscriptTests {
         reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.message(markdown: "Answer."), reveal: false)
 
-        // Divider targets work-group whose first raw item is a demoted narration prose row.
-        doc.showNewDivider(after: NewDivider.Position(prompts: 1, complete: false), scroll: false)
-        let divider = try #require(doc.subviews.compactMap { $0 as? NewDividerView }.first)
-        #expect(!divider.isHidden)
-        #expect(divider.frame.midY <= doc.layoutEngine.entries[1].yOffset + 0.5)
+        // The unread boundary is a work group whose first raw item is a demoted narration prose row.
+        doc.showUnread(after: UnreadBoundary.Position(prompts: 1, complete: false), scroll: false)
+        #expect(doc.unreadBoundaryRowIndex() == 1)
 
         // Collapsed copy / Find exposes the summary line (matching pure collapsed tool groups).
         doc.selectAll(nil)

@@ -34,7 +34,7 @@ Key files:
 - `app/macos/Sources/ToolCardView.swift`: `ToolCardView` (one-line sub-agent + quiet settled background job rendering) and `ToolGroupCardView` (`isQuiet`, `usesQuietHeight`, `iconSpec`).
 - `app/macos/Sources/HostClient.swift`: `HostEventDecoder` (`JobFinished`) and `TranscriptEventReducer` (in-place background shell job tracking and settlement).
 - `app/macos/Sources/InspectorCommands.swift`, `app/macos/Sources/ComposerView.swift` and `app/macos/Sources/NativeActivityStrip.swift`: post-turn failed background job tracking (`postTurnFailedJobIDs`) and `JobsStripPill` in the status strip.
-- `app/macos/Sources/TranscriptView.swift`: `TranscriptDocumentView` projection wiring, fast-path guards, delegate expansion, `revealItem`, scroll anchoring, unread divider lookup, copy, and live preference subscription.
+- `app/macos/Sources/TranscriptView.swift`: `TranscriptDocumentView` projection wiring, fast-path guards, delegate expansion, `revealItem`, scroll anchoring, unread boundary lookup, copy, and live preference subscription.
 - `app/macos/Sources/TranscriptFolding.swift`: what the reader opened and closed, and which turns, sections and `Commands` lists wait before they fold. `CardHolds.swift` times how long a settled call keeps its running look and its own row. Both decide on a `FoldContext` the document builds, so they can be tested without a view.
 - `app/macos/Sources/TranscriptFindAndAccessibility.swift` and `app/macos/Sources/TranscriptSelection.swift`: Find highlight clipping, accessibility proxies, and plain-text vs. Markdown selection/copy.
 - `app/macos/Sources/BtwDrawerView.swift`: opts `/btw` side transcripts out of note demotion.
@@ -146,7 +146,7 @@ Known minor remaining cases to keep in mind:
 
 - **Copy:** Selecting a collapsed `.narration` row copies the full message as rendered plain text (no Markdown code fences); Copy as Markdown copies `payload.markdown`. Selecting a collapsed work-group row copies its summary line (matching pure collapsed `.toolGroup` rows).
 - **Find highlights:** `TextKit2BlockView` clips match rects to its bounds so hits on clamped lines never paint a sliver outside the 2-line clip.
-- **Unread "New" divider:** Resolves raw row IDs through `narrationIDByRawItemID` and `groupIDByRawItemID` (which maps nested sub-agent calls to their parent sub-agent ID) so the divider stays anchored.
+- **Unread boundary (not drawn; sets where an unread session opens):** Resolves raw row IDs through `narrationIDByRawItemID` and `groupIDByRawItemID` (which maps nested sub-agent calls to their parent sub-agent ID) so the boundary stays anchored.
 - **Scroll anchoring on toggle:** `syncProjectedItems` maps between raw row IDs and collapsed narration IDs (`narrationIDByRawItemID` and `oldNarrationMap`) so toggling `demoteNotes` or expanding/collapsing a note keeps the viewport anchored.
 - **Accessibility and links:** Single-line notes that are neither clamped nor `hasMore` are non-expandable; toggling updates accessibility proxy labels/roles; hovering links inside a collapsed note shows the pointing-hand cursor.
 - **`/btw` isolation:** `BtwTranscriptHostView` passes `allowsNoteDemotion: false` to `TranscriptScrollView`, which sets `demoteNotes = false` and skips the live preference subscription so side-question threads never dim or collapse their answers.

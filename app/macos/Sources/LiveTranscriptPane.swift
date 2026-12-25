@@ -815,7 +815,7 @@ final class LiveTranscriptController: ObservableObject {
                 if historyChanged {
                     documentView.scrollToBottomAndPin()
                 }
-                documentView.revealNewDivider(rescroll: historyChanged || catchUpDrawsRows || finalizedInterrupted)
+                documentView.revealUnread(rescroll: historyChanged || catchUpDrawsRows || finalizedInterrupted)
             },
             onEvent: { [weak self] event in
                 guard let self, self.attachGeneration == generation else { return }

@@ -70,11 +70,27 @@ struct ProviderLogoMotionTests {
     }
 
     @Test func holdsStillWhileIdleOrWaitingOnTheUser() {
-        #expect(LiveProviderLogo.activity(phase: "Thinking", isRunning: false) == nil)
-        #expect(LiveProviderLogo.activity(phase: "Waiting for approval", isRunning: true) == nil)
-        #expect(LiveProviderLogo.activity(phase: "Session host failed", isRunning: true) == nil)
-        #expect(LiveProviderLogo.activity(phase: "Thinking", isRunning: true) == .thinking)
-        #expect(LiveProviderLogo.activity(phase: "Running tests", isRunning: true) == .executing)
+        for inView in [false, true] {
+            #expect(LiveProviderLogo.activity(phase: "Thinking", isRunning: false, headingInView: inView) == nil)
+            #expect(LiveProviderLogo.activity(phase: "Waiting for approval", isRunning: true, headingInView: inView) == nil)
+            #expect(LiveProviderLogo.activity(phase: "Session host failed", isRunning: true, headingInView: inView) == nil)
+        }
+    }
+
+    @Test func picksUpWithThePhaseOnlyWhileTheHeadingIsOutOfView() {
+        #expect(LiveProviderLogo.activity(phase: "Thinking", isRunning: true, headingInView: false) == .thinking)
+        #expect(LiveProviderLogo.activity(phase: "Running tests", isRunning: true, headingInView: false) == .executing)
+        #expect(LiveProviderLogo.activity(phase: "Running tests", isRunning: true, headingInView: true) == .waiting)
+        #expect(ActivityState.allCases.allSatisfy { ProviderLogoMotion.pace($0) >= ProviderLogoMotion.pace(.waiting) })
+    }
+
+    /// Amber needs no motion: a wait on the user, or Reduce Motion, holds the logo still.
+    @Test func attentionShowsOnALogoAtRest() {
+        let view = LiveProviderLogoNSView(frame: NSRect(x: 0, y: 0, width: 13, height: 13))
+        view.update(logo: .google, isDark: true, activity: nil, needsAttention: true, onScreen: true)
+        #expect(view.showsAttention && !view.isTicking)
+        view.update(logo: .google, isDark: true, activity: nil, onScreen: true)
+        #expect(!view.showsAttention)
     }
 
     @Test func ticksOnlyWhileThereIsMotionToShow() {

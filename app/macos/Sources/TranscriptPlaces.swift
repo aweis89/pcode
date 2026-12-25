@@ -1,10 +1,10 @@
 import CoreGraphics
 
-/// The places in a transcript the reader can be taken to: the turns, the "New" divider, where
-/// they were reading before, and a jump still waiting for the transcript to have a size.
+/// The places in a transcript the reader can be taken to: the turns, where unread rows
+/// start, where they were reading before, and a jump still waiting for the transcript to have a size.
 ///
-/// Says where a jump should land. The transcript says where rows are, scrolls there, and
-/// draws the divider.
+/// Says where a jump should land. The transcript says where rows are, and scrolls
+/// there.
 final class TranscriptPlaces {
     typealias Item = TranscriptItem
 
@@ -44,10 +44,10 @@ final class TranscriptPlaces {
     /// Report the turn again, even if it is the same one.
     func forgetShownTurn() { shownTurnID = nil }
 
-    // MARK: The "New" divider
+    // MARK: Unread
 
     /// What the user had seen when this session was opened unread.
-    private var seen: NewDivider.Position?
+    private var seen: UnreadBoundary.Position?
     /// The first new raw row, resolved from `seen` for the rows loaded now.
     private(set) var firstNewRowID: String?
     /// Whether opening the session should bring what is new into view, and whether it still has to.
@@ -61,9 +61,9 @@ final class TranscriptPlaces {
         return false
     }
 
-    /// The session was opened having `seen` this much; nil shows no divider.
+    /// The session was opened having `seen` this much; nil means nothing is new.
     func opened(
-        seen position: NewDivider.Position?, scroll: Bool, preferAnswer: Bool, previous: TranscriptPosition?
+        seen position: UnreadBoundary.Position?, scroll: Bool, preferAnswer: Bool, previous: TranscriptPosition?
     ) {
         prefersAnswer = preferAnswer
         self.previous = previous
@@ -77,7 +77,7 @@ final class TranscriptPlaces {
     func rowsLoaded(_ rawItems: [Item], rescroll: Bool) {
         if rescroll, wantsNewInView { isNewLandingPending = true }
         firstNewRowID = nil
-        if let seen, let index = NewDivider.firstNewIndex(isPrompt: rawItems.map(Self.isMainPrompt), seen: seen) {
+        if let seen, let index = UnreadBoundary.firstNewIndex(isPrompt: rawItems.map(Self.isMainPrompt), seen: seen) {
             firstNewRowID = rawItems[index].id
         }
     }
@@ -90,37 +90,37 @@ final class TranscriptPlaces {
 
     enum NewLanding {
         case answer(messageID: String, index: Int)
-        case divider
+        case boundary
     }
 
     /// Where opening the session lands, once: the unread answer if that was asked for and it
-    /// is new, else the divider if what is new does not fit below it. Nil leaves the view where
-    /// it is, still waiting if the divider has no place yet.
+    /// is new, else the first new row if what is new does not fit on screen. Nil leaves the view where
+    /// it is, still waiting if that row has no place yet.
     func takeNewLanding(
-        answer: () -> (messageID: String, index: Int)?, dividerRow: Int?, dividerY: CGFloat?,
+        answer: () -> (messageID: String, index: Int)?, boundaryRow: Int?, boundaryY: CGFloat?,
         contentHeight: CGFloat, viewportHeight: CGFloat
     ) -> NewLanding? {
         guard isNewLandingPending else { return nil }
-        if prefersAnswer, let answer = answer(), answer.index >= (dividerRow ?? 0) {
+        if prefersAnswer, let answer = answer(), answer.index >= (boundaryRow ?? 0) {
             isNewLandingPending = false
             return .answer(messageID: answer.messageID, index: answer.index)
         }
-        guard let dividerY else { return nil }
+        guard let boundaryY else { return nil }
         isNewLandingPending = false
-        return NewDivider.shouldScrollToDivider(
-            dividerY: dividerY, contentHeight: contentHeight, viewportHeight: viewportHeight) ? .divider : nil
+        return UnreadBoundary.shouldScrollToBoundary(
+            boundaryY: boundaryY, contentHeight: contentHeight, viewportHeight: viewportHeight) ? .boundary : nil
     }
 
-    /// The scroll origin that shows the divider at the top.
-    static func top(ofDividerAt y: CGFloat) -> CGFloat { y - 14 }
+    /// The scroll origin that shows the unread boundary at the top.
+    static func top(ofBoundaryAt y: CGFloat) -> CGFloat { y - 14 }
 
-    /// Where the reader was before, or the divider: a cold reopen may only have the
+    /// Where the reader was before, or the unread boundary: a cold reopen may only have the
     /// persisted prompt boundary, not a live viewport.
-    func previousTop(dividerY: CGFloat?, rowTop: (Int) -> CGFloat?) -> CGFloat? {
+    func previousTop(boundaryY: CGFloat?, rowTop: (Int) -> CGFloat?) -> CGFloat? {
         if case .turn(let id, let offset) = previous, let row = row(ofTurn: id), let top = rowTop(row) {
             return top + offset
         }
-        return dividerY.map(Self.top)
+        return boundaryY.map(Self.top)
     }
 
     // MARK: Jumps waiting for a size
