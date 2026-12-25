@@ -42,9 +42,9 @@ def github(monkeypatch):
     answer = {"prs": [], "holding": [], "name": "example/project"}
     asked = []
 
-    def fake(self, *args, cwd=None):
+    def fake(self, *args, cwd=None, stdin=""):
         if args[0] == "git":
-            return run(self, *args, cwd=cwd)
+            return run(self, *args, cwd=cwd, stdin=stdin)
         asked.append(dict(a.split("=", 1) for a in args if "=" in a and not a.startswith("query=")))
         found = {
             "nameWithOwner": answer["name"],

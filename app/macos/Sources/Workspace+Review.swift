@@ -70,7 +70,10 @@ final class WorkMonitor {
     var generation: [String: UInt64] = [:]
     var lastProjectCheck: [String: Date] = [:]
     var nextProjectCheck: [String: Date] = [:]
-    var noEvidence = Set<String>()
+    /// Seconds until a session whose last check found nothing new is checked again.
+    private var intervals: [String: TimeInterval] = [:]
+    static let checkInterval: TimeInterval = 60
+    static let slowestCheckInterval: TimeInterval = 300
 
     func start(_ workspace: Workspace) {
         // Keep the background Inbox live. Only a due project (including a skipped
@@ -106,17 +109,39 @@ final class WorkMonitor {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak workspace] in
             guard let workspace, let project = workspace.reviewProject(id) else { return }
             workspace.workMonitor.generation[id, default: 0] &+= 1
-            workspace.workMonitor.checked.removeValue(forKey: id)
-            workspace.workMonitor.noEvidence.remove(id)
+            workspace.workMonitor.forget(id)
             workspace.refreshBoardCompletion(project: project)
         }
     }
 
-    // No delivery evidence is common for ordinary chat. Retry after the host
-    // flushes, then back off; real reviews and pending PRs keep minute checks.
     func retryDate(_ id: String) -> Date {
         guard let last = checked[id] else { return .distantPast }
-        return last.addingTimeInterval(noEvidence.contains(id) ? 300 : 60)
+        return last.addingTimeInterval(intervals[id] ?? Self.checkInterval)
+    }
+
+    /// Each check runs dozens of git commands, and a settled session usually has the
+    /// same answer every time, so repeats back off. A new turn or policy is checked at
+    /// once whatever the interval, and a review or anything waiting on GitHub or CI,
+    /// which moves without either, keeps minute checks.
+    func noteCheck(_ snapshot: WorkSnapshot, previous: WorkSnapshot?, at date: Date) {
+        let id = snapshot.sessionID
+        defer { checked[id] = date }
+        guard checked[id] != nil else { return }
+        if snapshot.status == .manual, previous == nil {
+            // No delivery evidence, common for ordinary chat: the host has flushed by now.
+            intervals[id] = Self.slowestCheckInterval
+        } else if snapshot.status == .unverified || snapshot.status == .blocked,
+                  snapshot.source != .pullRequest,
+                  previous?.status == snapshot.status, previous?.reason == snapshot.reason {
+            intervals[id] = min((intervals[id] ?? Self.checkInterval) * 2, Self.slowestCheckInterval)
+        } else {
+            intervals.removeValue(forKey: id)
+        }
+    }
+
+    func forget(_ id: String) {
+        checked.removeValue(forKey: id)
+        intervals.removeValue(forKey: id)
     }
 
     func due(_ session: BoardSessionSnapshot, now: Date, changed: Bool) -> Bool {
@@ -168,8 +193,7 @@ extension Workspace {
     func forgetWork(_ sid: String) {
         guard !sid.isEmpty else { return }
         workMonitor.generation[sid, default: 0] &+= 1
-        workMonitor.checked.removeValue(forKey: sid)
-        workMonitor.noEvidence.remove(sid)
+        workMonitor.forget(sid)
         if reviewItems[sid] != nil { reviewItems.removeValue(forKey: sid) }
     }
 
@@ -283,12 +307,7 @@ extension Workspace {
                       generation[sid] == monitor.generation[sid], !monitor.processing.contains(sid),
                       latest[card.id] == decisions[card.id],
                       let live = eligible.first(where: { $0.id == card.id }), card.canApplyProbe(to: live) else { continue }
-                if row.status == .manual, monitor.checked[sid] != nil, self.reviewItems[sid] == nil {
-                    monitor.noEvidence.insert(sid)
-                } else {
-                    monitor.noEvidence.remove(sid)
-                }
-                monitor.checked[sid] = now
+                monitor.noteCheck(row, previous: self.reviewItems[sid]?.snapshot, at: now)
                 self.record(row, card: live, project: project, date: now, decisions: &latest)
             }
             if original != latest { self.saveBoardDecisions(latest, project: project) }
@@ -448,6 +467,7 @@ extension Workspace {
             throw ReviewError(error: "Could not confirm completion. Check the session and refresh.")
         }
         saveBoardDecisions(decisions, project: item.project)
+        workMonitor.forget(id)  // The reader is on it: back to minute checks.
         workMonitor.checked[id] = now
     }
 

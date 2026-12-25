@@ -59,7 +59,7 @@ class Fake(_Checks):
         self.merged = True
         self.pushed_head = HEAD
 
-    def run(self, *args: str, cwd: Path | None = None) -> str:
+    def run(self, *args: str, cwd: Path | None = None, stdin: str = "") -> str:
         if args == ("git", "remote"):
             return "origin" if self.origin else ""
         if args == ("git", "remote", "get-url", "origin"):

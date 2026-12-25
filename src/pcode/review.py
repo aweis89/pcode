@@ -383,9 +383,10 @@ def perform(
     since: str = "",
     *,
     viewer: str = "",
+    facts: dict[tuple[object, ...], str] | None = None,
 ) -> dict[str, object]:
     policy = _policy(raw, sid)
-    checks = _Checks(project)
+    checks = _Checks(project, facts)
     entries = deliveries.load(sid)
     if action == "receipt":
         # A completed review is a historical receipt. The baseline may have
@@ -527,10 +528,11 @@ def main(args: list[str]) -> int:
     if not isinstance(policy, dict) or (action != "probe" and len(items) not in (2, 3)):
         return 2
     deadline = time.monotonic() + 20
+    facts: dict[tuple[object, ...], str] = {}
     for sid in items if action == "probe" else items[:1]:
         try:
             if action == "probe":
-                result = perform(Path(root), policy, action, sid)
+                result = perform(Path(root), policy, action, sid, facts=facts)
             elif action == "finish":
                 viewer = items[2] if len(items) == 3 else ""
                 result = perform(Path(root), policy, action, sid, items[1], viewer=viewer)

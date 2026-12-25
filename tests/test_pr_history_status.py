@@ -25,10 +25,10 @@ def github(monkeypatch):
     calls = []
     response = {"nameWithOwner": "example/project"}
 
-    def fake(self, *args, cwd=None):
+    def fake(self, *args, cwd=None, stdin=""):
         if args[0] == "git":
             assert args[1] == "remote"
-            return run(self, *args, cwd=cwd)
+            return run(self, *args, cwd=cwd, stdin=stdin)
         assert args[:6] == ("gh", "api", "--hostname", "github.com", "graphql", "-f")
         assert args[7:] == ("-f", "owner=Example", "-f", "name=Project")
         assert args[6].startswith("query=query(")
@@ -123,7 +123,7 @@ def test_session_status_covers_other_repositories(tmp_path, monkeypatch, capsys)
         "pr5": pr(5),
     }
 
-    def fake(self, *args, cwd=None):
+    def fake(self, *args, cwd=None, stdin=""):
         assert args[0] == "gh"  # Git is asked nothing.
         assert args[7:] == ("-f", "owner=other", "-f", "name=repo")
         return json.dumps({"data": {"repository": response}})
@@ -146,9 +146,9 @@ def test_session_status_covers_other_repositories(tmp_path, monkeypatch, capsys)
 def test_change_during_request_keeps_only_saved_links(checkout, repo, monkeypatch, capsys, failure):
     run = _Checks.run
 
-    def changed(self, *args, cwd=None):
+    def changed(self, *args, cwd=None, stdin=""):
         if args[0] != "gh":
-            return run(self, *args, cwd=cwd)
+            return run(self, *args, cwd=cwd, stdin=stdin)
         if failure == "offline":
             raise _Blocked("unavailable")
         if failure == "origin":

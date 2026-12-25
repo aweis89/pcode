@@ -52,12 +52,14 @@ class _LandedGate(_Blocked):
 
 
 class _Checks:
-    def __init__(self, project: Path):
+    def __init__(self, project: Path, facts: dict[tuple[object, ...], str] | None = None):
         self.project = project
+        # See `fact`. A probe of several sessions passes one dict to all of them.
+        self.facts = {} if facts is None else facts
         self.deadline = time.monotonic() + 15
         self.gh_token: str | None = None
 
-    def run(self, *args: str, cwd: Path | None = None) -> str:
+    def run(self, *args: str, cwd: Path | None = None, stdin: str = "") -> str:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise _Blocked("Git verification timed out")
@@ -78,7 +80,7 @@ class _Checks:
                 args,
                 cwd=cwd or self.project,
                 env=env,
-                stdin=subprocess.DEVNULL,
+                input=stdin.encode(),
                 capture_output=True,
                 timeout=min(remaining, 8),
                 check=True,
@@ -87,8 +89,18 @@ class _Checks:
             raise _Blocked(f"Could not verify {' '.join(args[:2])}") from exc
         return result.stdout.decode().rstrip("\n")
 
-    def git(self, *args: str, cwd: Path | None = None) -> str:
-        return self.run("git", *args, cwd=cwd)
+    def git(self, *args: str, cwd: Path | None = None, stdin: str = "") -> str:
+        return self.run("git", *args, cwd=cwd, stdin=stdin)
+
+    def fact(self, *args: str, cwd: Path | None = None) -> str:
+        """`git` for what a checkout is, not what is in it: asked once, then remembered.
+
+        Never use it for a branch tip, a status or a log, which move under a probe.
+        """
+        key = (cwd or self.project, *args)
+        if key not in self.facts:
+            self.facts[key] = self.git(*args, cwd=cwd)
+        return self.facts[key]
 
     def verify_workspace(
         self,
@@ -106,12 +118,12 @@ class _Checks:
             # Removed worktrees can still be verified against the project's history.
             return self.verify_commits(commits, paths), None
         common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
-        if self.git(*common, cwd=workspace) != self.git(*common):
+        if self.fact(*common, cwd=workspace) != self.fact(*common):
             raise _Blocked("Workspace is not in this repository")
         top = ("rev-parse", "--show-toplevel")
-        root = self.git(*top, cwd=workspace)
-        shared = root == self.git(*top)
-        prefix = self.git("rev-parse", "--show-prefix", cwd=workspace)
+        root = self.fact(*top, cwd=workspace)
+        shared = root == self.fact(*top)
+        prefix = self.fact("rev-parse", "--show-prefix", cwd=workspace)
         relative = {prefix + path for path in paths}
         scope = sorted(paths) if shared and not unscoped else []
         status = self.git(
@@ -149,8 +161,10 @@ class _Checks:
 
     def _worktree_file(self, workspace: Path, name: str) -> str:
         """Pcode's note in a linked worktree's Git directory; "" elsewhere."""
+        if not workspace.is_dir():
+            return ""
         try:
-            paths = self.git(
+            paths = self.fact(
                 "rev-parse",
                 "--path-format=absolute",
                 "--git-dir",
@@ -349,34 +363,41 @@ class _Checks:
     ) -> list[str]:
         if not commits:
             raise _Unverified("No commit could be attributed to this session")
-        missing = paths.copy()
-        verified = []
-        for sha in dict.fromkeys(commits):
-            if not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
-                raise _Blocked("Invalid session commit ID")
-            oid = self.git("rev-parse", "--verify", f"{sha}^{{commit}}")
-            if not oid.startswith(sha.lower()):
-                raise _Blocked("Invalid session commit ID")
-            verified.append(oid)
-            if missing or dirty:
-                changed = self.git(
-                    "diff-tree",
-                    "--root",
-                    "--diff-merges=first-parent",
-                    "--no-commit-id",
-                    "--name-only",
-                    "--no-renames",
-                    "-r",
-                    "-z",
-                    oid,
-                )
-                touched = changed.split("\0")
-                # Include files changed only through shell commands, not just edit events.
-                if dirty and not dirty.isdisjoint(touched):
-                    raise _Blocked("Uncommitted changes remain in the workspace")
-                missing.difference_update(touched)
-        if missing:
-            raise _Unverified(f"Session commits do not cover {min(missing)}")
+        shas = list(dict.fromkeys(commits))
+        if not all(re.fullmatch(r"[0-9a-fA-F]{7,64}", sha) for sha in shas):
+            raise _Blocked("Invalid session commit ID")
+        # One process each for all the commits: the app repeats this for every
+        # settled session, and a long one can have hundreds.
+        verified = self.git(
+            "cat-file",
+            "--batch-check=%(objectname)",
+            stdin="".join(f"{sha}^{{commit}}\n" for sha in shas),
+        ).splitlines()
+        # A missing or ambiguous ID answers with the name asked for and a word.
+        if len(verified) != len(shas) or not all(
+            re.fullmatch(r"[0-9a-f]+", oid) and oid.startswith(sha.lower())
+            for sha, oid in zip(shas, verified, strict=True)
+        ):
+            raise _Blocked("Invalid session commit ID")
+        if paths or dirty:
+            changed = self.git(
+                "diff-tree",
+                "--stdin",
+                "--root",
+                "--diff-merges=first-parent",
+                "--no-commit-id",
+                "--name-only",
+                "--no-renames",
+                "-r",
+                "-z",
+                stdin="".join(f"{oid}\n" for oid in verified),
+            )
+            touched = set(changed.split("\0"))
+            # Include files changed only through shell commands, not just edit events.
+            if dirty and not dirty.isdisjoint(touched):
+                raise _Blocked("Uncommitted changes remain in the workspace")
+            if missing := paths - touched:
+                raise _Unverified(f"Session commits do not cover {min(missing)}")
         return verified
 
     def baseline(self, name: str, workspace: Path | None = None) -> str:
@@ -392,7 +413,7 @@ class _Checks:
             ) == (f"refs/heads/{made_from}"):
                 return made_from
         if name in ("", "auto"):
-            default = self.git("for-each-ref", "--format=%(symref)", "refs/remotes/origin/HEAD")
+            default = self.fact("for-each-ref", "--format=%(symref)", "refs/remotes/origin/HEAD")
             if default:
                 name = default.removeprefix("refs/remotes/origin/")
             else:
@@ -402,7 +423,7 @@ class _Checks:
                 name = next((b for b in ("main", "master") if f"refs/heads/{b}" in branches), "")
         if not name:
             raise _Blocked("Set a baseline branch for this project")
-        self.git("check-ref-format", f"refs/heads/{name}")
+        self.fact("check-ref-format", f"refs/heads/{name}")
         return name
 
     def clean_others(self, others: tuple[tuple[str, tuple[str, ...]], ...]) -> None:
@@ -414,7 +435,7 @@ class _Checks:
             except FileNotFoundError:
                 continue  # Removed: its commits, if any, are verified elsewhere.
             common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
-            if self.git(*common, cwd=tree) != self.git(*common):
+            if self.fact(*common, cwd=tree) != self.fact(*common):
                 raise _Blocked("Edited worktree is not in this repository")
             status = self.git(
                 "--literal-pathspecs",
