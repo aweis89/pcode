@@ -21,10 +21,15 @@ struct TranscriptTheme: Equatable {
     /// stay legible on inspection without pulling attention away from prose.
     let toolFailureForeground: NSColor
     private var ownProse: NSColor?
+    private var ownStrong: NSColor?
 
     /// The agent's prose. Derived themes (thinking, dimmed notes) set their own `foreground`,
     /// and their prose follows it.
     var prose: NSColor { ownProse ?? foreground }
+
+    /// Bold spans and headings, a step past the prose so weight isn't all that sets them
+    /// apart. Derived themes stay quiet: their bold follows their `foreground`.
+    var strong: NSColor { ownStrong ?? foreground }
 
     /// The same palette for a conversation marked by a color of its own (`/btw`).
     func withAccent(_ accent: NSColor) -> Self {
@@ -94,6 +99,7 @@ struct TranscriptTheme: Equatable {
             toolBackground: toolBg,
             toolFailureForeground: toolFailureForeground,
             ownProse: AppPalette.currentProse.color(
-                foreground: primaryForeground, background: background, accent: accent))
+                foreground: primaryForeground, background: background, accent: accent),
+            ownStrong: primaryForeground.blended(withFraction: 0.65, of: isLight ? .black : .white))
     }
 }

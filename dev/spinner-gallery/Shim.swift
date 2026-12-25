@@ -2,9 +2,19 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-// Stand-in for `GyroSpinner.RGB` so the gallery can compile the app's
-// morph engine and spinners without the Ghostty tree.
+// Stand-ins for `GyroSpinner.RGB` and the app palette, so the gallery can compile
+// the app's morph engine and spinners without the Ghostty tree.
 // Keep `RGB` in step with `GyroSpinner.RGB` in `GyroSpinner.swift`.
+
+extension NSColor {
+    static var pcodeAccent: NSColor { .controlAccentColor }
+    static var pcodeRunning: NSColor { .systemBlue }
+}
+
+/// Keep in step with `ComposerStatus.swift`.
+enum ComposerStatus {
+    static let startupPhase = "Starting"
+}
 
 enum GyroSpinner {
     struct RGB {
@@ -64,6 +74,16 @@ enum GyroSpinner {
                 colorSpace: Self.srgbSpace,
                 components: [CGFloat(r), CGFloat(g), CGFloat(b), CGFloat(max(0.0, min(1.0, opacity)))]
             ) ?? CGColor(gray: 0.5, alpha: CGFloat(opacity))
+        }
+
+        // The app caches these two; a gallery can afford to build them every time.
+        func cachedCGColor(opacity: Double = 1.0) -> CGColor { cgColor(opacity: opacity) }
+
+        func cachedFadeGradient(opacity: Double) -> CGGradient? {
+            CGGradient(
+                colorsSpace: Self.srgbSpace,
+                colors: [cgColor(opacity: opacity), cgColor(opacity: 0)] as CFArray,
+                locations: [0, 1])
         }
     }
 }

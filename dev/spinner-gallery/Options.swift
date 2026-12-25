@@ -5,10 +5,37 @@ private typealias V3 = SpinVec3
 
 // The morphing activity indicators. Adaptive 3D, Nebula, Filament, Mercury,
 // Glyphs, Harmonic Matrix and Astrolabe are the app's own (the strip's
-// click-to-cycle styles, drawn by the app's code); Gem, Matrix and Pulse are
-// candidates that live only here.
+// click-to-cycle styles, drawn by the app's code); the provider logos
+// (`Logos.swift`), Gem, Matrix and Pulse are candidates that live only here.
 
 let spinnerOptions: [SpinnerOption] = [
+    SpinnerOption(
+        id: "logo-claude",
+        name: "Claude (gallery only)",
+        blurb: "The burst, with rays that move on their own.",
+        forms: ["breathing", "rippling rays", "ticking turn", "voice burst"],
+        kind: .custom(ClaudeLogoSpinner.draw),
+        colors: { _ in ClaudeLogoSpinner.colors },
+        pill: "Claude / opus"
+    ),
+    SpinnerOption(
+        id: "logo-openai",
+        name: "OpenAI (gallery only)",
+        blurb: "The knot, with light running through its strands.",
+        forms: ["breathing", "chasing light", "60° steps", "rings of light"],
+        kind: .custom(OpenAILogoSpinner.draw),
+        colors: OpenAILogoSpinner.colors,
+        pill: "OpenAI / gpt"
+    ),
+    SpinnerOption(
+        id: "logo-google",
+        name: "Google (gallery only)",
+        blurb: "The G opens into a ring of its four colours and closes again.",
+        forms: ["colours in turn", "spinning ring", "90° steps", "flowing colours"],
+        kind: .custom(GoogleLogoSpinner.draw),
+        colors: { _ in GoogleLogoSpinner.colors },
+        pill: "Google / gemini"
+    ),
     SpinnerOption(
         id: "shipped",
         name: "Adaptive 3D",

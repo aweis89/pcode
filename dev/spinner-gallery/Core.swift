@@ -50,6 +50,14 @@ struct SpinnerOption: Identifiable {
     /// What it becomes while waiting, thinking, executing and responding.
     let forms: [String]
     let kind: Kind
+    /// A brand's own colours, used instead of the chosen palette.
+    var colors: ((_ isLight: Bool) -> (RGB, RGB))?
+    /// The provider and model named beside the logo in a mock-up of the pill above the editor.
+    var pill: String?
+
+    func colors(_ palette: SpinPalette, isLight: Bool) -> (RGB, RGB) {
+        colors?(isLight) ?? palette.colors(isLight: isLight)
+    }
 }
 
 enum SpinPalette: String, CaseIterable, Identifiable {
@@ -74,27 +82,35 @@ enum SpinPalette: String, CaseIterable, Identifiable {
     }
 }
 
-/// One frozen frame at explicit weights, for contact sheets. Phases a live
-/// view integrates over time are all seeded with `t`, so a frame is a
-/// representative pose rather than an instant from a real run.
+/// One frozen frame at explicit weights, for contact sheets. The design first runs
+/// unseen from time zero at those weights, so whatever it integrates over time
+/// has reached a pose a live view would show.
 struct StaticSpinnerView: View {
+    /// Live views draw at `CFAbsoluteTimeGetCurrent()`. Sheets use times as large, so a
+    /// design that loses precision there looks frozen here too.
+    private static let clockStart = 800_000_000.0
+
     let draw: SpinDraw
     let weights: [Double]
     let t: Double
     let c1: RGB
     let c2: RGB
     let isLight: Bool
-    /// Draw the Reduce Motion pose.
-    var still = false
 
     var body: some View {
         Canvas { gc, size in
-            let frame = SpinFrame(
-                size: size, t: t, dt: 0, w: weights, c1: c1, c2: c2, isLight: isLight, isStill: still
-            )
             let scratch = SpinScratch()
-            scratch.v = scratch.v.map { _ in t }
-            draw(&gc, frame, scratch)
+            let step = 1.0 / 30.0
+            func frame(at time: Double) -> SpinFrame {
+                SpinFrame(size: size, t: Self.clockStart + time, dt: step, w: weights, c1: c1, c2: c2, isLight: isLight)
+            }
+            var unseen = gc
+            unseen.opacity = 0
+            for k in stride(from: Int(t / step), to: 0, by: -1) {
+                var pass = unseen
+                draw(&pass, frame(at: t - Double(k) * step), scratch)
+            }
+            draw(&gc, frame(at: t), scratch)
         }
     }
 }

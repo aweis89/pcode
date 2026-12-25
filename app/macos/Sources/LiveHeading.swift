@@ -125,6 +125,39 @@ struct LiveHeadingView: View {
 
     private static let space = "live-heading"
 
+    /// How long the phase takes to go. What replaces it waits that long, so the two are never
+    /// drawn over each other.
+    static let leaveDuration: TimeInterval = 0.1
+
+    private var leavesFirst: AnyTransition {
+        // An animation of its own would run with reduced motion too.
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .opacity,
+            removal: .opacity.animation(.easeOut(duration: Motion.scaled(Self.leaveDuration))))
+    }
+
+    private var phaseTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(y: 4))
+                .animation(.smooth(duration: Motion.scaled(0.2)).delay(Motion.scaled(Self.leaveDuration * 0.6))),
+            removal: .opacity.combined(with: .offset(y: -4))
+                .animation(.easeOut(duration: Motion.scaled(Self.leaveDuration))))
+    }
+
+    /// The width there is for the line, 0 until it is laid out.
+    @State private var availableWidth: CGFloat = 0
+
+    /// The phase's width, known up front so that what follows it slides rather than jumps. A
+    /// phase too long for the line ends in an ellipsis and leaves room for the clock.
+    private var phaseWidth: CGFloat {
+        let full = ceil((phase as NSString).size(withAttributes: [.font: model.style.font]).width) + 1
+        guard availableWidth > 0 else { return full }
+        let clock: CGFloat = session.quietSince == nil ? 60 : 150
+        return min(full, max(40, availableWidth - ToolRowHeader.textX - clock))
+    }
+
     private var phase: String { Self.phase(of: session) }
 
     static func phase(of session: ComposerSession) -> String {
@@ -139,10 +172,10 @@ struct LiveHeadingView: View {
                 glyph(row)
                     .frame(width: ToolRowHeader.textX - ToolRowHeader.glyphX, alignment: .leading)
                     .padding(.leading, ToolRowHeader.glyphX)
-                    .transition(.opacity)
+                    .transition(leavesFirst)
                 status(row)
                     .layoutPriority(1)
-                    .transition(.opacity)
+                    .transition(leavesFirst)
                 if !row.summary.isEmpty {
                     counts(row.summary)
                         .transition(.asymmetric(
@@ -154,7 +187,9 @@ struct LiveHeadingView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { model.contentWidth = $0 }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        // Never wider than its host, which would centre it and push the spinner off the left.
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { availableWidth = $0 }
         .coordinateSpace(.named(Self.space))
         .animation(reduceMotion ? nil : .smooth(duration: Motion.scaled(0.28)), value: model.row)
         .animation(reduceMotion ? nil : .smooth(duration: Motion.scaled(0.28)), value: phase)
@@ -188,11 +223,18 @@ struct LiveHeadingView: View {
                 PhaseText(
                     text: phase, font: model.style.font, color: Color(nsColor: model.style.phase),
                     isLight: !model.style.isDark)
+                    .frame(width: phaseWidth, alignment: .leading)
                     .id(phase)
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .opacity.combined(with: .offset(y: 5)),
-                        removal: .opacity.combined(with: .offset(y: -5))))
+                    .transition(phaseTransition)
             }
+            .frame(minWidth: 0, maxWidth: phaseWidth, alignment: .leading)
+            // Cut off where the counts start, which slide over a longer phase as it goes. With
+            // none, a longer phase has room to show whole at once.
+            .padding(.trailing, row.summary.isEmpty ? 200 : 0)
+            .padding(.vertical, 4)
+            .clipped()
+            .padding(.vertical, -4)
+            .padding(.trailing, row.summary.isEmpty ? -200 : 0)
             if let quietSince = session.quietSince {
                 // Silence says more than how long the phase has lasted, so it takes its place.
                 LiveClockLabel(startedAt: quietSince) { "  No updates for \(ComposerStatus.liveClock($0))" }
@@ -219,6 +261,8 @@ struct LiveHeadingView: View {
         .font(Font(model.style.font))
         .lineLimit(1)
         .truncationMode(.tail)
+        // Rolling digits jump to a new place at once unless their group is what moves.
+        .geometryGroup()
     }
 }
 

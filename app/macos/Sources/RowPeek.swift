@@ -363,7 +363,7 @@ enum RowPeekContent {
         styles s: Styles
     ) -> NSAttributedString? {
         let baseFont = typography.proseNSFont(scale: 0.82)
-        let boldFont = typography.proseNSFont(scale: 0.82, weight: .semibold)
+        let boldFont = typography.proseNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight)
         let peekNoteTheme = TranscriptTheme(
             isDark: theme.isDark,
             background: theme.background,

@@ -5,7 +5,7 @@
 #
 #   dev/spinner-gallery/run.sh                 open the gallery window
 #   dev/spinner-gallery/run.sh --sheet DIR     write contact-sheet PNGs instead
-#                              [--light] [--t SECONDS | --still]
+#                              [--light] [--t SECONDS]
 #   dev/spinner-gallery/run.sh --snapshot PNG  write a picture of the window and quit
 set -eu
 
@@ -20,6 +20,7 @@ swiftc -O -swift-version 5 -parse-as-library \
     -framework AppKit -framework QuartzCore -framework SwiftUI \
     "$repo/app/macos/Sources/AnimationLifecycle.swift" \
     "$repo/app/macos/Sources/ActivitySpinner.swift" \
+    "$repo/app/macos/Sources/DisplayScale.swift" \
     "$repo/app/macos/Sources/CanvasSpinners.swift" \
     "$here"/*.swift \
     -o "$out/spinner-gallery"

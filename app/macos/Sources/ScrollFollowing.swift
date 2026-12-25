@@ -207,6 +207,8 @@ final class ScrollFollowing {
         viewport: TranscriptViewport?, contentHeight: CGFloat, distance: CGFloat, liveEndIsBelow: Bool?
     ) -> Bool? {
         let viewportHeight = viewport?.unobstructedHeight ?? 0
+        // Not laid out yet: anything would seem to overflow it.
+        if viewport != nil, viewportHeight <= 0 { return nil }
         let overflows = viewport != nil && contentHeight > viewportHeight + sticky.unpinThreshold
         if viewport != nil, hasUnread, !overflows || (mode != .pausedAway && distance <= sticky.unpinThreshold) {
             hasUnread = false

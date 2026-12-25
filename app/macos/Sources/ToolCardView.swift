@@ -1615,12 +1615,17 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             slide.toValue = 0
             slide.duration = Motion.scaled(0.28)
             slide.timingFunction = Motion.easeOutCubic
+            // Not before the phase they would slide over has gone.
+            slide.beginTime = CACurrentMediaTime() + Motion.scaled(LiveHeadingView.leaveDuration)
+            slide.fillMode = .backwards
             textView.layer?.add(slide, forKey: "pcode.heading.handover")
         }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
         fade.toValue = 1
         fade.duration = Motion.scaled(0.28)
+        fade.beginTime = CACurrentMediaTime() + Motion.scaled(LiveHeadingView.leaveDuration)
+        fade.fillMode = .backwards
         glyphView.layer?.add(fade, forKey: "pcode.heading.handover")
     }
 
