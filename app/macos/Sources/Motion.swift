@@ -398,11 +398,10 @@ struct PeekRevealOverlay: NSViewRepresentable {
         drawerWidth: CGFloat? = nil
     ) -> EdgeInsets {
         let mainWidth = max(0, containerWidth)
-        let vertical = PeekOverlay.cardVerticalInset
         if let drawerWidth {
-            return EdgeInsets(
-                top: vertical, leading: 0, bottom: vertical, trailing: max(0, mainWidth - drawerWidth))
+            return EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: max(0, mainWidth - drawerWidth))
         }
+        let vertical = PeekOverlay.cardVerticalInset
         let effectiveDetailWidth = detailWidth > 1 ? detailWidth : mainWidth
         let gutter = max(PeekOverlay.cardSideInset, (effectiveDetailWidth - PeekOverlay.cardMaxWidth) / 2)
         let leading = min(gutter, mainWidth)

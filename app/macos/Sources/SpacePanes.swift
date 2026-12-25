@@ -19,7 +19,7 @@ struct SpacePanes<Content: View>: View {
                     content(space)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .frame(width: !layout.isSplit ? width : space == layout.left ? left : width - left)
-                        .clippedBesideSidebar(space == layout.visible.first)
+                        .clipped()
                         .background(SpaceClick { _ in
                             // This monitor sees clicks *through* the search scrim and its
                             // preview. Don't activate a space that didn't receive the click.
