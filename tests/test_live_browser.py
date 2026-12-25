@@ -17,7 +17,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
-from pcode import live_browser, live_browser_logins, live_chrome
+from pcode import live_browser, live_browser_logins, live_chrome, live_passkeys
 from pcode.browser import BrowserState
 from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 from pcode.live_browser_logins import ProjectLogins
@@ -536,6 +536,39 @@ def test_chrome_is_not_left_running_when_it_cannot_be_recorded(fake_chrome, monk
     with pytest.raises(OSError):
         live_chrome.start(str(tmp_path / "chrome"), profile, None)
     assert started[0].poll() is not None
+
+
+async def test_every_tab_and_frame_is_told_it_has_no_passkeys_before_it_runs():
+    seen = []
+
+    async def chrome(socket):
+        async for raw in socket:
+            message = json.loads(raw)
+            seen.append((message.get("sessionId"), message["method"]))
+            if message["method"] == "Target.setAutoAttach":
+                assert message["params"]["waitForDebuggerOnStart"]
+                if not (parent := message.get("sessionId")):
+                    found = "tab"
+                elif parent == "tab":
+                    found = "frame"
+                else:
+                    continue
+                event = {"method": "Target.attachedToTarget", "params": {"sessionId": found}}
+                await socket.send(json.dumps(event))
+            elif seen[-1] == ("tab", "Runtime.runIfWaitingForDebugger"):
+                await asyncio.sleep(0.1)
+                await socket.close()  # Chrome quit.
+
+    async with serve(chrome, "127.0.0.1", 0) as server:
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        await asyncio.wait_for(live_passkeys.refuse(url), 5)
+    for session in ("tab", "frame"):
+        assert [method for found, method in seen if found == session] == [
+            "Page.enable",
+            "Page.addScriptToEvaluateOnNewDocument",
+            "Target.setAutoAttach",
+            "Runtime.runIfWaitingForDebugger",
+        ]
 
 
 def test_a_projects_worktrees_share_its_logins(tmp_path):

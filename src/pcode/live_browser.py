@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pcode import live_chrome
+from pcode import live_chrome, live_passkeys
 from pcode.browser import _free_port, chrome_executable
 from pcode.live_browser_logins import ProjectLogins
 
@@ -289,6 +289,8 @@ class LiveBrowser:
         agent = await asyncio.to_thread(live_chrome.user_agent, executable)
         self.process = live_chrome.start(executable, self.profile, agent)
         self.chrome_url = await live_chrome.ready(self.process, self.profile, lambda: self._closed)
+        if self._loop is not None:  # On the relay's loop, which lasts as long as the browser.
+            asyncio.run_coroutine_threadsafe(live_passkeys.refuse(self.chrome_url), self._loop)
         return True
 
     async def wait_for_agent_turn(self) -> bool:

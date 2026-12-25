@@ -273,6 +273,8 @@ project, its worktrees included, start with those logins.
   Save only what it should have.
 - **Forget Saved Logins** deletes them. Browsers already open stay signed in until they close.
 
+Passkeys don't work here. When a site asks for one, choose another way to sign in.
+
 Some logins can't be kept: those a site ends when the browser closes, and those it replaces
 on every visit, which can sign other copies out.
 

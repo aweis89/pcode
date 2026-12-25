@@ -134,7 +134,9 @@ In the app at 395x694, keys took about 25 ms and a constantly repainting page ra
 
 ## Not done
 
-There is no password manager.
+There is no password manager, and passkeys can't work: Chrome's prompt for one would open
+where nobody sees it and swallow every click until answered. `src/pcode/live_passkeys.py` has
+a script in every page refuse them, so sites offer another way.
 
 Sign-in pages can still refuse. Chrome is started with the user agent it has when it isn't
 hidden, and on a specific port: with `--remote-debugging-port=0` it sets
