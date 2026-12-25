@@ -2,42 +2,23 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Live phase at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner on
-/// the prose's edge, text a step in. Keep clock ticks local to the elapsed label.
+/// Live line at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner on
+/// the prose's edge, text a step in. It reads: time since the prompt, plan step, then the
+/// current wait once it is long. The wait comes last, so nothing before it shifts sideways as
+/// it comes and goes. Keep clock ticks local to the elapsed labels.
 struct TurnPhaseView: View {
     @ObservedObject var session: ComposerSession
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let status = session.composerStatus
-        let startedAt = session.phaseStartedAt
+        let phase = session.composerStatus.phase
         HStack(spacing: 6) {
             StripActivityIndicator(
-                phase: status.phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
+                phase: phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
                 isLight: scheme == .light, phaseStabilized: true)
-            if let quietSince = session.quietSince {
-                // Silence outlasts the phase's own clock in interest, so it takes its place.
-                AppKitElapsedLabel(
-                    startedAt: quietSince, minWidth: 0, alignment: .left,
-                    isLightOverride: scheme == .light
-                ) { silent in
-                    ElapsedLabelStyle(
-                        text: "· No updates for \(ComposerStatus.formatElapsed(silent))", fontSize: 11,
-                        weight: .regular, color: .secondaryLabelColor)
-                }
-                .fixedSize()
-                .help("Nothing new has arrived. A long think or a silent command looks the same.")
-            } else if let startedAt {
-                AppKitElapsedLabel(
-                    startedAt: startedAt, minWidth: 0, alignment: .left,
-                    isLightOverride: scheme == .light
-                ) { elapsed in
-                    guard elapsed >= 1 else { return nil }
-                    return ElapsedLabelStyle(
-                        text: ComposerStatus.formatElapsed(elapsed), fontSize: 11,
-                        weight: .regular, color: .secondaryLabelColor, alpha: 0.75)
-                }
-                .fixedSize()
+            if let startedAt = session.turnStartedAt {
+                clock(since: startedAt) { $0 >= 1 ? ComposerStatus.liveClock($0) : nil }
+                    .help("Time since your prompt started")
             }
             if let step = PlanProgress.liveLabel(session.state.plan) {
                 Text(step)
@@ -47,8 +28,28 @@ struct TurnPhaseView: View {
                     .truncationMode(.middle)
                     .help(step)
             }
+            if let quietSince = session.quietSince {
+                // Silence says more than how long the phase has lasted, so it takes its place.
+                clock(since: quietSince) { "· No updates for \(ComposerStatus.liveClock($0))" }
+                    .help("Nothing new has arrived. A long think or a silent command looks the same.")
+            } else if let startedAt = session.phaseStartedAt {
+                clock(since: startedAt) { ComposerStatus.longPhaseLabel(phase, lasting: $0) }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func clock(
+        since startedAt: Date, text: @escaping (TimeInterval) -> String?
+    ) -> some View {
+        AppKitElapsedLabel(
+            startedAt: startedAt, minWidth: 0, alignment: .left, isLightOverride: scheme == .light
+        ) { elapsed in
+            text(elapsed).map {
+                ElapsedLabelStyle(text: $0, fontSize: 11, weight: .regular, color: .secondaryLabelColor)
+            }
+        }
+        .fixedSize()
     }
 }
 

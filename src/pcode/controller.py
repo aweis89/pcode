@@ -210,6 +210,7 @@ SESSION_FIELDS = (
     "queued_modes",
     "prompt",
     "prompt_state",
+    "prompt_started",
     "turn_outcome",
     "failed_auth_provider",
     "prompt_kind",

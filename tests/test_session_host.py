@@ -444,6 +444,7 @@ def test_terminal_sees_a_turn_the_host_runs(tmp_path, host_dir):
             assert find_host(entry.session_id[:8]).id == "aaaa1111"
             # The live panel's session fields are mirrored as they change.
             assert not terminal.activity.busy and terminal.activity.prompt_state == "done"
+            assert terminal.activity.prompt_started == host.activity.prompt_started > 0
             terminal.close()
         finally:
             await stop_host(host)

@@ -631,6 +631,8 @@ struct HostClientState: Equatable {
     var queuedModes: [String] = []
     var prompt = ""
     var promptState = ""
+    /// When the running prompt started; nil from a host too old to say.
+    var promptStarted: Date?
     var turnOutcome = ""
     var failedAuthProvider = ""
     var promptKind = "user"
@@ -689,6 +691,9 @@ struct HostClientState: Equatable {
             case "queued_modes": queuedModes = (value as? [String]) ?? []
             case "prompt": prompt = (value as? String) ?? ""
             case "prompt_state": promptState = (value as? String) ?? ""
+            case "prompt_started":
+                promptStarted = (value as? NSNumber).map(\.doubleValue)
+                    .flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
             case "turn_outcome": turnOutcome = (value as? String) ?? ""
             case "failed_auth_provider": failedAuthProvider = (value as? String) ?? ""
             case "prompt_kind": promptKind = (value as? String) ?? "user"

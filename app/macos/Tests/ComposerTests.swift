@@ -2025,6 +2025,38 @@ struct ComposerTests {
         #expect(session.state.turnOutcome.isEmpty)
     }
 
+    @Test @MainActor func theTurnClockRunsFromThePromptAcrossPhases() throws {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "test-turn-clock",
+            existingHostID: "test-turn-clock")
+        defer { session.stop() }
+        session.attachForTesting()
+        #expect(session.turnStartedAt == nil)
+
+        // Attached mid-turn: the host's time, not when the app joined.
+        session.receive("state", [[
+            "busy": true, "prompt_state": "running", "prompt_started": 1000.5, "status": "Thinking…",
+        ]], [:])
+        #expect(session.turnStartedAt == Date(timeIntervalSince1970: 1000.5))
+        session.receive("state", [["status": "Responding…"]], [:])
+        #expect(session.turnStartedAt == Date(timeIntervalSince1970: 1000.5))
+
+        // A queued prompt starts its own clock though the session never went idle.
+        session.receive("state", [["prompt_started": 2000.0]], [:])
+        #expect(session.turnStartedAt == Date(timeIntervalSince1970: 2000))
+        session.receive("state", [["busy": false, "prompt_state": "done"]], [:])
+        #expect(session.turnStartedAt == nil)
+
+        // An older host never says, so the clock runs from when the app saw the turn.
+        session.receive("state", [["busy": true, "prompt_state": "running", "prompt_started": 0]], [:])
+        let seen = try #require(session.turnStartedAt)
+        #expect(abs(seen.timeIntervalSinceNow) < 60)
+        session.receive("state", [["status": "Running command…"]], [:])
+        #expect(session.turnStartedAt == seen)
+    }
+
     @Test @MainActor func clearDraftResetsScrollAndSnapsContentHeightImmediately() throws {
         let dir = FileManager.default.temporaryDirectory.path
         let session = ComposerSession(
