@@ -169,7 +169,7 @@ Main threads cannot target themselves (interactive `/side` threads can target `"
 
 Sessions live under `$XDG_STATE_HOME/pcode/sessions` (default `~/.local/state/pcode/sessions`; override with `--session-dir` or `PCODE_SESSION_DIR`). Each session directory contains `session.json`, `steps.sqlite3`, `transcript.jsonl`, and `errors.log`.
 
-**Privacy:** directories are mode 0700 and files 0600, but **conversations, repository snippets, and tool outputs are stored in plaintext** (redaction on errors is best-effort). Keep them out of version control and use `--no-save` for sensitive sessions. Sessions are never deleted automatically; reclaim disk space across closed sessions with `pcode --sessions --compact`, or delete a closed session's directory directly.
+**Privacy:** directories are mode 0700 and files 0600, but **conversations, repository snippets, and tool outputs are stored in plaintext** (redaction on errors is best-effort). Keep them out of version control and use `--no-save` for sensitive sessions. Sessions are never deleted automatically; to reclaim disk space, delete a closed session's directory.
 
 ## Checkpoints
 

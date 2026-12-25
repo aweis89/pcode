@@ -11,6 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
+from conftest import written
 from pydantic_ai import Agent
 from pydantic_ai.messages import RetryPromptPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -821,7 +822,7 @@ wait
             create_agent("test", repo).run("Provision", model=FunctionModel(stream_function=model))
         )
         try:
-            await wait_until(marker.exists)
+            await wait_until(lambda: written(marker))
             task.cancel()
             await asyncio.wait_for(cleanup_entered.wait(), 5)
             assert not task.done()
@@ -849,7 +850,7 @@ wait
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            if marker.exists():
+            if written(marker):
                 leader, _ = map(int, marker.read_text().split())
                 try:
                     os.killpg(leader, signal.SIGKILL)

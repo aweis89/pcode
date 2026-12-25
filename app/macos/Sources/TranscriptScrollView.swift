@@ -1103,7 +1103,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
 
 /// SwiftUI bridge hosting `TranscriptScrollView` with explicit `NSAppearance` forwarding
 /// and optional live streaming replay (`1×` or `4×`).
-struct TranscriptRepresentable: NSViewRepresentable {
+struct TranscriptRepresentable: FillingRepresentable {
     let sessionID: String
     let turns: [PeekTurn]
     let theme: TranscriptTheme

@@ -31,7 +31,7 @@ from pcode.sessions import (  # noqa: E402
     read_info,
     resolve_session,
     session_root,
-    snapshot_messages_json,
+    snapshot_messages,
 )
 from pcode.shell import REDUCED_SHELL_OUTPUT  # noqa: E402
 from pcode.tool_display import command_text  # noqa: E402
@@ -151,9 +151,9 @@ def _messages(database: Path):
     """
     connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
-        query = "SELECT seq, messages FROM snapshots WHERE parent_run_id IS NULL ORDER BY seq"
-        for seq, raw in connection.execute(query):
-            yield json.loads(snapshot_messages_json(connection, seq, raw))
+        query = "SELECT seq FROM snapshots WHERE parent_run_id IS NULL ORDER BY seq"
+        for (seq,) in connection.execute(query):
+            yield [json.loads(message) for message in snapshot_messages(connection, seq)]
     except sqlite3.DatabaseError as error:
         raise SessionError(f"Unreadable step store: {error}") from None
     finally:

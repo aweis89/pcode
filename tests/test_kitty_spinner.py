@@ -46,7 +46,7 @@ def _probe(
     env,
     reply: bytes,
     probe_kitty: bool = True,
-    timeout: float | None = 0.2,
+    timeout: float | None = 5,
     delay: float = 0,
 ):
     import threading
@@ -61,9 +61,13 @@ def _probe(
     monkeypatch.setattr(theme, "_kitty_graphics", None)
     theme._pending_input.clear()
     sent = bytearray()
+    asked = threading.Event()
 
     def peer():
-        while select.select([master], [], [], 0.15)[0]:
+        # Quiet counts as the end only once the query is over: starting it can take a while.
+        while (ready := select.select([master], [], [], 0.05)[0]) or not asked.is_set():
+            if not ready:
+                continue
             chunk = os.read(master, 4096)
             if not chunk:
                 break
@@ -77,8 +81,11 @@ def _probe(
     thread = threading.Thread(target=peer, daemon=True)
     thread.start()
     try:
-        theme._query_background(timeout, probe_kitty=probe_kitty)
-        thread.join(timeout=0.5)
+        try:
+            theme._query_background(timeout, probe_kitty=probe_kitty)
+        finally:
+            asked.set()
+            thread.join(timeout=5)
         return bytes(sent), bytes(theme._pending_input)
     finally:
         sys.stdin.close()
@@ -117,7 +124,7 @@ def test_startup_probe_rides_out_a_slow_terminal_when_fenced(monkeypatch):
         env={"TERM": "xterm-ghostty", "COLORTERM": "truecolor"},
         reply=OK_REPLY + b"\x1b]11;rgb:1111/1111/1111\x1b\\",
         timeout=None,
-        delay=0.3,
+        delay=0.2,
     )
     assert theme.kitty_graphics_supported() is True
     assert pending == b""

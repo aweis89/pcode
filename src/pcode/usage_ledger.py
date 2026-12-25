@@ -23,7 +23,6 @@ import os
 import re
 import sqlite3
 import time
-import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -446,93 +445,44 @@ def _parse_response_tuple(
     )
 
 
-def _decode_legacy_body(body: Any) -> str | None:
-    if isinstance(body, str):
-        return body
-    if not isinstance(body, (bytes, bytearray, memoryview)):
-        return None
-    raw_bytes = bytes(body)
-    try:
-        return zlib.decompress(raw_bytes).decode("utf-8")
-    except zlib.error, UnicodeDecodeError:
-        try:
-            return raw_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-
-
 def _scan_session_steps(
     steps_db: Path,
     profile_id: str,
     cutoff: float | None,
     upper_ts: float | None,
     existing_hashes: frozenset[str],
-) -> tuple[
-    list[tuple[float, str, str, str, int, int, int, int, int, str]],
-    list[tuple[float, str, str, str, int, int, int, int, int, str]],
-]:
-    """Read subscription responses from one session's `steps.sqlite3`.
-
-    Supports both modern `snapshot_messages` and legacy compressed `pcode_messages`,
-    scanning both if an interrupted migration left both tables present.
-    Returns `(modern_tuples, legacy_tuples)`.
-    """
-    modern: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
-    legacy: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
+) -> list[tuple[float, str, str, str, int, int, int, int, int, str]]:
+    """Read subscription responses from one session's `steps.sqlite3`."""
+    items: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
     try:
         sconn = sqlite3.connect(f"{steps_db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
     except OSError, ValueError, sqlite3.Error:
-        return modern, legacy
+        return items
     try:
-        tables = {
-            row[0]
-            for row in sconn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name IN ('snapshot_messages', 'pcode_messages')"
+        # A store no step was saved to has no such table: `sqlite3.Error`, nothing to read.
+        query = (
+            "SELECT sha256, message FROM snapshot_messages "
+            'WHERE instr(message, \'"kind":"response"\') > 0 '
+            'OR instr(message, \'"kind": "response"\') > 0'
+        )
+        for sha256, raw_msg in sconn.execute(query):
+            source_hash = str(sha256)
+            if source_hash in existing_hashes or not isinstance(raw_msg, str):
+                continue
+            item = _parse_response_tuple(
+                raw_msg,
+                source_hash=source_hash,
+                profile_id=profile_id,
+                cutoff=cutoff,
+                upper_ts=upper_ts,
             )
-        }
-        if "snapshot_messages" in tables:
-            query = (
-                "SELECT sha256, message FROM snapshot_messages "
-                'WHERE instr(message, \'"kind":"response"\') > 0 '
-                'OR instr(message, \'"kind": "response"\') > 0'
-            )
-            for sha256, raw_msg in sconn.execute(query):
-                source_hash = str(sha256)
-                if source_hash in existing_hashes or not isinstance(raw_msg, str):
-                    continue
-                item = _parse_response_tuple(
-                    raw_msg,
-                    source_hash=source_hash,
-                    profile_id=profile_id,
-                    cutoff=cutoff,
-                    upper_ts=upper_ts,
-                )
-                if item is not None:
-                    modern.append(item)
-
-        if "pcode_messages" in tables:
-            for msg_hash, body in sconn.execute("SELECT hash, body FROM pcode_messages"):
-                source_hash = f"pm:{msg_hash}"
-                if source_hash in existing_hashes:
-                    continue
-                raw_msg = _decode_legacy_body(body)
-                if raw_msg is None:
-                    continue
-                item = _parse_response_tuple(
-                    raw_msg,
-                    source_hash=source_hash,
-                    profile_id=profile_id,
-                    cutoff=cutoff,
-                    upper_ts=upper_ts,
-                )
-                if item is not None:
-                    legacy.append(item)
+            if item is not None:
+                items.append(item)
     except sqlite3.Error:
-        return modern, legacy
+        return items
     finally:
         sconn.close()
-    return modern, legacy
+    return items
 
 
 def backfill_from_sessions(
@@ -544,8 +494,7 @@ def backfill_from_sessions(
 ) -> int:
     """One-time backfill of subscription responses from saved `steps.sqlite3` files.
 
-    When `max_age_days` is `None` (the default), scans all saved history across
-    both modern `snapshot_messages` and legacy `pcode_messages` tables.
+    When `max_age_days` is `None` (the default), scans all saved history.
     Deduplicates on both `source_hash` and response content signature so forked
     and migrated sessions are never double-counted. Returns the number of inserted rows.
     """
@@ -559,8 +508,8 @@ def backfill_from_sessions(
 
     # Fast pre-scan bounds: skip responses newer than live recording, hashes
     # already backfilled, and content signatures already in `usage_events`
-    # (preventing duplicates when a legacy `pcode_messages` row or re-serialized
-    # migrated `snapshot_messages` row carries a different hash).
+    # (preventing duplicates when a re-serialized `snapshot_messages` row carries a
+    # different hash).
     upper_ts: float | None = None
     existing_hashes: set[str] = set()
     seen_dedupe_keys: set[tuple[float, str, str, int, int, int, int, int]] = set()
@@ -648,33 +597,62 @@ def backfill_from_sessions(
             work_items.append((steps_db, profile_id))
 
     frozen_existing = frozenset(existing_hashes)
-    modern_items: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
-    legacy_items: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
-    if len(work_items) == 1:
-        modern_batch, legacy_batch = _scan_session_steps(
-            work_items[0][0], work_items[0][1], cutoff, upper_ts, frozen_existing
-        )
-        modern_items.extend(modern_batch)
-        legacy_items.extend(legacy_batch)
-    elif len(work_items) > 1:
+    items: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
+    if work_items:
         workers = min(_BACKFILL_WORKERS, len(work_items))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for modern_batch, legacy_batch in pool.map(
+            for batch in pool.map(
                 lambda item: _scan_session_steps(
                     item[0], item[1], cutoff, upper_ts, frozen_existing
                 ),
                 work_items,
             ):
-                modern_items.extend(modern_batch)
-                legacy_items.extend(legacy_batch)
+                items.extend(batch)
 
     seen_hashes = set(existing_hashes)
     rows_to_insert: list[tuple[Any, ...]] = []
 
-    def append_unique(
-        items: list[tuple[float, str, str, str, int, int, int, int, int, str]],
-    ) -> None:
-        for item in items:
+    for item in items:
+        (
+            ts,
+            profile_id,
+            provider,
+            norm_model,
+            in_tok,
+            out_tok,
+            read_tok,
+            write_tok,
+            write_1h_tok,
+            source_hash,
+        ) = item
+        if source_hash in seen_hashes:
+            continue
+        dedupe_key = (
+            ts,
+            provider,
+            norm_model,
+            in_tok,
+            out_tok,
+            read_tok,
+            write_tok,
+            write_1h_tok,
+        )
+        if dedupe_key in seen_dedupe_keys:
+            continue
+        seen_hashes.add(source_hash)
+        seen_dedupe_keys.add(dedupe_key)
+        cost_usd = estimate_api_cost_usd(
+            provider=provider,
+            model=norm_model,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cache_read_tokens=read_tok,
+            cache_write_tokens=write_tok,
+            cache_write_1h_tokens=write_1h_tok,
+            timestamp=datetime.fromtimestamp(ts, tz=UTC),
+            aggregated=(provider == "antigravity"),
+        )
+        rows_to_insert.append(
             (
                 ts,
                 profile_id,
@@ -685,55 +663,10 @@ def backfill_from_sessions(
                 read_tok,
                 write_tok,
                 write_1h_tok,
+                cost_usd,
                 source_hash,
-            ) = item
-            if source_hash in seen_hashes:
-                continue
-            dedupe_key = (
-                ts,
-                provider,
-                norm_model,
-                in_tok,
-                out_tok,
-                read_tok,
-                write_tok,
-                write_1h_tok,
             )
-            if dedupe_key in seen_dedupe_keys:
-                continue
-            seen_hashes.add(source_hash)
-            seen_dedupe_keys.add(dedupe_key)
-            cost_usd = estimate_api_cost_usd(
-                provider=provider,
-                model=norm_model,
-                input_tokens=in_tok,
-                output_tokens=out_tok,
-                cache_read_tokens=read_tok,
-                cache_write_tokens=write_tok,
-                cache_write_1h_tokens=write_1h_tok,
-                timestamp=datetime.fromtimestamp(ts, tz=UTC),
-                aggregated=(provider == "antigravity"),
-            )
-            rows_to_insert.append(
-                (
-                    ts,
-                    profile_id,
-                    provider,
-                    norm_model,
-                    in_tok,
-                    out_tok,
-                    read_tok,
-                    write_tok,
-                    write_1h_tok,
-                    cost_usd,
-                    source_hash,
-                )
-            )
-
-    # Process modern `snapshot_messages` first so migrated forks keep their sha256
-    # hash and duplicate re-serialized or legacy copies are skipped by content key.
-    append_unique(modern_items)
-    append_unique(legacy_items)
+        )
 
     inserted = 0
     try:

@@ -28,7 +28,7 @@ from pcode.sessions import (  # noqa: E402
     list_sessions,
     resolve_session,
     session_root,
-    snapshot_messages_json,
+    snapshot_messages,
 )
 
 PLAN_TAG = "<plan-reminder>"
@@ -125,14 +125,14 @@ def _snapshot_rows(
     database: Path, *, delegated: bool | None = None
 ) -> Iterator[tuple[str, list[dict]]]:
     """Yield `(run_id, messages)` for snapshots, optionally parent or delegated only."""
-    query = "SELECT seq, run_id, messages FROM snapshots"
+    query = "SELECT seq, run_id FROM snapshots"
     if delegated is not None:
         query += f" WHERE parent_run_id IS {'NOT NULL' if delegated else 'NULL'}"
     connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
-        for seq, run_id, raw in connection.execute(f"{query} ORDER BY seq"):
+        for seq, run_id in connection.execute(f"{query} ORDER BY seq"):
             try:
-                messages = json.loads(snapshot_messages_json(connection, seq, raw))
+                messages = [json.loads(text) for text in snapshot_messages(connection, seq)]
             except ValueError as error:
                 # One damaged row must not hide every other session's report.
                 print(

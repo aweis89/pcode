@@ -735,7 +735,7 @@ struct WorkspaceView: View {
 /// accessibility focus responders, and vice versa. Reads `workspace.windowVisibility`
 /// directly inside its own root so `WorkspaceView` doesn't invalidate on focus changes,
 /// and inherits `colorScheme` natively from the window's effective appearance.
-private struct SidebarHost: NSViewRepresentable {
+private struct SidebarHost: FillingRepresentable {
     let workspace: Workspace
     let ghostty: Ghostty.App
     let folderDrag: SidebarFolderDragState

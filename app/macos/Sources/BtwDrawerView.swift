@@ -636,7 +636,7 @@ final class BtwTranscriptHostView: NSView {
     }
 }
 
-struct BtwTranscriptRepresentable: NSViewRepresentable {
+struct BtwTranscriptRepresentable: FillingRepresentable {
     @Environment(\.pcodeWebLinks) private var webLinks
     /// The thread's questions, oldest first (`BtwThread.items` draws them).
     let asides: [AsideState]

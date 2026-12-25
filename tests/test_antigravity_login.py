@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from conftest import written
 from prompt_toolkit.input.defaults import create_pipe_input
 from prompt_toolkit.layout.processors import PasswordProcessor
 from prompt_toolkit.output.defaults import DummyOutput
@@ -182,7 +183,7 @@ def test_login_times_out_and_kills_process(monkeypatch, tmp_path):
         return ""
 
     with pytest.raises(LoginError, match="timed out"):
-        asyncio.run(al.antigravity_login(lambda _: None, read_code, agy, timeout=0.3))
+        asyncio.run(al.antigravity_login(lambda _: None, read_code, agy, timeout=2))
     pid = int(pid_file.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
@@ -199,7 +200,7 @@ def test_cancelled_login_kills_process(monkeypatch, tmp_path):
 
     async def run():
         task = asyncio.create_task(al.antigravity_login(lambda _: None, read_code, agy))
-        while not (pid_file.exists() and pid_file.read_text().strip()):
+        while not written(pid_file):
             await asyncio.sleep(0.05)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

@@ -85,6 +85,39 @@ def test_repair_drops_the_torn_snapshot_and_keeps_the_rest(tmp_path):
     assert "lost_and_found" not in names
 
 
+def test_repair_keeps_a_snapshot_whose_first_messages_a_newer_one_holds(tmp_path):
+    """Harness stores a run's older snapshot as its difference from the newer one."""
+    from pcode.sessions import snapshot_messages
+
+    database = tmp_path / "steps.sqlite3"
+    store = PrivateStepStore(database=database)
+    save_steps(store, "run", 3)
+    with sqlite3.connect(database) as conn:
+        older, newest = [s for (s,) in conn.execute("SELECT seq FROM snapshots ORDER BY seq")][-2:]
+        whole = snapshot_messages(conn, older)
+        shared = len(whole) - 1
+        conn.execute(
+            "UPDATE snapshots SET base_seq = ?, prefix_len = ? WHERE seq = ?",
+            (newest, shared, older),
+        )
+        # Drops only references: the newest snapshot still holds these messages.
+        conn.execute(
+            "DELETE FROM snapshot_message_refs WHERE snapshot_seq = ? AND position < ?",
+            (older, shared),
+        )
+        assert snapshot_messages(conn, older) == whole
+        assert store_repair._drop_incomplete_snapshots(conn) == 0
+
+        # The newest loses a message past the shared ones: only it goes.
+        conn.execute(
+            "DELETE FROM snapshot_message_refs WHERE snapshot_seq = ? AND position = ?",
+            (newest, len(whole)),
+        )
+        assert store_repair._drop_incomplete_snapshots(conn) == 1
+        assert snapshot_messages(conn, older) == whole
+    assert latest(PrivateStepStore(database=database), "run").step_index == 1
+
+
 @needs_recover
 def test_opening_a_session_rebuilds_an_unreadable_store(tmp_path):
     saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
