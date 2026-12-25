@@ -254,6 +254,7 @@ struct WorkspaceView: View {
     @State private var spaceEditor: SpaceDraft?
     @StateObject private var folderDrag = SidebarFolderDragState()
     @ObservedObject private var taskBoard = TaskBoardVisibility.shared
+    @ObservedObject private var providerSetup = ProviderSetup.shared
     @ObservedObject private var quickKeys = QuickKeysStore.shared
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
@@ -667,7 +668,13 @@ struct WorkspaceView: View {
                                     titlesInTitleBar: titlesInTitleBar
                                 )
                             } else {
-                                ProjectLauncher(workspace: workspace, mode: .inline)
+                                Group {
+                                    if providerSetup.isPresented {
+                                        ProviderSetupView(workspace: workspace)
+                                    } else {
+                                        ProjectLauncher(workspace: workspace, mode: .inline)
+                                    }
+                                }
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .pcodeInsetPanel(
                                         background: surfaceColors.background,

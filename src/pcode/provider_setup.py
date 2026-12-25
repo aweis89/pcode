@@ -282,6 +282,7 @@ def _row(provider: str, status: dict, sources: Mapping[str, str]) -> dict:
         "sign_in": status.get("sign_in", subscription) and not status.get("missing_cli", False),
         "install_url": INSTALL_URLS.get(provider) if status.get("missing_cli") else None,
         "key_url": KEY_URLS.get(provider),
+        "starter_model": starter_model(provider) if status["signed_in"] else None,
         "fields": [
             {
                 "name": field.name,

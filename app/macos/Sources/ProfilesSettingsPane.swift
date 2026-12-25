@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 // MARK: - Profiles
 
-/// Unified profiles: folders, AI provider logins, and browser data stores (`ProfileStore`).
+/// Unified profiles: folders, MCP sign-ins, secrets and browser data stores (`ProfileStore`).
+/// Their AI logins are on the Providers page.
 struct ProfilesSettingsPane: View {
     @ObservedObject var store: ProfileStore = .shared
 
@@ -12,7 +13,6 @@ struct ProfilesSettingsPane: View {
     @State private var nameDraft = ""
     @State private var pendingDelete: Profile?
     @State private var pendingClearHistory: Profile?
-    @State private var antigravityCodeDraft = ""
 
     private var selectedProfile: Profile {
         store.profile(id: selectedID) ?? store.profiles.first ?? .defaultProfile
@@ -26,7 +26,7 @@ struct ProfilesSettingsPane: View {
         Form {
             profileSection
             foldersSection
-            loginsSection
+            providersSection
             ProfileFallbacksSection(store: store, profile: selectedProfile)
             ProfileMCPSection(store: store, profile: selectedProfile)
             ProfileEnvSection(store: store, profile: selectedProfile)
@@ -41,8 +41,6 @@ struct ProfilesSettingsPane: View {
         .onChange(of: selectedID) { newID in
             if let profile = store.profile(id: newID) {
                 nameDraft = profile.name
-                antigravityCodeDraft = ""
-                store.clearSignInError()
                 refreshStatus(for: profile.id)
             }
         }
@@ -177,44 +175,19 @@ struct ProfilesSettingsPane: View {
         }
     }
 
-    private var loginsSection: some View {
+    private var providersSection: some View {
         Section {
-            ForEach(ProfileStore.orderedAuthProviders, id: \.id) { item in
-                providerLoginRow(providerID: item.id, label: item.label)
-                    .settingsAnchor(SettingsSearch.Anchor.login(item.id))
-            }
-
-            if store.pendingAntigravityCode, store.activeSignIn?.profileID == selectedProfile.id {
-                HStack(spacing: 6) {
-                    TextField(
-                        "Authorization code",
-                        text: $antigravityCodeDraft,
-                        prompt: Text("Paste authorization code or callback URL")
-                    )
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { submitAntigravityCode() }
-                    Button("Submit") { submitAntigravityCode() }
-                        .disabled(antigravityCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            LabeledContent {
+                Button("Open Providers") {
+                    ProviderStore.shared.selectedProfileID = selectedProfile.id
+                    SettingsController.shared.show(tab: ProvidersSettingsPane.tab)
                 }
+            } label: {
+                SettingLabel("AI logins and keys", detail: "Connect Claude, ChatGPT, API keys and more for this profile.")
             }
+            .settingsAnchor("profiles.providers")
         } header: {
-            ProfileFormHeader(
-                title: "AI Logins",
-                isLoading: store.loadingStatusProfiles.contains(selectedProfile.id),
-                refreshHelp: "Refresh login status",
-                refresh: { store.refreshAuthStatus(for: selectedProfile.id) }
-            )
-        } footer: {
-            if let msg = store.signInMessage, store.activeSignIn?.profileID == selectedProfile.id {
-                Text(msg)
-                    .settingsFooter()
-                    .lineLimit(2)
-            } else if let err = store.signInError, store.signInErrorProfileID == selectedProfile.id {
-                Text(err)
-                    .settingsFooter(color: .red)
-                    .lineLimit(2)
-            }
+            Text("AI Providers")
         }
     }
 
@@ -263,45 +236,6 @@ struct ProfilesSettingsPane: View {
         }
     }
 
-    private func providerLoginRow(providerID: String, label: String) -> some View {
-        let status = store.authStatusByProfile[selectedProfile.id]?[providerID]
-        let isSigningInThis = store.activeSignIn?.profileID == selectedProfile.id
-            && store.activeSignIn?.provider == providerID
-        let isAnySigningIn = store.activeSignIn != nil
-
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label)
-                Text(status?.detail ?? (store.loadingStatusProfiles.contains(selectedProfile.id) ? "Checking…" : "Unknown"))
-                    .font(.caption)
-                    .foregroundStyle(status?.signedIn == true ? .secondary : .tertiary)
-            }
-            Spacer(minLength: 8)
-            if isSigningInThis {
-                ProgressView()
-                    .controlSize(.small)
-                Button("Cancel") {
-                    antigravityCodeDraft = ""
-                    store.cancelSignIn()
-                }
-                .controlSize(.small)
-            } else {
-                if status?.canSignOut == true {
-                    Button("Sign Out") {
-                        store.signOut(provider: providerID, profileID: selectedProfile.id)
-                    }
-                    .controlSize(.small)
-                    .disabled(isAnySigningIn)
-                }
-                Button(status?.signedIn == true ? "Re-authenticate" : "Sign In") {
-                    store.signIn(provider: providerID, profileID: selectedProfile.id)
-                }
-                .controlSize(.small)
-                .disabled(isAnySigningIn)
-            }
-        }
-    }
-
     // MARK: Actions
 
     private func addProfile() {
@@ -312,7 +246,6 @@ struct ProfilesSettingsPane: View {
     }
 
     private func refreshStatus(for profileID: UUID) {
-        store.refreshAuthStatus(for: profileID)
         store.refreshFallbackCatalog(for: profileID)
         store.refreshMCPStatus(for: profileID)
         store.refreshEnvVars(for: profileID)
@@ -330,11 +263,6 @@ struct ProfilesSettingsPane: View {
         } else {
             store.renameProfile(selectedProfile.id, to: trimmed)
         }
-    }
-
-    private func submitAntigravityCode() {
-        store.submitAntigravityCode(antigravityCodeDraft)
-        antigravityCodeDraft = ""
     }
 
     private func pickFolder(for profileID: UUID) {

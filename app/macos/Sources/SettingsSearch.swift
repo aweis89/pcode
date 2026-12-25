@@ -112,10 +112,10 @@ enum SettingsSearch {
         static func quickKeys(_ setting: String) -> String { "shortcuts.quickKeys.\(setting)" }
         static func autoExpand(_ category: AutoExpand) -> String { "transcript.autoExpand.\(category.rawValue)" }
         static func languageServer(_ id: String) -> String { "languageServers.\(id)" }
-        static func login(_ provider: String) -> String { "profiles.login.\(provider)" }
+        static func provider(_ id: String) -> String { "providers.provider.\(id)" }
         /// Prefixes of the anchors above, which pane source spells as interpolations.
         static let dynamicPrefixes = [
-            "shortcuts.", "transcript.autoExpand.", "languageServers.", "profiles.login.",
+            "shortcuts.", "transcript.autoExpand.", "languageServers.", "providers.provider.",
         ]
     }
 
@@ -262,18 +262,28 @@ enum SettingsSearch {
                 }
             }
             return rows
+        case .providers:
+            let words = ["login", "sign in", "sign out", "account", "auth", "subscription", "plan", "provider"]
+            // The plans by name; API providers are found through the pane's own filter.
+            let plans = [("claude", "Claude"), ("openai-codex", "ChatGPT"), ("antigravity", "Antigravity"),
+                         ("grok", "Grok Build")]
+            return plans.map { id, label in
+                Entry(.providers, Anchor.provider(id), "\(label) login", in: "Plans", words + [id])
+            } + [
+                Entry(.providers, "providers.apiKeys", "API keys", in: "Providers",
+                      ["api key", "token", "anthropic", "openai", "google", "gemini", "openrouter", "xai", "groq",
+                       "deepseek", "azure", "bedrock", "aws", "vertex", "ollama", "vllm", "local", "cloud"]),
+                Entry(.providers, "providers.defaultModel", "Default model for new sessions", in: "Providers",
+                      ["default model", "new sessions", "starting model"]),
+            ]
         case .profiles:
-            var rows: [Entry] = [
+            return [
                 Entry(.profiles, "profiles.profile", "Editing profile", in: "Profile",
                       ["profile", "account", "accounts", "add profile", "delete profile", "rename", "switch profile"]),
                 Entry(.profiles, "profiles.folders", "Profile folders", in: "Folders",
                       ["folder", "directories", "projects", "add folder", "work"]),
-            ]
-            rows += ProfileStore.orderedAuthProviders.map { provider in
-                Entry(.profiles, Anchor.login(provider.id), "\(provider.label) login", in: "AI Logins",
-                      ["login", "sign in", "sign out", "account", "auth", "subscription"])
-            }
-            rows += [
+                Entry(.profiles, "profiles.providers", "AI logins for this profile", in: "AI Providers",
+                      ["logins", "accounts"]),
                 Entry(.profiles, "profiles.fallbacks", "Rate-limit backups", in: "Rate-Limit Backups",
                       ["fallback", "backup model", "model", "rate limit", "quota", "chains"]),
                 Entry(.profiles, "profiles.mcp", "MCP servers", in: "MCP Servers",
@@ -285,7 +295,6 @@ enum SettingsSearch {
                 Entry(.profiles, "profiles.history", "Browsing history", in: "Browser",
                       ["clear history", "history"]),
             ]
-            return rows
         case .agents:
             return [
                 Entry(.agents, "agents.usage", "Delegation", in: "Usage", ["usage", "delegate", "sub-agent", "automatic"]),
@@ -383,7 +392,8 @@ extension SettingsPane {
         case .editor: ["vi", "vim", "emacs", "key bindings", "composer"]
         case .speech: ["dictation", "voice", "microphone", "transcription", "vocabulary"]
         case .shortcuts: ["keyboard", "hotkeys", "key bindings", "rebind"]
-        case .profiles: ["accounts", "logins", "mcp", "environment", "secrets", "folders"]
+        case .providers: ["ai", "models", "accounts", "logins", "api keys", "subscriptions", "setup"]
+        case .profiles: ["accounts", "mcp", "environment", "secrets", "folders"]
         case .agents: ["workers", "sub-agents", "subagents", "delegation", "worker models", "limits", "quota",
                        "usage", "model teams", "advanced", "gui sandbox"]
         case .browser: ["web", "tabs", "links", "content blocking", "search engine", "extensions"]
