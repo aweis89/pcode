@@ -815,3 +815,19 @@ enum LiveBrowserScripts {
         """
     }
 }
+
+extension ComposerSession {
+    /// Open or quit the session's live browser. `completion` gets nil on success, else why not.
+    func setLiveBrowser(_ open: Bool, completion: @escaping @MainActor (String?) -> Void) {
+        guard let client, connection == .attached else {
+            MainActor.assumeIsolated { completion("The session isn't connected yet.") }
+            return
+        }
+        client.request("set_live_browser", [open]) { result, error in
+            let reply = result as? [String: Any]
+            let failure = reply?["ok"] as? Bool == true ? nil
+                : reply?["error"] as? String ?? error.map { "\($0)" } ?? "The session didn't answer."
+            Task { @MainActor in completion(failure) }
+        }
+    }
+}

@@ -468,7 +468,7 @@ final class ComposerSession: ObservableObject {
     /// The id the first host is started with (`PCODE_HOST_ID`); relaunches pick new ones.
     let launchHostID: String
 
-    private var client: HostRPCClient?
+    private(set) var client: HostRPCClient?
     private var socketPath: String?
     private var hostPID: Int32?
     /// The side questions (`aside_state` dicts) by id, and their ids oldest first.
@@ -2095,20 +2095,6 @@ final class ComposerSession: ObservableObject {
     /// Browser toolbar show it: host state, an in-flight request, or the last refusal.
     var browserShareStatus: BrowserShareStatus {
         .resolve(hostEnabled: state.browserPaneEnabled, pending: browserSharePending, failure: browserShareFailure)
-    }
-
-    /// Open or quit the session's live browser. `completion` gets nil on success, else why not.
-    func setLiveBrowser(_ open: Bool, completion: @escaping @MainActor (String?) -> Void) {
-        guard let client, connection == .attached else {
-            MainActor.assumeIsolated { completion("The session isn't connected yet.") }
-            return
-        }
-        client.request("set_live_browser", [open]) { result, error in
-            let reply = result as? [String: Any]
-            let failure = reply?["ok"] as? Bool == true ? nil
-                : reply?["error"] as? String ?? error.map { "\($0)" } ?? "The session didn't answer."
-            Task { @MainActor in completion(failure) }
-        }
     }
 
     /// Toggle `/browser pane` agent control for this session over host RPC.
