@@ -24,6 +24,10 @@ from enum import Enum, auto
 
 from pcode.message_queue import Message
 
+# Queue modes of a message the user typed for the model: one a move stopped
+# before its turn was journaled goes back in the queue rather than being lost.
+RESENT_MODES = frozenset({"queue", "steering", "interrupt"})
+
 
 class Stop(Enum):
     """Why a turn was asked to stop. The first reason stands, except that a Ctrl+C
@@ -115,6 +119,8 @@ class Turns:
 
         `cancel` stops its task, once what an interrupted wait does is settled.
         """
+        if reason is Stop.CTRL_C and self.current is not None:
+            self.current.retry = False  # However far its hand-over has come.
         if not (self.running or self.starting):
             return False
         turn = self.current

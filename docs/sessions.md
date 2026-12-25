@@ -35,7 +35,7 @@ Inside a hosted session:
 - `/attach` (alias `/switch`) lists running hosts and stopped sessions with unread replies (with forks nested under their parent). Enter attaches or resumes; Ctrl+N starts a new session; Ctrl+X (or Delete) twice stops or dismisses one. `/attach HOST` jumps directly; `/attach -` (**Ctrl+^**) toggles back to the previous session.
 - `/new PROMPT` and `/fork PROMPT` launch background hosts while this terminal stays put.
 - `/restart` restarts this host on the currently installed pcode without losing the conversation, worktree, or original environment (continuing an in-flight turn from its checkpoint); `/restart all` restarts every stale host.
-- If pcode is updated under a running session and that breaks a turn, a session open in Pcode.app or running unattended restarts on the new version and tries the turn again, once. In a terminal, the error suggests a restart instead.
+- If pcode is updated under a running session and that breaks a turn, a session open in Pcode.app restarts on the new version and tries the turn again, once. Elsewhere, the error suggests a restart instead.
 - Quitting (Ctrl+D, `/quit`, `/stop`) ends the host and runs normal worktree exit checks; `/detach` leaves the host running until [idle](#idle-hosts-stop).
 
 ### Parallel sessions

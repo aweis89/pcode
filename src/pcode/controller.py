@@ -74,7 +74,7 @@ from pcode.preferences import (
 )
 from pcode.queue_holds import Hold, HoldKind, QueueHolds
 from pcode.rpc import transportable
-from pcode.running_turn import RunningTurn, Stop, Turns, interrupted_turn
+from pcode.running_turn import RESENT_MODES, RunningTurn, Stop, Turns, interrupted_turn
 from pcode.runtime import CommandOutput, JobFinished, RunStatus, TextDelta, ToolSummary
 from pcode.session_effort import SessionEffort
 from pcode.session_model import SessionModel
@@ -174,10 +174,6 @@ def runs_in_terminal(text: str) -> bool:
     name = text.strip().split(maxsplit=1)[0]
     return name in TERMINAL_COMMANDS or background_prompt(text) is not None or bare_agents(text)
 
-
-# Queue modes of a message the user typed for the model: one a move stopped
-# before its turn was journaled goes back in the queue rather than being lost.
-RESENT_MODES = frozenset({"queue", "steering", "interrupt"})
 
 WORKTREE_ACTIONS = {
     "status": "Branch, mainline, and what is unmerged",

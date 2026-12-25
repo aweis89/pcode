@@ -3282,6 +3282,13 @@ def test_a_successor_starts_from_the_host_with_its_session_and_profile(monkeypat
     assert spawned == [successor]
 
 
+async def attach_app(host: SessionHost) -> None:
+    """Attach as Pcode.app does: it names the notifications it wants."""
+    await attach(host)
+    for client in host.clients.values():
+        client.notifications = frozenset()
+
+
 def test_a_turn_broken_by_an_update_is_tried_again_by_a_successor_once(
     tmp_path, host_dir, monkeypatch
 ):
@@ -3303,9 +3310,11 @@ def test_a_turn_broken_by_an_update_is_tried_again_by_a_successor_once(
             saved = SavedSession.open(old.entry.session_id, tmp_path / "sessions")
             carry = json.loads(json.dumps(old.carry))
             successors.append(await start_host(old.successor, tmp_path, script, saved, carry))
+            await attach_app(successors[-1])
             return successors[-1]
 
         try:
+            await attach_app(host)
             host.controller.submit("meet new code", "queue")
             host.controller.submit("queued after", "queue")
             await asyncio.wait_for(host.stopped.wait(), 10)
@@ -3315,6 +3324,7 @@ def test_a_turn_broken_by_an_update_is_tried_again_by_a_successor_once(
                 "commands": [],
                 "retrying": True,
             }
+            assert host.entry.outcome == "interrupted"
             shown = [name for name, _, _ in host.buffer]
             assert "warning" in shown and "error" not in shown
 
@@ -3344,28 +3354,77 @@ def test_a_turn_broken_by_an_update_is_tried_again_by_a_successor_once(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("why", ["current source", "a terminal is attached", "another error"])
+@pytest.mark.parametrize(
+    "why",
+    [
+        "current source",
+        "another error",
+        "a terminal is attached",
+        "nobody is attached",
+        "a scheduled run",
+        "already restarting",
+    ],
+)
 def test_a_failed_turn_restarts_nothing_when(tmp_path, host_dir, monkeypatch, why):
     import pcode
+    from pcode import schedules
 
     monkeypatch.setattr(pcode, "STARTED", float("inf") if why == "current source" else 0.0)
+    if why == "a scheduled run":
+        monkeypatch.setenv(schedules.RUN_ENV, "run-1")
 
     async def run():
         script = Script()
         script.old_code = True
         host = await start_host("aaaa1111", tmp_path, script)
         try:
+            if why != "nobody is attached":
+                await attach_app(host)
             if why == "a terminal is attached":
                 await attach(host)
+            if why == "already restarting":
+                host.successor = "bbbb2222"
             prompt = "fail at once" if why == "another error" else "meet new code"
             host.controller.submit(prompt, "queue")
             await until(lambda: "error" in [name for name, _, _ in host.buffer])
             await until(lambda: not host.busy)
-            assert host.successor is None and host.entry.outcome == "failed"
+            assert not host.retrying and host._handing_over is None
+            assert host.entry.outcome == "failed"
         finally:
             await stop_host(host)
 
     asyncio.run(run())
+
+
+def test_a_wake_up_that_broke_before_its_turn_began_is_not_tried_again(monkeypatch):
+    """`/continue` would find the turn before it."""
+    from types import SimpleNamespace
+
+    import pcode
+    from pcode.running_turn import Stop, Turns
+    from pcode.stale_retry import retry_elsewhere
+
+    monkeypatch.setattr(pcode, "STARTED", 0.0)
+    broken = ImportError("cannot import name 'new'", name="pcode.sessions")
+
+    def retried(mode: str, node: str) -> bool:
+        turns = Turns()
+        turns.take(SimpleNamespace(mode=mode, owner=None)).node = "before"
+        controller = SimpleNamespace(
+            turns=turns,
+            runtime=SimpleNamespace(recovery_blocked=""),
+            view=SimpleNamespace(restart_to_retry=lambda: True),
+            _active_node=lambda: node,
+        )
+        answer = retry_elsewhere(controller, broken)
+        assert turns.current.retry is answer
+        turns.ask_to_stop(Stop.CTRL_C)
+        assert not turns.current.retry  # Cancelled, it stays so.
+        return answer
+
+    assert not retried("wake", "before")
+    assert retried("wake", "its own")
+    assert retried("queue", "before")
 
 
 def test_restart_entry_reports_a_successor_that_never_started(tmp_path, host_dir):
