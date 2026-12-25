@@ -10,7 +10,13 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from pcode.browser import CHROME_START_SECONDS, _read_port_file
+from pcode.browser import CHROME_START_SECONDS, _free_port
+
+# Chrome's own output, in its profile. It says there where it listens.
+LOG = "chrome.log"
+_LISTENING = re.compile(r"^DevTools listening on (ws://127\.0\.0\.1:\d+/\S+)\s*$", re.MULTILINE)
+# Taken on 127.0.0.1, it settles for IPv6, and then for not listening at all.
+_PORT_TAKEN = re.compile(r"DevTools listening on ws://\[|Cannot start http server for devtools")
 
 
 def user_agent(executable: str) -> str | None:
@@ -35,27 +41,31 @@ def user_agent(executable: str) -> str | None:
 
 def start(executable: str, profile: Path, agent: str | None) -> subprocess.Popen:
     """Start Chrome, and name it in the profile so it can be found if this host dies."""
-    (profile / "DevToolsActivePort").unlink(missing_ok=True)
-    process = subprocess.Popen(
-        [
-            executable,
-            "--headless=new",
-            "--remote-debugging-port=0",
-            f"--user-data-dir={profile}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--window-size=1280,900",
-            # Frames stream at the scale Chrome starts with, not a page's own setting.
-            "--force-device-scale-factor=2",
-            *([f"--user-agent={agent}"] if agent else []),
-            *shlex.split(os.environ.get("PCODE_LIVE_BROWSER_ARGS", "")),
-            "about:blank",
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    command = [
+        executable,
+        "--headless=new",
+        # Not 0: Chrome takes that for automation and says so to pages, and Google
+        # then refuses to sign the user in.
+        f"--remote-debugging-port={_free_port()}",
+        f"--user-data-dir={profile}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--log-level=3",  # Hidden, it repeats display errors for as long as it runs.
+        "--window-size=1280,900",
+        # Frames stream at the scale Chrome starts with, not a page's own setting.
+        "--force-device-scale-factor=2",
+        *([f"--user-agent={agent}"] if agent else []),
+        *shlex.split(os.environ.get("PCODE_LIVE_BROWSER_ARGS", "")),
+        "about:blank",
+    ]
+    with open(profile / LOG, "wb") as log:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=log,
+            start_new_session=True,
+        )
     try:
         owner = {"host": os.getpid(), "chrome": process.pid}
         (profile / "owner.json").write_text(json.dumps(owner))
@@ -74,8 +84,12 @@ async def ready(
     while time.monotonic() < deadline and not closed():
         if process.poll() is not None:
             raise RuntimeError(f"Chrome exited at startup (code {process.returncode}).")
-        if found := _read_port_file(profile / "DevToolsActivePort"):
-            return f"ws://127.0.0.1:{found[0]}{found[1]}"
+        # From this Chrome itself: asking the port could reach whatever else took it.
+        said = (profile / LOG).read_text(errors="replace")
+        if found := _LISTENING.search(said):
+            return found[1]
+        if _PORT_TAKEN.search(said):
+            raise RuntimeError("Another program took Chrome's port. Try again.")
         await asyncio.sleep(0.05)
     raise RuntimeError(
         "The live browser was closed."

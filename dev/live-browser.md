@@ -134,5 +134,9 @@ In the app at 395x694, keys took about 25 ms and a constantly repainting page ra
 
 ## Not done
 
-There is no password manager. Chrome is started with the user agent it has when it isn't hidden, but
-pages can still see `navigator.webdriver`, so a strict sign-in page may refuse it.
+There is no password manager.
+
+Sign-in pages can still refuse. Chrome is started with the user agent it has when it isn't
+hidden, and on a specific port: with `--remote-debugging-port=0` it sets
+`navigator.webdriver`, headless or not. A visible window gains nothing more there, and takes
+the keyboard whenever it opens a tab.

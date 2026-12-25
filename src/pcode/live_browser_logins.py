@@ -35,6 +35,7 @@ _LEFT_OUT = shutil.ignore_patterns(
     "Cookies*",
     "Crashpad",
     "DevToolsActivePort",
+    live_chrome.LOG,
     "Sessions",
     "Singleton*",
     "component_crx_cache",
@@ -149,7 +150,7 @@ class ProjectLogins:
             return lock.read()
 
     def _keep(self, draft: Path, token: str, stop: threading.Event) -> None:
-        for name in ("owner.json", "DevToolsActivePort"):
+        for name in ("owner.json", "DevToolsActivePort", live_chrome.LOG):
             (draft / name).unlink(missing_ok=True)
         with self._locked(stop) as lock:
             if lock.read() != token:

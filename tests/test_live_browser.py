@@ -22,13 +22,12 @@ from pcode.browser import BrowserState
 from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 from pcode.live_browser_logins import ProjectLogins
 
-# Starts like Chrome does: a port file in its profile, then it stays up.
+# Starts like Chrome does: it says where it listens, then stays up.
 FAKE_CHROME = """#!/bin/sh
 [ "$1" = --version ] && { echo "Google Chrome 159.0.8154.113"; exit; }
 printf '%s\\n' "$@" > "${0%/*}/arguments"
-for argument; do case "$argument" in --user-data-dir=*) profile="${argument#*=}";; esac; done
 sleep 0.3
-printf '1\\n/devtools/browser/x\\n' > "$profile/DevToolsActivePort"
+echo "DevTools listening on ws://127.0.0.1:1/devtools/browser/x" >&2
 exec sleep 60
 """
 
@@ -552,7 +551,7 @@ def test_a_projects_worktrees_share_its_logins(tmp_path):
     assert ProjectLogins(tmp_path).path != main.path
 
 
-async def test_chrome_does_not_say_it_is_hidden(fake_chrome, tmp_path):
+async def test_chrome_does_not_say_it_is_hidden_or_automated(fake_chrome, tmp_path):
     live = LiveBrowser()
     try:
         await live.ensure()
@@ -560,6 +559,21 @@ async def test_chrome_does_not_say_it_is_hidden(fake_chrome, tmp_path):
     finally:
         await live.close()
     assert "Chrome/159.0.0.0 Safari" in arguments and "HeadlessChrome" not in arguments
+    assert "--remote-debugging-port=" in arguments
+    assert "--remote-debugging-port=0\n" not in arguments  # Chrome calls that automation.
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "DevTools listening on ws://[::1]:9/devtools/browser/x\n",
+        "ERROR:x] Cannot start http server for devtools.\n",
+    ],
+)
+async def test_a_taken_port_is_reported_at_once(tmp_path, said):
+    (tmp_path / live_chrome.LOG).write_text(said)
+    with pytest.raises(RuntimeError, match="Try again"):
+        await live_chrome.ready(SimpleNamespace(poll=lambda: None), tmp_path)
 
 
 def test_control_reads_agent_once_released():
