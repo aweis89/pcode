@@ -12,8 +12,8 @@ extension GUISandboxSession {
         }
         requestPermission = { [weak self, weak composer] permission, decide in
             self?.ask(
-                in: composer, "Pcode needs the \(permission.name) permission",
-                "macOS requires it to run the agent's apps on the GUI Sandbox. In System Settings › Privacy & Security › \(permission.paneTitle): \(permission.steps)",
+                in: composer, permission.question,
+                "\(permission.reason) In System Settings › Privacy & Security › \(permission.paneTitle): \(permission.steps)",
                 detail: permission.appliesWithoutRelaunch ? "The agent continues once it's granted." : "",
                 allow: "Open System Settings", deny: "Not Now", decide: decide)
         }
@@ -38,6 +38,21 @@ extension GUISandboxSession {
         composer.pendingApproval = approval
         settlePrompt = { [weak composer] answer in
             composer?.resolveApproval(answer.map { $0 ? .accept : .decline } ?? .cancel, id: approval.id)
+        }
+    }
+}
+
+extension GUISandboxPermission {
+    fileprivate var question: String {
+        if case .app(_, let app) = self { return "Let Pcode control \(app)?" }
+        return "Pcode needs the \(name) permission"
+    }
+
+    fileprivate var reason: String {
+        switch self {
+        case .app: "macOS requires it to run the app on the GUI Sandbox."
+        case .accessibility: "macOS requires it to send keys, scroll and click anywhere in the agent's apps."
+        case .screenRecording: "macOS requires it to show the agent's apps and take screenshots of them."
         }
     }
 }

@@ -2,38 +2,41 @@ import AppKit
 import ApplicationServices
 
 /// A macOS privacy permission the GUI Sandbox needs, and how the user grants it.
-enum GUISandboxPermission: String {
+enum GUISandboxPermission: Hashable {
+    /// Every app: needed to post mouse and key events.
     case accessibility
-    case screenRecording = "screen_recording"
+    /// One app: enough to read it, move its windows, press its buttons and fill in its
+    /// fields. The same as `accessibility` before macOS 27.3.
+    case app(bundleID: String, name: String)
+    case screenRecording
+
+    /// What the reply to the agent calls it.
+    var code: String { self == .screenRecording ? "screen_recording" : "accessibility" }
 
     /// What apps and the API call it, whatever System Settings does.
-    var name: String {
-        switch self {
-        case .accessibility: "Accessibility"
-        case .screenRecording: "Screen Recording"
-        }
-    }
+    var name: String { self == .screenRecording ? "Screen Recording" : "Accessibility" }
 
     var isGranted: Bool {
         switch self {
         case .accessibility: Self.controlsEveryApp(prompt: false)
+        case .app(let bundleID, _): Self.controls(bundleID, prompt: false)
         case .screenRecording: VirtualDisplayCapture.hasScreenRecording
         }
     }
 
-    /// Since 27.3 the user can allow only chosen apps. macOS then lets Pcode read those apps
-    /// but drops the clicks and keys it posts, so the sandbox can't use it.
-    var isLimitedToChosenApps: Bool { self == .accessibility && !isGranted && AXIsProcessTrusted() }
+    /// Since 27.3 the user can allow only chosen apps. macOS then drops the clicks and keys
+    /// Pcode posts, even to those apps.
+    var isLimitedToChosenApps: Bool { self != .screenRecording && !Self.controlsEveryApp(prompt: false) && AXIsProcessTrusted() }
 
     /// Whether a grant reaches the running app. Screen Recording's reads as missing until relaunch.
-    var appliesWithoutRelaunch: Bool { self == .accessibility }
+    var appliesWithoutRelaunch: Bool { self != .screenRecording }
 
     /// The list's title under System Settings > Privacy & Security. Accessibility's was
     /// renamed in macOS 27.0 and again in 27.3, where "Accessibility" is a different list.
     var paneTitle: String {
         switch self {
         case .screenRecording: return "Screen & System Audio Recording"
-        case .accessibility:
+        case .accessibility, .app:
             if #available(macOS 27.3, *) { return "System & App Protection Override" }
             if #available(macOS 27.0, *) { return "Device Control and Data Access" }
             return "Accessibility"
@@ -44,11 +47,17 @@ enum GUISandboxPermission: String {
 
     /// What to do in that list.
     func steps(limited: Bool) -> String {
+        if case .app(_, let app) = self, limited {
+            return "Open Pcode's entry, add \(app) with + and set it to Always."
+        }
         if limited {
-            return "Pcode is allowed to control only chosen apps, which isn't enough to click and type. Select it, click −, then add it again with + and choose Override System Protections."
+            return "Pcode may control only chosen apps: it can press buttons and fill in fields, but not send keys, scroll or click anywhere else. To allow those, select it, click −, then add it again with + and choose Override System Protections."
         }
         // An entry can belong to a build signed differently, which macOS doesn't apply to this one.
         let replace = "it belongs to an older build: remove it with −, then add \(Bundle.main.bundlePath) with +."
+        if case .app(_, let app) = self, #available(macOS 27.3, *) {
+            return "Click +, choose Pcode under Recently Requested, then Choose Apps, add \(app) and set it to Always. Choose Override System Protections instead to also allow keys, scrolling and clicks anywhere, in every app. If Pcode is already listed, \(replace)"
+        }
         if self == .accessibility, #available(macOS 27.3, *) {
             return "Click +, choose Pcode under Recently Requested, then Override System Protections (not Choose Apps). If Pcode is already listed, \(replace)"
         }
@@ -64,6 +73,9 @@ enum GUISandboxPermission: String {
         case .accessibility:
             _ = Self.controlsEveryApp(prompt: true)
             anchor = "Privacy_Accessibility"
+        case .app(let bundleID, _):
+            _ = Self.controls(bundleID, prompt: true)
+            anchor = "Privacy_Accessibility"
         case .screenRecording:
             _ = CGRequestScreenCaptureAccess()
             anchor = "Privacy_ScreenCapture"
@@ -75,10 +87,20 @@ enum GUISandboxPermission: String {
 
     /// `AXIsProcessTrusted()` alone is also true when only chosen apps are allowed.
     private static func controlsEveryApp(prompt: Bool) -> Bool {
-        var options: [String: Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt]
+        if #available(macOS 27.3, *) { return controls(kAXTrustedCheckTargetAllApplications as String, prompt: prompt) }
+        return trusted([:], prompt: prompt)
+    }
+
+    private static func controls(_ target: String, prompt: Bool) -> Bool {
         if #available(macOS 27.3, *) {
-            options[kAXTrustedCheckOptionTargetBundleIdentifier as String] = kAXTrustedCheckTargetAllApplications
+            return trusted([kAXTrustedCheckOptionTargetBundleIdentifier as String: target], prompt: prompt)
         }
+        return trusted([:], prompt: prompt)
+    }
+
+    private static func trusted(_ options: [String: Any], prompt: Bool) -> Bool {
+        var options = options
+        options[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String] = prompt
         return AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
 }

@@ -111,6 +111,10 @@ private struct GUISandboxSessionView: View {
                 .help(session.apps.map { "\($0.name) (\($0.pid))" }.joined(separator: "\n"))
             Spacer(minLength: 4)
             if let recorder = session.recorder { GUIRecordingControl(recorder: recorder) }
+            if session.inputLimited, !session.takenOver {
+                Button("Allow Typing…") { GUISandboxPermission.accessibility.openSettings() }
+                    .help("Only buttons and fields work here. \(GUISandboxPermission.accessibility.steps)")
+            }
             if !session.takenOver {
                 LiveDriverControl(
                     held: session.paused, userDriving: session.userDriving, agentActive: false,
@@ -173,7 +177,7 @@ struct GUISandboxSettingsSection: View {
             if sandbox.enabled {
                 permissionRow(
                     .accessibility, granted: accessibility,
-                    detail: "Needed to move, read and drive the agent's windows.")
+                    detail: "Lets agents click, type and scroll in the apps they launch. On macOS 27.3 and later you can allow only chosen apps instead: agents can then press buttons and fill in fields there.")
                 permissionRow(
                     .screenRecording, granted: screenRecording,
                     detail: "Needed for screenshots, recordings and showing apps in the Inspector. Only the virtual display is captured.")

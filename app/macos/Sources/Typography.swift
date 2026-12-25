@@ -387,23 +387,10 @@ final class Typography: ObservableObject {
         }
 
         /// Emphasized weight for bold/strong spans and headings so they still stand out
-        /// when the user picks a heavier base weight.
-        var emphasisWeight: Font.Weight {
-            switch self {
-            case .regular: return .semibold
-            case .medium: return .bold
-            case .semibold: return .bold
-            case .bold: return .heavy
-            }
-        }
-
+        /// when the user picks a heavier base weight. Never semibold: Avenir has no such
+        /// face, and its nearest one is Medium, which hardly differs from the text around it.
         var nsEmphasisWeight: NSFont.Weight {
-            switch self {
-            case .regular: return .semibold
-            case .medium: return .bold
-            case .semibold: return .bold
-            case .bold: return .heavy
-            }
+            self == .bold ? .heavy : .bold
         }
     }
 
