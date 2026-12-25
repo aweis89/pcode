@@ -211,6 +211,7 @@ struct RunningGridButton: View {
 
     var body: some View {
         let open = workspace.runningGrid != nil
+        let empty = !open && workspace.gridRows.isEmpty
         Button { workspace.toggleRunningGrid() } label: {
             Image(systemName: open ? "square.grid.2x2.fill" : "square.grid.2x2")
                 .font(.system(size: 11, weight: .medium))
@@ -220,7 +221,8 @@ struct RunningGridButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(open ? "Close the grid (Esc)" : "Show all running sessions")
+        .disabled(empty)
+        .help(open ? "Close the grid (Esc)" : empty ? "Sessions running in a plain terminal can’t be shown here" : "Show all running sessions")
         .accessibilityLabel(open ? "Close running sessions grid" : "Show all running sessions")
     }
 }

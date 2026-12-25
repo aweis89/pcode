@@ -262,7 +262,7 @@ final class BtwInput: ObservableObject {
             } else {
                 submit()
             }
-        case .newline:
+        case .newline, .submitToEveryone:
             return false
         case .clearOrCancel:
             // As the main composer: never discard a draft and stop an answer in one keypress.

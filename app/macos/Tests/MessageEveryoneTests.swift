@@ -5,21 +5,40 @@ import Testing
 @testable import Pcode
 
 struct MessageEveryoneTests {
-    private func status(
-        _ activity: SessionPane.Activity, flagOnly: Bool = false, commands: Int = 0
-    ) -> SidebarStatus.Resolution {
-        .init(activity: activity, hasUnderlyingFailure: false, isFailureAcknowledged: false, failureReason: nil,
-              waitsOnFlagOnly: flagOnly, runningCommands: commands)
+    @Test func onlySessionsAtWorkGetIt() throws {
+        let json = #"{"id":"s","workspace":"/tmp","updated":"2026-01-01T00:00:00Z","turns":1}"#
+        let info = try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
+        func atWork(_ state: String, outcome: String = "done", waiting: Bool = false, commands: Int = 0) -> Bool {
+            let host = HostStatus(
+                hostID: "h", pid: 1, sessionID: "s", state: state, title: "", outcome: outcome, turns: 1,
+                unseen: false, updated: 1, waitingForUser: waiting, runningCommands: commands)
+            return SidebarRowFacts(historyByID: ["s": info], hosts: ["s": host])
+                .isAtWork(.hosted(.init(info: info, host: host)))
+        }
+        #expect(atWork("working") && atWork("working", waiting: true))
+        // Its turn is over, however it ended, but its commands aren't.
+        #expect(atWork("idle", commands: 1) && atWork("idle", outcome: "failed", commands: 1))
+        // Finished: a message would start a new turn.
+        #expect(!atWork("idle") && !atWork("idle", outcome: "failed"))
     }
 
-    @Test func onlySessionsAtWorkGetIt() {
-        #expect(EveryoneMessage.reaches(status(.running)))
-        #expect(EveryoneMessage.reaches(status(.waiting)))
-        #expect(EveryoneMessage.reaches(status(.idle, commands: 1)))
-        // Finished: a message would start a new turn.
-        #expect(!EveryoneMessage.reaches(status(.idle)))
-        #expect(!EveryoneMessage.reaches(status(.waiting, flagOnly: true)))
-        #expect(!EveryoneMessage.reaches(status(.failed)))
+    @Test @MainActor func aNoticeForFinishedWorkIsDropped() async throws {
+        let session = ComposerSession(
+            directory: "/tmp", resumeSessionID: nil, launchHostID: "c03b0009", existingHostID: "c03b0009")
+        defer { session.stop() }
+        session.submitNotice("late")
+        #expect(session.outbox.isEmpty)
+        session.attachForTesting()
+        try await Task.sleep(for: .milliseconds(50))
+        // Attached with no turn running: nothing is started.
+        #expect(session.outbox.isEmpty)
+    }
+
+    @Test func theGridsGhostTextSaysHow() {
+        #expect(ComposerSession.gridPlaceholder(SendMode.steering.placeholder()) == "Steer the reply… ⌘↩ sends to all")
+        #expect(ComposerSession.gridPlaceholder("Message pcode… / for commands") == "Message pcode… ⌘↩ sends to all")
+        #expect(ComposerTextView.action(
+            keyCode: 36, characters: "\r", modifiers: .command, onFirstLine: true, onLastLine: true) == .submitToEveryone)
     }
 
     @Test func saysHowManyItReached() {
@@ -52,6 +71,7 @@ struct MessageEveryoneTests {
                 hostID: "c03b000\(index)", pid: 1, sessionID: id, state: index == 2 ? "idle" : "working",
                 title: "", outcome: "", turns: 1, unseen: false, updated: 1))
         })
+        panes.forEach { $0.composer.attachForTesting() }
         // One session's own next send would interrupt: that is not for this message.
         panes[0].composer.selectSendMode("interrupt")
         var submits = 0
@@ -68,10 +88,21 @@ struct MessageEveryoneTests {
         let sent = ComposerSession.Outgoing.submit(text: "/tmp is full, clean up", mode: "steering")
         #expect(panes.map(\.composer.outbox) == [[sent], [sent], []])
         #expect(panes[0].composer.nextSendMode == "interrupt" && submits == 0)
+        #expect(workspace.everyoneMessage.draft.isEmpty && workspace.everyoneMessage.outcome == "Sent to 2")
+
+        // From a tile's own editor, only while the grid is open.
+        let editor = panes[0].composer.editor.textView
+        editor.string = "disk is full"
+        workspace.everyoneMessage.draft = "kept"
+        panes[0].composer.sendDraftToEveryone(through: workspace)
+        #expect(editor.string.isEmpty && panes[1].composer.outbox.count == 2 && workspace.everyoneMessage.draft == "kept")
+        editor.string = "/compact"
+        panes[0].composer.sendDraftToEveryone(through: workspace)
+        #expect(editor.string == "/compact" && panes[1].composer.outbox.count == 2)
+
         // One in a plain terminal has no host: opening it would fork it.
         let json = #"{"id":"terminal","workspace":"\#(root)","updated":"2026-01-01T00:00:00Z","turns":1}"#
         let info = try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
         #expect(workspace.attachInBackground(.recent(info)) == nil && workspace.panes.count == 3)
-        #expect(workspace.everyoneMessage.draft.isEmpty && workspace.everyoneMessage.outcome == "Sent to 2")
     }
 }

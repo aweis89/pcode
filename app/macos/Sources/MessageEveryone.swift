@@ -10,22 +10,10 @@ final class EveryoneMessage: ObservableObject {
     var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     func sent(to count: Int, missed: Int) {
-        if count > 0 { draft = "" }
         let outcome = Self.outcome(sent: count, missed: missed)
         self.outcome = outcome
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             if self?.outcome == outcome { self?.outcome = nil }
-        }
-    }
-
-    /// Whether a session in this state is at work. One that finished and only flagged the user
-    /// isn't: a message would start a new turn in it.
-    nonisolated static func reaches(_ status: SidebarStatus.Resolution) -> Bool {
-        switch status.activity {
-        case .running: true
-        case .waiting: !status.waitsOnFlagOnly
-        case .idle: status.runningCommands > 0
-        case .failed: false
         }
     }
 
@@ -43,6 +31,22 @@ final class EveryoneMessage: ObservableObject {
     }
 }
 
+extension SidebarRowFacts {
+    /// Whether the session is in a turn, or has commands still going. Not what its row shows:
+    /// a flag, a failure or a paused browser tab can be all that is left of a finished turn,
+    /// and a message would start a new one, or can hide commands that still run.
+    func isAtWork(_ row: SidebarRow) -> Bool {
+        var host = row.sessionID.flatMap { hosts[$0] }
+        if case .pane(let pane) = row {
+            if pane.activity == .running || pane.activity == .waiting { return true }
+            host = pane.hostStatus ?? host
+        }
+        if case .hosted(let hosted) = row { host = hosted.host }
+        guard let host else { return activity(for: row) == .running }
+        return host.isWorking || host.waitingForUser || host.runningCommands > 0
+    }
+}
+
 extension SidebarStore {
     /// Every session at work, in any project or Space and whatever the sidebar is filtered to:
     /// a turn running or waiting on the user, or commands still going.
@@ -51,16 +55,21 @@ extension SidebarStore {
         var seen: Set<String> = []
         return allProjectGroups.flatMap(\.visualRows).filter { row in
             guard seen.insert(row.key).inserted else { return false }
-            return EveryoneMessage.reaches(facts.statusResolution(for: row))
+            return facts.isAtWork(row)
         }
     }
 }
 
 extension Workspace {
-    /// Send the draft to every session at work. Each reads it at its next step.
+    /// Send the bar's draft to every session at work.
     @MainActor func messageEveryone() {
-        let text = everyoneMessage.text
-        guard !text.isEmpty else { return }
+        if messageEveryone(everyoneMessage.text) { everyoneMessage.draft = "" }
+    }
+
+    /// Send `text` to every session at work, which reads it at its next step. Returns whether
+    /// it went to any.
+    @MainActor func messageEveryone(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
         let rows = sidebarList.workingRows
         // Those running in a plain terminal have no host to send through.
         let panes = rows.compactMap { row -> SessionPane? in
@@ -70,6 +79,48 @@ extension Workspace {
         }
         panes.forEach { $0.composer.submitNotice(text) }
         everyoneMessage.sent(to: panes.count, missed: rows.count - panes.count)
+        return !panes.isEmpty
+    }
+}
+
+extension ComposerSession {
+    /// A message to every running session joins this one's turn whatever its send mode is, and
+    /// is no sign that the user read or came back to it (`noteUserSubmit`). Until the host is
+    /// attached it waits, and is dropped if the work it was for has ended by then.
+    func submitNotice(_ text: String) {
+        let item = Outgoing.submit(text: text, mode: SendMode.steering.rawValue)
+        if connection == .attached { return send(item) }
+        // On main later: `connection` is announced before the host's state is taken in.
+        $connection.receive(on: DispatchQueue.main).first { [weak self] _ in
+            guard let self else { return true }
+            if case .failed = connection { return true }
+            return connection == .attached
+        }.sink { [weak self] _ in
+            guard let self, connection == .attached, state.hasActiveTurn || state.jobCount > 0 else { return }
+            send(item)
+        }.store(in: &heldNotices)
+    }
+
+    /// ⌘Return in the running grid: the draft goes to every running session, not just this one.
+    func sendDraftToEveryone(through workspace: Workspace) {
+        let draft = editor.textView.string
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard ModelComparison.isPrompt(text, catalog: completion.catalog) else {
+            return showToast("Only a message can go to every session, not a command.")
+        }
+        guard MainActor.assumeIsolated({ workspace.messageEveryone(text) }) else {
+            return showToast("No running session to send it to.")
+        }
+        history.send(draft)
+        noteDictationSent(draft)
+        clearDraft()
+    }
+
+    /// The editor's ghost text while the running grid is open: its phrase, then how to reach
+    /// every session.
+    static func gridPlaceholder(_ placeholder: String) -> String {
+        placeholder.prefix { $0 != "…" } + "… ⌘↩ sends to all"
     }
 }
 

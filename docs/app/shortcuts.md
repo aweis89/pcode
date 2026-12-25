@@ -159,6 +159,7 @@ live Peek card when focused.
 | `⇧⌘K` | Show or hide the plan checklist |
 | `Ctrl+S` | Cycle send mode (`steering`, `queue`, `interrupt`) |
 | `Ctrl+Return` | Interrupt the running turn and send immediately |
+| `⌘Return` | In the [running sessions grid](sessions.md#message-all-of-them), send the draft to every running session |
 | `Ctrl+C` | Discard draft (undoable with `⌘Z`), or interrupt an active turn when empty |
 | `Ctrl+Q` | Open or close the `/side` drawer |
 | `Ctrl+\` | Cycle to the next `/side` thread |

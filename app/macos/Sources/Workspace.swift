@@ -3613,6 +3613,11 @@ final class Workspace: ObservableObject {
             self.clearAcknowledgedFailure(for: pane)
             pane.dismissFailure()
         }
+        pane.composer.onSendToEveryone = { [weak self, weak pane] in
+            guard let pane, let self = self?.presentation(for: pane), self.runningGrid != nil else { return false }
+            pane.composer.sendDraftToEveryone(through: self)
+            return true
+        }
         pane.onBlankEnded = { [weak self] in
             // The draft row becomes a session row, sorted with the others.
             self?.resources.objectWillChange.send()

@@ -70,7 +70,7 @@ A session that finishes keeps its tile, marked with a check, so you don't miss i
 
 #### Message all of them
 
-Type in the bar across the top of the grid and press `Return` to tell every running session something at once: "staging is frozen until 5pm", "the disk is full, clean up after yourselves". Without the grid, click the megaphone on the **Running** line.
+Type in the bar across the top of the grid and press `Return` (or type in the focused tile and press `⌘Return`) to tell every running session something at once: "staging is frozen until 5pm", "the disk is full, clean up after yourselves". Without the grid, click the megaphone on the **Running** line.
 
 It goes to every session at work, in every project and Space, including those without a tile. Each one reads it at its next step and carries on. Finished sessions don't get it, since a message would start them again. If some couldn't be reached, such as `pcode` running in a plain terminal, the bar says how many.
 
