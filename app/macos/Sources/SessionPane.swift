@@ -52,6 +52,10 @@ final class SessionPane: ObservableObject, Identifiable {
 
     /// The hidden Chrome this session shares with its agent (`/browser live`).
     @Published private(set) var liveBrowser: LiveBrowser?
+    /// Why the browser isn't there yet, once the user has asked for it.
+    @Published private(set) var liveBrowserFailure: String?
+    @Published private(set) var liveBrowserStarting = false
+    private var liveBrowserPrompts: AnyCancellable?
 
     /// The host's browser to show. The same one again (a reconnect) keeps the page as it is.
     @MainActor
@@ -65,11 +69,52 @@ final class SessionPane: ObservableObject, Identifiable {
             liveBrowser?.close()
             let browser = LiveBrowser(chrome: chrome, control: control)
             browser.onPicked = { [weak self] draft in self?.composer.insert(draft) }
+            browser.onLastTabClosed = { [weak self] in self?.quitLiveBrowser() }
+            liveBrowserPrompts = composer.$state.map(\.busy).removeDuplicates().filter { $0 }
+                .sink { [weak browser] _ in MainActor.assumeIsolated { browser?.offerShownTab() } }
             liveBrowser = browser
             browser.open()
         }
-        if params["reveal"] as? Bool == true { inspectorState.selectTab(.live) }
+        if params["reveal"] as? Bool == true { inspectorState.showLive() }
         return ["ok": true]
+    }
+
+    /// Show the live browser, starting it when there is none.
+    @MainActor
+    func showLiveBrowser() {
+        inspectorState.showLive()
+        if let liveBrowser, liveBrowser.status != .closed {
+            liveBrowser.takeKeyboard()
+        } else {
+            startLiveBrowser()
+        }
+    }
+
+    @MainActor
+    func startLiveBrowser() {
+        guard !liveBrowserStarting else { return }
+        liveBrowserStarting = true
+        liveBrowserFailure = nil
+        Task { @MainActor in
+            // A new session's host may still be coming up.
+            for _ in 0..<60 where composer.connection != .attached { try? await Task.sleep(for: .milliseconds(250)) }
+            composer.setLiveBrowser(true) { [weak self] failure in
+                self?.liveBrowserStarting = false
+                self?.liveBrowserFailure = failure
+                if failure == nil { self?.liveBrowser?.takeKeyboard() }
+            }
+        }
+    }
+
+    /// Close Chrome and everything in it. Hiding it is `InspectorState.hideLive`.
+    @MainActor
+    func quitLiveBrowser() {
+        if inspectorState.activeTab == .live { inspectorState.hideLive() }
+        liveBrowser?.close()
+        liveBrowser = nil
+        composer.setLiveBrowser(false) { [weak self] failure in
+            if let failure { self?.composer.showToast(failure) }
+        }
     }
 
     /// The pane is going away: stop answering its host's browser and GUI requests, and

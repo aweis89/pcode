@@ -3,9 +3,14 @@ import AppKit
 /// The page itself: draws Chrome's frames and sends it the mouse and keyboard.
 ///
 /// One point here is one CSS pixel there, since the page is kept at this view's size.
-final class LiveBrowserSurface: NSView {
+final class LiveBrowserSurface: NSView, LiveSurface {
     weak var browser: LiveBrowser?
     private let picture = CALayer()
+    private let pointer = LiveBrowserPointer()
+    private var wantsKeyboard = false
+    private var shortcuts: Any?
+    /// The ones watching for shortcuts, for the debug socket's keys.
+    static let onScreen = NSHashTable<LiveBrowserSurface>.weakObjects()
     private var pressed: Set<Int> = []
     private var marked = NSRange(location: NSNotFound, length: 0)
     private var choice: Int?
@@ -29,6 +34,7 @@ final class LiveBrowserSurface: NSView {
         picture.anchorPoint = .zero
         picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(picture)
+        layer?.addSublayer(pointer)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Live browser page")
@@ -57,6 +63,45 @@ final class LiveBrowserSurface: NSView {
         super.viewDidMoveToWindow()
         browser?.setVisible(window != nil)
         fit()
+        if window == nil {
+            shortcuts.map(NSEvent.removeMonitor)
+            shortcuts = nil
+            Self.onScreen.remove(self)
+        } else if shortcuts == nil {
+            if wantsKeyboard { DispatchQueue.main.async { [weak self] in self?.takeKeyboard() } }
+            Self.onScreen.add(self)
+            // Ahead of the app's own: ⌘L is the model picker and ⌘W closes the window.
+            shortcuts = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.pageShortcut(event) == true } ? nil : event
+            }
+        }
+    }
+
+    /// Now, or once it is on screen.
+    func takeKeyboard() {
+        wantsKeyboard = window?.makeFirstResponder(self) != true
+    }
+
+    func showPointer(at point: CGPoint, pressed: Bool) { pointer.move(to: point, pressed: pressed) }
+    func hidePointer() { pointer.hide() }
+
+    /// What a browser does with these keys, while the page or its address has the keyboard.
+    func pageShortcut(_ event: NSEvent) -> Bool {
+        guard let browser, let window, event.window === window,
+              window.firstResponder === self || browser.editingAddress else { return false }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        switch LiveBrowserShortcut(key: event.charactersIgnoringModifiers ?? "", flags: flags) {
+        case .address: browser.focusAddress()
+        case .newTab: browser.newTab()
+        case .closeTab: if let id = browser.shownID { browser.closeTab(id) }
+        case .back: browser.go(-1)
+        case .forward: browser.go(1)
+        case .reload: browser.reload()
+        case .nextTab: browser.showNextTab(1)
+        case .previousTab: browser.showNextTab(-1)
+        case nil: return false
+        }
+        return true
     }
 
     private func fit() {
@@ -196,7 +241,8 @@ final class LiveBrowserSurface: NSView {
 
     /// Editing shortcuts go to the page; every other ⌘ key stays Pcode's.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.type == .keyDown, window?.firstResponder === self else { return false }
+        guard event.type == .keyDown else { return false }
+        guard window?.firstResponder === self else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased()
         switch (flags, key) {
@@ -207,7 +253,6 @@ final class LiveBrowserSurface: NSView {
         case ([.command], "a"): browser?.key(LiveBrowserKeys.down(event, typed: nil, commands: ["selectAll"]))
         case ([.command], "z"): browser?.key(LiveBrowserKeys.down(event, typed: nil, commands: ["undo"]))
         case ([.command, .shift], "z"): browser?.key(LiveBrowserKeys.down(event, typed: nil, commands: ["redo"]))
-        case ([.command], "r"): browser?.reload()
         default:
             // ⌘← and the like move the caret, as in any text field.
             guard flags.contains(.command), [123, 124, 125, 126, 51].contains(event.keyCode) else { return false }
@@ -252,6 +297,98 @@ extension LiveBrowserSurface: @preconcurrency NSTextInputClient {
     /// Where input method candidates open. The page's caret isn't known here, so the pointer.
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         NSRect(origin: NSEvent.mouseLocation, size: CGSize(width: 1, height: 18))
+    }
+}
+
+/// The browser keys the live page answers itself.
+enum LiveBrowserShortcut: Equatable {
+    case address, newTab, closeTab, back, forward, reload, nextTab, previousTab
+
+    init?(key: String, flags: NSEvent.ModifierFlags) {
+        switch (flags, key.lowercased()) {
+        case ([.command], "l"): self = .address
+        case ([.command], "t"): self = .newTab
+        case ([.command], "w"): self = .closeTab
+        case ([.command], "["): self = .back
+        case ([.command], "]"): self = .forward
+        case ([.command], "r"): self = .reload
+        case ([.command, .shift], "]"), ([.command, .shift], "}"), ([.control], "\t"): self = .nextTab
+        case ([.command, .shift], "["), ([.command, .shift], "{"), ([.control, .shift], "\u{19}"), ([.control, .shift], "\t"):
+            self = .previousTab
+        default: return nil
+        }
+    }
+}
+
+/// Where the agent's mouse is, gliding between its clicks so they can be followed.
+final class LiveBrowserPointer: CALayer {
+    private let arrow = CAShapeLayer()
+    private var hiding: DispatchWorkItem?
+
+    override init() {
+        super.init()
+        let path = CGMutablePath()  // Tip at the origin, y down as in the page.
+        path.addLines(between: [
+            .zero, CGPoint(x: 0, y: 17), CGPoint(x: 4.5, y: 13), CGPoint(x: 11.5, y: 12.5),
+        ])
+        path.closeSubpath()
+        arrow.path = path
+        arrow.fillColor = NSColor.controlAccentColor.cgColor
+        arrow.strokeColor = NSColor.white.cgColor
+        arrow.lineWidth = 1.5
+        arrow.lineJoin = .round
+        arrow.shadowOpacity = 0.35
+        arrow.shadowRadius = 2
+        arrow.shadowOffset = CGSize(width: 0, height: 1)
+        addSublayer(arrow)
+        opacity = 0
+        zPosition = 1
+    }
+
+    override init(layer: Any) { super.init(layer: layer) }
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func move(to point: CGPoint, pressed: Bool) {
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        CATransaction.begin()
+        // Appears in place, then glides.
+        CATransaction.setAnimationDuration(opacity == 0 || still ? 0 : 0.18)
+        position = point
+        CATransaction.commit()
+        opacity = 1
+        if pressed, !still { ripple() }
+        hiding?.cancel()
+        let hide = DispatchWorkItem { [weak self] in self?.hide() }
+        hiding = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: hide)
+    }
+
+    func hide() {
+        hiding?.cancel()
+        opacity = 0
+    }
+
+    private func ripple() {
+        let ring = CAShapeLayer()
+        ring.path = CGPath(ellipseIn: CGRect(x: -14, y: -14, width: 28, height: 28), transform: nil)
+        ring.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.25).cgColor
+        ring.strokeColor = NSColor.controlAccentColor.cgColor
+        ring.lineWidth = 1.5
+        ring.opacity = 0
+        insertSublayer(ring, below: arrow)
+        let grow = CABasicAnimation(keyPath: "transform.scale")
+        grow.fromValue = 0.2
+        grow.toValue = 1.3
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        let both = CAAnimationGroup()
+        both.animations = [grow, fade]
+        both.duration = 0.45
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
+        ring.add(both, forKey: "ripple")
+        CATransaction.commit()
     }
 }
 

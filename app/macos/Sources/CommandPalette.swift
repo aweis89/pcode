@@ -64,6 +64,7 @@ struct CommandPalette: Equatable {
                 case .toggleBoard: return "Show or Hide Task Board"
                 case .toggleGlobalBrowser: return "Show or Hide Browser"
                 case .toggleConductor: return "Show or Hide Conductor"
+                case .toggleLiveBrowser: return "Show or Hide Live Browser"
                 case .usage: return "Show Plan Usage"
                 case .findSession: return "Search Session Content"
                 case .openProject: return "Open or Add Project…"
@@ -103,6 +104,7 @@ struct CommandPalette: Equatable {
                 case .toggleInspector, .expandInspector: return "sidebar.right"
                 case .inspectorFiles: return "doc.text"
                 case .inspectorActivity: return "bolt.horizontal"
+                case .toggleLiveBrowser: return LiveBrowser.icon
                 case .conversationTree: return "point.3.connected.trianglepath.dotted"
                 case .toggleGlobalBrowser: return "globe"
                 case .showSessions, .showBrowser, .showBoard, .splitSessions,
@@ -453,7 +455,7 @@ extension Workspace {
             return spaceLayout.visible.contains(.terminal) || !browser.isFullWidth
         case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .togglePlan,
              .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
-             .toggleUnread:
+             .toggleLiveBrowser, .toggleUnread:
             return selectedPane != nil
         default: return true
         }
@@ -500,6 +502,7 @@ extension Workspace {
         case .expandInspector: toggleInspectorExpanded()
         case .inspectorFiles: selectInspectorTab(.files)
         case .inspectorActivity: selectInspectorTab(.activity)
+        case .toggleLiveBrowser: toggleLiveBrowser()
         case .conversationTree: showConversationTree()
         case .showSessions: activateSurface(.sessions)
         case .showBrowser: activateSurface(.browser)

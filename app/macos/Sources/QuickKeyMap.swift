@@ -201,6 +201,7 @@ struct QuickKeyMap: Equatable {
         .init(.surface(.sessions), "ip", .app(.togglePlan), "Plan", savedAs: "v"),
         .init(.surface(.sessions), "if", .app(.inspectorFiles), "Files"),
         .init(.surface(.sessions), "ia", .app(.inspectorActivity), "Activity"),
+        .init(.surface(.sessions), "ib", .app(.toggleLiveBrowser), "Live browser"),
         .init(.surface(.sessions), "io", .app(.quickOpenFile), "Open file by name…"),
         .init(.surface(.sessions), "it", .app(.conversationTree), "Conversation tree"),
         .init(.surface(.sessions), "ie", .app(.expandInspector), "Expand"),

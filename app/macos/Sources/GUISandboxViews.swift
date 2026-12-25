@@ -24,15 +24,15 @@ struct GUISandboxTabButton<Content: View>: View {
     }
 }
 
-/// The GUI tab: a live preview of the virtual display (streaming only while shown) and
-/// the user's controls over the agent's apps.
+/// The Apps tab: the agent's apps, live and clickable (streaming only while shown), and who
+/// is driving them.
 struct GUISandboxInspectorView: View {
     @ObservedObject private var sandbox = GUISandbox.shared
     let paneKey: String
 
     var body: some View {
         if let session = sandbox.sessions[paneKey] {
-            Observed(session: session, preview: sandbox.preview) { empty }
+            Observed(session: session) { empty }
         } else {
             empty
         }
@@ -41,11 +41,10 @@ struct GUISandboxInspectorView: View {
     /// Watches the session itself, so apps coming and going while the tab shows update it.
     private struct Observed<Empty: View>: View {
         @ObservedObject var session: GUISandboxSession
-        let preview: VirtualDisplayPreview
         @ViewBuilder let empty: () -> Empty
 
         var body: some View {
-            if session.apps.isEmpty { empty() } else { GUISandboxSessionView(session: session, preview: preview) }
+            if session.apps.isEmpty { empty() } else { GUISandboxSessionView(session: session) }
         }
     }
 
@@ -67,62 +66,66 @@ struct GUISandboxInspectorView: View {
 
 private struct GUISandboxSessionView: View {
     @ObservedObject var session: GUISandboxSession
-    @ObservedObject var preview: VirtualDisplayPreview
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            controls
-            Group {
-                if let frame = preview.frame {
-                    Image(decorative: frame, scale: 1)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(alignment: .topTrailing) { badge }
-                } else {
-                    Text(preview.error ?? (session.takenOver ? "The apps are on your display." : "Starting preview…"))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 120)
+        VStack(spacing: 0) {
+            toolbar
+            ZStack {
+                LiveSurfaceHost(surface: session.surface)
+                if session.takenOver {
+                    message("The app is on your screen.") {
+                        Button("Bring It Back") { GUISandbox.shared.handBack(session) }.buttonStyle(.borderedProminent)
+                    }
+                } else if let problem = session.streamProblem {
+                    message(problem) {
+                        if !VirtualDisplayCapture.hasScreenRecording {
+                            Button("Open System Settings") {
+                                GUISandbox.requestScreenRecording()
+                                GUISandbox.openPrivacyPane("Privacy_ScreenCapture")
+                            }
+                        }
+                    }
                 }
             }
-            Text(session.apps.map { "\($0.name) (\($0.pid))" }.joined(separator: ", "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .onAppear { preview.start() }
-        .onDisappear { preview.stop() }
-    }
-
-    @ViewBuilder private var badge: some View {
-        if session.paused {
-            Text(session.takenOver ? "Taken over" : "Paused")
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(.orange.opacity(0.85), in: Capsule())
-                .foregroundStyle(.white)
-                .padding(6)
+            .overlay { LiveStageBorder(held: session.paused && !session.takenOver, agentActive: false) }
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 6) {
+    private func message<Action: View>(_ text: String, @ViewBuilder action: () -> Action) -> some View {
+        VStack(spacing: 10) {
+            Text(text).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            action()
+        }
+        .font(.callout)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceColors.background)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Text(session.apps.map(\.name).joined(separator: ", "))
+                .font(.callout.weight(.medium)).lineLimit(1)
+                .help(session.apps.map { "\($0.name) (\($0.pid))" }.joined(separator: "\n"))
+            Spacer(minLength: 4)
             if let recorder = session.recorder { GUIRecordingControl(recorder: recorder) }
-            if session.takenOver {
-                Button("Hand Back") { GUISandbox.shared.handBack(session) }
-                    .help("Put the apps back on the GUI Sandbox and let the agent continue")
-            } else {
-                Toggle("Pause Agent", isOn: $session.paused)
-                    .toggleStyle(.button)
-                    .help("Refuse the agent's clicks, typing and screenshots until resumed")
-                Button("Take Over") { GUISandbox.shared.takeOver(session) }
-                    .help("Bring the apps to your main display and pause the agent")
+            if !session.takenOver {
+                LiveDriverControl(
+                    held: session.paused, userDriving: session.userDriving, agentActive: false,
+                    takeOver: { session.paused = true }, handBack: { session.paused = false })
             }
-            Spacer()
-            Button("Rescue Windows") { GUISandbox.shared.rescueAll() }
-                .help("Bring every GUI Sandbox window to the main display")
+            Menu {
+                if !session.takenOver { Button("Move to My Screen") { GUISandbox.shared.takeOver(session) } }
+                Button("Rescue All Windows") { GUISandbox.shared.rescueAll() }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 26, height: 26)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("App options")
         }
         .controlSize(.small)
+        .padding(.horizontal, 10).padding(.vertical, 6)
     }
 }
 
@@ -174,7 +177,7 @@ struct GUISandboxSettingsSection: View {
                     anchor: "Privacy_Accessibility")
                 permissionRow(
                     "Screen Recording", granted: screenRecording,
-                    detail: "Needed for screenshots, recordings and the Inspector preview. Only the virtual display is captured.",
+                    detail: "Needed for screenshots, recordings and showing apps in the Inspector. Only the virtual display is captured.",
                     request: GUISandbox.requestScreenRecording,
                     anchor: "Privacy_ScreenCapture")
             }

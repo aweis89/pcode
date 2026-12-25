@@ -2092,6 +2092,20 @@ final class ComposerSession: ObservableObject {
         .resolve(hostEnabled: state.browserPaneEnabled, pending: browserSharePending, failure: browserShareFailure)
     }
 
+    /// Open or quit the session's live browser. `completion` gets nil on success, else why not.
+    func setLiveBrowser(_ open: Bool, completion: @escaping @MainActor (String?) -> Void) {
+        guard let client, connection == .attached else {
+            MainActor.assumeIsolated { completion("The session isn't connected yet.") }
+            return
+        }
+        client.request("set_live_browser", [open]) { result, error in
+            let reply = result as? [String: Any]
+            let failure = reply?["ok"] as? Bool == true ? nil
+                : reply?["error"] as? String ?? error.map { "\($0)" } ?? "The session didn't answer."
+            Task { @MainActor in completion(failure) }
+        }
+    }
+
     /// Toggle `/browser pane` agent control for this session over host RPC.
     /// Waits for the host's reply rather than mutating optimistically, so refused
     /// changes (another browser open, remote host) never stick and show as failed.

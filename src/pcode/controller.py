@@ -237,6 +237,7 @@ INTENTS = frozenset(
         "enable_all_mcp",
         "cancel_mcp",
         "set_browser_pane",
+        "set_live_browser",
         "adjust_effort",
         "stop_jobs",
         "watch_job",
@@ -1375,6 +1376,14 @@ class SessionController:
         # Only what `/browser off` can end; a session still closing after it is not offered.
         active = STATE.enabled and not STATE.pane
         return {"active": bool(active), "attached": bool(active and STATE.attach)}
+
+    async def set_live_browser(self, enabled: bool) -> dict[str, object]:
+        """Open (and show) or quit the live browser, from Pcode.app's title bar."""
+        from pcode import live_browser_button
+
+        async with self._browser_pane_lock:
+            with self.holds.take(HoldKind.COMMAND) as self._pane_hold:
+                return await live_browser_button.switch(self, bool(enabled))
 
     async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
         """Enable or disable `/browser pane` agent control from Pcode.app's toolbar."""
@@ -3447,7 +3456,7 @@ class SessionController:
 
     async def apply_pending_reload(self) -> None:
         """Run a reload an extension asked for mid-turn, now that no request is in flight."""
-        if not self.reload_pending:
+        if not self.reload_pending or not self.model:
             return
         try:
             await self.reload_extensions()

@@ -16,8 +16,12 @@ Pcode.app ──────── frames, input ────────► Chr
 
 - `src/pcode/live_browser.py`: starts Chrome and runs the relay, on its own thread.
 - `app/macos/Sources/LiveBrowser*.swift`: the socket, the model, the page view and
-  the Inspector's Live tab.
+  the Inspector's Browser tab. `LiveStage.swift` holds what it shares with the GUI
+  Sandbox's Apps tab ([gui-sandbox.md](gui-sandbox.md)).
 - The host points the app at a browser with `browser_action("live_open", ...)`.
+- The title bar button (`⌥⌘L`) calls the host's `set_live_browser`. It works before the
+  session has a model and in the middle of a turn: the browser opens at once, and the
+  agent gets its tools at the next reload.
 
 The app talks to Chrome directly, so a busy session host never delays a frame or a
 key. Only the question of who may drive goes through the host.
@@ -39,7 +43,21 @@ key. Only the question of who may drive goes through the host.
   back first.
 - Scrolling and hovering while the agent is acting do nothing, so watching is safe.
 
+## Tabs
+
+- Hiding the tab leaves Chrome running. Closing the last tab, or **Quit Browser**, ends it.
+- When a turn starts, the app offers the tab on screen (`offer`), and the agent's next
+  browser action moves there. That is what makes "fix this page" work. It is offered only
+  then, so a tab the user glances at mid-turn never pulls the agent away.
+- Tabs neither of them opened (a managed Chrome's extensions open some) stay out of the tab
+  strip and are listed in the `…` menu.
+- The relay sends the app the agent's mouse position, drawn as a pointer over the page.
+
 ## Traps
+
+- **Page shortcuts need a local event monitor.** `⌘L` is also the model picker and `⌘W`
+  closes the window, and both would win. `gdbg.py key` skips local monitors while the test
+  app is in the background; `DebugInput.deliverKey` calls this one itself.
 
 - **Chrome streams at the scale it was started with** (`--force-device-scale-factor`).
   Setting a page's `deviceScaleFactor` to 2 reports 2 inside the page and still
@@ -62,7 +80,7 @@ key. Only the question of who may drive goes through the host.
 ## Measured
 
 M-series MacBook, Chrome 159, Retina frames at JPEG quality 90, Dec 2026.
-`scripts/live_browser_bench.py` measures Chrome to a script; the Live tab's
+`scripts/live_browser_bench.py` measures Chrome to a script; the Browser tab's
 "Show Frame Rate and Input Delay" measures the app itself.
 
 | Page | Input to next frame (median) | Scrolling |

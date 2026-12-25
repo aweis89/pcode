@@ -119,6 +119,7 @@ class Control:
         self.agent_active = False
         self.target = ""
         self.user_drove = False  # Since the agent last acted.
+        self.offered = ""  # The tab the user was looking at when they last sent a message.
         # The action the user cut into is still unwinding, and must stay refused even
         # if they hand back first: Playwright would otherwise retry its click.
         self.interrupted = False
@@ -419,6 +420,8 @@ class LiveBrowser:
                 elif message.get("type") == "release":
                     self.control.release()
                     self._broadcast()
+                elif message.get("type") == "offer":
+                    self.control.offered = str(message.get("target") or "")
         except ConnectionClosed:
             pass  # The app quit or crashed.
         finally:
@@ -439,6 +442,17 @@ class LiveBrowser:
         await chrome.send(json.dumps({"id": _RELAY_ID, "method": "Browser.getVersion"}))
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._barrier, 0.25)
+
+    def _show_pointer(self, message: dict) -> None:
+        """Tell the app where the agent's mouse went, so the user can see what it does."""
+        if message.get("method") != "Input.dispatchMouseEvent" or not self.viewers:
+            return
+        from websockets.asyncio.server import broadcast
+
+        params = message.get("params") or {}
+        pointer = {"type": "pointer", "x": params.get("x"), "y": params.get("y")}
+        pointer["pressed"] = params.get("type") == "mousePressed"
+        broadcast(self.viewers, json.dumps(pointer))
 
     def _track(self, message: dict) -> None:
         """Remember what the agent is holding down, so taking over can let go of it."""
@@ -481,6 +495,7 @@ class LiveBrowser:
                         continue
                     self._track(message)
                     await chrome.send(raw)
+                    self._show_pointer(message)
 
             async def to_agent() -> None:
                 async for raw in chrome:

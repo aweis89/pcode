@@ -108,6 +108,7 @@ struct GUIActionTarget {
     private func mark(_ point: CGPoint, _ make: (CGPoint) -> GUIRecordingMark) {
         let local = VirtualDisplayGeometry.agentRect(fromGlobal: CGRect(origin: point, size: .zero), display: bounds).origin
         session.recorder?.mark(make(local))
+        session.onAgentPoint?(point)
     }
 
     func screenshot() async -> [String: Any] {

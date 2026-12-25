@@ -40,6 +40,19 @@ enum GUIInput {
         }
     }
 
+    /// One of the user's own mouse events, as it happened.
+    static func pointer(
+        _ type: CGEventType, at point: CGPoint, pid: pid_t, button: Button, clicks: Int, flags: CGEventFlags
+    ) {
+        let event = mouse(type, at: point, button: button.cg)
+        event?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+        event?.flags = flags
+        post(event, to: pid)
+    }
+
+    /// One of the user's own key events: repeats, modifiers and layout included.
+    static func forward(_ event: NSEvent, to pid: pid_t) { post(event.cgEvent?.copy(), to: pid) }
+
     static func drag(from start: CGPoint, to end: CGPoint, pid: pid_t, button: Button = .left, steps: Int = 12) {
         let types = button.events
         post(mouse(types.down, at: start, button: button.cg), to: pid)

@@ -109,6 +109,7 @@ first use of the gesture.
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
 | `⌥⌘1` / `⌥⌘2` | Open inspector to **Files** or **Activity** |
+| `⌥⌘L` | Show or hide the session's [live browser](browser.md#live-browser-experimental) |
 | `⌃⌥Tab` | Return to the previous Space (Control-Option-Tab) |
 | `⌃⌘1`–`4` | Switch surfaces: Sessions, Browser, Board, or Terminal |
 | `⌃⌥⌘1`–`4` | Split with Sessions, Browser, Board, or Terminal |

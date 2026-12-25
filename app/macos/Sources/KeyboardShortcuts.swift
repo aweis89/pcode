@@ -126,6 +126,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case expandInspector
     case inspectorFiles
     case inspectorActivity
+    case toggleLiveBrowser
     case conversationTree
     case showSessions
     case showBrowser
@@ -171,7 +172,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile, .dictate:
             .composer
         case .commandPalette, .quickKeys, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
-             .inspectorActivity, .conversationTree, .toggleBoard, .toggleGlobalBrowser,
+             .inspectorActivity, .toggleLiveBrowser, .conversationTree, .toggleBoard, .toggleGlobalBrowser,
              .showSessions, .showBrowser, .showBoard, .showTerminal,
              .splitSessions, .splitBrowser, .splitBoard, .splitTerminal,
              .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
@@ -208,6 +209,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .expandInspector: "Expand inspector"
         case .inspectorFiles: "Inspector: Files"
         case .inspectorActivity: "Inspector: Activity"
+        case .toggleLiveBrowser: "Live browser"
         case .conversationTree: "Conversation tree"
         case .showSessions: "Show Sessions"
         case .showBrowser: "Show Browser"
@@ -261,6 +263,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .expandInspector: Shortcut("f", [.command, .shift])
         case .inspectorFiles: Shortcut("1", [.command, .option])
         case .inspectorActivity: Shortcut("2", [.command, .option])
+        case .toggleLiveBrowser: Shortcut("l", [.command, .option])
         case .conversationTree: Shortcut("t", [.command, .option])
         case .showSessions: Shortcut("1", [.command, .control])
         case .showBrowser: Shortcut("2", [.command, .control])

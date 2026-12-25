@@ -1,43 +1,73 @@
 import SwiftUI
 
-/// The Inspector's Live tab: the session's live browser and who is driving it.
+/// The Inspector's Browser tab: the session's live browser and who is driving it.
 struct LiveBrowserInspectorView: View {
-    let browser: LiveBrowser?
+    @ObservedObject var pane: SessionPane
 
     var body: some View {
-        if let browser {
-            LiveBrowserView(browser: browser)
+        if let browser = pane.liveBrowser {
+            LiveBrowserView(browser: browser, pane: pane)
         } else {
-            VStack(spacing: 8) {
-                Image(systemName: "globe").font(.title2).foregroundStyle(.secondary)
-                Text("No live browser").font(.callout)
-                Text("Type /browser live to open one you and the agent share.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            LiveBrowserAbsent(pane: pane)
         }
+    }
+}
+
+/// Before there is a browser: starting, or why it didn't.
+private struct LiveBrowserAbsent: View {
+    @ObservedObject var pane: SessionPane
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if pane.liveBrowserStarting {
+                ProgressView().controlSize(.small)
+                Text("Opening the browser…").foregroundStyle(.secondary)
+            } else {
+                Image(systemName: LiveBrowser.icon).font(.system(size: 28)).foregroundStyle(.secondary)
+                Text(pane.liveBrowserFailure ?? "A browser you and the agent share.")
+                    .multilineTextAlignment(.center).textSelection(.enabled)
+                Button(pane.liveBrowserFailure == nil ? "Open Browser" : "Try Again") { pane.startLiveBrowser() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .font(.callout)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 private struct LiveBrowserView: View {
     @ObservedObject var browser: LiveBrowser
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    let pane: SessionPane
 
     var body: some View {
         VStack(spacing: 0) {
-            LiveBrowserToolbar(browser: browser)
+            if browser.listedPages.count > 1 { LiveBrowserTabs(browser: browser) }
+            LiveBrowserToolbar(browser: browser, pane: pane)
             if !browser.reason.isEmpty { request }
             ZStack {
-                LiveBrowserSurfaceView(surface: browser.surface)
-                if browser.status == .closed {
-                    Text("The live browser closed. The agent's next browser action opens a new one.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.background)
-                }
+                LiveSurfaceHost(surface: browser.surface)
+                if browser.showsStartPage { LiveBrowserStartPage(browser: browser, project: pane.directory) }
+                if browser.status == .connecting { ProgressView().controlSize(.small) }
+                if browser.status == .closed { closed }
             }
-            .overlay { border }
+            .overlay { LiveStageBorder(held: browser.held, agentActive: browser.agentActive && !browser.userDriving) }
             .overlay(alignment: .bottomTrailing) { statsBadge }
         }
+    }
+
+    private var closed: some View {
+        VStack(spacing: 10) {
+            Text("The browser closed.").foregroundStyle(.secondary)
+            Button("Open It Again") { pane.startLiveBrowser() }
+                .buttonStyle(.borderedProminent)
+                .disabled(pane.liveBrowserStarting)
+            if let failure = pane.liveBrowserFailure { Text(failure).font(.caption).foregroundStyle(.secondary) }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceColors.background)
     }
 
     private var request: some View {
@@ -45,20 +75,12 @@ private struct LiveBrowserView: View {
             Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
             Text(browser.reason).font(.callout).lineLimit(3)
             Spacer(minLength: 4)
-            Button("Hand Back") { browser.handBack() }
+            Button("Done, Hand Back") { browser.handBack() }
                 .controlSize(.small)
                 .buttonStyle(.borderedProminent)
         }
         .padding(8)
         .background(.orange.opacity(0.12))
-    }
-
-    private var border: some View {
-        Rectangle()
-            .strokeBorder(browser.held ? Color.orange : .accentColor, lineWidth: 2)
-            .opacity(browser.held || (browser.agentActive && !browser.userDriving) ? 1 : 0)
-            .animation(.easeOut(duration: 0.15), value: browser.agentActive)
-            .allowsHitTesting(false)
     }
 
     @ViewBuilder private var statsBadge: some View {
@@ -74,84 +96,274 @@ private struct LiveBrowserView: View {
     }
 }
 
+private struct LiveBrowserTabs: View {
+    @ObservedObject var browser: LiveBrowser
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(browser.listedPages) { page in
+                LiveBrowserTabItem(
+                    page: page, selected: page.id == browser.shownID, agents: page.id == browser.agentPageID,
+                    show: { browser.show(page.id) }, close: { browser.closeTab(page.id) })
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8).padding(.top, 6)
+    }
+}
+
+private struct LiveBrowserTabItem: View {
+    let page: LiveBrowser.Page
+    let selected: Bool
+    let agents: Bool
+    let show: () -> Void
+    let close: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            BrowserSiteIcon(url: page.url)
+            Text(page.name).font(.caption).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+            if hovering || selected {
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 16, height: 16) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel("Close \(page.name)")
+            } else if agents {
+                Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+            }
+        }
+        .padding(.horizontal, 7)
+        .frame(maxWidth: 200).frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(selected ? 0.1 : hovering ? 0.05 : 0)))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: show)
+        .onHover { hovering = $0 }
+        .help(agents ? "\(page.name)\nThe agent is on this tab" : page.name)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { show() }
+        .accessibilityAction(named: "Close Tab") { close() }
+    }
+}
+
 private struct LiveBrowserToolbar: View {
+    @ObservedObject var browser: LiveBrowser
+    let pane: SessionPane
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Group {
+                LiveStageButton(image: "chevron.left", help: "Back (⌘[)") { browser.go(-1) }
+                LiveStageButton(image: "chevron.right", help: "Forward (⌘])") { browser.go(1) }
+                LiveStageButton(image: "arrow.clockwise", help: "Reload (⌘R)") { browser.reload() }
+            }
+            .disabled(browser.showsStartPage || !usable)
+            // Never disabled: a field that is can't be given the keyboard as the browser opens.
+            LiveBrowserAddressField(browser: browser)
+                .padding(.horizontal, 4)
+            Group {
+                LiveStageButton(image: "plus", help: "New tab (⌘T)") { browser.newTab() }
+                LiveStageButton(
+                    image: "scope", help: browser.picking ? "Cancel pointing" : "Point at an element to describe it in the composer",
+                    active: browser.picking
+                ) { browser.togglePicking() }
+                .disabled(browser.showsStartPage)
+                LiveDriverControl(
+                    held: browser.held, userDriving: browser.userDriving, agentActive: browser.agentActive,
+                    takeOver: browser.takeOver, handBack: browser.handBack)
+            }
+            .disabled(!usable)
+            menu
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+    }
+
+    private var usable: Bool { browser.status == .live }
+
+    private var menu: some View {
+        Menu {
+            if !browser.strayPages.isEmpty {
+                Section("Other Tabs") {
+                    ForEach(browser.strayPages) { page in Button(page.name) { browser.show(page.id) } }
+                }
+            }
+            Toggle("Show Frame Rate and Input Delay", isOn: $browser.showsStats)
+            Divider()
+            Button(ShortcutAction.toggleLiveBrowser.help("Hide Browser")) { pane.inspectorState.hideLive() }
+            Button("Quit Browser") { pane.quitLiveBrowser() }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 26, height: 26)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("Browser options")
+    }
+}
+
+private struct LiveBrowserAddressField: View {
     @ObservedObject var browser: LiveBrowser
     @State private var address = ""
     @FocusState private var editing: Bool
+    @State private var leaving = false
+
+    private var shownAddress: String {
+        guard let page = browser.shownPage, !page.isBlank else { return "" }
+        // At rest, what tells pages apart; the whole address while editing.
+        if editing { return page.url }
+        let plain = page.url.replacing(/^https?:\/\//, with: "")
+        return plain.hasSuffix("/") && plain.dropLast().contains("/") == false ? String(plain.dropLast()) : plain
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
-            button("chevron.left", "Back") { browser.go(-1) }
-            button("chevron.right", "Forward") { browser.go(1) }
-            button("arrow.clockwise", "Reload") { browser.reload() }
-            TextField("Address", text: $address)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .focused($editing)
-                .onSubmit {
-                    browser.navigate(to: address)
-                    editing = false
-                }
-            if browser.listedPages.count > 1 { tabs }
-            button("scope", browser.picking ? "Cancel pointing" : "Point at an element to describe it in the composer") {
-                browser.togglePicking()
+        TextField("Search or enter address", text: $address)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5))
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 7).fill(.primary.opacity(0.07)))
+            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor.opacity(editing ? 0.8 : 0), lineWidth: 1.5) }
+            .focused($editing)
+            .onSubmit {
+                browser.navigate(to: address)
+                leave()
             }
-            .foregroundStyle(browser.picking ? Color.accentColor : .primary)
-            driver
-            Menu {
-                Toggle("Show Frame Rate and Input Delay", isOn: $browser.showsStats)
-            } label: {
-                Image(systemName: "ellipsis.circle")
+            .onExitCommand { leave() }
+            .onAppear { address = shownAddress }
+            .onDisappear { browser.editingAddress = false }
+            .onChange(of: browser.shownPage?.url) { if !editing { address = shownAddress } }
+            .onChange(of: browser.shownID) { address = shownAddress }
+            .onChange(of: browser.addressFocusToken, initial: true) { focusIfAsked() }
+            .onChange(of: editing) { _, now in
+                browser.editingAddress = now
+                address = shownAddress
+                guard !now, leaving else { return }
+                leaving = false
+                DispatchQueue.main.async { browser.focusPage() }
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        }
-        .padding(.horizontal, 8).padding(.vertical, 5)
-        .disabled(browser.status == .closed)
-        .onAppear { address = browser.shownPage?.url ?? "" }
-        .onChange(of: browser.shownPage?.url) { _, url in if !editing { address = url ?? "" } }
+            .onChange(of: browser.showsStartPage, initial: true) { _, blank in
+                // Nothing else to do on an empty page, unless the user is busy elsewhere.
+                if blank, browser.surface.window?.firstResponder === browser.surface { editing = true }
+            }
     }
 
-    private func button(_ image: String, _ help: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: image).frame(width: 18, height: 18) }
-            .buttonStyle(.plain)
-            .help(help)
-            .accessibilityLabel(help)
+    /// Back to the page, once the field has let go: it would leave the window with nothing.
+    private func leave() {
+        leaving = true
+        editing = false
     }
 
-    private var tabs: some View {
-        Menu {
-            ForEach(browser.listedPages) { page in
-                Button {
-                    browser.show(page.id)
-                } label: {
-                    let name = page.title.isEmpty ? page.url : page.title
-                    Text((page.id == browser.shownID ? "✓ " : "") + name + (page.id == browser.agentPageID ? " (agent)" : ""))
-                }
-            }
-        } label: {
-            Text("\(browser.listedPages.count) tabs").font(.caption)
-        }
-        .menuStyle(.borderlessButton).fixedSize()
-    }
-
-    @ViewBuilder private var driver: some View {
-        if browser.held {
-            if browser.reason.isEmpty {
-                Button("Hand Back") { browser.handBack() }
-                    .controlSize(.small)
-                    .help("Let the agent use the browser again")
-            }
-        } else {
-            Button("Take Over") { browser.takeOver() }
-                .controlSize(.small)
-                .help("Keep the agent off the browser until you hand it back. Clicking or typing takes over for a moment.")
+    /// Once per request, however often the view is rebuilt.
+    private func focusIfAsked() {
+        guard !browser.addressFocusHandled else { return }
+        browser.addressFocusHandled = true
+        DispatchQueue.main.async {
+            editing = true
+            DispatchQueue.main.async { NSApp.sendAction(#selector(NSText.selectAll), to: nil, from: nil) }
         }
     }
 }
 
-/// Hosts the browser's one surface, which outlives the view so hiding it loses nothing.
-private struct LiveBrowserSurfaceView: NSViewRepresentable {
-    let surface: LiveBrowserSurface
+/// What a blank tab offers instead of white: this project's servers and the last addresses.
+private struct LiveBrowserStartPage: View {
+    @ObservedObject var browser: LiveBrowser
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    let project: String
+    @State private var servers: [LiveBrowserServer] = []
+    @State private var recents = LiveBrowserRecents.all()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Where to?").font(.title2.weight(.semibold))
+                    Text("You and the agent share this browser. Send a message while a page is open and it starts on that page.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !servers.isEmpty {
+                    section("Running on This Mac") {
+                        ForEach(servers.prefix(8)) { server in
+                            LiveBrowserStartRow(
+                                url: server.url, title: "localhost:\(server.port)", detail: "\(server.folder) · \(server.command)",
+                                highlighted: server.belongs(to: project)
+                            ) { open(server.url) }
+                        }
+                    }
+                }
+                if !recents.isEmpty {
+                    section("Recent") {
+                        ForEach(recents, id: \.self) { url in
+                            LiveBrowserStartRow(url: url, title: url.replacingOccurrences(of: "https://", with: ""), detail: "") { open(url) }
+                        }
+                    }
+                }
+                if servers.isEmpty, recents.isEmpty {
+                    Label("Start a dev server and it shows up here.", systemImage: "bolt.horizontal")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 460, alignment: .leading)
+            .padding(.horizontal, 28).padding(.vertical, 40)
+            .frame(maxWidth: .infinity)
+        }
+        .background(surfaceColors.background)
+        .task {
+            while !Task.isCancelled {
+                servers = LiveBrowserServer.ordered(await LiveBrowserServer.running(), project: project)
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+        .onAppear { recents = LiveBrowserRecents.all() }
+    }
+
+    private func open(_ url: String) {
+        browser.navigate(to: url)
+        browser.focusPage()
+    }
+
+    private func section<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 10)
+            rows()
+        }
+    }
+}
+
+private struct LiveBrowserStartRow: View {
+    let url: String
+    let title: String
+    let detail: String
+    var highlighted = false
+    let open: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                BrowserSiteIcon(url: url)
+                Text(title).font(.callout.weight(.medium)).lineLimit(1)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                if highlighted {
+                    Text("This project").font(.caption2.weight(.medium)).foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+                Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary).opacity(hovering ? 1 : 0)
+            }
+            .padding(.horizontal, 10).frame(height: 36)
+            .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(hovering ? 0.08 : 0.035)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Hosts a surface that outlives the view, so hiding it loses nothing.
+struct LiveSurfaceHost: NSViewRepresentable {
+    let surface: NSView
 
     func makeNSView(context: Context) -> NSView { NSView() }
 
@@ -164,12 +376,10 @@ private struct LiveBrowserSurfaceView: NSViewRepresentable {
     }
 }
 
-/// The Live tab's button, shown only while the session has a live browser.
+/// The Browser tab's button, shown only while the session has a live browser.
 struct LiveBrowserTabButton<Content: View>: View {
     @ObservedObject var browser: LiveBrowser
     @ViewBuilder let content: (_ agentActive: Bool) -> Content
 
-    var body: some View {
-        if browser.status != .closed { content(browser.agentActive) }
-    }
+    var body: some View { content(browser.agentActive) }
 }

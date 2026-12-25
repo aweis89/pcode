@@ -63,7 +63,7 @@ enum WindowTitleBarMetrics {
         restoresSplit: Bool = false,
         hasQuickKeys: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 2 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
+        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 3 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
         let leadingGap = showingBrowserToolbar ? dividerWidth : 4
         return (trailingInset - 4) + toggles + leadingGap
     }
@@ -278,7 +278,7 @@ struct WindowTitleBar: View {
                             content: trailingToggles
                         )
                     } else {
-                        trailingToggles(workspace.isTerminalDrawerMounted, false)
+                        trailingToggles(workspace.isTerminalDrawerMounted, false, false)
                     }
                 }
                 if restoresSplit {
@@ -316,17 +316,23 @@ struct WindowTitleBar: View {
         @ObservedObject var inspector: InspectorState
         @ObservedObject var drawer: Drawer
         let shellOpen: Bool
-        let content: (Bool, Bool) -> Content
+        let content: (Bool, Bool, Bool) -> Content
 
         var body: some View {
-            content(shellOpen, inspector.isOpen && !drawer.isOpen)
+            let open = inspector.isOpen && !drawer.isOpen
+            content(shellOpen, open, open && inspector.activeTab == .live)
         }
     }
 
     /// Shell toggles the Space's shared terminal drawer; Inspector acts on the selected session.
     @ViewBuilder
-    private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
+    private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool, _ liveOpen: Bool) -> some View {
         let conductorDocked = workspace.conductor.isDockedVisible
+        titleBarToggle(LiveBrowser.icon, active: liveOpen && !conductorDocked,
+                       help: ShortcutAction.toggleLiveBrowser.help("Live browser")) {
+            workspace.toggleLiveBrowser()
+        }
+        .disabled(workspace.selectedPane == nil)
         titleBarToggle("terminal", active: shellOpen, help: ShortcutAction.toggleShell.help("Toggle terminal drawer")) {
             workspace.toggleShell()
         }

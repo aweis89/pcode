@@ -60,7 +60,9 @@ LIVE_INSTRUCTIONS = (
     "type. Only one of you drives at a time: while they do, your browser tools wait. Its "
     "profile starts empty and is deleted when the browser closes. When a page needs the "
     "user (sign-in, a CAPTCHA, a choice only they can make), never type credentials: call "
-    "`browser_request_human` and continue from the page they leave you on."
+    "`browser_request_human` and continue from the page they leave you on. You start on the "
+    'tab they were looking at when they wrote to you, so "this page" is that one: take a '
+    "snapshot before navigating away."
 )
 
 TAB_MARK_INSTRUCTIONS = (
@@ -524,7 +526,8 @@ def setup(pcode) -> None:
     async def _launch() -> None:
         try:
             await _start(pcode)
-            await STATE.toolset.navigate("about:blank")
+            if STATE.live is None:  # Pcode.app shows a live one's first tab itself.
+                await STATE.toolset.navigate("about:blank")
         except Exception as error:  # noqa: BLE001 - a failed launch is a notice, not a crash.
             pcode.ui.notify(f"Browser launch failed: {error}", "error")
 

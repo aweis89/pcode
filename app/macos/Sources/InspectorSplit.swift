@@ -888,6 +888,8 @@ struct InspectorSplit<MainContent: View>: View {
                     LiveBrowserTabButton(browser: browser) { active in
                         tabButton(.live, count: 0, running: active)
                     }
+                } else if inspectorState.activeTab == .live {
+                    tabButton(.live, count: 0, running: false)
                 }
             }
 
@@ -1079,7 +1081,7 @@ struct InspectorSplit<MainContent: View>: View {
         case .gui:
             GUISandboxInspectorView(paneKey: pane.guiSandboxKey)
         case .live:
-            LiveBrowserInspectorView(browser: pane.liveBrowser)
+            LiveBrowserInspectorView(pane: pane)
         }
     }
 }
@@ -1165,6 +1167,8 @@ struct InspectorEscapeMonitor: NSViewRepresentable {
                     || self.paneID.map({ workspace.sessionSplit.isSplit && $0 != workspace.selected }) == true {
                     return event
                 }
+                // A live page or sandboxed app has uses of its own for Escape.
+                if window.firstResponder is LiveSurface { return event }
                 // Never swallow Escape during active IME composition.
                 if let inputClient = window.firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
                     return event

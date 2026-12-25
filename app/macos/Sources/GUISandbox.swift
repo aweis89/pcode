@@ -55,7 +55,6 @@ final class GUISandbox: ObservableObject {
     @Published private(set) var sessions: [String: GUISandboxSession] = [:]
     /// Recordings that turning the sandbox off ended, for each session to still collect.
     private var uncollected: [String: GUIRecorder] = [:]
-    let preview = VirtualDisplayPreview()
     let display: VirtualDisplay
     private let defaults: UserDefaults
     private var sweep: Timer?
@@ -262,6 +261,12 @@ final class GUISandbox: ObservableObject {
         if action == "record", params["on"] as? Bool == false { return await stopRecording(session) }
         if let refusal = await gate(action, session: session) { return refusal }
         if action == "close" { return await closeSaving(params, session: session) }
+        // The user is clicking or typing in the app: act once they stop, as the live browser does.
+        for _ in 0..<200 where session.userDriving && !session.paused { try? await Task.sleep(for: .milliseconds(100)) }
+        guard isLive(session) else { return Self.failure(.disabled, "The session closed or the GUI Sandbox was turned off.") }
+        if session.userDriving, !session.paused {
+            return Self.failure(.paused, "The user is using the app right now; try again in a moment.")
+        }
         if session.paused {
             return Self.failure(.paused, session.takenOver
                 ? "The user took the app over and is using it themselves."

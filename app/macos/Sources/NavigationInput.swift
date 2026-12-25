@@ -455,7 +455,7 @@ struct NavigationSwipe {
     @MainActor static func reserved(_ hit: NSView?, forScroll: Bool, boardDirection: NavigationDirection? = nil) -> Bool {
         var view = hit
         while let current = view {
-            if current is WKWebView || current is Ghostty.SurfaceView || current.nextResponder is TextViewController {
+            if current is WKWebView || current is LiveSurface || current is Ghostty.SurfaceView || current.nextResponder is TextViewController {
                 return true
             }
             if forScroll {

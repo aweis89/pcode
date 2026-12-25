@@ -33,6 +33,25 @@ extension Workspace {
         }
     }
 
+    /// Show the session's live browser, opening it if needed, or put it away. It keeps running.
+    func toggleLiveBrowser() {
+        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        MainActor.assumeIsolated {
+            let state = pane.inspectorState
+            let covered = runningGrid != nil || conductor.isDockedVisible || pane.composer.btwDrawer.isOpen
+                || (showingGlobalBrowser && !browser.presentation.isPoppedOut)
+            if state.isOpen, state.activeTab == .live, !covered {
+                state.hideLive()
+                pane.focusInput()
+                return
+            }
+            if showingGlobalBrowser && !browser.presentation.isPoppedOut { browser.dismiss() }
+            openFromRunningGrid(pane)
+            dismissDockedConductorIfNeeded()
+            pane.showLiveBrowser()
+        }
+    }
+
     func selectInspectorTab(_ tab: InspectorTab) {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
         if showingGlobalBrowser && !browser.presentation.isPoppedOut {

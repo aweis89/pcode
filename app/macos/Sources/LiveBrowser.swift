@@ -14,7 +14,18 @@ final class LiveBrowser: ObservableObject {
         var title: String
         var url: String
         var opener: String?
+
+        var isBlank: Bool { url.isEmpty || url == "about:blank" || url.hasPrefix("chrome://newtab") }
+
+        /// Without the robot that marks the agent's tabs in a Chrome window of its own.
+        var name: String {
+            let title = title.hasPrefix("\u{1F916} ") ? String(title.dropFirst(2)) : title
+            if isBlank { return "New Tab" }
+            return title.isEmpty ? url : title
+        }
     }
+
+    static let icon = "macwindow.and.cursorarrow"
 
     enum Status: Equatable { case connecting, live, closed }
 
@@ -31,10 +42,29 @@ final class LiveBrowser: ObservableObject {
     @Published var showsStats = false
     @Published private(set) var stats = ""
 
-    /// The tabs worth listing: Chrome starts with a blank one nobody opened.
+    /// Tabs either of us opened. Chrome's extensions open some of their own (`strayPages`).
+    private var ours: Set<String> = []
+
+    /// The tabs worth listing. A blank one is only worth it while it is on screen.
     var listedPages: [Page] {
-        pages.filter { $0.url != "about:blank" || $0.id == shownID || $0.id == agentPageID || $0.opener != nil }
+        pages.filter { $0.id == shownID || ((ours.contains($0.id) || $0.opener != nil) && !$0.isBlank) }
     }
+
+    var strayPages: [Page] {
+        pages.filter { page in !page.isBlank && !listedPages.contains { $0.id == page.id } }
+    }
+
+    /// Nothing is open on the shown tab yet, so there is somewhere to type an address instead.
+    var showsStartPage: Bool { status == .live && (shownPage?.isBlank ?? true) }
+
+    /// The address field has the keyboard: page shortcuts work there too.
+    var editingAddress = false
+    /// Bumped by ⌘L.
+    @Published private(set) var addressFocusToken = 0
+    /// The field takes a request once, however often its view is rebuilt.
+    var addressFocusHandled = true
+    /// The user closed the last tab.
+    var onLastTabClosed: (() -> Void)?
 
     var shownPage: Page? { pages.first { $0.id == shownID } }
 
@@ -96,6 +126,16 @@ final class LiveBrowser: ObservableObject {
         control.open()
         chrome.open()
         chrome.call("Target.setDiscoverTargets", ["discover": true])
+        // The pages already open have all been announced by the time this is answered.
+        chrome.call("Target.getTargets") { [weak self] _ in Task { @MainActor in self?.showFirstPage() } }
+    }
+
+    /// The agent's tab, else a blank one to start from, else what was left open when the app
+    /// last looked: it may have restarted since.
+    private func showFirstPage() {
+        guard shownID == nil, status != .closed else { return }
+        let first = pages.first { $0.id == agentPageID } ?? pages.first(where: \.isBlank) ?? pages.first
+        if let first { attach(first.id) } else { newTab() }
     }
 
     func close() {
@@ -148,7 +188,11 @@ final class LiveBrowser: ObservableObject {
             pages.removeAll { $0.id == id }
             guard id == shownID else { return }
             let next = [opener, agentPageID].compactMap { $0 }.first { candidate in pages.contains { $0.id == candidate } }
-            if let next { attach(next) } else { detach() }
+                ?? pages.last { ours.contains($0.id) && !$0.isBlank }?.id
+            if let next { attach(next) } else {
+                detach()
+                newTab()  // The page went, not the browser: leave somewhere to go from.
+            }
         default: break
         }
     }
@@ -157,6 +201,46 @@ final class LiveBrowser: ObservableObject {
     func show(_ id: String) {
         followsAgent = id == agentPageID
         attach(id)
+    }
+
+    func newTab(_ url: String = "about:blank") {
+        chrome?.call("Target.createTarget", ["url": url]) { [weak self] result in
+            guard let id = result?["targetId"] as? String else { return }
+            Task { @MainActor in
+                self?.ours.insert(id)
+                self?.show(id)
+            }
+        }
+    }
+
+    func closeTab(_ id: String) {
+        let others = listedPages.filter { $0.id != id }
+        if others.isEmpty {
+            onLastTabClosed?()
+            return
+        }
+        if id == shownID, let index = listedPages.firstIndex(where: { $0.id == id }) {
+            show(others[min(index, others.count - 1)].id)
+        }
+        chrome?.call("Target.closeTarget", ["targetId": id])
+    }
+
+    func showNextTab(_ step: Int) {
+        let tabs = listedPages
+        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == shownID }) else { return }
+        show(tabs[(index + step + tabs.count) % tabs.count].id)
+    }
+
+    /// A message was sent: have the agent start on the tab the user is looking at.
+    func offerShownTab() {
+        guard visible, status == .live, let page = shownPage, !page.isBlank, page.id != agentPageID else { return }
+        control?.send(["type": "offer", "target": page.id])
+        followsAgent = true
+    }
+
+    func focusAddress() {
+        addressFocusHandled = false
+        addressFocusToken += 1
     }
 
     private func detach() {
@@ -173,6 +257,9 @@ final class LiveBrowser: ObservableObject {
         parts.path = "/devtools/page/\(id)"
         guard let url = parts.url else { return }
         shownID = id
+        ours.insert(id)
+        surface.hidePointer()
+        surface.show(nil)  // Never the last tab's picture under this one's name.
         let decoder = decoder
         // The socket's own queue handles frames, so a busy main thread never holds up Chrome.
         weak var socket: LiveBrowserSocket?
@@ -257,11 +344,16 @@ final class LiveBrowser: ObservableObject {
             if reason != self.reason { self.reason = reason }
             let active = message["agent_active"] as? Bool ?? false
             if active != agentActive { agentActive = active }
+            if driving { surface.hidePointer() }
             let target = message["target"] as? String ?? ""
             if target != agentPageID {
                 agentPageID = target
+                ours.insert(target)
                 if (followsAgent || shownID == nil), pages.contains(where: { $0.id == target }) { attach(target) }
             }
+        case "pointer":
+            guard shownID == agentPageID, !userDriving, let x = message["x"] as? Double, let y = message["y"] as? Double else { return }
+            surface.showPointer(at: CGPoint(x: x, y: y), pressed: message["pressed"] as? Bool ?? false)
         case "taken":
             guard message["id"] as? Int == takes else { return }
             takePending = false
@@ -440,9 +532,16 @@ final class LiveBrowser: ObservableObject {
     }
 
     func navigate(to address: String) {
-        guard let url = LiveBrowserAddress.url(from: address) else { return NSSound.beep() }
+        guard let url = LiveBrowserAddress.url(from: address)
+            ?? BrowserSettingsStore.shared.searchEngine.searchURL(for: address)?.absoluteString else { return }
+        LiveBrowserRecents.add(address, url: url)
         whenDriving { [weak self] in self?.page?.call("Page.navigate", ["url": url]) }
     }
+
+    /// Opened by the user, who wants to type an address or carry on in the page.
+    func takeKeyboard() { if showsStartPage || status == .connecting { focusAddress() } else { focusPage() } }
+
+    func focusPage() { surface.takeKeyboard() }
 
     func reload() { whenDriving { [weak self] in self?.page?.call("Page.reload") } }
 
@@ -463,7 +562,7 @@ final class LiveBrowser: ObservableObject {
         let height = surface.window?.contentView?.bounds.height ?? 0
         return [
             "ok": true, "status": "\(status)", "stats": meter.summary, "driver": userDriving ? "user" : "agent",
-            "held": held, "url": shownPage?.url ?? "", "tabs": listedPages.map(\.url), "input_ms": meter.recent,
+            "held": held, "start_page": showsStartPage, "url": shownPage?.url ?? "", "tabs": listedPages.map(\.url), "input_ms": meter.recent,
             "menu": surface.menuForTesting?.items.map(\.title) ?? [],
             "frame": [frame.minX, height - frame.maxY, frame.width, frame.height],
         ]

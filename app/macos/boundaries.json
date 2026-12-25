@@ -85,6 +85,7 @@
       "BrowserShareStatus",
       "BrowserSidebar",
       "BrowserSidebarAddress",
+      "BrowserSiteIcon",
       "BrowserSplit",
       "BrowserTitleBarChrome",
       "BrowserTitleBarLayout",
@@ -135,6 +136,11 @@
       "OpenURLServer"
     ],
     "GUISandbox -> Core": [
+      "LiveBrowserPointer",
+      "LiveDriverControl",
+      "LiveStageBorder",
+      "LiveSurface",
+      "LiveSurfaceHost",
       "PastedImage",
       "SettingLabel"
     ],

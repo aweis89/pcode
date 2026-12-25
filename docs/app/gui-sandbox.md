@@ -33,7 +33,7 @@ same section:
 
 - **Accessibility** lets Pcode move the agent's windows onto the display and
   read and drive their controls.
-- **Screen Recording** is for screenshots, recordings and the Inspector preview. Only
+- **Screen Recording** is for screenshots, recordings and showing apps in the Inspector. Only
   the virtual display is ever captured, never your own screens.
 
 If you build Pcode.app yourself, macOS ties these permissions to the app's
@@ -69,7 +69,7 @@ and put it in its answer. Click the video to play it.
 - **Only the session's own apps are in it**, never your screens or another
   session's apps.
 
-While it records, the **GUI** tab shows **Stop Recording**. Pausing the agent,
+While it records, the **Apps** tab shows **Stop Recording**. Pausing the agent,
 taking over, or closing the app also ends the recording, and the agent still
 gets what was recorded so far. A recording stops by itself at five minutes of
 video.
@@ -80,14 +80,15 @@ request.
 
 ## Watching and taking over
 
-While a session has apps on the display, its Inspector gets a **GUI** tab with a
-live preview. The preview streams only while the tab is showing.
+While a session has apps on the display, its Inspector gets an **Apps** tab that
+shows them live. Click, scroll and type in an app right there; the agent waits
+until you stop. The picture streams only while the tab is showing.
 
 | Control | What it does |
 | --- | --- |
-| **Pause Agent** | Refuses the agent's clicks, typing, screenshots and recordings until you turn it off. |
-| **Take Over** | Brings the session's apps to your main display and pauses the agent, so you can use them yourself. **Hand Back** returns them. |
-| **Rescue Windows** | Brings every GUI Sandbox window to your main display. Also in Settings. |
+| **Take Over** | Keeps the agent off the apps, including screenshots and recordings, until you press **Hand Back**. |
+| **… > Move to My Screen** | Brings the session's apps to your main display and keeps the agent off. **Bring It Back** returns them. |
+| **… > Rescue All Windows** | Brings every GUI Sandbox window to your main display. Also in Settings. |
 
 When a session closes, Pcode quits the apps it launched. The virtual display
 goes away once no session has apps on it, and when Pcode quits. Any window still

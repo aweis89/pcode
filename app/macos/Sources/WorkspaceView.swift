@@ -215,7 +215,7 @@ private struct WorkspaceShortcutKeys: View {
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
         .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .reviewChanges,
-        .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .conversationTree,
+        .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .toggleLiveBrowser, .conversationTree,
         .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
         .dictate,

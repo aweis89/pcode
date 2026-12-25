@@ -704,6 +704,11 @@ class _Client:
         self.host.controller.mcp_servers.cancel()
         self.host.push_state()
 
+    async def set_live_browser(self, enabled: bool) -> dict[str, object]:
+        result = await self.host.controller.set_live_browser(bool(enabled))
+        self.host.push_state()
+        return result
+
     async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
         result = await self.host.controller.set_browser_pane(bool(enabled))
         self.host.push_state()

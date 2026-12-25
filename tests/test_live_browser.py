@@ -320,3 +320,149 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
         assert not state.live.control.user_driving
     finally:
         await state.close()
+
+
+async def test_the_app_hears_an_offered_tab_and_shows_the_agents_mouse(rig):
+    live, _ = rig
+    async with connect(live.control_url) as viewer, connect(live.agent_url) as agent:
+        assert json.loads(await viewer.recv())["type"] == "state"
+        await viewer.send(json.dumps({"type": "offer", "target": "tab-2"}))
+        press = {"type": "mousePressed", "x": 5, "y": 6, "button": "left"}
+        await ask(agent, id=1, method="Input.dispatchMouseEvent", params=press)
+        assert json.loads(await asyncio.wait_for(viewer.recv(), 2)) == {
+            "type": "pointer",
+            "x": 5,
+            "y": 6,
+            "pressed": True,
+        }
+        assert live.control.offered == "tab-2"
+
+
+class Tab:
+    def __init__(self, context, url):
+        self.context, self.url = context, url
+
+
+async def test_the_agent_starts_on_the_tab_the_user_was_looking_at():
+    from types import SimpleNamespace
+
+    from pcode.browser import _toolset_class
+
+    context = SimpleNamespace(pages=[])
+    blank, theirs = Tab(context, "about:blank"), Tab(context, "http://localhost:3000/")
+    context.pages = [blank, theirs]
+    session = SimpleNamespace(page=blank, pages=[blank], closed=[])
+
+    async def ensure_page():
+        return session.page
+
+    async def close_tab(page):
+        session.closed.append(page)
+        session.page = None
+
+    session.ensure_page, session.close_tab = ensure_page, close_tab
+    session.adopt = session.pages.append
+    live = SimpleNamespace(control=Control())
+    toolset = _toolset_class().__new__(_toolset_class())
+    toolset._session = session
+
+    async def target_id(page):
+        return {blank: "a", theirs: "b"}[page]
+
+    toolset._target_id = target_id
+
+    live.control.offered = "gone"
+    await toolset.adopt_offered_tab(live)
+    assert session.page is blank
+
+    live.control.offered = "b"
+    await toolset.adopt_offered_tab(live)
+    assert session.page is theirs and theirs in session.pages
+    assert session.closed == [blank]  # Only ever opened to connect.
+    assert live.control.offered == ""
+
+
+@pytest.fixture
+def controller(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from pcode import browser as browser_state
+    from pcode.controller import SessionController
+    from pcode.queue_holds import QueueHolds
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    state = BrowserState()
+    monkeypatch.setattr(browser_state, "STATE", state)
+
+    async def ensure(self):
+        self.chrome_url = "ws://127.0.0.1:1/devtools/browser/x"
+        return True
+
+    async def nothing():
+        return None
+
+    monkeypatch.setattr(LiveBrowser, "ensure", ensure)
+    monkeypatch.setattr(state, "arm", nothing)
+    made = object.__new__(SessionController)
+    made.shown = []
+
+    async def browser_action(action, params):
+        made.shown.append((action, params))
+        return {"ok": True}
+
+    async def reload():
+        made.reload_requested = False
+        made.reloads += 1
+
+    made.reloads = 0
+    made.holds = QueueHolds()
+    made._browser_pane_lock = asyncio.Lock()
+    made.extensions = SimpleNamespace(disabled=())
+    made.runtime = SimpleNamespace(replace_agent=None)
+    made.session_model = SimpleNamespace(name="m", model="m")
+    made.activity = SimpleNamespace(busy=False, queued_prompts=[])
+    made.view = SimpleNamespace(
+        browser_action=browser_action, session_changed=lambda: None, note=lambda *a: None
+    )
+    made.reload_requested = made.reload_pending = False
+    made.reload_extensions = reload
+    made.state = state
+    return made
+
+
+async def test_the_button_opens_shows_and_quits_the_browser(controller):
+    state = controller.state
+    assert await controller.set_live_browser(True) == {"ok": True}
+    live = state.live
+    assert state.enabled and controller.reloads == 1
+    assert controller.shown[-1][0] == "live_open" and controller.shown[-1][1]["reveal"]
+
+    assert await controller.set_live_browser(True) == {"ok": True}  # Already open: just show it.
+    assert state.live is live and controller.reloads == 1 and len(controller.shown) == 2
+
+    assert await controller.set_live_browser(False) == {"ok": True}
+    assert not state.enabled and controller.reloads == 2
+
+
+async def test_the_button_says_why_it_cannot_open(controller, monkeypatch):
+    controller.state.enabled = controller.state.pane = True
+    refused = await controller.set_live_browser(True)
+    assert not refused["ok"] and "another browser" in refused["error"]
+
+    controller.state.enabled = controller.state.pane = False
+
+    async def fail(self):
+        raise RuntimeError("The live browser needs Google Chrome installed.")
+
+    monkeypatch.setattr(LiveBrowser, "ensure", fail)
+    refused = await controller.set_live_browser(True)
+    assert "Google Chrome" in refused["error"]
+    assert controller.state.live is None and not controller.state.enabled  # Free to try again.
+
+
+async def test_the_browser_opens_before_the_session_has_a_model(controller):
+    controller.runtime = None  # Still starting.
+    assert await controller.set_live_browser(True) == {"ok": True}
+    assert controller.state.enabled and controller.reload_pending and controller.reloads == 0
+    assert await controller.set_live_browser(False) == {"ok": True}
+    assert controller.state.live is None

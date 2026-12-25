@@ -240,6 +240,26 @@ To reuse a routine, ask the agent to start a named workflow, perform the steps a
 
 Before the agent opens or acts on an untrusted host, Pcode shows a confirmation sheet: **Block** (default, also auto-blocks after 5 minutes), **Allow Once** (current tab until the host changes), or **Always Allow** (adds the host and its subdomains to **Trusted**). `localhost`, `127.0.0.1`, and `[::1]` are always allowed so local dev servers work without prompts, and your own manual browsing is never gated.
 
+## Live browser (experimental)
+
+A real Chrome that you and the session's agent share, beside the conversation. Press
+`⌥⌘L` or the window button in the title bar to show it, and again to put it away. It
+keeps running while hidden. Close its last tab or choose **… > Quit Browser** to end it.
+
+- **Start from what's running:** a new tab lists the dev servers on your Mac, this
+  project's first.
+- **Say "this page":** when you send a message, the agent starts on the tab you're
+  looking at.
+- **Watch or cut in:** a pointer shows where the agent clicks. Click or type to hold it
+  off for a moment, or press **Take Over** to keep it off until **Hand Back**.
+
+While the page or its address has the keyboard, `⌘L`, `⌘T`, `⌘W`, `⌘R`, `⌘[`, `⌘]` and
+`⇧⌘[`, `⇧⌘]` work as in any browser.
+
+The browser's profile starts empty and is deleted when it closes, so logins don't last.
+File pickers, date pickers and right-click menus don't work in it yet. See
+[Tools](../tools.md) for what the agent can do with it.
+
 ## Darken light websites
 
 When Browser is dark, a moon appears in the address field. Click it to show light websites in dark colors, using the same Adaptive Dark Mode as Safari. It applies to open and new tabs right away, without a reload. Sites with their own dark mode keep it, and sites that ask to stay light do.

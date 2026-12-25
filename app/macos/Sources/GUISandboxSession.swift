@@ -32,6 +32,30 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     @Published var takenOver = false
     @Published var activation: Activation = .unasked
 
+    /// The user clicked or typed in an app in Pcode moments ago, which holds the agent off.
+    @Published private(set) var userDriving = false
+    private var userStops: Timer?
+    static let userHold: TimeInterval = 2.5
+    /// Where the agent just clicked, in global points, for whoever is watching.
+    var onAgentPoint: ((CGPoint) -> Void)?
+    /// Why the apps can't be shown.
+    @Published var streamProblem: String?
+    /// The view of the apps, kept so hiding the tab doesn't lose the keyboard's target.
+    private(set) lazy var surface = GUISandboxSurface(session: self)
+
+    func userActed() {
+        if !userDriving { userDriving = true }
+        if let userStops { return userStops.fireDate = Date(timeIntervalSinceNow: Self.userHold) }
+        let timer = Timer(timeInterval: Self.userHold, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.userStops = nil
+                self?.userDriving = false
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        userStops = timer
+    }
+
     private(set) var allowlist = GUIAllowlist()
     /// `Process` handles for launched executables, to terminate them on close.
     var processes: [pid_t: Process] = [:]

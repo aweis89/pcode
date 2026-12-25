@@ -67,3 +67,74 @@ import Testing
         #expect(meter.summary == "3 fps · input 25 ms · p95 25 ms")
     }
 }
+
+@MainActor
+@Suite struct LiveStageTests {
+    @Test func browserKeysBelongToThePageOnlyWithTheirOwnModifiers() {
+        #expect(LiveBrowserShortcut(key: "l", flags: .command) == .address)
+        #expect(LiveBrowserShortcut(key: "W", flags: .command) == .closeTab)
+        #expect(LiveBrowserShortcut(key: "}", flags: [.command, .shift]) == .nextTab)
+        #expect(LiveBrowserShortcut(key: "l", flags: [.command, .option]) == nil)
+        #expect(LiveBrowserShortcut(key: "k", flags: .command) == nil)
+    }
+
+    @Test func serversAreTheUsersOwnAndThisProjectsComeFirst() {
+        let listening = LiveBrowserServer.parse(
+            "p10\ncnode\nn*:3000\nn[::1]:3000\np11\ncpython\nn127.0.0.1:8000\np12\ncrapportd\nn*:5000\np13\ncnode\nn127.0.0.1:51234\n")
+        #expect(listening.count == 5)
+        let folders: [Int32: String] = [
+            10: "/Users/me/other", 11: "/Users/me/shop/api", 12: "/", 13: "/Users/me/shop",
+        ]
+        let found = LiveBrowserServer.combine(listening, folders: folders, home: "/Users/me")
+        let ordered = LiveBrowserServer.ordered(found, project: "/Users/me/shop")
+        #expect(ordered.map(\.port) == [8000, 3000])
+        #expect(ordered.map { $0.belongs(to: "/Users/me/shop") } == [true, false])
+        #expect(!LiveBrowserServer(port: 1, command: "", directory: "/Users/me/shopping").belongs(to: "/Users/me/shop"))
+    }
+
+    @Test func recentsKeepAddressesWithoutTheirQueries() throws {
+        let defaults = try #require(UserDefaults(suiteName: "live-recents-\(UUID().uuidString)"))
+        LiveBrowserRecents.add("localhost:1", url: "http://localhost:1", to: defaults)
+        LiveBrowserRecents.add("https://a.example/x?token=1", url: "https://a.example/x?token=1", to: defaults)
+        LiveBrowserRecents.add("how to pick plums", url: "https://search.example/?q=plums", to: defaults)
+        LiveBrowserRecents.add("localhost:1", url: "http://localhost:1", to: defaults)
+        #expect(LiveBrowserRecents.all(defaults) == ["http://localhost:1", "https://a.example/x"])
+    }
+
+    @Test func hidingTheBrowserPutsTheInspectorBackAsItWas() {
+        let state = InspectorState(windowWidth: 1600)
+        state.selectTab(.activity)
+        let list = state.splitFraction
+        state.showLive()
+        #expect(state.isOpen && state.activeTab == .live && state.splitFraction > list)
+        state.showLive()  // Asked again, by the agent say: still remembers.
+        state.hideLive()
+        #expect(state.isOpen && state.activeTab == .activity && state.splitFraction == list)
+        state.close()
+        state.showLive()
+        state.hideLive()
+        #expect(!state.isOpen && state.activeTab == .activity)
+    }
+
+    @Test func aClickOnTheStageLandsWhereItLooks() throws {
+        let display = CGRect(x: 3000, y: 2000, width: 1920, height: 1080)
+        let crop = try #require(GUIStageLayout.crop(
+            windows: [CGRect(x: 3100, y: 2100, width: 800, height: 600), .zero], display: display))
+        #expect(crop == CGRect(x: 3084, y: 2084, width: 832, height: 632))
+        let stage = GUIStageLayout(crop: crop, view: CGSize(width: 416, height: 600))
+        #expect(stage.scale == 0.5)
+        #expect(stage.picture == CGRect(x: 0, y: 142, width: 416, height: 316))
+        #expect(stage.global(CGPoint(x: 208, y: 300)) == CGPoint(x: 3500, y: 2400))
+        #expect(stage.local(CGPoint(x: 3500, y: 2400)) == CGPoint(x: 208, y: 300))
+        #expect(stage.global(CGPoint(x: 208, y: 20)) == nil)
+        #expect(GUIStageLayout(crop: crop, view: CGSize(width: 5000, height: 5000)).scale == 1)
+        #expect(GUIStageLayout.crop(windows: [CGRect(x: 0, y: 0, width: 50, height: 50)], display: display) == nil)
+    }
+
+    @Test func theUsersInputHoldsTheAgentOffTheirApps() async {
+        let session = GUISandboxSession(id: "s", directory: "/tmp")
+        #expect(!session.userDriving)
+        session.userActed()
+        #expect(session.userDriving)
+    }
+}

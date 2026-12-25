@@ -264,10 +264,10 @@ struct BrowserTitleBarTests {
 
         let persistent = rightPad + 2 * toggle // Layout and notifications
         #expect(Metrics.trailingClearance(sessionVisible: true, showingBrowserToolbar: false, restoresSplit: true)
-            == persistent + 3 * toggle + 4)
+            == persistent + 4 * toggle + 4)
         #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: true, restoresSplit: true)
             == persistent + toggle + divider)
-        #expect(Metrics.trailingClearance(sessionVisible: true, showingBrowserToolbar: false) == persistent + 2 * toggle + 4)
+        #expect(Metrics.trailingClearance(sessionVisible: true, showingBrowserToolbar: false) == persistent + 3 * toggle + 4)
         #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: true) == persistent + divider)
         #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: false) == persistent + 4)
         #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: false, hasQuickKeys: true)

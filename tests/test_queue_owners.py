@@ -120,6 +120,7 @@ def test_holds_are_taken_by_the_work_they_are_for():
         ("controller.py", "SessionController.__init__"),  # Startup.
         ("controller.py", "SessionController.hold_for_move"),
         ("controller.py", "SessionController.set_browser_pane"),
+        ("controller.py", "SessionController.set_live_browser"),
         ("controller.py", "SessionController.start_history_task"),
         ("controller.py", "SessionController.navigate_tree"),
         ("side_questions.py", "SideQuestions.merge_thread"),

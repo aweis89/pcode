@@ -341,6 +341,14 @@ def _session_class():
             if popup in self.pages:  # Kept, not closed over the tab limit.
                 self._spawn(self._mark(popup))
 
+        def adopt(self, page) -> None:
+            """Drive a tab the user opened, like one opened here."""
+            self._wire_page(page)
+            self.pages.append(page)
+            if self.policy.enforced():
+                self._spawn(self._track_frames(page))
+            self._spawn(self._mark(page))
+
         async def _mark(self, page) -> None:
             """Prefix the tab's title, before the next navigation can outrun it.
 
@@ -546,6 +554,7 @@ def _toolset_class():
                 drove = await live.wait_for_agent_turn()
 
                 async def act():
+                    await self.adopt_offered_tab(live)
                     await live.begin_action()
                     result = await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
                     await self.show_live_target(live)
@@ -572,21 +581,48 @@ def _toolset_class():
                     result = text
             return result
 
+        async def adopt_offered_tab(self, live) -> None:
+            """Work in the tab the user was looking at when they sent their message."""
+            offered, live.control.offered = live.control.offered, ""
+            if not offered or offered == live.control.target:
+                return
+            session = self._session
+            try:
+                before = await session.ensure_page()
+                for page in list(before.context.pages):
+                    if await self._target_id(page) == offered:
+                        break
+                else:
+                    return  # Closed since.
+                if page not in session.pages:
+                    session.adopt(page)
+                session.page = page
+                if page is not before and before.url == "about:blank":
+                    await session.close_tab(before)  # Opened only to connect.
+                    session.page = page
+            except PlaywrightError, TimeoutError:
+                return  # The agent keeps the tab it had.
+
+        async def _target_id(self, page) -> str:
+            async with asyncio.timeout(2):
+                cdp = await page.context.new_cdp_session(page)
+                try:
+                    info = await cdp.send("Target.getTargetInfo")
+                finally:
+                    await cdp.detach()
+            return info["targetInfo"]["targetId"]
+
         async def show_live_target(self, live) -> None:
             """Tell the app which tab the agent is on."""
             page = self._session.page
             if page is None or page is self.__dict__.get("_pcode_shown"):
                 return
             try:
-                cdp = await page.context.new_cdp_session(page)
-                try:
-                    info = await cdp.send("Target.getTargetInfo")
-                finally:
-                    await cdp.detach()
-            except PlaywrightError:
+                target = await self._target_id(page)
+            except PlaywrightError, TimeoutError:
                 return  # The tab closed; the next action reports the one that replaced it.
             self.__dict__["_pcode_shown"] = page
-            await live.set_target(info["targetInfo"]["targetId"])
+            await live.set_target(target)
 
         async def _in_guarded_operation(self, action, timeout_ms, body, **kwargs):
             secrets_in = self._pcode_secrets

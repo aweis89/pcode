@@ -134,6 +134,8 @@ enum DebugInput {
         // `NSApp.sendEvent` would have run this first, as a local event monitor.
         if MainActor.assumeIsolated({ QuickKeys.shared.intercept(event, in: window) }) { return }
         if event.type == .keyDown,
+           MainActor.assumeIsolated({ LiveBrowserSurface.onScreen.allObjects.contains { $0.pageShortcut(event) } }) { return }
+        if event.type == .keyDown,
            PickerKeyMonitor.running.allObjects.contains(where: { $0.handle(event) == nil }) { return }
         if event.type == .keyDown, !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             if window.performKeyEquivalent(with: event) { return }

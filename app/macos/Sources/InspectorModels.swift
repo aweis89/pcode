@@ -21,10 +21,13 @@ enum InspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable, Send
         switch self {
         case .files: return "Files"
         case .activity: return "Activity"
-        case .gui: return "GUI"
-        case .live: return "Live"
+        case .gui: return "Apps"
+        case .live: return "Browser"
         }
     }
+
+    /// Shows something live to work in, rather than a list beside the conversation.
+    var isStage: Bool { self == .gui || self == .live }
 
     var systemImage: String {
         switch self {
@@ -916,6 +919,7 @@ final class InspectorState: ObservableObject {
     static let splitMinContainerWidth: CGFloat = 860
     static let minSplitWidth: CGFloat = 320
     static let defaultSplitFraction: CGFloat = 0.42
+    static let stageSplitFraction: CGFloat = 0.6
     static let minSplitFraction: CGFloat = 0.25
     static let maxSplitFraction: CGFloat = 0.72
 
@@ -1050,7 +1054,33 @@ final class InspectorState: ObservableObject {
         revealToken &+= 1
     }
     @Published var followAgent: Bool = true
-    @Published var splitFraction: CGFloat = InspectorState.defaultSplitFraction
+    /// A page or an app needs more room than a list, so those tabs keep a width of their own.
+    @Published private var listFraction: CGFloat = InspectorState.defaultSplitFraction
+    @Published private var stageFraction: CGFloat = InspectorState.stageSplitFraction
+    var splitFraction: CGFloat {
+        get { activeTab.isStage ? stageFraction : listFraction }
+        set { if activeTab.isStage { stageFraction = newValue } else { listFraction = newValue } }
+    }
+
+    // MARK: Live browser
+
+    /// What the browser button takes the inspector back to.
+    private var beforeLive: (tab: InspectorTab, open: Bool)?
+
+    func showLive() {
+        if !(isOpen && activeTab == .live) {
+            beforeLive = (activeTab == .live ? .files : activeTab, isOpen && activeTab != .live)
+        }
+        selectTab(.live)
+    }
+
+    func hideLive() {
+        let before = beforeLive ?? (.files, false)
+        beforeLive = nil
+        isExpanded = false
+        if !before.open { close() }
+        activeTab = before.tab
+    }
     @Published var focusedFilePath: String?
     /// Bumped to scroll the diff to `focusedFilePath` again when it hasn't changed.
     /// Bumped by `openChanges(filePath:)` / `select(_:)` even when the file is already focused.

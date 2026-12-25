@@ -73,6 +73,21 @@ the model) and `code`:
 | `launch_failed` | the app or binary did not start |
 | `unavailable` | Python-only: no attached Pcode.app answered (the app never sends it) |
 
+## The Apps tab
+
+`GUISandboxSurface.swift`. Shows a session's windows at up to 60 fps, cropped to them, and
+passes the user's mouse and keys on. It shares `LiveStage.swift` with the
+[live browser](live-browser.md).
+
+- `GUIStageLayout` maps between the view and global points. Clicks use the crop of the
+  frame on screen, so they land where they look even while windows move.
+- A click goes through `GUIGuards.owner` like the agent's: only apps this session launched.
+  The secure-field rule is the agent's alone, so the user can type a password.
+- The user's input holds the agent's next action for 2.5 s (`userActed`). **Take Over**
+  sets `paused`; **Move to My Screen** is the older `takeOver`.
+- Keys are copies of the real events. An input method composes in Pcode's window, not the
+  app's, so composed text doesn't get through.
+
 ## Recording
 
 `GUISandboxRecording.swift`. `GUIRecorder` owns one `SCStream`, filtered like a
