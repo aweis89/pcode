@@ -76,7 +76,7 @@ struct NativeActivityStrip: View {
     /// Context window usage (`42k/200k`) when the composer shows it on this row; empty otherwise.
     var context = ""
     var controlScale: CGFloat = 1
-    /// The transcript has scrolled away from its live end (`TranscriptLatestReader`).
+    /// The transcript has scrolled away from its end (`TranscriptLatestReader`).
     var showsLatest = false
     /// The MCP card was opened from the overflow menu, so it stays anchored there.
     @State private var mcpOpenedFromMenu = false
@@ -188,8 +188,9 @@ struct NativeActivityStrip: View {
 
     var body: some View {
         HStack(spacing: density.showsLabels ? 8 : 6) {
-            if showsLatest && session.isTurnRunning && !viewingWorker {
-                TranscriptLatestButton(pane: pane)
+            if showsLatest && !viewingWorker {
+                TranscriptLatestButton(
+                    pane: pane, isLive: session.isTurnRunning && !session.state.isOnlyMCPWork)
                     .layoutPriority(2)
             }
             if status.busy && session.state.isOnlyMCPWork {

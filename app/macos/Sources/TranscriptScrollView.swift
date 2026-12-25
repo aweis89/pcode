@@ -4,9 +4,11 @@ import QuartzCore
 import QuickLookUI
 import SwiftUI
 
-/// The live counterpart of Jump to bottom, outside the scrollback so it cannot cover text.
+/// Jump to bottom in the row above the editor, outside the scrollback so it covers no text.
+/// A running turn adds a spinner: there the button also resumes following.
 struct TranscriptLatestButton: View {
     let pane: SessionPane
+    let isLive: Bool
     @Environment(\.pcodeStripDensity) private var density
 
     var body: some View {
@@ -14,14 +16,17 @@ struct TranscriptLatestButton: View {
             pane.transcriptScrollView?.jumpToBottomPressed()
         } label: {
             HStack(spacing: 5) {
-                MinimalArcSpinner(primary: .pcodeRunning, secondary: .pcodeRunningTrail)
-                    .frame(width: 12, height: 12)
+                if isLive {
+                    MinimalArcSpinner(primary: .pcodeRunning, secondary: .pcodeRunningTrail)
+                        .frame(width: 12, height: 12)
+                }
                 Text(density.showsLabels ? "Latest ↓" : "↓").lineLimit(1)
             }
             .fixedSize()
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Follow the live transcript")
+        .help(isLive ? "Follow the live transcript" : "Jump to bottom")
         .accessibilityLabel("Latest")
     }
 }
@@ -30,7 +35,8 @@ struct TranscriptLatestButton: View {
 /// current one after the SwiftUI update, never a previous mount's queued visibility.
 private let pcodeTranscriptLatestChanged = PassthroughSubject<ObjectIdentifier, Never>()
 
-/// Whether `pane`'s transcript has scrolled away from its live end.
+/// Whether `pane`'s transcript has scrolled away from its end. While mounted, the row it
+/// builds is where the transcript's jump control shows.
 struct TranscriptLatestReader<Content: View>: View {
     let pane: SessionPane
     @ViewBuilder let content: (Bool) -> Content
@@ -44,23 +50,32 @@ struct TranscriptLatestReader<Content: View>: View {
         content(visible)
             .onAppear(perform: refresh)
             .onChange(of: pane.id) { _, _ in refresh() }
+            .background {
+                Color.clear
+                    .onAppear { pane.jumpControlRows += 1 }
+                    .onDisappear { pane.jumpControlRows -= 1 }
+                    .id(pane.id)
+            }
             .onReceive(
                 pcodeTranscriptLatestChanged.filter { $0 == ObjectIdentifier(pane) }.receive(on: DispatchQueue.main)
             ) { _ in refresh() }
     }
 }
 
-/// Shared chrome for the floating transcript navigation controls.
+/// Shared chrome for the floating transcript navigation controls: a round arrow at the
+/// transcript's trailing edge.
 final class TranscriptNavigationButton: NSButton {
+    static let side: CGFloat = 28
+
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         isBordered = false
         bezelStyle = .inline
-        imagePosition = .noImage
+        imagePosition = .imageOnly
         wantsLayer = true
-        layer?.cornerRadius = 14
+        layer?.cornerRadius = Self.side / 2
         layer?.borderWidth = 1
         let dropShadow = NSShadow()
         dropShadow.shadowColor = NSColor.black.withAlphaComponent(0.18)
@@ -75,6 +90,12 @@ final class TranscriptNavigationButton: NSButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func configure(symbol: String, label: String) {
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
+
     func applyTheme(_ theme: TranscriptTheme) {
         let bg = theme.isDark
             ? theme.background.blended(withFraction: 0.18, of: .white) ?? .windowBackgroundColor
@@ -85,29 +106,11 @@ final class TranscriptNavigationButton: NSButton {
             layer?.borderColor = border.cgColor
             layer?.shadowColor = NSColor.black.cgColor
         }
-        if imagePosition == .imageOnly {
-            contentTintColor = theme.foreground
-        } else {
-            applyTitle(foreground: theme.foreground)
-        }
-    }
-
-    private func applyTitle(foreground: NSColor) {
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-                .foregroundColor: foreground,
-                .paragraphStyle: style,
-            ])
-        sizeToFit()
+        contentTintColor = theme.foreground
     }
 }
 
-/// Non-interactive soft bottom-edge dissolve overlay shown while the smooth-scroll conveyor glides
-/// (and, as the Jump-to-bottom scrim, behind that pill so it never sits on legible text).
+/// Non-interactive soft bottom-edge dissolve overlay shown while the smooth-scroll conveyor glides.
 final class BottomDissolveView: NSView {
     private let gradientLayer = CAGradientLayer()
     private(set) var isActive = false
@@ -115,13 +118,11 @@ final class BottomDissolveView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// `opaqueFrom` is the fraction of the height (from the top) where the fade reaches full strength.
-    init(opaqueFrom: CGFloat = 1) {
+    init() {
         super.init(frame: .zero)
         wantsLayer = true
         gradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         gradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        gradientLayer.locations = [0, NSNumber(value: Double(min(1, max(0, opaqueFrom))))]
         gradientLayer.opacity = 0
         layer?.addSublayer(gradientLayer)
     }
@@ -287,24 +288,25 @@ final class WorkspacePreview: NSView {
 
 /// Native `NSScrollView` hosting `TranscriptDocumentView` with live-scroll observation
 /// (without overriding `scrollWheel`, preserving AppKit responsive scrolling), a soft bottom-edge
-/// dissolve during conveyor glides, and a floating "Jump to bottom" pill when scrolled up.
+/// dissolve during conveyor glides, and a "Jump to bottom" arrow when scrolled
+/// up with no row above the editor to hold that control.
 final class TranscriptScrollView: VirtualizedScrollView {
     let transcriptDocumentView: TranscriptDocumentView
     let textFinder = NSTextFinder()
     let jumpToBottomButton = TranscriptNavigationButton()
     let returnToPreviousButton = TranscriptNavigationButton()
     private let bottomDissolveView = BottomDissolveView()
-    /// Fades the lines under the Jump-to-bottom pill into the background while it shows, so
-    /// the pill never sits on top of legible answer text.
-    let jumpToBottomScrim = BottomDissolveView(opaqueFrom: 0.45)
-    /// The pill's distance above the bottom inset band, and the scrim's height above it.
-    static let jumpToBottomGap: CGFloat = 14
-    static let jumpToBottomHeight: CGFloat = 28
-    static let jumpToBottomScrimHeight: CGFloat = jumpToBottomGap * 2 + jumpToBottomHeight + 16
-    /// The document view wants the pill (scrolled away from the live end).
+    /// The document view wants a jump control (scrolled away from the end).
     private var jumpToBottomWanted = false
     private var composerToastCancellable: AnyCancellable?
-    /// A composer toast is showing where the pill sits: the pill steps aside until it goes.
+    /// The row above the editor holds the jump control, so nothing floats over the text.
+    var jumpControlInRow = false {
+        didSet {
+            guard jumpControlInRow != oldValue else { return }
+            applyJumpToBottomVisibility()
+        }
+    }
+    /// A composer toast is showing over the bottom edge: the arrow steps aside until it goes.
     var isJumpToBottomSuppressed = false {
         didSet {
             guard isJumpToBottomSuppressed != oldValue else { return }
@@ -461,7 +463,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
 
     var isJumpToBottomVisible: Bool { !jumpToBottomButton.isHidden }
 
-    /// Hide the pill while the pane's composer shows a toast (they share the same spot).
+    /// Hide the arrow while the pane's composer shows a toast, which can reach it in a narrow pane.
     func followComposerToast(_ toast: AnyPublisher<String?, Never>?) {
         composerToastCancellable = toast?
             .map { $0 != nil }
@@ -474,9 +476,10 @@ final class TranscriptScrollView: VirtualizedScrollView {
     private var turnSubscription: AnyCancellable?
 
     /// A parked transcript can be remounted in another presentation of the same pane.
-    /// Bind only the native transcript; unrelated viewers use their ordinary jump pill.
+    /// Bind only the native transcript; unrelated viewers use their floating jump arrow.
     func followTurn(in pane: SessionPane?) {
         turnPane = pane
+        jumpControlInRow = (pane?.jumpControlRows ?? 0) > 0
         turnSubscription = pane?.composer.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.syncTurnPhase() }
@@ -498,10 +501,9 @@ final class TranscriptScrollView: VirtualizedScrollView {
             guard document.turnPhaseView != nil else { return }
             document.setTurnPhaseView(nil)
         }
-        applyJumpToBottomVisibility()
     }
 
-    var showsLatest: Bool { isContentVisible && jumpToBottomWanted && transcriptDocumentView.turnPhaseView != nil }
+    var showsLatest: Bool { isContentVisible && jumpToBottomWanted && jumpControlInRow }
 
     private func notifyLatestChanged() {
         guard let pane = turnPane, pane.transcriptScrollView === self else { return }
@@ -510,10 +512,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
 
     private func applyJumpToBottomVisibility() {
         notifyLatestChanged()
-        let visible = jumpToBottomWanted && transcriptDocumentView.turnPhaseView == nil && !isJumpToBottomSuppressed
-        jumpToBottomButton.isHidden = !visible
-        if visible { layoutJumpToBottomButton() }
-        if jumpToBottomScrim.isActive != visible { jumpToBottomScrim.setActive(visible) }
+        jumpToBottomButton.isHidden = !jumpToBottomWanted || jumpControlInRow || isJumpToBottomSuppressed
     }
 
     /// What the plan drawer covers at the top. A transcript that fills the pane stays put, and
@@ -626,12 +625,10 @@ final class TranscriptScrollView: VirtualizedScrollView {
 
         bottomDissolveView.applyTheme(theme)
         addSubview(bottomDissolveView)
-        jumpToBottomScrim.applyTheme(theme)
-        addSubview(jumpToBottomScrim)
         streamingThumb.isHidden = true
         addSubview(streamingThumb)
 
-        jumpToBottomButton.title = "↓  Jump to bottom"
+        jumpToBottomButton.configure(symbol: "chevron.down", label: "Jump to bottom")
         jumpToBottomButton.isHidden = true
         jumpToBottomButton.target = self
         jumpToBottomButton.action = #selector(jumpToBottomPressed)
@@ -639,12 +636,8 @@ final class TranscriptScrollView: VirtualizedScrollView {
         jumpToBottomButton.applyTheme(theme)
         addSubview(jumpToBottomButton)
 
-        let returnLabel = "Return to previous position"
         returnToPreviousButton.isHidden = true
-        returnToPreviousButton.imagePosition = .imageOnly
-        returnToPreviousButton.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: returnLabel)
-        returnToPreviousButton.toolTip = returnLabel
-        returnToPreviousButton.setAccessibilityLabel(returnLabel)
+        returnToPreviousButton.configure(symbol: "chevron.up", label: "Return to previous position")
         returnToPreviousButton.target = self
         returnToPreviousButton.action = #selector(returnToPreviousPressed)
         returnToPreviousButton.applyTheme(theme)
@@ -903,7 +896,6 @@ final class TranscriptScrollView: VirtualizedScrollView {
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)
-        jumpToBottomScrim.applyTheme(theme)
     }
 
     @objc private func returnToPreviousPressed() {
@@ -1039,28 +1031,16 @@ final class TranscriptScrollView: VirtualizedScrollView {
         let bottomOffset = bottomContentInsetValue
         let dissolveY: CGFloat = isFlipped ? (bounds.height - bottomOffset - dissolveH) : bottomOffset
         bottomDissolveView.frame = CGRect(x: 0, y: dissolveY, width: bounds.width, height: dissolveH)
-        layoutJumpToBottomButton()
 
         let viewport = contentView.frame
-        let side: CGFloat = 28
+        let side = TranscriptNavigationButton.side
         let x = userInterfaceLayoutDirection == .rightToLeft ? viewport.minX + 20 : viewport.maxX - side - 20
         let top = topContentInsetValue + 12
         let y = isFlipped ? viewport.minY + top : viewport.maxY - side - top
         returnToPreviousButton.frame = CGRect(x: x, y: y, width: side, height: side)
-    }
-
-    private func layoutJumpToBottomButton() {
-        let naturalWidth = ceil(jumpToBottomButton.fittingSize.width)
-        let width = max(136, naturalWidth + 24)
-        let height = Self.jumpToBottomHeight
-        let gap = Self.jumpToBottomGap
-        let x = floor((bounds.width - width) * 0.5)
-        let bottomOffset = bottomContentInsetValue
-        let y: CGFloat = isFlipped ? (bounds.height - bottomOffset - height - gap) : (bottomOffset + gap)
-        jumpToBottomButton.frame = CGRect(x: x, y: y, width: width, height: height)
-        let scrimHeight = Self.jumpToBottomScrimHeight
-        let scrimY: CGFloat = isFlipped ? (bounds.height - bottomOffset - scrimHeight) : bottomOffset
-        jumpToBottomScrim.frame = CGRect(x: 0, y: scrimY, width: bounds.width, height: scrimHeight)
+        let bottom = bottomOffset + 12
+        let jumpY = isFlipped ? bounds.height - bottom - side : bottom
+        jumpToBottomButton.frame = CGRect(x: x, y: jumpY, width: side, height: side)
     }
 }
 
