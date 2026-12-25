@@ -1128,6 +1128,8 @@ final class Workspace: ObservableObject {
             }
         case "review":
             pane.openForReview()
+        case SessionAttention.handover:
+            pane.showLiveBrowser()
         default:
             break
         }
@@ -3496,6 +3498,9 @@ final class Workspace: ObservableObject {
         // callbacks to the long-lived owner and resolve UI targets at delivery.
         if let sharedOwner { return sharedOwner.adopt(pane) }
         MainActor.assumeIsolated {
+            pane.onLiveHandedBack = { [weak pane, attention = resources.attention] in
+                if let id = pane?.sessionID { attention.handedBack(id) }
+            }
             pane.onBrowserActionReveal = { [weak self, weak pane] isRequestHuman in
                 guard let pane, let owner = self?.presentation(for: pane) else { return }
                 owner.revealSessionBrowserPassively(for: pane, isRequestHuman: isRequestHuman)

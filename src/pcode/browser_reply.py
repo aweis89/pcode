@@ -10,14 +10,20 @@ import asyncio
 import re
 import time
 from difflib import SequenceMatcher
+from urllib.parse import urlsplit
 
 # Actions whose reply carries the page's text.
 ACTIONS = frozenset({"click", "type_text", "press_key", "select_option", "hover", "scroll"})
+
+# Those that open a page, and send all of its text.
+LOADS = frozenset({"navigate", "go_back", "go_forward"})
 
 # A page is settled once nothing it asked for since the action has been pending this long.
 QUIET_SECONDS = 0.2
 # Some requests are held open for good, waiting for news.
 SETTLE_SECONDS = 2.0
+# An app that draws itself starts out with no text at all.
+EMPTY_SECONDS = 5.0
 # Fewer unchanged lines than this in a row are kept, so what changed keeps its context.
 _RUN = 8
 _CONTEXT = 2
@@ -26,14 +32,16 @@ _REMOVED_LINES = 6
 _REMOVED_CHARS = 300
 
 STILL_LOADING = "[The page is still waiting for something it asked for, so more may change.]"
+EMPTY = "[The page shows no text yet. It may still be loading, or be an image: try `screenshot`.]"
 NEW_TAB = "[A new tab opened. `tabs` lists it and switches to it.]"
 
 
 class Watch:
     """What a page has asked for since an action began."""
 
-    def __init__(self, page) -> None:
+    def __init__(self, page, opening: bool = False) -> None:
         self.page = page
+        self.opening = opening  # The action opens a page, rather than acts on one.
         self._pending: set = set()
         self._last = 0.0
 
@@ -58,14 +66,69 @@ class Watch:
             self._pending.discard(request)
             self._last = time.monotonic()
 
-    async def settled(self) -> bool:
+    async def settled(self, seconds: float | None = None) -> bool:
         """Wait for what the action set off to load and be drawn; False if some never did."""
+        seconds = SETTLE_SECONDS if seconds is None else seconds
         start = self._last = time.monotonic()
-        while (now := time.monotonic()) - start < SETTLE_SECONDS:
+        while (now := time.monotonic()) - start < seconds:
             if not self._pending and now - self._last >= QUIET_SECONDS:
                 return True
             await asyncio.sleep(0.05)
         return not self._pending
+
+
+async def drawn(page, read, watch: Watch, seconds: float = EMPTY_SECONDS) -> tuple[str, bool]:
+    """The text of a page just opened, by `read`, once it has any, and whether it settled.
+
+    Waits `seconds` at most, or what is left of them, besides the reads themselves.
+    """
+    from playwright.async_api import Error as PlaywrightError
+
+    end = time.monotonic() + min(seconds, EMPTY_SECONDS)
+
+    def left(most: float) -> float:
+        return max(0.0, min(most, end - time.monotonic()))
+
+    settled = await watch.settled(left(SETTLE_SECONDS))
+    if (text := await read()).strip():
+        return text, settled
+    try:
+        scripts = page.evaluate("document.scripts.length > 0")
+        scripted = await asyncio.wait_for(scripts, left(EMPTY_SECONDS))
+    except PlaywrightError, TimeoutError:
+        scripted = True  # On its way to another page, or too busy to say.
+    # Without a script nothing is going to draw it, unless one just did and removed itself.
+    while not (text := await read()).strip():
+        if not scripted or not left(1):
+            return EMPTY, settled
+        await asyncio.sleep(0.2)
+    settled = await watch.settled(left(SETTLE_SECONDS))  # That was only the first of it.
+    return await read(), settled
+
+
+def site(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+
+
+# Keys that type nothing. Any other could spell out a PIN or password pressed key by key.
+_NAMED_KEYS = frozenset(
+    "Enter Escape Tab Backspace Delete Insert Home End PageUp PageDown "
+    "ArrowUp ArrowDown ArrowLeft ArrowRight".split()
+) | {f"F{number}" for number in range(1, 13)}
+_COMMAND_KEYS = frozenset({"Control", "Meta", "ControlOrMeta"})
+_HELD_KEYS = _COMMAND_KEYS | {"Shift", "Alt"}
+
+
+def named_key(key: str) -> str:
+    """The key as shown to someone watching, or nothing when it may type a character."""
+    *held, last = key.split("+")
+    if not _HELD_KEYS.issuperset(held):
+        return ""
+    shortcut = len(last) == 1 and "Alt" not in held and not _COMMAND_KEYS.isdisjoint(held)
+    return key if last in _NAMED_KEYS or shortcut else ""
 
 
 def changes(read: str, now: str) -> str:

@@ -11,6 +11,82 @@ import Testing
             characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
     }
 
+    private func browser() throws -> LiveBrowser {
+        let nobody = try #require(URL(string: "ws://127.0.0.1:1/x"))
+        return LiveBrowser(chrome: nobody, control: nobody)
+    }
+
+    private func state(_ name: String? = nil, driver: String = "agent", held: Bool = false, reason: String = "") -> [String: Any] {
+        ["type": "state", "driver": driver, "held": held, "reason": reason, "target": "",
+         "action": name.map { ["name": $0, "detail": ""] } ?? NSNull()]
+    }
+
+    @Test func theAgentsActionShowsUntilTheUserDrives() throws {
+        let browser = try browser()
+        browser.heardFromHost(state("click"))
+        #expect(browser.action?.caption == "Clicking")
+        browser.heardFromHost(state())  // Over in a blink, so it stays a moment.
+        #expect(browser.action != nil && !browser.isAsking)
+        browser.heardFromHost(state("get_text"))
+        #expect(browser.action?.caption == "Reading the page")
+        browser.heardFromHost(state(driver: "user", held: true, reason: "Sign in"))
+        #expect(browser.action == nil && browser.isAsking)
+        browser.heardFromHost(state(driver: "user", held: true))  // Take Over: they weren't asked to.
+        #expect(!browser.isAsking)
+    }
+
+    @Test func onlyTheAgentTakingOverAgainEndsTheRequest() throws {
+        let browser = try browser()
+        var (answered, handedBack) = (0, 0)
+        browser.onHandedBack = { handedBack += 1 }
+        browser.heardFromHost(state(driver: "user", held: true, reason: "Sign in"))
+        browser.whenHandedBack { answered += 1 }
+        browser.heardFromHost(state())
+        #expect(answered == 1 && handedBack == 1)
+        browser.heardFromHost(state(driver: "user", held: true, reason: "Sign in"))
+        browser.whenHandedBack { answered += 1 }
+        browser.close()  // The agent still waits, and asks again.
+        #expect(answered == 2 && handedBack == 1)
+    }
+
+    @Test func captionsNameTheSiteAndTheKeyButNeverText() throws {
+        func caption(_ name: String, _ detail: String = "") throws -> String {
+            try #require(LiveAgentAction(["name": name, "detail": detail])).caption
+        }
+        #expect(try caption("navigate", "example.com") == "Opening example.com")
+        #expect(try caption("press_key", "Enter") == "Pressing Enter")
+        #expect(try caption("press_key") == "Pressing a key")
+        #expect(try caption("type_text", "hunter2") == "Typing")
+        #expect(try caption("some_new_tool") == "Working")
+        #expect(LiveAgentAction(NSNull()) == nil)
+    }
+
+    @Test func theCursorGoesWithTheAgent() {
+        let overlay = LiveAgentOverlay()
+        overlay.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        overlay.move(to: CGPoint(x: 40, y: 50), pressed: true)
+        #expect(overlay.debugState["shown"] as? Bool == true)
+        #expect(overlay.debugState["x"] as? CGFloat == 40)
+        #expect((overlay.sublayers?.count ?? 0) > 3)
+        overlay.hide()
+        #expect(overlay.sublayers?.count == 3)  // No ripple plays on over the user's page.
+        #expect(overlay.debugState["shown"] as? Bool == false)
+    }
+
+    @Test func handingBackClearsOnlyTheRequestForIt() {
+        let store = SessionAttentionStore()
+        func flag(_ kind: String) -> SessionAttention {
+            SessionAttention(id: "live-\(kind)", sessionID: "live-handover-test", kind: kind, message: "Sign in")
+        }
+        store.receive(flag("question"))
+        store.handedBack("live-handover-test")
+        #expect(store.event(for: "live-handover-test")?.kind == "question")
+        store.receive(flag(SessionAttention.handover))
+        #expect(store.event(for: "live-handover-test")?.label == "Your turn")
+        store.handedBack("live-handover-test")
+        #expect(store.event(for: "live-handover-test") == nil)
+    }
+
     @Test func aTypedCharacterCarriesItsText() throws {
         let params = LiveBrowserKeys.down(try key("A", code: 0, .shift), typed: "A", commands: [])
         #expect(params["type"] as? String == "keyDown")

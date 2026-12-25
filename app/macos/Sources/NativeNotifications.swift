@@ -84,7 +84,8 @@ final class NativeNotifications: NSObject, UNUserNotificationCenterDelegate {
             let content = UNMutableNotificationContent()
             content.title = settings.previews ? "\(event.displayTitle) · \(event.label)" : "Pcode"
             content.body = settings.previews ? event.summaryLine : event.label
-            content.categoryIdentifier = event.isPersistentAttention ? Self.attention : Self.notice
+            content.categoryIdentifier = event.isPersistentAttention
+                && event.kind != SessionAttention.handover ? Self.attention : Self.notice
             if settings.groupBySession { content.threadIdentifier = event.sessionID }
             if settings.sounds && event.isActionable { content.sound = .default }
             content.userInfo = [

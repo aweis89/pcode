@@ -16,6 +16,7 @@ from pcode import notifications as notif
 from pcode.aside_guard import AsideGuard
 from pcode.ext import ExtensionAPI
 from pcode.extensions import notify as notify_ext
+from pcode.sessions import SavedSession
 
 
 class _FakeUI:
@@ -366,6 +367,17 @@ def test_only_a_real_message_settles_a_question(tmp_path, monkeypatch):
     notif.publish(session_dir=session_dir, session_id="sess-ask", kind="blocked", message="No key")
     notif.message_arrived(session_dir, "sess-ask", "job")
     assert notif.load_attention(session_dir, "sess-ask") is None
+
+
+def test_a_dead_hosts_hand_over_is_dropped_when_the_session_opens(tmp_path):
+    saved = SavedSession.create("test", tmp_path, tmp_path / "sessions")
+    directory, root, identity = saved.directory, saved.directory.parent, saved.info.id
+    for kind, kept in (("handover", False), ("question", True)):
+        notif.publish(session_dir=root, session_id=identity, kind=kind, message="Sign in")
+        saved.close()
+        saved = SavedSession(directory, saved.info)
+        assert (notif.load_attention(root, identity) is not None) == kept
+    saved.close()
 
 
 def test_an_open_question_is_not_replaced(tmp_path, monkeypatch):

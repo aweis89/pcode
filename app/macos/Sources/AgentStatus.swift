@@ -237,6 +237,7 @@ final class AgentStatusStore: ObservableObject {
             if owner.browser.isFullWidth { owner.browser.dismiss() }
             owner.select(pane)
             owner.window?.makeKeyAndOrderFront(nil)
+            if item.question?.kind == SessionAttention.handover { pane.showLiveBrowser() }
             return true
         }
         return item.sessionID.map { open(sessionID: $0) } ?? false

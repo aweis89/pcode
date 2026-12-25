@@ -58,7 +58,7 @@ struct NotificationSettings: Sendable {
 
     func allows(_ kind: String) -> Bool {
         switch kind {
-        case "question", "approval": questions
+        case "question", "approval", SessionAttention.handover: questions
         case "blocked", "failed", "incomplete": issues
         case "completed": completions
         case "info": info

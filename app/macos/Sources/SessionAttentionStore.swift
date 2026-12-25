@@ -99,11 +99,17 @@ final class SessionAttentionStore: ObservableObject {
         }
     }
 
+    /// The live browser is the agent's again. pcode removes the file as well, unseen from here.
+    @MainActor
+    func handedBack(_ sessionID: String) {
+        if bySession[sessionID]?.kind == SessionAttention.handover { dismiss(sessionID) }
+    }
+
     /// A new turn answers whatever the session last asked for, unless that arrived moments ago:
     /// a fast mid-turn `notify_user` can get here ahead of the host poll.
     func turnStarted(_ sessionID: String, now: Date) {
         guard let current = bySession[sessionID], !receivedRecently(sessionID, now: now) else { return }
-        guard current.kind == "question" else { return settled(current) }
+        guard ["question", SessionAttention.handover].contains(current.kind) else { return settled(current) }
         // A finished job or a scheduled prompt starts turns too, and answers nothing. pcode
         // removes the file when a message does, moments after the host starts working.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in

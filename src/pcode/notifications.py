@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-KINDS = ("question", "blocked", "incomplete", "info")
-ATTENTION_KINDS = frozenset({"question", "blocked", "incomplete"})
+KINDS = ("question", "handover", "blocked", "incomplete", "info")
+ATTENTION_KINDS = frozenset({"question", "handover", "blocked", "incomplete"})
 ATTENTION_FILE = "attention.json"
 # What starts a turn, or joins one, with no answer in it (`Steer.source`).
 UNATTENDED_SOURCES = frozenset({"job", "schedule", "side"})
@@ -233,9 +233,13 @@ def message_arrived(session_dir: Path, session_id: str, source: str = "") -> Non
     """A message reached the session, which settles whatever it had asked for.
 
     A question is the exception for messages nobody wrote: a finished job or a scheduled
-    prompt gets the agent going again without answering anything.
+    prompt gets the agent going again without answering anything. A hand-over is settled by
+    whoever waits for it: a sub-agent's goes on after a message.
     """
-    if source in UNATTENDED_SOURCES and has_open_question(session_dir, session_id):
+    flag = load_attention(session_dir, session_id)
+    if flag is None or flag.kind == "handover":
+        return
+    if flag.kind == "question" and source in UNATTENDED_SOURCES:
         return
     clear_attention(session_dir, session_id)
 
@@ -243,6 +247,20 @@ def message_arrived(session_dir: Path, session_id: str, source: str = "") -> Non
 def has_open_question(session_dir: Path, session_id: str) -> bool:
     flag = load_attention(session_dir, session_id)
     return flag is not None and flag.kind == "question"
+
+
+def settle(session_dir: Path, event: SessionNotification) -> None:
+    """Remove `event`'s flag, unless the session has asked for something else since."""
+    flag = load_attention(session_dir, event.session_id)
+    if flag is not None and flag.id == event.id:
+        clear_attention(session_dir, event.session_id)
+
+
+def forget_hand_over(directory: Path) -> None:
+    """Drop what a host that died was waiting for; called with the session's lock."""
+    flag = load_attention(directory.parent, directory.name)
+    if flag is not None and flag.kind == "handover":
+        clear_attention(directory.parent, directory.name)
 
 
 def clear_attention(session_dir: Path, session_id: str) -> bool:

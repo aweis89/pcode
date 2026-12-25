@@ -227,11 +227,12 @@ To get ordinary cards and macOS alerts instead, turn off **Show questions over a
 
 ## Notifications and one-click replies
 
-Pcode.app tracks approvals, failures and completions. Agents can also raise four kinds of notifications:
+Pcode.app tracks approvals, failures and completions. Agents can also raise five kinds of notifications:
 
 | Kind | When it fires | Moves to Needs You |
 | --- | --- | --- |
 | **Question** | The agent needs a choice or clarification | Yes |
+| **Your turn** | The agent is waiting for you in the [live browser](browser.md#live-browser-experimental) | Yes |
 | **Blocked** | Something outside the agent's reach stopped it (missing credentials, permissions) | Yes |
 | **Incomplete** | Only part of the request finished, a rule could not be met, or a scheduled run failed | Yes |
 | **Notice** | Heads-up that requires no action | No |

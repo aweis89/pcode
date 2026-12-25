@@ -195,7 +195,7 @@ private struct NotificationCard: View {
                     .onReceive(watcher.draft(for: event).$answers) { answers in
                         drafting = answers.contains { !$0.isEmpty }
                     }
-            } else if event.isPersistentAttention {
+            } else if event.isPersistentAttention, event.kind != SessionAttention.handover {  // Answered in the browser.
                 replyControls.disabled(watcher.replyingIDs.contains(event.id))
             }
             actions

@@ -257,7 +257,8 @@ struct NotificationsTests {
 
     @Test func attentionKindsHaveDistinctMarks() {
         let kinds = ["question", "blocked", "incomplete"]
-        #expect(Set(kinds.map(SessionAttention.symbolName(forKind:))).count == kinds.count)
+        let symbols = Set((kinds + [SessionAttention.handover]).map(SessionAttention.symbolName(forKind:)))
+        #expect(symbols.count == kinds.count + 1)
         #expect(Set(kinds.map(SessionAttention.tintColor(forKind:))).count == kinds.count)
         let attn = SessionAttention(
             id: "a1", sessionID: "s", kind: "blocked", message: "No token", question: "Add one?")

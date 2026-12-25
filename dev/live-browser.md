@@ -39,6 +39,7 @@ key. Only the question of who may drive goes through the host.
 - Refusing is needed because Playwright can't recall a click it is waiting to make.
   A refused script is answered as if it threw: Playwright gives up at once on that,
   and retries a plain protocol error until the tool times out.
+- `browser_request_human` also ends when the user sends a message: it may be the answer.
 - An action the user cut into stays refused until it has unwound, even if they hand
   back first.
 - Scrolling and hovering while the agent is acting do nothing, so watching is safe.
@@ -85,13 +86,22 @@ to open one profile twice, so every live browser starts on a copy.
 
 ## Tabs
 
+- The agent's first use of a browser shows it, even if it was open and hidden. After that only
+  `browser_request_human` does (`LiveBrowser.introduced`).
 - Hiding the tab leaves Chrome running. Closing the last tab, or **Quit Browser**, ends it.
 - When a turn starts, the app offers the tab on screen (`offer`), and the agent's next
   browser action moves there. That is what makes "fix this page" work. It is offered only
   then, so a tab the user glances at mid-turn never pulls the agent away.
 - Tabs neither of them opened (a managed Chrome's extensions open some) stay out of the tab
   strip and are listed in the `…` menu.
-- The relay sends the app the agent's mouse position, drawn as a pointer over the page.
+- The relay sends the app the agent's mouse position and its current action (`action` in
+  `state`: the tool, and a site or named key, never text it types). `LiveAgentOverlay` draws
+  them over Chrome's frames. Nothing is put into the page, so sites can't see it and it is
+  never in the agent's screenshots. The app measures the highlighted element itself.
+- `browser_request_human` raises an attention flag of kind `handover`, so every place that
+  lists sessions shows it. An open question keeps its own flag instead. The hand-back, a
+  message or quitting removes it, in the app (`handedBack`) and on disk (`settle`).
+- Core Animation effects are missing from `gdbg.py snap`, which draws the end state.
 
 ## Traps
 
