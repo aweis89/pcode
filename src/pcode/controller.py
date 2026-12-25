@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from filelock import Timeout
 
-from pcode import agent_policy, claude_notices
+from pcode import agent_policy, claude_notices, secret_sharing
 from pcode.activity import BusySource
 from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
@@ -953,7 +953,7 @@ class SessionController:
                 "Share a secret the agent can use but not see: NAME [HOST ...] / forget NAME",
                 self.secret,
                 free_arguments=True,
-                argument_provider=self.secret_arguments,
+                argument_provider=secret_sharing.command_arguments,
                 group="Session",
             ),
             Command(
@@ -3007,15 +3007,8 @@ class SessionController:
         profile_secrets.apply(profile_id)
         self.view.note(f"{done}. Shell commands see the change from the next session.")
 
-    def secret_arguments(self) -> tuple[str, ...]:
-        from pcode.secret_sharing import command_arguments
-
-        return command_arguments()
-
     async def secret(self, argument: str) -> None:
-        from pcode.secret_sharing import run_command
-
-        await run_command(self.view, argument)
+        await secret_sharing.run_command(self.view, argument)
 
     # --- Preferences the session saves (model, effort, autocompact) ---
 

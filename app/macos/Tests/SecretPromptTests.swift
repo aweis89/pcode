@@ -84,7 +84,7 @@ import Testing
         prompt.alert.buttons[0].performClick(nil)
         try await until { reply != nil }
         #expect(reply?["value"] as? String == "typed-value-1")
-        #expect(session.secretAlert == nil && session.secretToken == nil)
+        #expect(session.secretPrompt == nil)
     }
 
     @Test(arguments: [false, true]) func dismissingClosesOnlyTheMatchingPrompt(queued: Bool) async throws {

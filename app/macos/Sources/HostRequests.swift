@@ -187,7 +187,7 @@ enum HostRequests {
         title: String, prompt: String, detail: String, session: ComposerSession,
         completion: @escaping (String?) -> Void
     ) {
-        guard session.secretAlert == nil, let window = promptWindow(for: session) else {
+        guard session.secretPrompt == nil, let window = promptWindow(for: session) else {
             // One prompt at a time, and never an app-modal one with no window to own it.
             completion(nil)
             return
@@ -201,9 +201,9 @@ enum HostRequests {
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
-        session.secretAlert = alert
+        session.secretPrompt = OpenSecretPrompt(alert: alert, window: window)
         alert.beginSheetModal(for: window) { [weak session] response in
-            session?.secretAlert = nil
+            session?.secretPrompt = nil
             completion(response == .alertFirstButtonReturn ? field.stringValue : nil)
         }
     }

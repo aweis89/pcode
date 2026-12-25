@@ -1,5 +1,19 @@
 import AppKit
 
+/// The secret prompt on screen for a pane, whoever asked for it.
+struct OpenSecretPrompt {
+    let alert: NSAlert
+    /// Names a `share_secret` prompt, so the host can dismiss that one and no other.
+    var token = ""
+    /// A sheet waiting behind another has no `sheetParent` yet, so keep where it belongs.
+    weak var window: NSWindow?
+
+    func cancel() {
+        (alert.window.sheetParent ?? window)?
+            .endSheet(alert.window, returnCode: .alertSecondButtonReturn)
+    }
+}
+
 /// Asks for a secret the agent may use by name but never sees (`pcode.secret_sharing`,
 /// which describes the request and the reply).
 ///
@@ -111,7 +125,7 @@ extension HostRequests {
     static func shareSecret(
         _ request: [String: Any], session: ComposerSession, completion: @escaping ([String: Any]) -> Void
     ) {
-        guard session.secretAlert == nil, let window = promptWindow(for: session) else {
+        guard session.secretPrompt == nil, let window = promptWindow(for: session) else {
             completion(["status": SecretPrompt.unavailable])
             return
         }
@@ -125,22 +139,17 @@ extension HostRequests {
         _ prompt: SecretPrompt, on window: NSWindow, session: ComposerSession,
         completion: @escaping ([String: Any]) -> Void
     ) {
-        session.secretAlert = prompt.alert
-        session.secretToken = prompt.token
-        session.secretWindow = window
+        session.secretPrompt = OpenSecretPrompt(alert: prompt.alert, token: prompt.token, window: window)
         // The closure keeps the prompt alive for as long as the sheet is up.
         prompt.alert.beginSheetModal(for: window) { [weak session] response in
-            session?.secretAlert = nil
-            session?.secretToken = nil
-            session?.secretWindow = nil
+            session?.secretPrompt = nil
             completion(prompt.reply(for: response))
         }
     }
 
     /// The turn that asked is gone. A late dismissal must not close a newer prompt.
     static func dismissSecret(token: String, session: ComposerSession) {
-        guard !token.isEmpty, session.secretToken == token,
-              let alert = session.secretAlert, let parent = alert.window.sheetParent ?? session.secretWindow else { return }
-        parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
+        guard !token.isEmpty, let prompt = session.secretPrompt, prompt.token == token else { return }
+        prompt.cancel()
     }
 }
