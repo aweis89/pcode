@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// The guides that join an expanded sub-agent to the rows nested under it.
+/// The guides that join an expanded sub-agent, or the live heading, to the rows under it.
 ///
 /// Nested rows are only shifted right, which leaves the eye to work out where a sub-agent's
 /// calls end and the lead agent's resume. One hairline per nesting level drops from under
@@ -101,7 +101,90 @@ enum NestingGuides {
     }
 }
 
+/// Draws the guides, and moves them along with the rows they join.
+final class NestingGuideLayer: CAShapeLayer {
+    /// What is on screen at some moment, for a later one to move from.
+    struct Drawn {
+        fileprivate let path: CGPath
+        fileprivate let spines: [CGFloat]
+    }
+
+    private(set) var guides: [NestingGuides.Guide] = []
+
+    override init() {
+        super.init()
+        fillColor = nil
+        lineWidth = NestingGuides.lineWidth
+        lineCap = .round
+        lineJoin = .round
+        opacity = 0
+        // Under the rows: a guide passes beside them and meets an expanded card's edge.
+        zPosition = -1
+        actions = ["path": NSNull(), "opacity": NSNull(), "strokeColor": NSNull(), "contentsScale": NSNull()]
+    }
+
+    override init(layer: Any) { super.init(layer: layer) }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func show(_ guides: [NestingGuides.Guide], color: CGColor, scale: CGFloat) {
+        self.guides = guides
+        opacity = guides.isEmpty ? 0 : 1
+        strokeColor = color
+        contentsScale = scale
+        path = NestingGuides.path(for: guides)
+    }
+
+    /// Nil when nothing is drawn.
+    var drawn: Drawn? {
+        guard !guides.isEmpty, let path else { return nil }
+        // Partway through a glide the screen lags the model. Before its first frame there is
+        // nothing on screen to go by.
+        let gliding = animation(forKey: Self.glideKey) == nil ? nil : presentation()?.path
+        return Drawn(path: gliding.flatMap { $0.isEmpty ? nil : $0 } ?? path, spines: guides.map(\.x))
+    }
+
+    /// Move from what was drawn, `shift` points away, to what is now, in step with the rows'
+    /// own glide (`glideRow`). The first guide fades in; ones that join other rows than before
+    /// just change.
+    func glide(from start: Drawn?, shift: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+        guard !guides.isEmpty else { return removeAllAnimations() }
+        guard let start else {
+            return animate("opacity", from: 0, to: 1, duration: duration, timing: timing, key: Self.fadeKey)
+        }
+        guard start.spines == guides.map(\.x) else { return removeAnimation(forKey: Self.glideKey) }
+        var offset = CGAffineTransform(translationX: 0, y: shift)
+        guard let from = start.path.copy(using: &offset), from != path else { return }
+        animate("path", from: from, to: path, duration: duration, timing: timing, key: Self.glideKey)
+    }
+
+    private func animate(
+        _ keyPath: String, from: Any?, to: Any?, duration: CFTimeInterval, timing: CAMediaTimingFunction, key: String
+    ) {
+        let animation = CABasicAnimation(keyPath: keyPath)
+        animation.fromValue = from
+        animation.toValue = to
+        animation.duration = duration
+        animation.timingFunction = timing
+        add(animation, forKey: key)
+    }
+
+    private static let glideKey = "pcode.guides.glide"
+    private static let fadeKey = "pcode.guides.fade"
+}
+
 extension TranscriptDocumentView {
+    /// How deep the row at `index` is shown. The work after the live heading counts as nested
+    /// in it, as it will be once it folds, so opening the heading doesn't move the calls running
+    /// below. Only the layout knows; the row's own `depth` still says what it belongs to.
+    func shownDepth(at index: Int) -> Int { items[index].depth + (isLiveWork(at: index) ? 1 : 0) }
+
+    /// Whether the row at `index` is work after the live heading.
+    func isLiveWork(at index: Int) -> Bool {
+        firstLiveWorkID.flatMap(indexOfItem(id:)).map { index >= $0 } ?? false
+    }
+
     /// How far a nested run is followed past the mounted rows to find where it starts and
     /// ends. A longer run still draws; its guide just begins or stops at this bound.
     static let nestingGuideScanLimit = 2000
@@ -110,14 +193,14 @@ extension TranscriptDocumentView {
     /// the whole of any nested run it touches, and that run's parent.
     func nestingGuideStretch(around range: Range<Int>) -> Range<Int>? {
         guard !range.isEmpty, range.upperBound <= items.count,
-              items[range].contains(where: { $0.depth > 0 })
+              range.contains(where: { shownDepth(at: $0) > 0 })
         else { return nil }
         var lower = range.lowerBound
         let lowerBound = max(0, lower - Self.nestingGuideScanLimit)
-        while lower > lowerBound, items[lower].depth > 0 { lower -= 1 }
+        while lower > lowerBound, shownDepth(at: lower) > 0 { lower -= 1 }
         var upper = range.upperBound
         let upperBound = min(items.count, upper + Self.nestingGuideScanLimit)
-        while upper < upperBound, items[upper - 1].depth > 0, items[upper].depth > 0 { upper += 1 }
+        while upper < upperBound, shownDepth(at: upper - 1) > 0, shownDepth(at: upper) > 0 { upper += 1 }
         return lower..<upper
     }
 
@@ -138,7 +221,7 @@ extension TranscriptDocumentView {
             default: isCard = false
             }
             return NestingGuides.Row(
-                depth: item.depth, minY: entry.yOffset, maxY: entry.yOffset + entry.height, isCard: isCard)
+                depth: shownDepth(at: index), minY: entry.yOffset, maxY: entry.yOffset + entry.height, isCard: isCard)
         }
         // A nested row's view starts one `depthIndent` right of its parent's, and the spine
         // sits under the parent's glyph, so every nested card's edge is this far from it.

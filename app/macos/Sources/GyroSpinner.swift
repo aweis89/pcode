@@ -535,10 +535,6 @@ enum ActivitySpinnerStyle: String, CaseIterable {
     /// amber on retries), rather than looking the same all turn.
     var morphs: Bool { self != .shimmerArc }
 
-    /// Whether the spinner draws its own sub-agent delegation form instead of
-    /// relying on the strip's generic two-dot parallel badge.
-    var hasCustomDelegatingForm: Bool { self == .glyphs }
-
     /// The canvas design behind the style, for those `CanvasMorphSpinner` draws.
     var canvasDraw: SpinDraw? {
         switch self {
@@ -805,24 +801,10 @@ struct StripActivityIndicator: View {
     /// Blank space left of a canvas style's drawing.
     static let canvasMargin: CGFloat = 3
 
-    static func showsParallelOverlay(style: ActivitySpinnerStyle, phase: String) -> Bool {
-        style.morphs
-            && ActivityState.isParallel(phase)
-            && !(style.hasCustomDelegatingForm && ActivityState.isDelegating(phase))
-    }
-
     var body: some View {
-        spinner.overlay(alignment: .bottomTrailing) {
-            if Self.showsParallelOverlay(style: style, phase: phase) {
-                HStack(spacing: 1) {
-                    Circle().fill(primary).frame(width: 3, height: 3)
-                    Circle().fill(secondary).frame(width: 3, height: 3)
-                }
-            }
-        }
-        // Starts on the prose's edge. The canvases keep a margin
-        // around their drawing.
-        .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
-        .accessibilityHidden(true)
+        spinner
+            // Starts on the prose's edge. The canvases keep a margin around their drawing.
+            .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
+            .accessibilityHidden(true)
     }
 }

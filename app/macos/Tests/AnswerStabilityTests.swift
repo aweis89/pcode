@@ -718,7 +718,7 @@ extension TranscriptTests {
         #expect(abs(try #require(Self.screenY("row-29", doc, scroll)) - answerY) < 0.5)
     }
 
-    @Test @MainActor func workKeepsItsEdgeUnderTheLiveHeading() throws {
+    @Test @MainActor func theLineJoinsWorkToTheLiveHeading() throws {
         let (scroll, doc) = Self.liveDoc()
         defer { withExtendedLifetime(scroll) {} }
         doc.setItems([Self.prose("intro", "Starting."), Self.shellRow("old", running: false)], pinToBottom: true)
@@ -731,25 +731,38 @@ extension TranscriptTests {
         Self.goLive(doc)
         for id in ["call-a", "call-b", "call-c"] { doc.upsertItem(Self.shellRow(id, running: true)) }
         doc.layoutSubtreeIfNeeded()
-        for id in ["old", "call-a", "call-b", "call-c"] { #expect(try frame(id).minX == edge) }
+        let stepped = edge + TranscriptItem.depthIndent
+        for id in ["call-a", "call-b", "call-c"] { #expect(try frame(id).minX == stepped) }
+        // Their clocks stay on the column's right edge, and earlier work stays where it was.
         #expect(try frame("call-a").maxX == column.originX + column.proseWidth)
+        #expect(try frame("old").minX == edge)
+        // One line, from the heading down to the last call.
+        func line() throws -> NestingGuides.Guide {
+            #expect(doc.shownNestingGuides.count == 1)
+            return try #require(doc.shownNestingGuides.first)
+        }
+        #expect(try line().top == frame(LiveHeading.rowID).maxY)
+        #expect(try line().hookY > frame("call-c").minY)
+        #expect(try line().hookY < frame("call-c").maxY)
 
-        // Opening the heading nests all its work, running calls too; closing it brings them back.
+        // Opening the heading and closing it again doesn't move what runs below sideways.
         doc.upsertItem(Self.shellRow("call-a", running: false))
         doc.upsertItem(Self.shellRow("call-b", running: false))
         doc.layoutSubtreeIfNeeded()
         #expect(doc.liveHeadingID == "tool-group-call-a")
-        #expect(try frame("call-c").minX == edge)
+        #expect(try frame("call-c").minX == stepped)
         doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
         doc.layoutSubtreeIfNeeded()
-        for id in ["call-a", "call-c"] { #expect(try frame(id).minX == edge + TranscriptItem.depthIndent) }
+        for id in ["call-a", "call-c"] { #expect(try frame(id).minX == stepped) }
+        #expect(try line().hookY > frame("call-c").minY)
         doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
         doc.layoutSubtreeIfNeeded()
-        #expect(try frame("call-c").minX == edge)
+        #expect(try frame("call-c").minX == stepped)
 
         doc.setTurnLive(false) { _ in NSView() }
         doc.layoutSubtreeIfNeeded()
         #expect(try frame("call-c").minX == edge)
+        #expect(doc.shownNestingGuides.isEmpty)
     }
 
     @Test @MainActor func streamingTextStandsInForTheLiveHeading() throws {

@@ -1113,6 +1113,51 @@ extension TranscriptTests {
         #expect(abs(box.maxY - (outer.hookY + 0.5)) < 0.01)
     }
 
+    @Test @MainActor func guidesMoveWithTheRowsTheyJoin() throws {
+        let layer = NestingGuideLayer()
+        func show(_ hookY: CGFloat?, top: CGFloat = 20) {
+            layer.show(
+                hookY.map { [.init(x: 11, top: top, hookY: $0, hookMaxX: 18)] } ?? [], color: .black, scale: 2)
+        }
+        func glide(from start: NestingGuideLayer.Drawn?, shift: CGFloat = 0) {
+            layer.removeAllAnimations()
+            layer.glide(from: start, shift: shift, duration: 0.28, timing: Motion.easeOutCubic)
+        }
+        func movedFrom() -> CGRect? {
+            guard let value = (layer.animation(forKey: "pcode.guides.glide") as? CABasicAnimation)?.fromValue
+            else { return nil }
+            return (value as! CGPath).boundingBoxOfPath
+        }
+        #expect(layer.drawn == nil)
+
+        // The first one fades in, a longer one grows from where it ended.
+        show(32)
+        glide(from: nil)
+        #expect(layer.opacity == 1)
+        #expect(layer.animation(forKey: "pcode.guides.fade") != nil)
+        var start = layer.drawn
+        show(56)
+        glide(from: start)
+        #expect(movedFrom()?.maxY == 32.5)
+        #expect(movedFrom()?.minY == 20)
+
+        // Scrolled along with its rows, it starts where they do, and stays put if they did.
+        start = layer.drawn
+        show(66, top: 30)
+        glide(from: start, shift: 24)
+        #expect(movedFrom()?.minY == 44)
+        glide(from: layer.drawn)
+        #expect(movedFrom() == nil)
+
+        // The last one goes at once, as its rows do.
+        start = layer.drawn
+        show(nil)
+        glide(from: start)
+        #expect(layer.opacity == 0)
+        #expect(layer.drawn == nil)
+        #expect(layer.animationKeys() == nil)
+    }
+
     @Test @MainActor func documentDrawsAGuideBesideAnExpandedSubAgentsRowsOnly() throws {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)

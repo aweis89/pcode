@@ -112,7 +112,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         availableWidth: CGFloat
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
-        let span = columnSpan(for: item, column: column)
+        var span = columnSpan(for: item, column: column)
+        if let index = indexOfItem(id: item.id), isLiveWork(at: index) {
+            span = (span.x + TranscriptItem.depthIndent, max(1, span.width - TranscriptItem.depthIndent))
+        }
         // Collapsible rows start a little left of the column, so their highlight has room
         // around a chevron that sits on the prose's left edge (`ToolRowHeader`).
         guard Self.hangsLeft(item) else { return span }
@@ -556,10 +559,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// The turns, where unread rows start and the jumps still waiting to be made.
     let places = TranscriptPlaces()
     var onReturnToPreviousVisibilityChanged: ((Bool) -> Void)?
-    /// The guides joining expanded sub-agents to their nested rows (`NestingGuides`),
-    /// under the rows. Created with the first guide.
-    private var nestingGuideLayer: CAShapeLayer?
-    private(set) var shownNestingGuides: [NestingGuides.Guide] = []
+    /// The guides joining expanded sub-agents and the live heading to the rows under them
+    /// (`NestingGuides`). In the document from the first guide on.
+    private let nestingGuideLayer = NestingGuideLayer()
+    var shownNestingGuides: [NestingGuides.Guide] { nestingGuideLayer.guides }
     /// The `appearanceGeneration` the guides were last coloured for.
     private var nestingGuideAppearance: UInt64?
     /// The session search match whose words are marked, until the reader clicks.
@@ -2391,6 +2394,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private struct MotionStart {
         /// Each mounted row's frame plus any in-flight shift; empty when rows should not slide.
         var rowFrames: [String: CGRect] = [:]
+        let guides: NestingGuideLayer.Drawn?
         let clipOriginY: CGFloat
         let totalHeight: CGFloat
     }
@@ -2400,6 +2404,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private func captureMotionStart(rowFrames: Bool) -> MotionStart? {
         guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return nil }
         var start = MotionStart(
+            guides: nestingGuideLayer.drawn,
             clipOriginY: enclosingScrollView?.contentView.bounds.origin.y ?? 0,
             totalHeight: layoutEngine.totalHeight)
         if rowFrames {
@@ -2450,6 +2455,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 tailShift: tailShift,
                 maxShift: maxShift)
         }
+        nestingGuideLayer.glide(
+            from: start.guides, shift: start.rowFrames.isEmpty ? 0 : originShift,
+            duration: Self.collapseAnimationDuration, timing: Motion.easeOutCubic)
         if let expandedGroupID {
             animateExpandedGroupChildren(settledRows(inExpandedGroup: expandedGroupID))
         }
@@ -3591,36 +3599,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             ? []
             : nestingGuides(around: range, column: columnMetrics(forAvailableWidth: availableWidth))
         guard guides != shownNestingGuides || nestingGuideAppearance != appearanceGeneration else { return }
-        shownNestingGuides = guides
         nestingGuideAppearance = appearanceGeneration
-        if guides.isEmpty {
-            nestingGuideLayer?.isHidden = true
-            return
-        }
-        let guideLayer: CAShapeLayer
-        if let existing = nestingGuideLayer {
-            guideLayer = existing
-        } else {
-            guideLayer = CAShapeLayer()
-            guideLayer.fillColor = nil
-            guideLayer.lineWidth = NestingGuides.lineWidth
-            guideLayer.lineCap = .round
-            guideLayer.lineJoin = .round
-            // Under the rows: a guide passes beside them and meets an expanded card's edge.
-            guideLayer.zPosition = -1
-            guideLayer.actions = ["path": NSNull(), "hidden": NSNull(), "strokeColor": NSNull()]
-            layer?.addSublayer(guideLayer)
-            nestingGuideLayer = guideLayer
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        guideLayer.contentsScale = window?.backingScaleFactor ?? layoutEngine.backingScale
-        guideLayer.path = NestingGuides.path(for: guides)
+        if nestingGuideLayer.superlayer == nil { layer?.addSublayer(nestingGuideLayer) }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            guideLayer.strokeColor = ToolRowHeader.nestingGuideColor(theme).cgColor
+            nestingGuideLayer.show(
+                guides, color: ToolRowHeader.nestingGuideColor(theme).cgColor,
+                scale: window?.backingScaleFactor ?? layoutEngine.backingScale)
         }
-        guideLayer.isHidden = false
-        CATransaction.commit()
     }
 
     // MARK: - Live turn and result footers
@@ -3776,6 +3761,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
     /// The row the heading stands on.
     private(set) var liveHeadingID: String?
+    /// The first row shown as work under the heading (`LiveHeading.firstWorkID`).
+    private(set) var firstLiveWorkID: String?
     private(set) lazy var liveHeading: LiveHeadingModel = {
         let model = LiveHeadingModel(style: .init(typography: typography, theme: theme))
         // The row's highlight follows the line's width.
@@ -3823,6 +3810,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let previous = liveHeadingID
         liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows, folds: groupTools) : nil
         if let previous, previous != liveHeadingID { shrinkHolds.headingLeft(previous) }
+        firstLiveWorkID = LiveHeading.firstWorkID(under: liveHeadingID, in: rows)
     }
 
     /// Bring the heading's view in line with the row it stands on.
