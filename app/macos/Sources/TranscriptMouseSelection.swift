@@ -10,9 +10,10 @@ extension TranscriptDocumentView {
         if wasDwelling {
             unpinFromBottom()
         }
+        let unit = TranscriptSelectionController.Unit(clickCount: event.clickCount)
         textSelection.press(
-            at: selectionPosition(at: convert(event.locationInWindow, from: nil)),
-            unit: .init(clickCount: event.clickCount),
+            at: selectionPosition(at: convert(event.locationInWindow, from: nil), by: unit),
+            unit: unit,
             extending: event.modifierFlags.contains(.shift),
             text: plainTextForCopy(at:))
     }
@@ -25,7 +26,7 @@ extension TranscriptDocumentView {
         if autoscroll(with: event) {
             unpinFromBottom()
         }
-        if let position = selectionPosition(at: convert(event.locationInWindow, from: nil)) {
+        if let position = selectionPosition(at: convert(event.locationInWindow, from: nil), by: textSelection.unit) {
             textSelection.extend(to: position, text: plainTextForCopy(at:))
         }
     }
@@ -45,6 +46,22 @@ extension TranscriptDocumentView {
                 onReturnFocusToComposer?()
             }
         }
+    }
+
+    /// The position to select from at `point`. By character that is the nearest gap between
+    /// two; a word or line is found from the character under the pointer, whichever half.
+    private func selectionPosition(
+        at point: CGPoint, by unit: TranscriptSelectionController.Unit
+    ) -> TranscriptSelection.Position? {
+        guard let position = selectionPosition(at: point) else { return nil }
+        guard unit != .character, position.utf16Offset > 0,
+              mountedRow(forItemID: items[position.itemIndex].id)?.primaryTextView != nil,
+              characterRects(
+                  forItemAt: position.itemIndex,
+                  localRange: NSRange(location: position.utf16Offset - 1, length: 1)
+              ).contains(where: { $0.contains(point) })
+        else { return position }
+        return .init(itemIndex: position.itemIndex, utf16Offset: position.utf16Offset - 1)
     }
 
     // MARK: Asking about the selection
@@ -84,7 +101,7 @@ extension TranscriptDocumentView {
 
     /// The mouse finished selecting: show the button beside the text.
     private func offerToAsk() {
-        guard onAskAbout != nil, textSelection.hasSelectedText else { return }
+        guard onAskAbout != nil, selectedQuote() != nil else { return }
         if askButton == nil {
             askButton = SelectionAskButton { [weak self] in self?.askAboutSelection() }
         }
@@ -104,8 +121,8 @@ extension TranscriptDocumentView {
             return
         }
         button.isHidden = false
-        // Rows mounted since are above it otherwise.
-        if subviews.last !== button { addSubview(button) }
+        // Rows mounted since are above it otherwise. The "New" divider goes over both.
+        if subviews.last(where: { !($0 is NewDividerView) }) !== button { addSubview(button) }
         button.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         button.frame.origin = SelectionAskButton.origin(
             for: button.frame.size, beside: anchor, in: visibleRect)

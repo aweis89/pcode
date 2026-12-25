@@ -8,8 +8,8 @@ struct ComposerQuote: Identifiable, Equatable {
         case reply, prompt, activity, mixed
     }
 
-    /// Longest text quoted whole. A compaction keeps 6,000 characters of a message, so the
-    /// question, the quote and where it came from all outlast one.
+    /// Most quoted text one message takes, shared by its quotes. A compaction keeps 6,000
+    /// characters of a message, so the question, quotes and where they came from outlast one.
     static let maxCharacters = 4_000
     static let maxExcerpt = 80
 
@@ -23,7 +23,7 @@ struct ComposerQuote: Identifiable, Equatable {
     init?(text: String, origin: Origin, turnPrompt: String = "") {
         let trimmed = text.trimmingCharacters(in: .newlines)
         guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        self.text = Self.clipped(trimmed)
+        self.text = trimmed
         self.origin = origin
         let firstLine = turnPrompt.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -32,10 +32,12 @@ struct ComposerQuote: Identifiable, Equatable {
             ? firstLine.prefix(Self.maxExcerpt).trimmingCharacters(in: .whitespaces) + "…" : firstLine
     }
 
-    private static func clipped(_ text: String) -> String {
-        guard text.count > maxCharacters else { return text }
-        let half = maxCharacters / 2
-        return "\(text.prefix(half))\n[… \(text.count - 2 * half) characters left out …]\n\(text.suffix(half))"
+    /// `quoted` lines with the middle left out past `limit` characters, every line still quoted.
+    private static func clipped(_ quoted: String, to limit: Int) -> String {
+        guard quoted.count > limit else { return quoted }
+        let half = limit / 2
+        let left = quoted.count - 2 * half
+        return "\(quoted.prefix(half))\n> [… \(left) characters left out …]\n> \(quoted.suffix(half))"
     }
 
     /// Where it came from, for the row above the editor.
@@ -67,9 +69,9 @@ struct ComposerQuote: Identifiable, Equatable {
     static func prompt(_ question: String, about quotes: [ComposerQuote]) -> String {
         let blocks = quotes.map { quote in
             let lines = quote.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            return (["From \(quote.source):", ""] + lines)
                 .map { $0.isEmpty ? ">" : "> \($0)" }
                 .joined(separator: "\n")
+            return "> From \(quote.source):\n>\n" + clipped(lines, to: maxCharacters / quotes.count)
         }
         return ([question.trimmingCharacters(in: .whitespacesAndNewlines)] + blocks).joined(separator: "\n\n")
     }
@@ -79,14 +81,29 @@ extension ComposerSession {
     /// Put `quote` above the editor and the caret in it, ready for the question.
     func addQuote(_ quote: ComposerQuote) {
         if !quotes.contains(where: { $0.text == quote.text }) { quotes.append(quote) }
+        // The docked sub-agents tray hides the composer, quote and all.
+        if let overview = mountedOverview {
+            MainActor.assumeIsolated {
+                if overview.hidesComposerWhenDocked { overview.setComposerVisibleWhileDocked(true) }
+            }
+        }
         focus()
+    }
+
+    /// True, with a word on why, while quotes are attached: they are this session's own
+    /// ("your reply to…"), so a message for several sessions can't take them.
+    func quotesKeepDraftHere() -> Bool {
+        guard !quotes.isEmpty else { return false }
+        showToast("The quote is from this session. Remove it to send to every one.")
+        return true
     }
 
     /// Whether `text` is sent as words for a model. A shell line or any command but a
     /// `/btw` question would misread the quotes, so they wait above the editor.
     static func canCarryQuotes(_ text: String, catalog: CommandCatalog) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isShellCommand(text) || isBareBtw(text) { return false }
+        // A lone `!` too: with lines after it, it would run them.
+        if text.hasPrefix("!") || isBareBtw(text) { return false }
         return !text.hasPrefix("/") || isBtwCommand(text) || isPathPrompt(text, catalog: catalog)
     }
 }

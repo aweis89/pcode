@@ -22,8 +22,14 @@ struct ComposerQuoteTests {
     @Test func aLongQuoteKeepsBothEnds() throws {
         let text = "START" + String(repeating: "x", count: 9_000) + "END"
         let quote = try #require(ComposerQuote(text: text, origin: .activity))
-        #expect(quote.text.hasPrefix("START") && quote.text.hasSuffix("END"))
-        #expect(quote.text.contains("[… 5008 characters left out …]"))
+        let one = ComposerQuote.prompt("why?", about: [quote])
+        #expect(one.contains("> START") && one.hasSuffix("END"))
+        #expect(one.contains("\n> [… 5010 characters left out …]\n> xxx"))
+        // Several share the room, whatever their line count.
+        let short = try #require(ComposerQuote(text: String(repeating: "a\n", count: 3_000), origin: .reply))
+        let all = ComposerQuote.prompt("why?", about: [quote, short, quote])
+        #expect(all.count < 5_000)
+        #expect(all.split(separator: "\n").dropFirst().allSatisfy { $0.hasPrefix(">") })
         #expect(ComposerQuote(text: " \n ", origin: .reply) == nil)
     }
 
@@ -32,7 +38,7 @@ struct ComposerQuoteTests {
         for text in ["why?", "/btw why?", "/tmp/shot.png why?"] {
             #expect(ComposerSession.canCarryQuotes(text, catalog: catalog), "\(text)")
         }
-        for text in ["!ls", "/btw", "/model"] {
+        for text in ["!ls", "!", "/btw", "/model"] {
             #expect(!ComposerSession.canCarryQuotes(text, catalog: catalog), "\(text)")
         }
     }
@@ -56,6 +62,7 @@ struct ComposerQuoteTests {
         #expect(session.quotes == [quote])
 
         session.replaceText(with: "why?")
+        #expect(session.takeDraftForAll() == nil)
         session.submitCurrentDraft()
         #expect(session.quotes.isEmpty)
         guard case .submit(let text, _) = try #require(session.outbox.last) else {

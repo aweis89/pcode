@@ -146,6 +146,30 @@ struct TranscriptSelectionTests {
         #expect(fixture.focusReturns == 0)
     }
 
+    @Test @MainActor func aDoubleClickTakesTheWordUnderEitherHalfOfALetter() throws {
+        let fixture = Fixture()
+        let index = try #require(fixture.doc.indexOfItem(id: "one"))
+        for offset in [4, 6] {
+            let letter = try #require(fixture.doc.characterRects(
+                forItemAt: index, localRange: NSRange(location: offset, length: 1)).first)
+            for x in [letter.minX + 1, letter.maxX - 1] {
+                try fixture.click(CGPoint(x: x, y: letter.midY), clickCount: 2)
+                #expect(fixture.doc.selectedPlainText() == "one")
+            }
+        }
+    }
+
+    @Test @MainActor func aWordDragGoesOnByWordAfterARowArrivesAboveIt() throws {
+        let fixture = Fixture()
+        try fixture.send(.leftMouseDown, fixture.point("two", 5), clickCount: 2)
+        fixture.doc.upsertItem(Self.prose("new"), insertAt: 1)
+        fixture.scrollView.layoutSubtreeIfNeeded()
+        let end = try fixture.point("two", 9)
+        try fixture.send(.leftMouseDragged, end)
+        try fixture.send(.leftMouseUp, end)
+        #expect(fixture.doc.selectedPlainText() == "two text")
+    }
+
     @Test @MainActor func draggingADoubleClickGrowsByWordInEitherDirection() throws {
         let fixture = Fixture()
         for (target, selected) in [(("two", 5), "one text\n\nRow two"), (("one", 1), "Row one")] {

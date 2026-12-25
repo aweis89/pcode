@@ -38,7 +38,14 @@ final class TranscriptSelectionController {
             guard self != .character, string.length > 0 else { return NSRange(location: offset, length: 0) }
             let index = min(max(0, offset), string.length - 1)
             guard self == .line else {
-                return NSAttributedString(string: text).doubleClick(at: index)
+                // Past a line's end, the word before it.
+                let blank = CharacterSet.whitespacesAndNewlines
+                func isBlank(_ at: Int) -> Bool {
+                    UnicodeScalar(string.character(at: at)).map(blank.contains) ?? false
+                }
+                let word = index > 0 && string.character(at: index).isLineBreak && !isBlank(index - 1)
+                    ? index - 1 : index
+                return NSAttributedString(string: text).doubleClick(at: word)
             }
             var start = 0, contentsEnd = 0
             string.getLineStart(
@@ -64,9 +71,11 @@ final class TranscriptSelectionController {
     /// The pointer moved since the button went down.
     private var pressMoved = false
     /// What the press selects and its drag grows by.
-    private var unit = Unit.character
+    private(set) var unit = Unit.character
     /// The word or line a double or triple click chose, which its drag keeps selected.
     private var pressed: TranscriptSelection?
+    /// `pressed` by row ID, while the rows change.
+    private var pressedEndpoints: TranscriptSelection.Endpoints?
     /// This press opened a link's preview, so letting go neither clicks nor selects.
     private(set) var pressOpenedPreview = false
 
@@ -164,7 +173,8 @@ final class TranscriptSelectionController {
     /// Where the selection starts and ends by row ID, to find it again with `restore` once
     /// the rows have changed.
     func endpoints(in items: [TranscriptItem]) -> TranscriptSelection.Endpoints? {
-        selection.flatMap { .init(of: $0, in: items) }
+        pressedEndpoints = unit == .character ? nil : pressed.flatMap { .init(of: $0, in: items) }
+        return selection.flatMap { .init(of: $0, in: items) }
     }
 
     /// Put the selection back on the text it was on. It is dropped if either end's row is
@@ -175,12 +185,13 @@ final class TranscriptSelectionController {
         rowIndex: (String) -> Int?,
         textLength: (Int) -> Int
     ) {
-        // `pressed` counts rows as they were: a drag under way goes on by character.
-        unit = .character
         guard let endpoints else {
             clamp(rowCount: rowCount, textLength: textLength)
             return
         }
+        // A drag by word or line goes on from the same one, or by character once that is gone.
+        pressed = pressedEndpoints?.selection(rowIndex: rowIndex, textLength: textLength)
+        if pressed == nil { unit = .character }
         select(worthKeeping(endpoints.selection(rowIndex: rowIndex, textLength: textLength)))
     }
 
@@ -204,4 +215,8 @@ final class TranscriptSelectionController {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }
+}
+
+private extension unichar {
+    var isLineBreak: Bool { self == 0x0A || self == 0x0D || self == 0x2028 || self == 0x2029 }
 }

@@ -76,6 +76,7 @@ extension ComposerSession {
             showToast("Only a message can go to every model, not a command.")
             return nil
         }
+        guard !quotesKeepDraftHere() else { return nil }
         history.send(text)
         noteDictationSent(text)
         clearDraft()

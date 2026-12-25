@@ -117,6 +117,7 @@ extension ComposerSession {
         guard ModelComparison.isPrompt(text, catalog: completion.catalog) else {
             return showToast("Only a message can go to every session, not a command.")
         }
+        guard !quotesKeepDraftHere() else { return }
         guard MainActor.assumeIsolated({ workspace.messageEveryone(text) }) else {
             return showToast("No running session to send it to.")
         }

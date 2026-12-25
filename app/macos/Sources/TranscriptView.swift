@@ -6230,7 +6230,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         var click = TranscriptMenus.Click()
-        click.canAskAboutSelection = onAskAbout != nil && textSelection.hasSelectedText
+        click.canAskAboutSelection = onAskAbout != nil && selectedQuote() != nil
         if let url = linkURL(at: point), BrowserLinkTarget.isWebLink(url) {
             click.link = .init(url: url, opensInPcode: webLinks.enabled(), hasSession: webLinks.session != nil)
         }
