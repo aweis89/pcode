@@ -34,6 +34,13 @@ enum LiveHeading {
         return rowID
     }
 
+    /// The first of the rows that step in under the heading at `headingID`; all after it do too.
+    /// An expanded heading's own rows are nested in it already, so they come before.
+    static func firstIndentedID(under headingID: String?, in rows: [TranscriptItem]) -> String? {
+        guard let headingID, let heading = rows.lastIndex(where: { $0.id == headingID }) else { return nil }
+        return rows[(heading + 1)...].first { $0.depth == 0 }?.id
+    }
+
     /// Whether a call of the work in progress shows a running clock.
     static func hasRunningCall(in rows: [TranscriptItem]) -> Bool {
         rows.reversed().prefix { isWork($0) }.contains {
@@ -280,6 +287,29 @@ extension CALayer {
         glide.duration = duration
         glide.timingFunction = timing
         add(glide, forKey: "pcode.row.shift")
+    }
+
+    /// Slide a row that stepped in or out as the live heading came or went above it.
+    func stepRow(from shift: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+        guard abs(shift) == TranscriptItem.depthIndent else { return }
+        let step = CABasicAnimation(keyPath: "transform.translation.x")
+        step.fromValue = shift
+        step.toValue = 0
+        step.duration = duration
+        step.timingFunction = timing
+        add(step, forKey: "pcode.row.step")
+    }
+}
+
+extension TranscriptDocumentView {
+    /// How far `item` is stepped in as work under the live heading: as far as the rows of an
+    /// expanded group, so opening the heading doesn't move the calls running below it. Only
+    /// the layout knows; the row's `depth` still says what it belongs to.
+    func liveIndent(for item: TranscriptItem) -> CGFloat {
+        guard let first = firstLiveIndentedID.flatMap(indexOfItem(id:)),
+              let index = indexOfItem(id: item.id), index >= first
+        else { return 0 }
+        return TranscriptItem.depthIndent
     }
 }
 
