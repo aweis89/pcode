@@ -75,7 +75,9 @@ final class SessionPane: ObservableObject, Identifiable {
             liveBrowser = browser
             browser.open()
         }
-        if params["reveal"] as? Bool == true { inspectorState.showLive() }
+        // Not if the user opened it and put it away again before it was ready.
+        let putAway = liveBrowserStarting && !(inspectorState.isOpen && inspectorState.activeTab == .live)
+        if params["reveal"] as? Bool == true, !putAway { inspectorState.showLive() }
         return ["ok": true]
     }
 
@@ -95,13 +97,21 @@ final class SessionPane: ObservableObject, Identifiable {
         guard !liveBrowserStarting else { return }
         liveBrowserStarting = true
         liveBrowserFailure = nil
+        // Take the keyboard once it opens only if the user is still waiting for it.
+        let editor = composer.textView
+        let (window, draft) = (editor?.window, editor?.string)
+        let responder = window?.firstResponder
         Task { @MainActor in
             // A new session's host may still be coming up.
             for _ in 0..<60 where composer.connection != .attached { try? await Task.sleep(for: .milliseconds(250)) }
             composer.setLiveBrowser(true) { [weak self] failure in
                 self?.liveBrowserStarting = false
-                self?.liveBrowserFailure = failure
-                if failure == nil { self?.liveBrowser?.takeKeyboard() }
+                guard let self else { return }
+                liveBrowserFailure = failure
+                if failure == nil, inspectorState.isOpen, inspectorState.activeTab == .live,
+                   window?.firstResponder === responder, editor?.string == draft {
+                    liveBrowser?.takeKeyboard()
+                }
             }
         }
     }

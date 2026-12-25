@@ -7,6 +7,7 @@ struct LiveBrowserInspectorView: View {
     var body: some View {
         if let browser = pane.liveBrowser {
             LiveBrowserView(browser: browser, pane: pane)
+                .id(ObjectIdentifier(browser))
         } else {
             LiveBrowserAbsent(pane: pane)
         }
@@ -259,7 +260,10 @@ private struct LiveBrowserAddressField: View {
         browser.addressFocusHandled = true
         DispatchQueue.main.async {
             editing = true
-            DispatchQueue.main.async { NSApp.sendAction(#selector(NSText.selectAll), to: nil, from: nil) }
+            DispatchQueue.main.async {
+                // The field's own editor only: anywhere else this would select a draft.
+                if editing, let editor = browser.surface.window?.fieldEditorInUse { editor.selectAll(nil) }
+            }
         }
     }
 }

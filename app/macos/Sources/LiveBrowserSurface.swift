@@ -66,6 +66,7 @@ final class LiveBrowserSurface: NSView, LiveSurface {
         if window == nil {
             shortcuts.map(NSEvent.removeMonitor)
             shortcuts = nil
+            wantsKeyboard = false
             Self.onScreen.remove(self)
         } else if shortcuts == nil {
             if wantsKeyboard { DispatchQueue.main.async { [weak self] in self?.takeKeyboard() } }
@@ -87,8 +88,9 @@ final class LiveBrowserSurface: NSView, LiveSurface {
 
     /// What a browser does with these keys, while the page or its address has the keyboard.
     func pageShortcut(_ event: NSEvent) -> Bool {
-        guard let browser, let window, event.window === window,
-              window.firstResponder === self || browser.editingAddress else { return false }
+        guard let browser, browser.status != .closed, let window, event.window === window,
+              window.firstResponder === self || (browser.editingAddress && window.fieldEditorInUse != nil)
+        else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         switch LiveBrowserShortcut(key: event.charactersIgnoringModifiers ?? "", flags: flags) {
         case .address: browser.focusAddress()
@@ -298,6 +300,11 @@ extension LiveBrowserSurface: @preconcurrency NSTextInputClient {
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         NSRect(origin: NSEvent.mouseLocation, size: CGSize(width: 1, height: 18))
     }
+}
+
+extension NSWindow {
+    /// The editor of the text field that has the keyboard.
+    var fieldEditorInUse: NSTextView? { (firstResponder as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil } }
 }
 
 /// The browser keys the live page answers itself.

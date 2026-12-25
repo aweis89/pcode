@@ -47,11 +47,11 @@ async def _open(controller) -> None:
     except Exception:
         if not live.running:  # Nothing to show: leave the button ready to try again.
             STATE.enabled = False
+            _reload(controller)  # The agent may hold its tools from before it crashed.
             await STATE.close()
         raise
     finally:
-        if controller.reload_requested:
-            await controller.reload_extensions()
+        await _apply_reload(controller)
 
 
 async def _quit(controller) -> None:
@@ -60,11 +60,22 @@ async def _quit(controller) -> None:
     if STATE.live is None or not STATE.enabled:
         return
     STATE.enabled = False
+    # An agent waiting for the user to hand it back would wait for ever.
+    await STATE.live.cancel_request()
     _reload(controller)
-    if controller.reload_requested:
-        await controller.reload_extensions()  # Its setup closes Chrome: no agent holds the tools.
-    elif not _has_agent(controller):
+    await _apply_reload(controller)  # Its setup closes Chrome: no agent holds the tools.
+    if not _has_agent(controller):
         await STATE.close()
+
+
+async def _apply_reload(controller) -> None:
+    if not controller.reload_requested:
+        return
+    try:
+        await controller.reload_extensions()
+    except Exception:
+        controller.reload_pending = True  # The next turn tries again.
+        raise
 
 
 def _has_agent(controller) -> bool:

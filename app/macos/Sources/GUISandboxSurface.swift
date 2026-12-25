@@ -48,14 +48,17 @@ struct GUIStageLayout: Equatable {
 /// keys to them. Only what the session launched is ever captured or sent input.
 @MainActor
 final class GUISandboxSurface: NSView, LiveSurface {
-    let session: GUISandboxSession
+    /// Weak: the session owns this view.
+    private weak var session: GUISandboxSession?
     private let picture = CALayer()
     private let pointer = LiveBrowserPointer()
     private let stream = GUISandboxStream()
     private var watching: Task<Void, Never>?
-    /// The app the button went down in; it gets the drag and the release.
-    private var pressed: pid_t?
+    /// The app each button went down in; it gets the drag and the release.
+    private var pressed: [GUIInput.Button: pid_t] = [:]
     private var target: pid_t?
+    private var lastPoint = CGPoint.zero
+    private var holding: Timer?
 
     init(session: GUISandboxSession) {
         self.session = session
@@ -86,7 +89,6 @@ final class GUISandboxSurface: NSView, LiveSurface {
         if let stage { picture.frame = stage.picture }
         picture.contents = surface
         CATransaction.commit()
-        if session.streamProblem != nil { session.streamProblem = nil }
     }
 
     override func layout() {
@@ -98,11 +100,12 @@ final class GUISandboxSurface: NSView, LiveSurface {
         super.viewDidMoveToWindow()
         watching?.cancel()
         guard window != nil else {
-            stream.stop()
-            session.onAgentPoint = nil
+            letGo()
+            blank()
+            session?.onAgentPoint = nil
             return
         }
-        session.onAgentPoint = { [weak self] point in
+        session?.onAgentPoint = { [weak self] point in
             guard let self, let stage else { return }
             pointer.move(to: stage.local(point), pressed: true)
         }
@@ -116,9 +119,14 @@ final class GUISandboxSurface: NSView, LiveSurface {
         }
     }
 
+    private func blank() {
+        stream.stop()
+        picture.contents = nil
+    }
+
     private func follow() async {
-        guard let id = VirtualDisplay.shared.displayID, let display = VirtualDisplay.shared.bounds, !session.takenOver else {
-            stream.stop()
+        guard let session, let id = VirtualDisplay.shared.displayID, let display = VirtualDisplay.shared.bounds, !session.takenOver else {
+            blank()
             return
         }
         guard VirtualDisplayCapture.hasScreenRecording else {
@@ -130,10 +138,11 @@ final class GUISandboxSurface: NSView, LiveSurface {
         guard let crop = GUIStageLayout.crop(windows: windows, display: display) else { return }
         do {
             try await stream.show(crop, of: display, id: id, pids: pids)
+            if session.streamProblem != nil { session.streamProblem = nil }
         } catch {
             session.streamProblem = error.localizedDescription
         }
-        if window == nil { stream.stop() }  // Hidden while it was starting.
+        if window == nil { blank() }  // Hidden while it was starting.
     }
 
     // MARK: Input
@@ -149,33 +158,67 @@ final class GUISandboxSurface: NSView, LiveSurface {
 
     /// The session's app under a point, as an agent's click would find it.
     private func owner(at point: CGPoint) -> pid_t? {
-        guard !session.takenOver,
-              case .success(let pid) = GUIGuards.owner(
-                at: point, windows: GUIGuards.onScreenWindows(), allows: { session.allows($0) }) else { return nil }
+        guard let session, !session.takenOver else { return nil }
+        // Another session's window may be in front on the shared display, but isn't in this
+        // picture. The event goes to this session's process alone, so it is no obstacle.
+        let own = Set(session.runningPIDs())
+        guard case .success(let pid) = GUIGuards.owner(
+            at: point, windows: GUIGuards.onScreenWindows().filter { own.contains($0.pid) },
+            allows: { session.allows($0) }) else { return nil }
         return pid
+    }
+
+    /// Whether the app is still this session's to send to: its number may be another's by now.
+    private func mayDrive(_ pid: pid_t) -> Bool { session.map { !$0.takenOver && $0.allows(pid) } ?? false }
+
+    /// A button held still sends no events, but the user is still driving.
+    private func hold() {
+        holding?.invalidate()
+        holding = nil
+        guard !pressed.isEmpty else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.session?.userActed() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        holding = timer
+    }
+
+    /// The view is going away with a button down: nobody else will let go of it.
+    private func letGo() {
+        for (button, pid) in pressed where mayDrive(pid) {
+            GUIInput.pointer(button.events.up, at: lastPoint, pid: pid, button: button, clicks: 1, flags: [])
+        }
+        pressed = [:]
+        hold()
     }
 
     private func press(_ event: NSEvent, _ button: GUIInput.Button) {
         window?.makeFirstResponder(self)
         guard let point = global(event), let pid = owner(at: point) else { return }
-        session.userActed()
+        session?.userActed()
         pointer.hide()
-        (pressed, target) = (pid, pid)
+        (pressed[button], target, lastPoint) = (pid, pid, point)
+        hold()
         GUIInput.pointer(button.events.down, at: point, pid: pid, button: button, clicks: event.clickCount, flags: event.cgFlags)
     }
 
     private func follow(_ event: NSEvent, _ button: GUIInput.Button, up: Bool) {
-        guard let pid = pressed, let stage else { return }
+        guard let pid = pressed[button] else { return }
+        if up {
+            pressed[button] = nil
+            hold()
+        }
+        guard mayDrive(pid), let stage else { return }
         // Off the picture too: a drag that leaves it still ends somewhere.
         let local = convert(event.locationInWindow, from: nil), shown = stage.picture
         let inside = CGPoint(
             x: min(max(local.x, shown.minX), shown.maxX - 1), y: min(max(local.y, shown.minY), shown.maxY - 1))
         guard let point = stage.global(inside) else { return }
-        session.userActed()
+        session?.userActed()
+        lastPoint = point
         GUIInput.pointer(
             up ? button.events.up : button.events.drag, at: point, pid: pid, button: button,
             clicks: event.clickCount, flags: event.cgFlags)
-        if up { pressed = nil }
     }
 
     override func mouseDown(with event: NSEvent) { press(event, .left) }
@@ -187,7 +230,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
 
     override func mouseMoved(with event: NSEvent) {
         // Hovering is no reason to hold the agent off, and would disturb it mid-action.
-        guard session.userDriving, let point = global(event), let target else { return }
+        guard session?.userDriving == true, let point = global(event), let target, mayDrive(target) else { return }
         GUIInput.pointer(.mouseMoved, at: point, pid: target, button: .left, clicks: 0, flags: event.cgFlags)
     }
 
@@ -196,19 +239,19 @@ final class GUISandboxSurface: NSView, LiveSurface {
         let unit = (event.hasPreciseScrollingDeltas ? 1 : 40) / stage.scale
         let dx = Int((-event.scrollingDeltaX * unit).rounded()), dy = Int((-event.scrollingDeltaY * unit).rounded())
         guard dx != 0 || dy != 0 else { return }
-        session.userActed()
+        session?.userActed()
         GUIInput.scroll(at: point, pid: pid, dx: dx, dy: dy)
     }
 
     private func pass(_ event: NSEvent) {
-        guard !session.takenOver, let pid = target ?? session.lastPID, session.allows(pid) else { return }
-        session.userActed()
+        guard let pid = [target, session?.lastPID].compactMap({ $0 }).first(where: mayDrive) else { return }
+        session?.userActed()
         GUIInput.forward(event, to: pid)
     }
 
     override func keyDown(with event: NSEvent) { pass(event) }
     override func keyUp(with event: NSEvent) { pass(event) }
-    override func flagsChanged(with event: NSEvent) { if session.userDriving { pass(event) } }
+    override func flagsChanged(with event: NSEvent) { if session?.userDriving == true { pass(event) } }
 
     /// Editing shortcuts go to the app; every other ⌘ key stays Pcode's.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -228,48 +271,79 @@ extension NSEvent {
 
 /// The frames behind `GUISandboxSurface`: the session's windows, cropped to them.
 @MainActor
-final class GUISandboxStream: NSObject, SCStreamOutput {
+final class GUISandboxStream: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The part of the display in the frames, in global points.
     private(set) var crop: CGRect?
     var onFrame: ((IOSurface) -> Void)?
     private var stream: SCStream?
+    private var display: CGDirectDisplayID?
     private var pids: Set<pid_t> = []
+    /// An app that only just started may not be listed yet, and a plain process (`npm`)
+    /// never will be: look again a few times, not for ever.
+    private var missing = false
+    private var retries = 0
     /// Bumped by `stop`, so a start still under way knows it isn't wanted.
     private var generation = 0
     /// The one on screen; its memory must not be reused while it is.
     private var shown: CMSampleBuffer?
     private let queue = DispatchQueue(label: "pcode.gui-sandbox.stage", qos: .userInteractive)
 
-    func show(_ crop: CGRect, of display: CGRect, id: CGDirectDisplayID, pids: Set<pid_t>) async throws {
-        if let stream {
-            if pids != self.pids {
+    func show(_ crop: CGRect, of bounds: CGRect, id: CGDirectDisplayID, pids: Set<pid_t>) async throws {
+        if display != id { stop() }
+        guard let stream else { return try await start(crop, of: bounds, id: id, pids: pids) }
+        do {
+            if pids != self.pids { retries = 0 }
+            if pids != self.pids || (missing && retries < 20) {
                 let (filter, covered) = try await VirtualDisplayCapture.filter(for: id, onlyPIDs: pids)
                 try await stream.updateContentFilter(filter)
-                self.pids = covered  // An app that just started may not be listed yet: try again.
+                guard self.stream === stream else { return }
+                (self.pids, missing, retries) = (pids, covered != pids, retries + 1)
             }
             if crop != self.crop {
-                try await stream.updateConfiguration(Self.configuration(crop, of: display, id: id))
+                try await stream.updateConfiguration(Self.configuration(crop, of: bounds, id: id))
+                guard self.stream === stream else { return }
                 self.crop = crop
             }
-            return
+        } catch {
+            if self.stream === stream { stop() }  // The next look starts a new one.
+            throw error
         }
+    }
+
+    private func start(_ crop: CGRect, of bounds: CGRect, id: CGDirectDisplayID, pids: Set<pid_t>) async throws {
         let wanted = generation
         let (filter, covered) = try await VirtualDisplayCapture.filter(for: id, onlyPIDs: pids)
-        let made = SCStream(filter: filter, configuration: Self.configuration(crop, of: display, id: id), delegate: nil)
+        guard wanted == generation else { return }
+        let made = SCStream(filter: filter, configuration: Self.configuration(crop, of: bounds, id: id), delegate: self)
         try made.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        try await made.startCapture()
-        guard wanted == generation else {
-            try? await made.stopCapture()
-            return
+        // Before it starts: an idle app sends one frame, which can beat the reply.
+        (stream, display, self.crop, self.pids, missing, retries) = (made, id, crop, pids, covered != pids, 0)
+        do {
+            try await made.startCapture()
+        } catch {
+            if stream === made { stop() }
+            throw error
         }
-        (stream, self.pids, self.crop) = (made, covered, crop)
+        // Stopped meanwhile, when there was nothing running to stop yet.
+        if stream !== made { try? await made.stopCapture() }
     }
 
     func stop() {
         generation += 1
         guard let stream else { return }
-        (self.stream, crop, shown, pids) = (nil, nil, nil, [])
+        (self.stream, display, crop, shown, pids) = (nil, nil, nil, nil, [])
         Task { try? await stream.stopCapture() }
+    }
+
+    /// macOS ended it: a permission went, or the display changed.
+    nonisolated func stream(_ stream: SCStream, didStopWithError error: any Error) {
+        nonisolated(unsafe) let ended = stream
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.stream === ended else { return }
+                self.stop()
+            }
+        }
     }
 
     private static func configuration(_ crop: CGRect, of display: CGRect, id: CGDirectDisplayID) -> SCStreamConfiguration {

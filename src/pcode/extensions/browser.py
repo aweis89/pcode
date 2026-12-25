@@ -88,6 +88,9 @@ SUBAGENT_INSTRUCTIONS = (
 )
 
 
+_USER_QUIT = "The user closed the browser. Carry on without it, or ask them to open it again."
+
+
 def _spawn(coroutine) -> None:
     """Run a coroutine on the terminal's loop, or inline when there is none (tests)."""
     try:
@@ -150,6 +153,7 @@ def _capability(pcode, toolset):
     """The browser tools, the open and login tools, and their guidance, sharing one session."""
     from playwright.async_api import Error as PlaywrightError
     from pydantic_ai.capabilities import Capability
+    from pydantic_ai.exceptions import SkipToolExecution
     from pydantic_ai_harness.playwright import BrowserUnavailableError, PlaywrightBrowser
 
     browser_tools = set(toolset.tools) | {
@@ -320,6 +324,8 @@ def _capability(pcode, toolset):
         asking = None
         try:
             while live.control.held:
+                if not STATE.enabled:
+                    return _USER_QUIT
                 if not live.running:
                     return (
                         "The browser stopped before the user was done. Open the page and ask again."
@@ -343,6 +349,8 @@ def _capability(pcode, toolset):
             if asking is not None:
                 asking.cancel()
             await live.cancel_request()
+        if not STATE.enabled:
+            return _USER_QUIT
         return "The user handed the browser back. Take a snapshot to see where they left it."
 
     shown = browser_open if STATE.live is None else browser_request_human
@@ -353,6 +361,8 @@ def _capability(pcode, toolset):
             # Chrome starts on the first browser tool, for the parent and the
             # sub-agent alike, on the loop the tools run on.
             if tool_def.name in browser_tools:
+                if STATE.live is not None and not STATE.enabled:
+                    raise SkipToolExecution(_USER_QUIT)  # Closes for good when the turn ends.
                 await _start(pcode)
             return args
 

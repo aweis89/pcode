@@ -55,7 +55,10 @@ final class LiveBrowser: ObservableObject {
     }
 
     /// Nothing is open on the shown tab yet, so there is somewhere to type an address instead.
-    var showsStartPage: Bool { status == .live && (shownPage?.isBlank ?? true) }
+    /// A popup is blank too while the page that opened it fills it in.
+    var showsStartPage: Bool {
+        status == .live && (shownPage.map { $0.isBlank && $0.opener == nil } ?? true)
+    }
 
     /// The address field has the keyboard: page shortcuts work there too.
     var editingAddress = false
@@ -231,11 +234,13 @@ final class LiveBrowser: ObservableObject {
         show(tabs[(index + step + tabs.count) % tabs.count].id)
     }
 
-    /// A message was sent: have the agent start on the tab the user is looking at.
+    /// A message was sent: have the agent start on the tab the user is looking at. Without
+    /// one, an empty offer takes back the last, which the agent may never have used.
     func offerShownTab() {
-        guard visible, status == .live, let page = shownPage, !page.isBlank, page.id != agentPageID else { return }
-        control?.send(["type": "offer", "target": page.id])
-        followsAgent = true
+        guard status == .live else { return }
+        let page = visible ? shownPage.flatMap { $0.isBlank || $0.id == agentPageID ? nil : $0 } : nil
+        control?.send(["type": "offer", "target": page?.id ?? ""])
+        if page != nil { followsAgent = true }
     }
 
     func focusAddress() {
@@ -299,6 +304,7 @@ final class LiveBrowser: ObservableObject {
         } else {
             page?.call("Page.stopScreencast")
             holdWhileDragging(false)  // The button can't be let go of here any more.
+            addressFocusHandled = true
         }
     }
 

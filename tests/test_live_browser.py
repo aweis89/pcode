@@ -5,8 +5,10 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
+from pydantic_ai.exceptions import SkipToolExecution
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
@@ -311,6 +313,17 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
             await viewer.send(json.dumps({"type": "release"}))
             assert "handed the browser back" in await asyncio.wait_for(waiting, 2)
 
+        # Quitting the browser from the app wins over the agent's request, and stays quit.
+        waiting = asyncio.create_task(tools["browser_request_human"].function("Sign in"))
+        await asyncio.sleep(0.2)
+        state.enabled = False
+        await state.live.cancel_request()
+        assert "closed the browser" in await asyncio.wait_for(waiting, 2)
+        with pytest.raises(SkipToolExecution):
+            call = SimpleNamespace(name="browser_tabs")
+            await capability.before_tool_execute(None, call=None, tool_def=call, args={})
+        state.enabled = True
+
         # Chrome dying mid-request ends the wait: nobody could press Hand Back.
         waiting = asyncio.create_task(tools["browser_request_human"].function("Sign in"))
         await asyncio.sleep(0.2)
@@ -344,8 +357,6 @@ class Tab:
 
 
 async def test_the_agent_starts_on_the_tab_the_user_was_looking_at():
-    from types import SimpleNamespace
-
     from pcode.browser import _toolset_class
 
     context = SimpleNamespace(pages=[])
@@ -384,8 +395,6 @@ async def test_the_agent_starts_on_the_tab_the_user_was_looking_at():
 
 @pytest.fixture
 def controller(monkeypatch, tmp_path):
-    from types import SimpleNamespace
-
     from pcode import browser as browser_state
     from pcode.controller import SessionController
     from pcode.queue_holds import QueueHolds
@@ -466,3 +475,14 @@ async def test_the_browser_opens_before_the_session_has_a_model(controller):
     assert controller.state.enabled and controller.reload_pending and controller.reloads == 0
     assert await controller.set_live_browser(False) == {"ok": True}
     assert controller.state.live is None
+
+
+async def test_a_failed_reload_is_tried_again_at_the_next_turn(controller):
+    async def fail():
+        controller.reload_requested = False
+        raise RuntimeError("bad extension")
+
+    controller.reload_extensions = fail
+    refused = await controller.set_live_browser(True)
+    assert refused == {"ok": False, "error": "bad extension"}
+    assert controller.reload_pending

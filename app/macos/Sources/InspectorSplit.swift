@@ -1080,8 +1080,10 @@ struct InspectorSplit<MainContent: View>: View {
             .id(pane.id)
         case .gui:
             GUISandboxInspectorView(paneKey: pane.guiSandboxKey)
+                .id(pane.id)
         case .live:
             LiveBrowserInspectorView(pane: pane)
+                .id(pane.id)
         }
     }
 }
