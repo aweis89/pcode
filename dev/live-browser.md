@@ -65,6 +65,20 @@ Hidden Chrome draws neither, and Playwright dismisses every dialog it hears of.
 - The app and Playwright can both intercept file pickers, and both hear of each. The app
   shows a picker only for a tab the user drove last.
 
+## Saved logins
+
+`src/pcode/live_browser_logins.py`. One profile per project (its main checkout) in
+`~/.local/state/pcode/live-browser-logins`, written only by **Save Logins**. Chrome refuses
+to open one profile twice, so every live browser starts on a copy.
+
+- Saving copies the open profile without its cookies, which Chrome writes up to 30 s late.
+  A second hidden Chrome runs on the copy for a moment, is given the cookies over CDP, and
+  closes itself, so what is kept was closed cleanly. It then replaces the old one by rename.
+- Saving first waits 6 s: Chrome writes `localStorage` 5 s late, later still for a page that
+  writes constantly, whose newest values can be missed.
+- Copies are claimed with an `owner.json` from the start, so a dead host's are swept.
+- The sandbox hides both directories from the agent's commands and file tools.
+
 ## Tabs
 
 - Hiding the tab leaves Chrome running. Closing the last tab, or **Quit Browser**, ends it.
@@ -116,6 +130,5 @@ In the app at 395x694, keys took about 25 ms and a constantly repainting page ra
 
 ## Not done
 
-Logins don't outlive the browser (the profile is deleted on close), there is no
-password manager. Chrome is started with the user agent it has when it isn't hidden, but
+There is no password manager. Chrome is started with the user agent it has when it isn't hidden, but
 pages can still see `navigator.webdriver`, so a strict sign-in page may refuse it.

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -13,9 +14,10 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
-from pcode import live_browser
+from pcode import live_browser, live_browser_logins
 from pcode.browser import BrowserState
 from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
+from pcode.live_browser_logins import ProjectLogins
 
 # Starts like Chrome does: a port file in its profile, then it stays up.
 FAKE_CHROME = """#!/bin/sh
@@ -345,6 +347,91 @@ async def test_a_file_picker_keeps_the_agent_waiting(rig):
         assert await asyncio.wait_for(live.wait_for_agent_turn(), 4) is True
 
 
+async def test_logins_are_kept_only_when_saved_and_until_forgotten(
+    fake_chrome, monkeypatch, tmp_path
+):
+    project = tmp_path / "shop"
+    project.mkdir()
+    told = []
+
+    async def chrome_says(url, *commands, strict=True):
+        told.extend(commands)
+        if ("Browser.close", {}) in commands:
+            [draft] = set(live_browser.live_root().iterdir()) - {first.profile}
+            os.kill(json.loads((draft / "owner.json").read_text())["chrome"], signal.SIGTERM)
+        kept = {"name": "kept", "value": "1", "session": False, "size": 5}
+        return [{"cookies": [kept, {"name": "brief", "value": "2", "session": True}]}]
+
+    monkeypatch.setattr(live_browser_logins, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(live_browser_logins, "_ask", chrome_says)
+
+    async def change(viewer, kind):
+        await viewer.send(json.dumps({"type": kind}))
+        while (reply := json.loads(await asyncio.wait_for(viewer.recv(), 5)))["type"] != "logins":
+            pass
+        return reply["error"]
+
+    first = LiveBrowser(project)
+    await first.ensure()
+    (first.profile / "site").write_text("signed in")
+    (first.profile / "Cookies").write_text("half written")
+    try:
+        async with connect(first.control_url) as viewer:
+            state = json.loads(await viewer.recv())
+            assert state["logins"] == {"project": "shop", "saved": False}
+            assert await change(viewer, "save_logins") == ""
+            assert first.logins.saved
+            # Only cookies the site meant to outlive the browser.
+            [(_, given)] = [c for c in told if c[0] == "Storage.setCookies"]
+            assert given == {"cookies": [{"name": "kept", "value": "1"}]}
+            assert sorted(p.name for p in first.logins.path.iterdir()) == ["site"]
+
+            second = LiveBrowser(project)
+            await second.ensure()
+            assert (second.profile / "site").read_text() == "signed in"
+            (second.profile / "site").write_text("someone else")
+            await second.close()
+            assert (first.logins.path / "site").read_text() == "signed in"
+
+            assert await change(viewer, "forget_logins") == ""
+            assert not first.logins.saved
+    finally:
+        await first.close()
+    assert list(live_browser.live_root().iterdir()) == []
+
+
+async def test_a_failed_save_keeps_the_last_one_and_says_why(fake_chrome, monkeypatch, tmp_path):
+    async def chrome_says(url, *commands, strict=True):
+        raise RuntimeError("Chrome refused")
+
+    monkeypatch.setattr(live_browser_logins, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(live_browser_logins, "_ask", chrome_says)
+    live = LiveBrowser(tmp_path)
+    live.logins.path.mkdir(parents=True)
+    (live.logins.path / "site").write_text("signed in")
+    await live.ensure()
+    try:
+        with pytest.raises(RuntimeError, match="refused"):
+            await live.logins.save(live.profile, live.chrome_url, str(tmp_path / "chrome"))
+        assert (live.logins.path / "site").read_text() == "signed in"
+        assert list(live_browser.live_root().iterdir()) == [live.profile]
+    finally:
+        await live.close()
+
+
+def test_a_projects_worktrees_share_its_logins(tmp_path):
+    def git(*args):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", *identity, *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "main")
+    git("-C", "main", "commit", "--allow-empty", "-m", "x")
+    git("-C", "main", "worktree", "add", "../tree")
+    main, tree = (ProjectLogins(tmp_path / name) for name in ("main", "tree"))
+    assert main.path == tree.path
+    assert ProjectLogins(tmp_path).path != main.path
+
+
 async def test_chrome_does_not_say_it_is_hidden(fake_chrome, tmp_path):
     live = LiveBrowser()
     try:
@@ -617,6 +704,7 @@ def controller(monkeypatch, tmp_path):
     monkeypatch.setattr(LiveBrowser, "ensure", ensure)
     monkeypatch.setattr(state, "arm", nothing)
     made = object.__new__(SessionController)
+    made.workspace = tmp_path
     made.shown = []
 
     async def browser_action(action, params):

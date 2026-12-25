@@ -47,6 +47,7 @@ private struct LiveBrowserView: View {
             if browser.listedPages.count > 1 { LiveBrowserTabs(browser: browser) }
             LiveBrowserToolbar(browser: browser, pane: pane)
             if !browser.reason.isEmpty { request }
+            if browser.changingLogins || browser.notice != nil { loginsNotice }
             ZStack {
                 LiveSurfaceHost(surface: browser.surface)
                 if browser.showsStartPage { LiveBrowserStartPage(browser: browser, project: pane.directory) }
@@ -83,6 +84,27 @@ private struct LiveBrowserView: View {
         }
         .padding(8)
         .background(.orange.opacity(0.12))
+    }
+
+    private var loginsNotice: some View {
+        HStack(spacing: 8) {
+            if let notice = browser.notice {
+                Image(systemName: notice.failed ? "exclamationmark.triangle" : "checkmark.circle")
+                    .foregroundStyle(notice.failed ? .orange : .secondary)
+                Text(notice.text).lineLimit(3).textSelection(.enabled)
+                Spacer(minLength: 4)
+                Button(action: browser.dismissNotice) { Image(systemName: "xmark").font(.caption2.weight(.bold)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel("Dismiss")
+            } else {
+                ProgressView().controlSize(.small)
+                Text("Updating saved logins…").foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(.primary.opacity(0.05))
     }
 
     @ViewBuilder private var statsBadge: some View {
@@ -207,6 +229,7 @@ private struct LiveBrowserTabItem: View {
 private struct LiveBrowserToolbar: View {
     @ObservedObject var browser: LiveBrowser
     let pane: SessionPane
+    @State private var confirmingSave = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -245,6 +268,15 @@ private struct LiveBrowserToolbar: View {
                     ForEach(browser.strayPages) { page in Button(page.name) { browser.show(page.id) } }
                 }
             }
+            if let logins = browser.logins {
+                Section("Logins for \(logins.project)") {
+                    Button(logins.saved ? "Update Saved Logins" : "Save Logins…") {
+                        if logins.saved { browser.saveLogins() } else { confirmingSave = true }
+                    }
+                    if logins.saved { Button("Forget Saved Logins") { browser.forgetLogins() } }
+                }
+                .disabled(browser.changingLogins || !usable)
+            }
             Toggle("Show Frame Rate and Input Delay", isOn: $browser.showsStats)
             Divider()
             Button(ShortcutAction.toggleLiveBrowser.help("Hide Browser")) { pane.inspectorState.hideLive() }
@@ -254,6 +286,13 @@ private struct LiveBrowserToolbar: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Browser options")
+        .confirmationDialog(
+            "Save this browser's logins for \(browser.logins?.project ?? "this project")?", isPresented: $confirmingSave
+        ) {
+            Button("Save Logins") { browser.saveLogins() }
+        } message: {
+            Text("New browsers in this project start signed in to every site you're signed in to here, and the agent can act as you on them. Later sign-ins aren't saved until you save again.")
+        }
     }
 }
 

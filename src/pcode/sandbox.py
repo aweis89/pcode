@@ -268,6 +268,9 @@ DEFAULT_DENY_READ = (
     "~/.local/state/pcode/sessions",
     "~/.local/state/pcode/tool-results",
     "~/.local/state/pcode/library.log*",
+    # Saved logins, and the signed-in profiles running on copies of them.
+    "~/.local/state/pcode/live-browser",
+    "~/.local/state/pcode/live-browser-logins",
     "~/.local/state/pcode/resources.sqlite3*",
     "~/.local/state/pcode/conductor/coordination.sqlite3*",
     "~/.local/state/pcode/conductor/profiles/*/coordination.sqlite3*",

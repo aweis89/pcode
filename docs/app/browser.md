@@ -261,7 +261,21 @@ question ("Delete this?"), it appears over the page and the agent waits for your
 One the agent sets off is dismissed, and the agent is told, so it can accept it on a
 second try.
 
-The browser's profile starts empty and is deleted when it closes, so logins don't last.
+### Keep a project's logins
+
+The browser starts signed out, and its logins are deleted when it closes. To stay signed in
+to the sites a project needs, sign in, then choose **… > Save Logins**. New browsers in that
+project, its worktrees included, start with those logins.
+
+- Nothing else is ever saved. After signing in somewhere new, choose **Update Saved Logins**.
+- Each browser works on its own copy, so sessions don't disturb each other.
+- **The agent can act as you** on every saved site, in every later session of that project.
+  Save only what it should have.
+- **Forget Saved Logins** deletes them. Browsers already open stay signed in until they close.
+
+Some logins can't be kept: those a site ends when the browser closes, and those it replaces
+on every visit, which can sign other copies out.
+
 Date pickers, right-click menus, and upload buttons inside a frame from another site don't
 work in it yet. See
 [Tools](../tools.md) for what the agent can do with it.
