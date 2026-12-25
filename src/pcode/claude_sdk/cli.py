@@ -48,10 +48,14 @@ CLI_ENV = {
 
 def cli_path() -> str | None:
     """The CLI the SDK runs: its bundled binary, else `claude` on PATH."""
+    import importlib.util
     import shutil
 
-    import claude_agent_sdk
-
     name = "claude.exe" if sys.platform == "win32" else "claude"
-    bundled = Path(claude_agent_sdk.__file__).parent / "_bundled" / name
-    return str(bundled) if bundled.is_file() else shutil.which("claude")
+    # Located, not imported: the SDK pulls in the whole MCP stack.
+    spec = importlib.util.find_spec("claude_agent_sdk")
+    if spec and spec.origin:
+        bundled = Path(spec.origin).parent / "_bundled" / name
+        if bundled.is_file():
+            return str(bundled)
+    return shutil.which("claude")

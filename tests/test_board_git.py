@@ -7,7 +7,7 @@ import pytest
 from test_worktree import commit, git
 from test_worktree import repo as repo
 
-from pcode.board_git import _Checks, completion_reason
+from pcode.board_git import _Blocked, _Checks, _Unverified, completion_reason
 
 
 @pytest.fixture
@@ -161,3 +161,45 @@ def test_timeout_blocks(repo, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", timeout)
     assert completion_reason(repo, repo, [sha], [], {}) is None
+
+
+def test_a_long_session_is_verified_in_a_fixed_number_of_git_processes(repo, monkeypatch):
+    shas = []
+    for index in range(12):
+        commit(repo, f"file{index}")
+        shas.append(git(repo, "rev-parse", *(["--short"] if index % 2 else []), "HEAD"))
+    full = git(repo, "rev-list", "--reverse", "-12", "HEAD").splitlines()
+    paths = {f"file{index}" for index in range(12)}
+    calls = []
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: calls.append(args) or run(args, **kw))
+    checks = _Checks(repo)
+    assert checks.verify_commits(shas, paths) == full
+    assert len(calls) == 2
+    with pytest.raises(_Unverified, match="do not cover other"):
+        checks.verify_commits(shas, paths | {"other"})
+    with pytest.raises(_Blocked, match="Uncommitted"):
+        checks.verify_commits(shas, set(), {"file3"})
+    # macOS can't check out a name that isn't UTF-8, but history can hold one.
+    blob = subprocess.check_output(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=b"")
+    entry = b"100644 blob " + blob.strip() + b"\tbad\xffname\n"
+    odd_tree = subprocess.check_output(["git", "mktree"], cwd=repo, input=entry).decode().strip()
+    odd = git(repo, "commit-tree", "-m", "odd", odd_tree)
+    assert checks.verify_commits([*shas, odd], paths) == [*full, odd]
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    for bad in ("deadbeef", tree):
+        with pytest.raises(_Blocked, match="Invalid session commit"):
+            checks.verify_commits([shas[0], bad, shas[1]], set())
+
+
+def test_a_probe_reads_checkout_facts_once_but_branch_tips_every_time(repo, monkeypatch):
+    calls = []
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: calls.append(args) or run(args, **kw))
+    facts = {}
+    for _ in range(3):
+        checks = _Checks(repo, facts)
+        checks.verify_workspace(repo, [git(repo, "rev-parse", "HEAD")], set(), False)
+    names = [" ".join(args) for args in calls]
+    assert sum("--show-toplevel" in name for name in names) == 1
+    assert sum("status" in name for name in names) == 3

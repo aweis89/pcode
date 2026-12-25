@@ -184,13 +184,51 @@ struct WorkTests {
 
     @Test func onlyUnchangedNoEvidenceSessionsBackOff() {
         let monitor = WorkMonitor()
-        monitor.checked["s"] = date
+        monitor.noteCheck(work(.manual), previous: nil, at: date)
         #expect(monitor.due(session(), now: date.addingTimeInterval(60), changed: false))
-        monitor.noEvidence.insert("s")
+        monitor.noteCheck(work(.manual), previous: nil, at: date)
         #expect(!monitor.due(session(), now: date.addingTimeInterval(60), changed: false))
         #expect(monitor.due(session(), now: date.addingTimeInterval(300), changed: false))
         #expect(monitor.due(session(later: true), now: date.addingTimeInterval(2), changed: false))
         #expect(monitor.due(session(), now: date, changed: true))
+    }
+
+    @Test func repeatedLocalVerdictsBackOffButReviewsAndPullRequestsDoNot() {
+        func interval(_ monitor: WorkMonitor) -> TimeInterval { monitor.retryDate("s").timeIntervalSince(date) }
+        for status in [WorkSnapshot.Status.unverified, .blocked] {
+            let monitor = WorkMonitor()
+            var seen: [TimeInterval] = []
+            var previous: WorkSnapshot?
+            for _ in 0..<5 {
+                monitor.noteCheck(work(status), previous: previous, at: date)
+                previous = work(status)
+                seen.append(interval(monitor))
+            }
+            #expect(seen == [60, 120, 240, 300, 300])
+            #expect(monitor.due(session(later: true), now: date.addingTimeInterval(2), changed: false))
+            monitor.noteCheck(work(.review), previous: previous, at: date)
+            #expect(interval(monitor) == 60)
+        }
+        let monitor = WorkMonitor()
+        func check(updated: Date? = nil, policy: CompletionPolicy = CompletionPolicy()) -> TimeInterval {
+            monitor.noteCheck(work(.blocked), previous: work(.blocked), updated: updated, policy: policy, at: date)
+            return interval(monitor)
+        }
+        #expect([check(), check(), check()] == [60, 120, 240])
+        #expect(check(updated: date.addingTimeInterval(1)) == 60)  // A new turn, even with the same answer.
+        #expect(check() == 120)
+        monitor.resetIntervals()
+        #expect(interval(monitor) == 60)
+        var ci = CompletionPolicy()
+        ci.requireCI = true
+        #expect([check(policy: ci), check(policy: ci)] == [60, 60])
+        var pullRequest = work(.blocked)
+        pullRequest.source = .pullRequest
+        for snapshot in [work(.review), work(.waiting), pullRequest] {
+            let monitor = WorkMonitor()
+            for _ in 0..<3 { monitor.noteCheck(snapshot, previous: snapshot, at: date) }
+            #expect(interval(monitor) == 60)
+        }
     }
 
     @Test func aPendingMergeOnlyClearsItsOwnVerifiedAcknowledgement() throws {

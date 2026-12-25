@@ -897,6 +897,50 @@ def test_claude_usage_summary_fetches_email_best_effort(monkeypatch):
     assert not proc.killed and proc.waited and proc.stdout.closed
 
 
+def test_claude_summary_asks_for_limits_without_the_transcript_scan(monkeypatch):
+    limits = {
+        "limits": [
+            {"kind": "session", "percent": 5, "resets_at": "2026-12-25T07:50:00+00:00"},
+            {"kind": "weekly_all", "percent": 18, "resets_at": "2026-12-29T01:00:00+00:00"},
+        ]
+    }
+    init = json.dumps({"type": "system", "subtype": "init"})
+
+    def answer(response):
+        reply = {"type": "control_response", "response": response}
+        return f"{init}\nnot json\n[]\n{json.dumps(reply)}\n"
+
+    monkeypatch.setattr(usage, "_start_claude_auth_status", lambda *_: None)
+    calls = fake_cli(monkeypatch, answer({"response": {"rate_limits": limits}}))
+    windows = usage.claude_usage_summary()["windows"]
+    assert [(w["key"], w["used_percent"]) for w in windows] == [("5h", 5), ("weekly", 18)]
+    ((args, kwargs),) = calls
+    assert "/usage" not in args and args[-2:] == ["--setting-sources", ""]
+    assert json.loads(kwargs["input"])["request"] == {
+        "subtype": "get_usage",
+        "skip_behaviors": True,
+    }
+
+    # An older CLI, or a login with no limits to report: `/usage` says why.
+    for response in (
+        {"subtype": "error", "error": "Unsupported control request"},
+        {"response": {"rate_limits": None}},
+        {"response": {"rate_limits": {"limits": []}}},
+        {
+            "response": {
+                "rate_limits": {
+                    "extra_usage": {"is_enabled": True, "monthly_limit": None, "used_credits": 5}
+                }
+            }
+        },
+    ):
+        calls = fake_cli(monkeypatch, answer(response) + cli_json(CLI_REPORT))
+        assert [w["key"] for w in usage.claude_usage_summary()["windows"]] == ["5h", "weekly"]
+        assert ["/usage" in args for args, _ in calls] == [False, True]
+        # The app allows the whole command 35 seconds.
+        assert sum(kwargs["timeout"] for _, kwargs in calls) <= 30
+
+
 def test_print_usage_json_emits_email_on_logged_in_usage_error(monkeypatch, capsys):
     def enterprise_error():
         raise usage.UsageUnavailable(

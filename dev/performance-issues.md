@@ -26,6 +26,12 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 
 ## Fixed
 
+- [x] **#19 Cut the app's background helpers**
+  - **Problem:** With many settled sessions, most of Pcode's own CPU was in processes that live too briefly for `ps` or `top` to show. One `--session-work` probe of 12 sessions ran 988 `git` processes, two per session commit, and any session with an unverified or blocked result was probed again every minute. Endpoint security scans each launch on top. `--usage-json claude` made the Claude CLI reread a week of transcripts for a breakdown pcode discards.
+  - **Fix:** Verify all of a session's commits with one `cat-file --batch-check` and one `diff-tree --stdin`, and share facts about a checkout across a probe. Back off unchanged unverified or blocked local results from 1 to 5 minutes; a new turn, a policy change or opening the review checks at once, and reviews and pull requests keep minute checks. Ask the CLI for limits with a `get_usage` control request that skips the scan, falling back to `/usage`.
+  - **Measurement:** Same 12 real sessions: 14.8 -> 3.1 CPU seconds, 21 -> 3.7 s elapsed, 988 -> 160 `git` launches. The old probe also hit its own 15 s limit on a session with hundreds of commits and reported it blocked. Claude usage poll: about 7.7 -> 1.4 CPU seconds.
+  - **Finding it again:** sum user and system time of the helper itself (`/usr/bin/time -p`), which includes its children.
+
 - [x] **#18 Merge streamed deltas while nobody watches a session** (`fced9906`, `ed2ec49c`; app `5b0e1193`)
   - **Fix:** Pcode.app tells each host whether any view of its session is on screen (`viewing`). While none is, or no terminal is attached, the host joins adjacent text and thinking deltas of one part and passes them on at most every 0.5 s (`pcode/stream_coalesce.py`), below every agent layer, so the translator, journal and app all see fewer events. Terminals that never report count as watching. Also shares copy-button symbol images, which a visible profile showed new rows looking up per button.
   - **Scope:** Order and content are unchanged; anything other than a mergeable delta flushes what is held. A stream that pauses mid-part shows its last 0.5 s when the model sends more. Text held when a turn is cancelled is in the saved response but not the live transcript until reload.

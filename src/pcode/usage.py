@@ -2,8 +2,9 @@
 
 They all come from the logins pcode already runs on, so no admin key is involved:
 
-- Claude: Claude Code's own `/usage`, run headless (`claude -p /usage`). The
-  CLI answers from its own login; pcode never reads Claude Code's token.
+- Claude: Claude Code's own `/usage`, run headless (`claude -p /usage`), or for
+  the app's polling the same limits over its control channel. The CLI answers
+  from its own login; pcode never reads Claude Code's token.
 - Codex: `GET chatgpt.com/backend-api/wham/usage`, an undocumented endpoint the
   Codex CLI calls, through the Codex provider's auth, which injects the token,
   refreshes it on a 401, and never writes the Codex CLI's `auth.json`.
@@ -41,7 +42,24 @@ CLAUDE_USAGE_ARGS = (
     "--verbose",
     "--no-session-persistence",
 )
+# The same limits without `/usage`'s breakdown, which rereads a week of local
+# transcripts: with many sessions that is seconds of CPU on every poll.
+CLAUDE_LIMITS_ARGS = (
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+)
+CLAUDE_LIMITS_REQUEST = {
+    "type": "control_request",
+    "request_id": "limits",
+    "request": {"subtype": "get_usage", "skip_behaviors": True},
+}
 CLAUDE_USAGE_TIMEOUT = 30
+CLAUDE_LIMITS_TIMEOUT = 8  # Normally under a second; leaves the rest to `/usage`.
 CLAUDE_AUTH_STATUS_TIMEOUT = 2.0
 ANTIGRAVITY_USAGE_ARGS = ("-p", "/usage", "--output-format", "json")
 ANTIGRAVITY_USAGE_TIMEOUT = 15
@@ -340,7 +358,10 @@ def _parse_claude_output(stdout: str) -> tuple[dict | None, dict | None]:
 
 
 def _fetch_claude_report(
-    *, executable: str | None = None, env: dict[str, str] | None = None
+    *,
+    executable: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float = CLAUDE_USAGE_TIMEOUT,
 ) -> tuple[str, dict | None]:
     """Run `claude -p /usage` headless and return `(report_text, usage_report)`."""
     if executable is None or env is None:
@@ -351,7 +372,7 @@ def _fetch_claude_report(
             [executable, *CLAUDE_USAGE_ARGS, "--setting-sources", ""],
             capture_output=True,
             text=True,
-            timeout=CLAUDE_USAGE_TIMEOUT,
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
             cwd=tempfile.gettempdir(),
             env=env,
@@ -369,6 +390,36 @@ def _fetch_claude_report(
         first = data["result"].strip().splitlines()[:1]
         raise UsageUnavailable(first[0] if first else "Claude Code's /usage failed.")
     return data["result"], usage_report
+
+
+def _fetch_claude_limits(executable: str, env: dict[str, str]) -> dict | None:
+    """The CLI's limits as a `usage_report`, or None when it reports none this way.
+
+    An older CLI, a login without limits, or a failed read all give None; the
+    caller falls back to `/usage`, which also says what went wrong.
+    """
+    try:
+        result = subprocess.run(
+            [executable, *CLAUDE_LIMITS_ARGS, "--setting-sources", ""],
+            capture_output=True,
+            text=True,
+            timeout=CLAUDE_LIMITS_TIMEOUT,
+            input=json.dumps(CLAUDE_LIMITS_REQUEST) + "\n",
+            cwd=tempfile.gettempdir(),
+            env=env,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    for line in result.stdout.splitlines():
+        try:
+            report = json.loads(line)["response"]["response"]
+        except ValueError, KeyError, TypeError:
+            continue
+        windows, spend = _extract_claude_structured(report)
+        # Spend alone is a whole answer only when the CLI says there are no windows.
+        if windows or (spend and report["rate_limits"].get("limits") == []):
+            return report
+    return None
 
 
 def _start_claude_auth_status(executable: str, env: dict[str, str]) -> subprocess.Popen[str] | None:
@@ -612,7 +663,14 @@ def claude_usage_summary() -> dict:
     auth_proc = _start_claude_auth_status(executable, env)
     try:
         try:
-            report, usage_report = _fetch_claude_report(executable=executable, env=env)
+            report, usage_report = "", _fetch_claude_limits(executable, env)
+            if usage_report is None:
+                # One budget for both: the app gives up on this command soon after it.
+                report, usage_report = _fetch_claude_report(
+                    executable=executable,
+                    env=env,
+                    timeout=CLAUDE_USAGE_TIMEOUT - CLAUDE_LIMITS_TIMEOUT,
+                )
         except UsageUnavailable as error:
             if auth_proc is not None and (not error.timed_out or auth_proc.poll() is not None):
                 if email := _read_claude_email(auth_proc):
