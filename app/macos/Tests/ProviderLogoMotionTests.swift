@@ -72,6 +72,7 @@ struct ProviderLogoMotionTests {
     @Test func holdsStillWhileIdleOrWaitingOnTheUser() {
         #expect(LiveProviderLogo.activity(phase: "Thinking", isRunning: false) == nil)
         #expect(LiveProviderLogo.activity(phase: "Waiting for approval", isRunning: true) == nil)
+        #expect(LiveProviderLogo.activity(phase: "Session host failed", isRunning: true) == nil)
         #expect(LiveProviderLogo.activity(phase: "Thinking", isRunning: true) == .thinking)
         #expect(LiveProviderLogo.activity(phase: "Running tests", isRunning: true) == .executing)
     }

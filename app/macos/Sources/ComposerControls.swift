@@ -908,7 +908,7 @@ struct ComposerModelPill: View {
                 isDark: isDark, aboveEditor: aboveEditor, showsLogo: layout.showsLogo,
                 effort: effortLabel,
                 activity: LiveProviderLogo.activity(
-                    phase: session.composerStatus.phase, isRunning: session.isTurnRunning)
+                    phase: session.composerStatus.phase, isRunning: session.isTurnRunning && !session.state.isOnlyMCPWork)
             )
             .frame(maxWidth: layout.tier == .compact ? ComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = NativeSessionPaneContent.modelPillTooltip(

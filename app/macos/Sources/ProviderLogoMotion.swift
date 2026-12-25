@@ -133,17 +133,22 @@ struct LiveProviderLogo: View {
     let activity: ActivityState?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pcodeWindowOnScreen) private var onScreen
+    /// The strip's hidden copy, which only measures.
+    @Environment(\.pcodeStripMeasuring) private var measuring
 
     var body: some View {
         LiveProviderLogoRepresentable(
-            logo: logo, isDark: isDark, activity: reduceMotion ? nil : activity, onScreen: onScreen)
+            logo: logo, isDark: isDark, activity: reduceMotion || measuring ? nil : activity, onScreen: onScreen)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
 
-    /// What the logo shows for a session's phase.
+    /// What the logo shows for a session's phase. A retry still moves; a failed host, which can
+    /// leave an unsent message behind it, does not.
     static func activity(phase: String, isRunning: Bool) -> ActivityState? {
-        isRunning && !ActivityState.needsInput(phase) ? ActivityState.classify(phase) : nil
+        guard isRunning, !ActivityState.needsInput(phase),
+              phase != ComposerSession.phaseLabel(.failed("")) else { return nil }
+        return ActivityState.classify(phase)
     }
 }
 
