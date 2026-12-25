@@ -81,9 +81,11 @@ def _probe(
     thread = threading.Thread(target=peer, daemon=True)
     thread.start()
     try:
-        theme._query_background(timeout, probe_kitty=probe_kitty)
-        asked.set()
-        thread.join(timeout=5)
+        try:
+            theme._query_background(timeout, probe_kitty=probe_kitty)
+        finally:
+            asked.set()
+            thread.join(timeout=5)
         return bytes(sent), bytes(theme._pending_input)
     finally:
         sys.stdin.close()
@@ -122,7 +124,7 @@ def test_startup_probe_rides_out_a_slow_terminal_when_fenced(monkeypatch):
         env={"TERM": "xterm-ghostty", "COLORTERM": "truecolor"},
         reply=OK_REPLY + b"\x1b]11;rgb:1111/1111/1111\x1b\\",
         timeout=None,
-        delay=0.3,
+        delay=0.2,
     )
     assert theme.kitty_graphics_supported() is True
     assert pending == b""

@@ -5,6 +5,7 @@ import os
 import time
 
 import pytest
+from conftest import written
 
 from pcode import session_prs
 from pcode.jobs import JobRegistry, isolated_registry
@@ -87,7 +88,7 @@ def session(tmp_path):
 def rows(session):
     path = session / session_prs.FILE
     deadline = time.monotonic() + 10
-    while not path.exists() and time.monotonic() < deadline:
+    while not written(path) and time.monotonic() < deadline:
         time.sleep(0.02)
     return [json.loads(line) for line in path.read_text().splitlines()]
 

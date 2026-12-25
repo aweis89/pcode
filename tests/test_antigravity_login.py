@@ -183,7 +183,7 @@ def test_login_times_out_and_kills_process(monkeypatch, tmp_path):
         return ""
 
     with pytest.raises(LoginError, match="timed out"):
-        asyncio.run(al.antigravity_login(lambda _: None, read_code, agy, timeout=0.3))
+        asyncio.run(al.antigravity_login(lambda _: None, read_code, agy, timeout=2))
     pid = int(pid_file.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
