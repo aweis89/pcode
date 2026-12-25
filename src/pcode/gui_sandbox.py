@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from pcode.browser_redact import sanitize_agent_text
+from pcode.agent_redact import sanitize_agent_text
 from pcode.images import unsendable
 
 DESCRIPTION = (

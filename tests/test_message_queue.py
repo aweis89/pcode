@@ -1039,11 +1039,11 @@ async def test_a_slow_commands_end_leaves_the_turn_that_started_since_busy(monke
 
 
 @scenario
-async def test_ctrl_c_gives_up_waiting_for_a_browser_pane_that_never_answers():
+async def test_ctrl_c_gives_up_waiting_for_a_browser_that_never_opens(monkeypatch):
     async with staged() as stage:
         switching = Hold()
-        stage.controller._set_browser_pane_locked = lambda *_args: switching.wait()
-        pane = asyncio.create_task(stage.controller.set_browser_pane(True))
+        monkeypatch.setattr("pcode.live_browser_button.switch", lambda *_args: switching.wait())
+        opening = asyncio.create_task(stage.controller.set_live_browser(True))
         async with switching:
             stage.send("waits")
             await stage.turn_over()
@@ -1052,7 +1052,7 @@ async def test_ctrl_c_gives_up_waiting_for_a_browser_pane_that_never_answers():
             stage.send("next")
             await stage.rest()
             assert stage.said == ["next"]
-        await pane
+        await opening
 
 
 # --- Compaction ---

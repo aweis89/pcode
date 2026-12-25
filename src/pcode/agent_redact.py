@@ -1,7 +1,6 @@
 """Redact secrets from page URLs and text before an agent sees them.
 
-Both side-pane browser backends (`pcode.browser_pane`) run every URL, title,
-error and console line they hand the model through these.
+The GUI Sandbox runs everything it reads from an app's window through these.
 """
 
 from __future__ import annotations

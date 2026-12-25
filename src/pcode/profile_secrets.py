@@ -200,19 +200,12 @@ def _applied(env: Mapping[str, str]) -> dict[str, str]:
 
 def withdraw(env: MutableMapping[str, str]) -> None:
     """Remove the variables an earlier `apply` added and that still hold its values."""
-    removed_browser = False
     for name, fingerprint in _applied(env).items():
         value = env.get(name)
         if value is not None and _fingerprint(value) == fingerprint:
             del env[name]
-            if name == "BROWSER":
-                removed_browser = True
     env.pop(APPLIED_ENV, None)
     env.pop(HIDDEN_ENV, None)
-    if removed_browser and "BROWSER" not in env:
-        helper = env.get("PCODE_BROWSER_HELPER", "").strip()
-        if helper:
-            env["BROWSER"] = helper
 
 
 def apply(profile_id: str, env: MutableMapping[str, str] | None = None) -> list[str]:
@@ -227,13 +220,7 @@ def apply(profile_id: str, env: MutableMapping[str, str] | None = None) -> list[
         except ValueError:
             continue
         if name in target:
-            # Let an explicit shell-visible profile BROWSER override Pcode's own default helper.
-            helper = target.get("PCODE_BROWSER_HELPER", "")
-            is_default_helper = (
-                name == "BROWSER" and variable.shell and helper and target.get("BROWSER") == helper
-            )
-            if not is_default_helper:
-                continue  # The environment is more specific; see the module docstring.
+            continue  # The environment is more specific; see the module docstring.
         target[name] = variable.value
         applied.append(f"{name}:{_fingerprint(variable.value)}")
         if not variable.shell:

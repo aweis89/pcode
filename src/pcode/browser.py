@@ -5,9 +5,6 @@ and the browser (with whatever the user logged in to) has to outlive that.
 Never persisted: a fresh pcode starts with the browser off, and the cookies of
 a session that was logged in leave with the process.
 
-`STATE` also records when `/browser` drives Pcode.app's side-pane browser
-instead; those tools live in `pcode.browser_pane`.
-
 Two decisions differ from Harness's own `PlaywrightBrowser` capability:
 
 - The session is owned here, not by the capability. That capability opens a
@@ -1029,7 +1026,6 @@ class BrowserState:
     def __init__(self) -> None:
         self.enabled = False
         self.attach = False
-        self.pane = False
         self.live: Any = None  # The `LiveBrowser` of `/browser live`.
         self.session: Any = None
         self.toolset: Any = None
@@ -1166,7 +1162,6 @@ class BrowserState:
         live, self.live = self.live, None
         self.cdp_url = None
         self.attach = False
-        self.pane = False
         try:
             if session is not None and armed:
                 await session.__aexit__(None, None, None)
@@ -1194,8 +1189,6 @@ class BrowserState:
         """One line for `/browser status`."""
         if not self.enabled:
             return "off"
-        if self.pane:
-            return "on, Pcode.app side-pane browser"
         if self.live is not None:
             page = self.session.page if self.launched else None
             return "on, live in Pcode.app" + (f", at {page.url}" if page is not None else "")

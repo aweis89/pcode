@@ -707,7 +707,7 @@ class PreviewApp:
         return picked is not None and picked.id == "allow"
 
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
-        return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
+        return {"ok": False, "error": "The browser requires Pcode.app."}
 
     async def gui_action(self, action: str, params: dict | None = None) -> dict:
         from pcode.gui_sandbox import gui_unavailable

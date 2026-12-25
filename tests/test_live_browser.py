@@ -981,7 +981,7 @@ def controller(monkeypatch, tmp_path):
 
     made.reloads = 0
     made.holds = QueueHolds()
-    made._browser_pane_lock = asyncio.Lock()
+    made._browser_lock = asyncio.Lock()
     made.extensions = SimpleNamespace(disabled=())
     made.runtime = SimpleNamespace(replace_agent=None)
     made.session_model = SimpleNamespace(name="m", model="m")

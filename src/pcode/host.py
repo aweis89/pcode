@@ -711,11 +711,6 @@ class _Client:
         self.host.push_state()
         return result
 
-    async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
-        result = await self.host.controller.set_browser_pane(bool(enabled))
-        self.host.push_state()
-        return result
-
     def adjust_effort(self, direction: int) -> None:
         self.host.controller.effort.adjust(direction)
         self.host.controller.view.session_changed()
@@ -1162,13 +1157,11 @@ class HostView:
         if not candidates:
             return {
                 "ok": False,
-                "error": "The side-pane browser requires an attached Pcode.app window.",
+                "error": "The browser requires an attached Pcode.app window.",
             }
-        last_error = "The side-pane browser requires Pcode.app."
+        last_error = "The browser requires Pcode.app."
         wait_ctx = (
-            self._host.awaiting_user()
-            if action in {"request_human", "live_request", "upload"}
-            else contextlib.nullcontext()
+            self._host.awaiting_user() if action in {"live_request"} else contextlib.nullcontext()
         )
         with wait_ctx:
             for client in candidates:
