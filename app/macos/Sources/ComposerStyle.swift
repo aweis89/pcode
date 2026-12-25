@@ -347,7 +347,7 @@ private struct ComposerStyleThumbnail: View {
     private var send: some View {
         Image(systemName: "arrow.up")
             .font(.system(size: 7, weight: .bold))
-            .foregroundStyle(.white)
+            .foregroundStyle(.pcodeOnAccent)
             .frame(width: 14, height: 14)
             .background(Circle().fill(Color(nsColor: theme.accent)))
     }

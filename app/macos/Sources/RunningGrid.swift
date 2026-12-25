@@ -206,7 +206,7 @@ private struct RunningTile: View {
                 if status.activity == .idle, status.runningCommands == 0 {
                     Image(systemName: pane.unseen ? "checkmark.circle.fill" : "checkmark.circle")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(pane.unseen ? Color.green : .secondary)
+                        .foregroundStyle(pane.unseen ? Color.pcodeSuccess : .secondary)
                         .help("Finished")
                         .accessibilityLabel("Finished")
                 } else {

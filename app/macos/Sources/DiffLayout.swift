@@ -111,7 +111,7 @@ struct DiffTheme: Equatable {
     ) -> DiffTheme {
         let concreteFg = foreground ?? (isDark ? NSColor(white: 0.90, alpha: 1.0) : NSColor(white: 0.12, alpha: 1.0))
         let secondaryFg = concreteFg.withAlphaComponent(0.62)
-        let accent = NSColor.controlAccentColor
+        let accent = NSColor.pcodeAccent
         let palette = SyntaxPalette.make(background: surfaceBackground, foreground: concreteFg)
 
         let gutterFont = NSFont.monospacedDigitSystemFont(ofSize: max(8.5, codeFont.pointSize - 1.2), weight: .regular)

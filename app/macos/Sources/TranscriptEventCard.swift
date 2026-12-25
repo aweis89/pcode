@@ -74,7 +74,7 @@ struct TranscriptEventCard {
         case "side":
             title = "From side thread"
             symbol = "arrow.turn.down.right"
-            tint = .systemOrange
+            tint = .pcodeAttention
             action = "Side thread"
         case "worker", "worker_message", "worker_question":
             target = first
@@ -84,7 +84,7 @@ struct TranscriptEventCard {
             expanded = !quiet
             title = question ? "Agent question" : quiet ? "Agent report" : "Message to agent"
             symbol = question ? "questionmark.circle.fill" : quiet ? "doc.text" : "bubble.left"
-            if question { tint = .systemOrange }
+            if question { tint = .pcodeAttention }
             action = question ? "Answer" : quiet ? "View report" : "View agent"
         case "event_group":
             title = text

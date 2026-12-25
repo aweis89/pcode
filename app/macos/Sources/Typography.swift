@@ -311,7 +311,11 @@ struct TypographySnapshot: Equatable, Sendable {
 /// in `Contents/Resources/Fonts` (registered via `ATSApplicationFontsPath`) and persists
 /// user preferences in `UserDefaults`.
 final class Typography: ObservableObject {
-    static let shared = Typography()
+    static let shared: Typography = {
+        let typography = Typography()
+        AppPalette.use(typography.palette)
+        return typography
+    }()
 
     /// Bundled default monospace font family.
     static let defaultCodeFamily = "JetBrains Mono"
@@ -412,6 +416,7 @@ final class Typography: ObservableObject {
         static let windowAppearance = "PCodeWindowAppearance"
         static let lightTheme = "PCodeThemeLight"
         static let darkTheme = "PCodeThemeDark"
+        static let palette = "PcodeColorPalette"
     }
 
     private let defaults: UserDefaults
@@ -521,6 +526,15 @@ final class Typography: ObservableObject {
         }
     }
 
+    /// The colours of Pcode's own controls and status marks.
+    @Published var palette: AppPalette {
+        willSet { if self === Self.shared { AppPalette.use(newValue) } }
+        didSet {
+            guard palette != oldValue else { return }
+            persistTheme(palette == .violet ? nil : palette.id, key: Keys.palette)
+        }
+    }
+
     private func persistTheme(_ value: String?, key: String) {
         if let value {
             defaults.set(value, forKey: key)
@@ -611,6 +625,7 @@ final class Typography: ObservableObject {
             .flatMap(AppTheme.WindowAppearance.init(rawValue:))
         self.lightTheme = AppTheme.normalized(defaults.string(forKey: Keys.lightTheme))
         self.darkTheme = AppTheme.normalized(defaults.string(forKey: Keys.darkTheme))
+        self.palette = AppPalette.named(defaults.string(forKey: Keys.palette))
     }
 
     static func clampSize(_ value: Double) -> Double {
@@ -647,6 +662,7 @@ final class Typography: ObservableObject {
         windowAppearance = nil
         lightTheme = nil
         darkTheme = nil
+        palette = .violet
     }
 
     /// Prose/body font according to the selected style preset.

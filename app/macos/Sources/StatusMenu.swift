@@ -102,7 +102,7 @@ final class StatusMenu: NSObject, NSWindowDelegate {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        let hosting = NSHostingController(rootView: StatusMenuView(store: .shared) { [weak self] in self?.close() })
+        let hosting = NSHostingController(rootView: StatusMenuView(store: .shared) { [weak self] in self?.close() }.pcodePalette())
         hosting.sizingOptions = [.preferredContentSize]
         panel.contentViewController = hosting
         panel.delegate = self
@@ -304,7 +304,7 @@ private struct StatusMenuApproval: View {
             if scrolls {
                 Label("Scroll to read all of it", systemImage: "arrow.up.and.down")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.pcodeAttention)
             }
             HStack(spacing: 8) {
                 Button(approval.allowLabel) { answer(allow: true) }
@@ -313,7 +313,7 @@ private struct StatusMenuApproval: View {
             }
             .controlSize(.small)
             .disabled(!armed)
-            if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(.red) }
+            if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(.pcodeError) }
         }
         .task {
             try? await Task.sleep(for: .milliseconds(500))
@@ -368,7 +368,7 @@ private struct StatusMenuReply: View {
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12))
                 .onSubmit { send(answer) }
-            if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(.red) }
+            if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(.pcodeError) }
         }
         .disabled(sending)
     }

@@ -14,7 +14,7 @@ struct TranscriptLatestButton: View {
             pane.transcriptScrollView?.jumpToBottomPressed()
         } label: {
             HStack(spacing: 5) {
-                MinimalArcSpinner(primary: .accentColor, secondary: .purple)
+                MinimalArcSpinner(primary: .pcodeRunning, secondary: .pcodeRunningTrail)
                     .frame(width: 12, height: 12)
                 Text(density.showsLabels ? "Latest ↓" : "↓").lineLimit(1)
             }
@@ -167,7 +167,7 @@ final class StreamingThumb: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private var accent = NSColor.controlAccentColor
+    private var accent = NSColor.pcodeAccent
     private let pitch: CGFloat = 24
     private(set) var phase: CGFloat = 0
 
@@ -489,7 +489,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         // Managing MCP servers must not displace a finished result or its scroll range.
         if let session = turnPane?.composer, session.isTurnRunning, !session.state.isOnlyMCPWork {
             guard document.turnPhaseView == nil else { return }
-            let host = NSHostingView(rootView: TurnPhaseView(session: session))
+            let host = NSHostingView(rootView: TurnPhaseView(session: session).pcodePalette())
             host.appearance = NSAppearance(named: document.theme.isDark ? .darkAqua : .aqua)
             host.sizingOptions = []
             host.isHidden = !isContentVisible

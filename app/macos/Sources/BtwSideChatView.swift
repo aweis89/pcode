@@ -470,7 +470,7 @@ struct BtwSideChatCard: View {
 
     /// The side chat's own accent, where the main composer uses the theme's: the same
     /// editor, with the color saying which conversation it sends to.
-    private static let accent = NSColor.pcodeSideThread
+    private static var accent: NSColor { .pcodeSideThread }
     private static let maxInputHeight: CGFloat = 160
 
     /// Composer controls follow a large reading font up a little, as the main composer's.

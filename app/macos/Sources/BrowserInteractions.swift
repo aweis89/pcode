@@ -636,8 +636,8 @@ extension BrowserWebView {
             let view = BrowserEdgeHighlightView()
             view.identifier = Self.highlightID
             view.wantsLayer = true
-            view.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
-            view.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.7).cgColor
+            view.layer?.backgroundColor = NSColor.pcodeAccent.withAlphaComponent(0.18).cgColor
+            view.layer?.borderColor = NSColor.pcodeAccent.withAlphaComponent(0.7).cgColor
             view.layer?.borderWidth = 2
             addSubview(view)
             return view

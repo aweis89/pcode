@@ -146,13 +146,13 @@ struct CompletionSettings: View {
                 .font(.caption).foregroundStyle(.secondary)
             if policy.review == .local && policy.requirement == .pr {
                 Text("Local review cannot open a PR. Choose a different target or review GitHub PRs instead.")
-                    .font(.callout).foregroundStyle(.orange)
+                    .font(.callout).foregroundStyle(.pcodeAttention)
             }
             Divider()
             DisclosureGroup("GitHub identities (optional)") {
                 HumanReviewSettings(policy: $policy, busy: $managingCredential)
             }
-            if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
+            if let saveError { Text(saveError).font(.caption).foregroundStyle(.pcodeError) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.disabled(managingCredential)
@@ -403,10 +403,10 @@ struct BoardView: View {
             if runningCount > 0 || needsYouCount > 0 {
                 HStack(spacing: 6) {
                     if runningCount > 0 {
-                        statusSummaryPill(text: "\(runningCount) running", color: .blue, lane: .running)
+                        statusSummaryPill(text: "\(runningCount) running", color: .pcodeRunning, lane: .running)
                     }
                     if needsYouCount > 0 {
-                        statusSummaryPill(text: "\(needsYouCount) in Inbox", color: .orange, lane: .needsYou)
+                        statusSummaryPill(text: "\(needsYouCount) in Inbox", color: .pcodeAttention, lane: .needsYou)
                     }
                 }
                 .fixedSize()
@@ -869,9 +869,9 @@ struct BoardView: View {
     private func columnAccent(_ column: TaskColumn) -> Color {
         switch column {
         case .backlog: return .secondary
-        case .running: return .blue
-        case .needsYou: return .orange
-        case .done: return .purple
+        case .running: return .pcodeRunning
+        case .needsYou: return .pcodeAttention
+        case .done: return .pcodeSuccess
         }
     }
 
@@ -1105,7 +1105,7 @@ private struct BoardCardView: View {
         switch card.column {
         case .backlog:
             Circle()
-                .strokeBorder(card.isBlocked ? Color.orange : Color.secondary.opacity(0.6), lineWidth: 1.2)
+                .strokeBorder(card.isBlocked ? Color.pcodeAttention : Color.secondary.opacity(0.6), lineWidth: 1.2)
                 .frame(width: 8, height: 8)
         case .running:
             if card.session?.isWaitingOnCommands == true {
@@ -1132,18 +1132,18 @@ private struct BoardCardView: View {
         case .done:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 10))
-                .foregroundStyle(.purple)
+                .foregroundStyle(.pcodeSuccess)
         }
     }
 
     private var needsYouColor: Color {
         if let status = work?.status, status.needsAction { return status.tint }
         switch card.needsYouReason {
-        case .waiting: return .orange
+        case .waiting: return .pcodeAttention
         case .attention(let kind, _): return SessionAttention.tintColor(forKind: kind)
-        case .failed: return .red
+        case .failed: return .pcodeError
         case .unread: return .accentColor
-        case .review, .none: return .green
+        case .review, .none: return .pcodeSuccess
         }
     }
 
@@ -1183,7 +1183,7 @@ private struct BoardCardView: View {
                     chip(
                         text: "Blocked (\(card.blockerIDs.count))",
                         icon: "lock.fill",
-                        color: .orange
+                        color: .pcodeAttention
                     )
                     .help("Blocked by: \(card.blockerTitles.joined(separator: ", "))")
                 }
@@ -1475,7 +1475,7 @@ struct SidebarBacklogSection: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Circle()
-                                    .fill(isBlocked ? Color.orange : Color.secondary.opacity(0.45))
+                                    .fill(isBlocked ? Color.pcodeAttention : Color.secondary.opacity(0.45))
                                     .frame(width: 6, height: 6)
                                 Text(task.title)
                                     .font(.system(size: 12))
@@ -1489,7 +1489,7 @@ struct SidebarBacklogSection: View {
                                     } label: {
                                         Image(systemName: isBlocked ? "lock.fill" : "play.fill")
                                             .font(.system(size: 9.5))
-                                            .foregroundStyle(isBlocked ? Color.orange.opacity(0.75) : Color.accentColor)
+                                            .foregroundStyle(isBlocked ? Color.pcodeAttention.opacity(0.75) : Color.accentColor)
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(isBlocked)

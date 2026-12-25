@@ -4,17 +4,6 @@ import QuartzCore
 import QuickLookUI
 import SwiftUI
 
-extension NSColor {
-    /// Marks everything that belongs to a `/btw` side thread: the app's own violet, from the
-    /// `AccentColor` asset. `controlAccentColor` is the same violet unless the user picked an
-    /// accent in System Settings; this one stays violet either way.
-    static let pcodeSideThread = NSColor(named: "AccentColor") ?? .controlAccentColor
-}
-
-extension Color {
-    static let pcodeSideThread = Color(nsColor: .pcodeSideThread)
-}
-
 /// Visual palette for `TranscriptView`, derived from the terminal/app theme.
 struct TranscriptTheme: Equatable {
     let isDark: Bool
@@ -68,27 +57,11 @@ struct TranscriptTheme: Equatable {
                 withFraction: 0.20,
                 of: NSColor(srgbRed: 0.72, green: 0.83, blue: 1.0, alpha: 1.0)) ?? primaryForeground)
         let toolBg = isLight ? NSColor.black.withAlphaComponent(0.04) : NSColor.white.withAlphaComponent(0.05)
-        let linkColor: NSColor
-        if isLight {
-            linkColor = .controlAccentColor
-        } else {
-            var resolvedAccent: NSColor = .controlAccentColor
-            var mixTarget: NSColor = .white
-            NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
-                if let rgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
-                    resolvedAccent = rgb
-                }
-                if let fgRGB = foreground.usingColorSpace(.sRGB) {
-                    mixTarget = fgRGB
-                }
-            }
-            linkColor = resolvedAccent.blended(withFraction: 0.28, of: mixTarget) ?? resolvedAccent
-        }
         let toolFailureForeground: NSColor = {
             var resolvedRed = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.22, alpha: 1)
             var resolvedFg: NSColor = isLight ? .black : .white
             NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
-                if let rgb = NSColor.systemRed.usingColorSpace(.sRGB) {
+                if let rgb = NSColor.pcodeError.usingColorSpace(.sRGB) {
                     resolvedRed = rgb
                 }
                 if let fgRGB = foreground.usingColorSpace(.sRGB) {
@@ -106,8 +79,8 @@ struct TranscriptTheme: Equatable {
             background: background,
             foreground: primaryForeground,
             secondaryForeground: primaryForeground.withAlphaComponent(0.68),
-            accent: .controlAccentColor,
-            linkColor: linkColor,
+            accent: .pcodeAccent,
+            linkColor: .pcodeLink,
             promptBackground: promptBg,
             codeBackground: codeBg,
             inlineCodeFill: inlineFill,

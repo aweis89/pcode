@@ -239,7 +239,7 @@ struct PlanStepRows: View {
             if status == .blocked {
                 Text("Blocked")
                     .cardFont(.caption, weight: .medium, outside: .system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(Color.pcodeAttention)
             }
         }
         .padding(.leading, CGFloat(depth) * 14 + 4)
@@ -248,7 +248,7 @@ struct PlanStepRows: View {
         .frame(minHeight: PlanProgress.sectionRowHeight)
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(running ? Color.accentColor.opacity(isDark ? 0.16 : 0.10) : .clear)
+                .fill(running ? Color.pcodeRunning.opacity(isDark ? 0.16 : 0.10) : .clear)
         )
         .help(item.content)
         .accessibilityElement(children: .ignore)
@@ -269,12 +269,12 @@ struct PlanStepRows: View {
             // Left in progress by a turn that has ended: the current step, not moving.
             Image(systemName: "circle.inset.filled")
                 .cardFont(.body, outside: .system(size: 11))
-                .foregroundStyle(Color.accentColor.opacity(0.85))
+                .foregroundStyle(.secondary)
                 .help("Current step (paused until the next turn)")
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .cardFont(.body, outside: .system(size: 11))
-                .foregroundStyle(Color.green.opacity(isDark ? 0.75 : 0.8))
+                .foregroundStyle(Color.pcodeSuccess.opacity(isDark ? 0.75 : 0.8))
         case .cancelled:
             Image(systemName: "minus.circle")
                 .cardFont(.detail, outside: .system(size: 10.5))
@@ -282,7 +282,7 @@ struct PlanStepRows: View {
         case .blocked:
             Image(systemName: "exclamationmark.circle.fill")
                 .cardFont(.body, outside: .system(size: 11))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.pcodeAttention)
         }
     }
 }
@@ -309,7 +309,7 @@ struct PlanDrawer: View {
                 if complete {
                     Image(systemName: "checkmark")
                         .cardFont(.caption, weight: .bold)
-                        .foregroundStyle(Color.green.opacity(0.9))
+                        .foregroundStyle(Color.pcodeSuccess.opacity(0.9))
                         .accessibilityHidden(true)
                 }
                 Text(PlanProgress.countLabel(items))
@@ -335,7 +335,7 @@ struct PlanDrawer: View {
 
             PlanProgressBar(
                 fraction: PlanProgress.fraction(items) ?? 0,
-                tint: complete ? Color.green.opacity(0.9) : .accentColor)
+                tint: complete ? Color.pcodeSuccess.opacity(0.9) : .accentColor)
                 .frame(height: 2)
                 .padding(.horizontal, contentInset)
                 .padding(.bottom, 6)

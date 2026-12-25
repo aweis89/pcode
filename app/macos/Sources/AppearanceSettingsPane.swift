@@ -113,6 +113,16 @@ struct AppearanceSettingsPane: View {
             }
 
             Section {
+                PalettePicker(selection: $typography.palette)
+                    .settingsAnchor("appearance.palette")
+            } header: {
+                Text("Colors")
+            } footer: {
+                Text(typography.palette.detail)
+                    .settingsFooter()
+            }
+
+            Section {
                 Picker("Appearance", selection: $typography.windowAppearance) {
                     Text("Default (Dark unless configured)").tag(AppTheme.WindowAppearance?.none)
                     Text("System").tag(AppTheme.WindowAppearance?.some(.system))
@@ -147,7 +157,7 @@ struct AppearanceSettingsPane: View {
             Section {
                 SettingsResetRow(
                     title: "Reset appearance",
-                    detail: "Return fonts, sizes and themes to their defaults.",
+                    detail: "Return fonts, sizes, colors and themes to their defaults.",
                     disabled: isAtDefaults
                 ) { typography.reset() }
             }
@@ -185,6 +195,7 @@ struct AppearanceSettingsPane: View {
             && typography.windowAppearance == nil
             && typography.lightTheme == nil
             && typography.darkTheme == nil
+            && typography.palette == .violet
     }
 }
 

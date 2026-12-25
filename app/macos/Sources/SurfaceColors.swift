@@ -63,5 +63,6 @@ private struct GhosttyEnvironment: ViewModifier {
         content
             .environment(\.pcodeSurfaceColors, SurfaceColors(ghostty.config))
             .environmentObject(ghostty)
+            .pcodePalette()
     }
 }

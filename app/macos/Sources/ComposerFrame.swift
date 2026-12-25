@@ -41,7 +41,7 @@ struct ComposerFrame<Controls: View, Leading: View, Trailing: View, Editor: View
     var showsEditor = true
     /// Set while the user dictates into this composer: its bar takes over the controls row.
     var dictation: Dictation?
-    var dictationAccent: NSColor = .controlAccentColor
+    var dictationAccent: NSColor = .pcodeAccent
     /// Stops the running turn. The bar offers it while it covers the row's own Stop.
     var onStop: (() -> Void)?
     /// For a snapshot, whose controls do nothing.
@@ -212,14 +212,14 @@ struct ComposerSendGlyph: View {
     var symbol = "arrow.up"
     var symbolSize: CGFloat = 11.5
     let filled: Bool
-    var accent: NSColor = .controlAccentColor
+    var accent: NSColor = .pcodeAccent
     var scale: CGFloat = 1
 
     var body: some View {
         let side = ComposerToolbarLayout.buttonSide * scale
         Image(systemName: symbol)
             .font(.system(size: symbolSize * scale, weight: .bold))
-            .foregroundStyle(filled ? Color.white : Color.primary.opacity(0.36))
+            .foregroundStyle(filled ? Color.pcodeOnAccent : Color.primary.opacity(0.36))
             .frame(width: side, height: side)
             .background(Circle().fill(filled ? Color(nsColor: accent) : Color.primary.opacity(0.08)))
             .contentShape(Circle())

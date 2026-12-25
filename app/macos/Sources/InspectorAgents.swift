@@ -1761,7 +1761,7 @@ extension InspectorActivityView {
                     HStack(alignment: .top, spacing: 5) {
                         Text(PlanProgress.glyph(item.status))
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(status == .completed ? .green : (status == .inProgress ? Color.accentColor : .secondary))
+                            .foregroundStyle(status == .completed ? .pcodeSuccess : (status == .inProgress ? Color.pcodeRunning : .secondary))
                             .frame(width: 12, alignment: .center)
                         Text(PlanProgress.title(item))
                             .font(.system(size: 11))
@@ -1820,7 +1820,7 @@ extension InspectorActivityView {
                     if failedCount > 0 {
                         Text("\(failedCount) failed")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.pcodeError)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -1936,17 +1936,17 @@ extension InspectorActivityView {
         case .waiting:
             Image(systemName: "questionmark.circle.fill")
                 .font(.system(size: 12.5))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.pcodeAttention)
                 .frame(width: 14, height: 14)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 12.5))
-                .foregroundStyle(.green)
+                .foregroundStyle(.pcodeSuccess)
                 .frame(width: 14, height: 14)
         case .failed:
             Image(systemName: "xmark.circle.fill")
                 .font(.system(size: 12.5))
-                .foregroundStyle(.red)
+                .foregroundStyle(.pcodeError)
                 .frame(width: 14, height: 14)
         case .cancelled:
             Image(systemName: "slash.circle")
@@ -1959,10 +1959,10 @@ extension InspectorActivityView {
     func statusBadgeText(for status: InspectorAgentItem.Status) -> some View {
         let color: Color
         switch status {
-        case .running: color = .accentColor
-        case .waiting: color = .orange
-        case .completed: color = .green
-        case .failed: color = .red
+        case .running: color = .pcodeRunning
+        case .waiting: color = .pcodeAttention
+        case .completed: color = .pcodeSuccess
+        case .failed: color = .pcodeError
         case .cancelled: color = .secondary
         }
         return Text(Self.statusLabel(for: status))
@@ -2004,10 +2004,10 @@ extension InspectorActivityView {
             HStack(spacing: 5) {
                 Image(systemName: "questionmark.bubble.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.pcodeAttention)
                 Text("Question from \(Self.targetLabel(for: agent))")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.pcodeAttention)
                 Spacer(minLength: 4)
                 if !canSteerDirectly && actions.openWorker == nil {
                     Button("Answer") {
@@ -2036,11 +2036,11 @@ extension InspectorActivityView {
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.orange.opacity(isDark ? 0.16 : 0.1))
+                .fill(Color.pcodeAttention.opacity(isDark ? 0.16 : 0.1))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+                .stroke(Color.pcodeAttention.opacity(0.35), lineWidth: 1)
         )
     }
 
@@ -2066,7 +2066,7 @@ extension InspectorActivityView {
             }
             .controlSize(.small)
             if let feedback = workerFeedbackByAgentID[agent.id] {
-                Text(feedback.text).font(.caption).foregroundStyle(feedback.isError ? Color.red : Color.green)
+                Text(feedback.text).font(.caption).foregroundStyle(feedback.isError ? Color.pcodeError : Color.pcodeSuccess)
             }
         }
         .onAppear { answerIfRequested() }
@@ -2168,7 +2168,7 @@ extension InspectorActivityView {
                         .font(.system(size: 11, weight: .medium))
                 }
                 .buttonStyle(.bordered)
-                .tint(.red)
+                .tint(.pcodeError)
                 .controlSize(.small)
                 .disabled(isBusy)
                 .help(canSteerDirectly ? "Stop \(workerID) directly" : "Prefill stop command in composer")
@@ -2182,7 +2182,7 @@ extension InspectorActivityView {
                         .font(.system(size: 10.5))
                         .lineLimit(2)
                 }
-                .foregroundStyle(feedback.isError ? Color.red : Color.green)
+                .foregroundStyle(feedback.isError ? Color.pcodeError : Color.pcodeSuccess)
             }
         }
     }
@@ -2239,18 +2239,18 @@ extension InspectorActivityView {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 11))
-                .foregroundStyle(.red)
+                .foregroundStyle(.pcodeError)
                 .padding(.top, 1)
             Text(error)
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.red)
+                .foregroundStyle(.pcodeError)
                 .textSelection(.enabled)
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.red.opacity(isDark ? 0.16 : 0.08))
+                .fill(Color.pcodeError.opacity(isDark ? 0.16 : 0.08))
         )
     }
 
@@ -2335,7 +2335,7 @@ extension InspectorActivityView {
                         Text(isCopied ? "Copied" : "Copy")
                             .font(.system(size: 10.5, weight: .medium))
                     }
-                    .foregroundStyle(isCopied ? .green : .secondary)
+                    .foregroundStyle(isCopied ? .pcodeSuccess : .secondary)
                 }
                 .buttonStyle(.borderless)
                 .help("Copy full Markdown report")

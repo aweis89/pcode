@@ -182,7 +182,7 @@ struct CardPalette: Equatable {
     static func systemAccent(isLight: Bool) -> ThemeRGB? {
         var resolved: ThemeRGB?
         NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
-            if let rgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+            if let rgb = NSColor.pcodeAccent.usingColorSpace(.sRGB) {
                 resolved = ThemeRGB(
                     red: Double(rgb.redComponent), green: Double(rgb.greenComponent), blue: Double(rgb.blueComponent))
             }
@@ -855,6 +855,7 @@ private struct FloatingCardRoot: View {
                 content
                     .id(model.presentationID)
                     .pcodeCardSurface(style)
+                    .pcodePalette()
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { model.onSize?($0) }
             }
         }

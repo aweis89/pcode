@@ -649,7 +649,7 @@ final class BrowserPointOverlayView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let rejected = rejectedUntil.map { $0 > Date() } ?? false
         if let highlight {
-            let color: NSColor = rejected ? .systemRed : .controlAccentColor
+            let color: NSColor = rejected ? .systemRed : .pcodeAccent
             let rect = highlight.rect.insetBy(dx: -1, dy: -1)
             let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
             color.withAlphaComponent(0.12).setFill()

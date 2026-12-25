@@ -1207,9 +1207,9 @@ final class PulseDotNSView: NSView {
     }
 
     private func applyColor() {
-        var accent = NSColor.controlAccentColor.cgColor
+        var accent = NSColor.pcodeAccent.cgColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            accent = NSColor.controlAccentColor.cgColor
+            accent = NSColor.pcodeAccent.cgColor
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1263,7 +1263,7 @@ final class PulsingSymbolNSView: NSView {
     private var symbolName = ""
     private var pointSize: CGFloat = 9.5
     private var weight: NSFont.Weight = .semibold
-    private var tintColor: NSColor = .controlAccentColor
+    private var tintColor: NSColor = .pcodeAccent
     private var cachedSize: NSSize = NSSize(width: 11, height: 11)
 
     override var isFlipped: Bool { true }

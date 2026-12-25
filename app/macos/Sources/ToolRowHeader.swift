@@ -487,7 +487,7 @@ final class RowDisclosureGlyph: NSView {
             statusView.image = nil
         }
         if status == .running {
-            spinnerView.startAnimating(color: theme.accent)
+            spinnerView.startAnimating(color: .pcodeRunning)
         } else if lastStatus == .running {
             spinnerView.stopAnimating()
         }

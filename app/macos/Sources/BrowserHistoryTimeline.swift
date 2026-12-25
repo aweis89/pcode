@@ -157,7 +157,7 @@ final class BrowserHistoryWindow: NSObject, NSWindowDelegate {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             window.setFrameAutosaveName(Self.autosaveName)
         }
-        window.contentViewController = NSHostingController(rootView: BrowserHistoryView(model: model))
+        window.contentViewController = NSHostingController(rootView: BrowserHistoryView(model: model).pcodePalette())
         window.delegate = self
     }
 

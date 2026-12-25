@@ -236,6 +236,7 @@ struct SettingsView: View {
             minHeight: SettingsController.minimumContentSize.height,
             maxHeight: .infinity)
         .pcodeWebLinks(.init())
+        .pcodePalette()
         .onAppear { onPaneChange(pane) }
         .onChange(of: selectedTag) { _, next in
             let resolved = SettingsPane(tag: next)

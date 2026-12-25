@@ -23,9 +23,9 @@ struct WorkSnapshot: Codable, Equatable, Sendable {
         var needsAction: Bool { self == .review || self == .blocked }
         var tint: Color {
             switch self {
-            case .done: return .green
-            case .review: return .accentColor
-            case .blocked: return .orange
+            case .done: return .pcodeSuccess
+            case .review: return .pcodeAttention
+            case .blocked: return .pcodeAttention
             case .manual, .waiting, .unverified: return .secondary
             }
         }

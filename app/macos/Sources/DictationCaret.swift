@@ -16,7 +16,7 @@ final class DictationCaret {
     init(textView: NSTextView, meter: DictationMeter?) {
         self.textView = textView
         let composer = textView as? ComposerTextView
-        color = composer?.caretColor ?? textView.insertionPointColor ?? .controlAccentColor
+        color = composer?.caretColor ?? textView.insertionPointColor ?? .pcodeAccent
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         view = DictationCaretView(color: color, still: still)
         if let composer { composer.hidesCaret = true } else { textView.insertionPointColor = .clear }

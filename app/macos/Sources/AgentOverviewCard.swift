@@ -32,8 +32,8 @@ struct AgentOverviewCard: View {
     private var isFolded: Bool { folded == true }
 
     private var borderColor: Color {
-        if SessionAgents.isWaiting(agent) { return Color.orange.opacity(0.58) }
-        if isFolded && agent.status == .failed { return Color.red.opacity(0.48) }
+        if SessionAgents.isWaiting(agent) { return Color.pcodeAttention.opacity(0.58) }
+        if isFolded && agent.status == .failed { return Color.pcodeError.opacity(0.48) }
         return Color.primary.opacity(scheme == .dark ? 0.13 : 0.10)
     }
 
@@ -198,10 +198,10 @@ struct AgentOverviewCard: View {
 
     @ViewBuilder private var statusIcon: some View {
         switch agent.status {
-        case .running: Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-        case .waiting: Image(systemName: "questionmark.circle.fill").font(.system(size: 11)).foregroundStyle(.orange)
-        case .completed: Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(.green)
-        case .failed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11)).foregroundStyle(.red)
+        case .running: Circle().fill(Color.pcodeRunning).frame(width: 7, height: 7)
+        case .waiting: Image(systemName: "questionmark.circle.fill").font(.system(size: 11)).foregroundStyle(.pcodeAttention)
+        case .completed: Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(.pcodeSuccess)
+        case .failed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11)).foregroundStyle(.pcodeError)
         case .cancelled: Image(systemName: "slash.circle").font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
@@ -218,7 +218,7 @@ struct AgentOverviewCard: View {
                         .padding(10)
                 }
                 .frame(maxHeight: hasActivity || hasReport ? Self.noticeLimit : .infinity)
-                .background(Color.red.opacity(0.08))
+                .background(Color.pcodeError.opacity(0.08))
             }
             if hasReport && !showActivity {
                 AgentOverviewReport(
@@ -341,7 +341,7 @@ struct AgentOverviewComposer: View {
                     .padding(.horizontal, 4).padding(.top, 2)
             }
             if let error = steering.error {
-                Text(error).font(.caption).foregroundStyle(.red).lineLimit(2).help(error)
+                Text(error).font(.caption).foregroundStyle(.pcodeError).lineLimit(2).help(error)
             }
             HStack(spacing: 6) {
                 TextField("", text: $steering.draft)
@@ -377,7 +377,7 @@ struct AgentOverviewComposer: View {
             .overlay(Capsule().strokeBorder(Color.accentColor.opacity(editing ? 0.85 : 0)).allowsHitTesting(false))
         }
         .padding(8)
-        .background(answering ? Color.orange.opacity(0.08) : .clear,
+        .background(answering ? Color.pcodeAttention.opacity(0.08) : .clear,
                     in: UnevenRoundedRectangle(bottomLeadingRadius: 11, bottomTrailingRadius: 11))
         .onChange(of: enabled) { _, enabled in if !enabled { editing = false } }
     }

@@ -16,7 +16,7 @@ final class RunningSpinnerView: NSView {
     private let spinnerContainer = CALayer()
     private let trackLayer = CAShapeLayer()
     private let arcLayer = CAShapeLayer()
-    private var lastAccentColor: NSColor = .controlAccentColor
+    private var lastAccentColor: NSColor = .pcodeAccent
     private var animationController: RepeatingAnimationController?
     private var isAnimating = false
 
@@ -1378,7 +1378,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     /// A window row's status glyph: running, failed, ran but exited non-zero, or ok.
     /// Tool failures and non-zero exits stay muted so nested calls read calmly.
     static func windowGlyph(for entry: ToolGroupEntry, theme: TranscriptTheme) -> (String, NSColor) {
-        if entry.isRunning { return ("◌", theme.accent) }
+        if entry.isRunning { return ("◌", .pcodeRunning) }
         if entry.failed { return ("✗", theme.toolFailureForeground) }
         // A background command that exits non-zero failed at its job (`glyphStatus(for:)`
         // on its own row); a tool in a pill that did only has news.

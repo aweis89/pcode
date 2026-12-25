@@ -12,7 +12,7 @@ struct TurnPhaseView: View {
         let startedAt = session.phaseStartedAt
         HStack(spacing: 6) {
             StripActivityIndicator(
-                phase: status.phase, primary: .accentColor, secondary: .purple,
+                phase: status.phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
                 isLight: scheme == .light, phaseStabilized: true)
             if let startedAt {
                 AppKitElapsedLabel(
@@ -221,7 +221,7 @@ struct NativeActivityStrip: View {
             if !status.cacheNote.isEmpty {
                 Text(status.cacheNote)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.orange.opacity(0.9))
+                    .foregroundStyle(.pcodeAttention.opacity(0.9))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(status.cacheNote)
@@ -347,10 +347,10 @@ private struct ActivityStripDetailView: View {
                     .lineLimit(1)
                     .accessibilityLabel(text)
             }
-            .foregroundStyle(.orange)
+            .foregroundStyle(.pcodeAttention)
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
-            .background(Capsule(style: .continuous).fill(Color.orange.opacity(isDark ? 0.18 : 0.12)))
+            .background(Capsule(style: .continuous).fill(Color.pcodeAttention.opacity(isDark ? 0.18 : 0.12)))
             .contentShape(Capsule())
 
             if let targetID = waitingWorkers.first?.id, let onOpenWaitingWorker {
@@ -425,13 +425,13 @@ struct JobsStripPill: View {
                     .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(isError ? Color.red.opacity(0.92) : Color.secondary)
+            .foregroundStyle(isError ? Color.pcodeError.opacity(0.92) : Color.secondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
             .background(
                 Capsule(style: .continuous)
                     .fill(isError
-                        ? Color.red.opacity(hovered ? 0.20 : 0.13)
+                        ? Color.pcodeError.opacity(hovered ? 0.20 : 0.13)
                         : Color.primary.opacity(hovered ? 0.10 : 0.06)))
             .contentShape(Capsule())
         }
@@ -495,11 +495,11 @@ struct StripStopButton: View {
                         .font(.system(size: 10.5, weight: .semibold))
                 }
             }
-            .foregroundStyle(Color.red)
+            .foregroundStyle(Color.pcodeError)
             .padding(.horizontal, 7)
             .frame(height: 17)
-            .background(Capsule(style: .continuous).fill(Color.red.opacity(scheme == .dark ? 0.20 : 0.13)))
-            .overlay(Capsule(style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+            .background(Capsule(style: .continuous).fill(Color.pcodeError.opacity(scheme == .dark ? 0.20 : 0.13)))
+            .overlay(Capsule(style: .continuous).strokeBorder(Color.pcodeError.opacity(0.45), lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -525,8 +525,8 @@ struct MCPStripPill: View {
 
     private var accentTint: Color? {
         switch mcp.tone {
-        case .error: return .red
-        case .warning: return .orange
+        case .error: return .pcodeError
+        case .warning: return .pcodeAttention
         case .inactive, .connecting, .active: return nil
         }
     }
@@ -555,15 +555,15 @@ struct MCPStripPill: View {
             switch mcp.tone {
             case .active:
                 Circle()
-                    .fill(Color.green.opacity(0.85))
+                    .fill(Color.pcodeSuccess.opacity(0.85))
                     .frame(width: 5.5, height: 5.5)
             case .warning:
                 Circle()
-                    .fill(Color.orange.opacity(0.92))
+                    .fill(Color.pcodeAttention.opacity(0.92))
                     .frame(width: 5.5, height: 5.5)
             case .error:
                 Circle()
-                    .fill(Color.red.opacity(0.9))
+                    .fill(Color.pcodeError.opacity(0.9))
                     .frame(width: 5.5, height: 5.5)
             case .connecting:
                 Circle()
@@ -626,9 +626,9 @@ struct MCPPopover: View {
 
     private var headerIconColor: Color {
         switch mcp.tone {
-        case .active: return .green
-        case .warning: return .orange
-        case .error: return .red
+        case .active: return .pcodeSuccess
+        case .warning: return .pcodeAttention
+        case .error: return .pcodeError
         case .connecting: return .accentColor
         case .inactive: return .secondary
         }
@@ -652,14 +652,14 @@ struct MCPPopover: View {
                 } else {
                     CardBadge(
                         text: mcp.enabledCount > 0 ? "\(mcp.enabledCount) active" : "None active",
-                        tint: mcp.enabledCount > 0 ? .green : nil)
+                        tint: mcp.enabledCount > 0 ? .pcodeSuccess : nil)
                 }
             }
 
             if !mcp.configError.isEmpty {
                 Text(mcp.configError)
                     .cardFont(.body)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.pcodeError)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -763,14 +763,14 @@ struct MCPPopover: View {
                 if server.hasError {
                     Text(server.error)
                         .cardFont(.detail)
-                        .foregroundStyle(server.enabled ? Color.orange : Color.red)
+                        .foregroundStyle(server.enabled ? Color.pcodeAttention : Color.pcodeError)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .help(server.error)
                 } else if server.needsSignIn {
                     Text("Needs browser sign-in")
                         .cardFont(.detail)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.pcodeAttention)
                         .lineLimit(1)
                 } else if !server.subtitle.isEmpty {
                     Text(server.subtitle)
@@ -868,15 +868,15 @@ struct MCPPopover: View {
                 .frame(width: 6, height: 6)
         } else if server.enabled {
             Circle()
-                .fill(server.hasError ? Color.orange.opacity(0.92) : Color.green.opacity(0.85))
+                .fill(server.hasError ? Color.pcodeAttention.opacity(0.92) : Color.pcodeSuccess.opacity(0.85))
                 .frame(width: 6, height: 6)
         } else if server.hasError {
             Circle()
-                .fill(Color.red.opacity(0.9))
+                .fill(Color.pcodeError.opacity(0.9))
                 .frame(width: 6, height: 6)
         } else if server.needsSignIn {
             Circle()
-                .fill(Color.orange.opacity(0.92))
+                .fill(Color.pcodeAttention.opacity(0.92))
                 .frame(width: 6, height: 6)
         } else {
             Circle()

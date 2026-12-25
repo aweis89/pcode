@@ -1015,7 +1015,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                 }
                 Text(kind.title)
                 Text(count, format: .number).monospacedDigit()
-                    .foregroundStyle(kind == .needsYou ? Color.orange : Color.secondary)
+                    .foregroundStyle(kind == .needsYou ? Color.pcodeAttention : Color.secondary)
                 Spacer(minLength: 0)
             }
             .font(.system(size: 11.5, weight: .medium))

@@ -450,9 +450,9 @@ struct AgentSubtreeChip: View {
     private var tint: Color? {
         guard isFolded else { return nil }
         switch rollup {
-        case .waiting: return .orange
-        case .failed: return .red
-        case .running: return .accentColor
+        case .waiting: return .pcodeAttention
+        case .failed: return .pcodeError
+        case .running: return .pcodeRunning
         case .settled, nil: return nil
         }
     }
@@ -604,8 +604,8 @@ enum ActivityRowProminence: Equatable, Sendable {
     /// The status color washed over the row, if any.
     var tint: Color? {
         switch self {
-        case .failed: return .red
-        case .nonZeroExit: return .orange
+        case .failed: return .pcodeError
+        case .nonZeroExit: return .pcodeAttention
         case .quiet, .normal, .running, .slow: return nil
         }
     }
@@ -1511,7 +1511,7 @@ struct InspectorActivityView: View {
                         ActivityChip(text: "BG")
                     }
                     if item.isShell, let code = item.exitCode, code != 0 {
-                        ActivityChip(text: "exit \(code)", tint: item.status == .failed ? .red : .orange)
+                        ActivityChip(text: "exit \(code)", tint: item.status == .failed ? .pcodeError : .pcodeAttention)
                     }
                     commandElapsedLabel(for: item)
                 },

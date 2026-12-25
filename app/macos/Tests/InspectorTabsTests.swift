@@ -2106,8 +2106,8 @@ struct InspectorTabsTests {
         // A failure stays loud however quick it was, and however slow.
         #expect(P.forCommand(status: .exitedNonZero, elapsedSeconds: 0.1) == .nonZeroExit)
         #expect(P.forCommand(status: .failed, elapsedSeconds: 30) == .failed)
-        #expect(P.nonZeroExit.tint == .orange)
-        #expect(P.failed.tint == .red)
+        #expect(P.nonZeroExit.tint == .pcodeAttention)
+        #expect(P.failed.tint == .pcodeError)
         #expect(P.quiet.tint == nil && P.slow.tint == nil && P.running.tint == nil)
     }
 

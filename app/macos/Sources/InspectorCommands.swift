@@ -1189,17 +1189,17 @@ extension InspectorActivityView {
         case .succeeded:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 11.5))
-                .foregroundStyle(.green)
+                .foregroundStyle(.pcodeSuccess)
                 .frame(width: 13, height: 13)
         case .exitedNonZero:
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 11.5))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.pcodeAttention)
                 .frame(width: 13, height: 13)
         case .failed:
             Image(systemName: "xmark.circle.fill")
                 .font(.system(size: 11.5))
-                .foregroundStyle(.red)
+                .foregroundStyle(.pcodeError)
                 .frame(width: 13, height: 13)
         }
     }
@@ -1294,7 +1294,7 @@ extension InspectorActivityView {
                         } label: {
                             Image(systemName: isCommandCopied ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(isCommandCopied ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                                .foregroundStyle(isCommandCopied ? AnyShapeStyle(.pcodeSuccess) : AnyShapeStyle(.secondary))
                                 .frame(width: 16, height: 16)
                                 .contentShape(Rectangle())
                         }
@@ -1353,7 +1353,7 @@ extension InspectorActivityView {
                                 .font(.system(size: 10.5, weight: .medium))
                         }
                         .buttonStyle(.bordered)
-                        .tint(.red)
+                        .tint(.pcodeError)
                         .controlSize(.mini)
                         .help("Stop running background job")
                     }
@@ -1526,7 +1526,7 @@ extension InspectorActivityView {
                 } label: {
                     Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(isCopied ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(isCopied ? AnyShapeStyle(.pcodeSuccess) : AnyShapeStyle(.secondary))
                         .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
@@ -1773,21 +1773,21 @@ extension InspectorActivityView {
             color = .accentColor
         case .succeeded:
             label = item.isBackgroundJob ? "Background · Done" : "Succeeded"
-            color = .green
+            color = .pcodeSuccess
         case .exitedNonZero:
             if let code = item.exitCode {
                 label = "Exit \(code)"
             } else {
                 label = "Exited non-zero"
             }
-            color = .orange
+            color = .pcodeAttention
         case .failed:
             if let code = item.exitCode {
                 label = "Failed · Exit \(code)"
             } else {
                 label = "Failed"
             }
-            color = .red
+            color = .pcodeError
         }
 
         return Text(label)

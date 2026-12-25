@@ -163,10 +163,10 @@ struct WorkGlance: Equatable {
 extension WorkGlance.Status.Tone {
     var tint: Color {
         switch self {
-        case .good: return .green
+        case .good: return .pcodeSuccess
         case .neutral: return .secondary
-        case .attention: return .orange
-        case .bad: return .red
+        case .attention: return .pcodeAttention
+        case .bad: return .pcodeError
         }
     }
 }
@@ -672,9 +672,9 @@ struct WorkStatusButton<Details: View>: View {
                     Text(lines.filesLabel).foregroundStyle(.secondary)
                 } else {
                     Text(verbatim: "+\(WorkGlance.compactCount(lines.added))")
-                        .foregroundStyle(Color.green.opacity(0.88))
+                        .foregroundStyle(Color.pcodeSuccess.opacity(0.88))
                     Text(verbatim: "\u{2212}\(WorkGlance.compactCount(lines.removed))")
-                        .foregroundStyle(Color.red.opacity(0.88))
+                        .foregroundStyle(Color.pcodeError.opacity(0.88))
                 }
             }
             if let status = glance.status {

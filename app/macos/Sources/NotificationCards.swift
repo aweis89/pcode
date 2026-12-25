@@ -178,7 +178,7 @@ private struct NotificationCard: View {
             .buttonStyle(.plain).help("Open session")
 
             if sent {
-                Label("Reply sent", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Label("Reply sent", systemImage: "checkmark.circle.fill").foregroundStyle(.pcodeSuccess)
             } else if resolved {
                 Label("Resolved", systemImage: "checkmark.circle").foregroundStyle(.secondary)
             } else if event.isPersistentAttention {
@@ -215,7 +215,7 @@ private struct NotificationCard: View {
                 .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if failed {
-                Text("Couldn’t send. Try again or open the session.").foregroundStyle(.red)
+                Text("Couldn’t send. Try again or open the session.").foregroundStyle(.pcodeError)
             }
         }
     }

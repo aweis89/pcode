@@ -19,7 +19,7 @@ struct RunningDot: View {
                 // with zero offscreen masking, 30fps active, 10fps inactive, paused when hidden.
                 RunningArc(onScreen: onScreen)
                 Circle()
-                    .fill(Color.accentColor.opacity(0.85))
+                    .fill(Color.pcodeRunning.opacity(0.85))
                     .frame(width: side * 0.4, height: side * 0.4)
             }
             .frame(width: side, height: side)
@@ -152,9 +152,9 @@ private struct RunningArc: NSViewRepresentable {
             let side = min(bounds.width, bounds.height)
             guard side > 1 else { return }
             let scale = DisplayScale.of(self)
-            var accentNS = NSColor.controlAccentColor
+            var accentNS = NSColor.pcodeRunning
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                accentNS = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor.controlAccentColor
+                accentNS = NSColor.pcodeRunning.usingColorSpace(.sRGB) ?? NSColor.pcodeRunning
             }
             let head = TaperedArcImageCache.RGBA(accentNS)
             let tail = TaperedArcImageCache.RGBA(accentNS.withAlphaComponent(0))
@@ -847,9 +847,9 @@ struct SessionRow<Actions: View>: View {
             if doneAction == .reopen {
                 if doneHovered { return Color.primary.opacity(0.9) }
                 let restOpacity = colorScheme == .dark ? 0.78 : 0.85
-                return Color.green.opacity(hovering ? 0.95 : restOpacity)
+                return Color.pcodeSuccess.opacity(hovering ? 0.95 : restOpacity)
             }
-            if doneHovered { return Color.green }
+            if doneHovered { return Color.pcodeSuccess }
             return Color.secondary.opacity(hovering ? 1 : 0.7)
         }()
         return Button(action: action) {
@@ -1190,18 +1190,18 @@ struct ActivityIndicator: View {
                 .help(attention.statusHelp)
                 .accessibilityLabel(attention.statusHelp)
         case (.waiting?, nil):
-            Circle().fill(Color.orange).frame(width: dotSize, height: dotSize)
+            Circle().fill(Color.pcodeAttention).frame(width: dotSize, height: dotSize)
                 .help("Waiting for your input")
                 .accessibilityLabel("Waiting for input")
         case (.failed?, _):
-            Circle().fill(Color.red).frame(width: dotSize, height: dotSize)
+            Circle().fill(Color.pcodeError).frame(width: dotSize, height: dotSize)
                 .help(failureHelp ?? "Failed or incomplete turn")
                 .accessibilityLabel(failureHelp ?? "Failed or incomplete turn")
         case (.idle?, _), (nil, _):
             if let label = SidebarStatus.commandsLabel(runningCommands) {
                 Image(systemName: "hourglass")
                     .font(.system(size: compact ? 8.5 : 10, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.pcodeRunning)
                     .help(label)
                     .accessibilityLabel(label)
             } else {

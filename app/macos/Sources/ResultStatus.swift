@@ -73,7 +73,7 @@ struct ResultStatusLine: View {
     private static func tint(_ tone: SessionResults.StatusFact.Tone) -> Color {
         switch tone {
         case .neutral: return .secondary
-        case .attention: return .orange
+        case .attention: return .pcodeAttention
         }
     }
 }

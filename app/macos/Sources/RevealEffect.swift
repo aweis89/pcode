@@ -66,7 +66,7 @@ struct RevealEffectParams: Equatable {
     }
 
     /// Accent colour for `.edgeTint`.
-    var tintColor: NSColor = .controlAccentColor
+    var tintColor: NSColor = .pcodeAccent
     /// Peak tint mix `0...1` at the leading edge (`.edgeTint`).
     var tintStrength: CGFloat = 0.85
 }

@@ -115,14 +115,14 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
 
     static func tintColor(forKind kind: String) -> Color {
         switch kind {
-        case "question": return .orange
-        case "blocked": return .red
+        case "question": return .pcodeAttention
+        case "blocked": return .pcodeError
         case "incomplete": return .yellow
         case "info": return .accentColor
-        case "failed": return .red
-        case "completed": return .green
-        case "approval": return .orange
-        default: return .orange
+        case "failed": return .pcodeError
+        case "completed": return .pcodeSuccess
+        case "approval": return .pcodeAttention
+        default: return .pcodeAttention
         }
     }
 

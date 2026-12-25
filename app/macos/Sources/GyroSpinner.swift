@@ -35,7 +35,7 @@ struct GyroSpinner: View {
             } else {
                 resolved = NSColor(color).usingColorSpace(.sRGB)
             }
-            if let srgb = resolved ?? NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+            if let srgb = resolved ?? NSColor.pcodeAccent.usingColorSpace(.sRGB) {
                 self.r = Double(srgb.redComponent)
                 self.g = Double(srgb.greenComponent)
                 self.b = Double(srgb.blueComponent)

@@ -85,7 +85,7 @@ struct AgentThreads: View {
                     Label("\(messages.count)", systemImage: "bubble.left")
                 }
                 .font(.caption).lineLimit(1)
-                .foregroundStyle(SessionAgents.isWaiting(agent) ? Color.orange : Color.secondary)
+                .foregroundStyle(SessionAgents.isWaiting(agent) ? Color.pcodeAttention : Color.secondary)
             }
             .padding(9).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.accentColor.opacity(current == agent.id ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 8))
@@ -107,7 +107,7 @@ struct AgentThreads: View {
                                 entry(message, run: run).id(message.id)
                             }
                             if let error = run.error, !error.isEmpty, error != run.reportMarkdown {
-                                Text(error).foregroundStyle(.red).textSelection(.enabled)
+                                Text(error).foregroundStyle(.pcodeError).textSelection(.enabled)
                             }
                             if run.hasLiveOutput || !run.nestedCalls.isEmpty {
                                 DisclosureGroup("Activity · \(run.nestedCalls.count) tool calls") {

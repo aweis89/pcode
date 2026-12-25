@@ -589,7 +589,7 @@ struct DiffViewer: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(Color.accentColor)
                 )
-                .foregroundStyle(.white)
+                .foregroundStyle(.pcodeOnAccent)
             }
             .buttonStyle(.plain)
 

@@ -398,7 +398,7 @@ final class BrowserPopupWindow {
                 return onOpenInSafari(url)
             }
         )
-        let hostingView = NSHostingView(rootView: rootView)
+        let hostingView = NSHostingView(rootView: rootView.pcodePalette())
         hostingView.frame = NSRect(origin: .zero, size: size)
         window.contentView = hostingView
 

@@ -181,7 +181,7 @@ struct TaskStripSummary: View {
 
     var body: some View {
         let complete = PlanProgress.isComplete(items)
-        let done = Color.green.opacity(0.9)
+        let done = Color.pcodeSuccess.opacity(0.9)
         let meter = HStack(spacing: 4) {
             if complete {
                 Image(systemName: "checkmark")

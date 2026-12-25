@@ -7,7 +7,7 @@ final class AboutController: NSWindowController, NSWindowDelegate {
     static let shared = AboutController()
 
     private init() {
-        let hostingController = NSHostingController(rootView: AboutView().pcodeWebLinks(.init()))
+        let hostingController = NSHostingController(rootView: AboutView().pcodeWebLinks(.init()).pcodePalette())
         let window = NSWindow(contentViewController: hostingController)
         window.title = "About Pcode"
         window.styleMask = [.titled, .closable, .fullSizeContentView]

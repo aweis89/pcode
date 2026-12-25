@@ -383,7 +383,7 @@ struct ConversationTreeView: View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10.5))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.pcodeAttention)
             Text(message)
                 .font(.system(size: 11))
                 .foregroundStyle(.primary)
@@ -400,7 +400,7 @@ struct ConversationTreeView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(Color.orange.opacity(colorScheme == .dark ? 0.12 : 0.08))
+        .background(Color.pcodeAttention.opacity(colorScheme == .dark ? 0.12 : 0.08))
     }
 
     // MARK: - Graph Layout Constants
@@ -684,7 +684,7 @@ struct ConversationTreeView: View {
                         metaChip(
                             icon: "wrench",
                             text: "\(row.node.toolCount)",
-                            tint: row.node.failedToolCount > 0 ? .orange : .secondary
+                            tint: row.node.failedToolCount > 0 ? .pcodeAttention : .secondary
                         )
                     }
                     if row.node.editCount > 0 {
@@ -695,9 +695,9 @@ struct ConversationTreeView: View {
                         )
                     }
                     if row.node.status == .failed {
-                        statusChip("Failed", color: .red)
+                        statusChip("Failed", color: .pcodeError)
                     } else if row.node.status == .cancelled {
-                        statusChip("Cancelled", color: .orange)
+                        statusChip("Cancelled", color: .pcodeAttention)
                     } else if row.node.status == .running {
                         statusChip("Live", color: .accentColor)
                     }

@@ -239,7 +239,7 @@ final class DictationPanel: NSObject, ObservableObject, NSWindowDelegate, NSText
         panel.isOpaque = false
         panel.hasShadow = true
         panel.delegate = self
-        let hosting = NSHostingView(rootView: DictationPanelView(panel: self, dictation: .shared))
+        let hosting = NSHostingView(rootView: DictationPanelView(panel: self, dictation: .shared).pcodePalette())
         panel.contentView = hosting
         panel.setContentSize(hosting.fittingSize)
         return panel
@@ -547,7 +547,7 @@ private struct DictationPanelView: View {
 
     @ViewBuilder private var header: some View {
         if dictatingHere {
-            DictationBar(dictation: dictation, accent: .controlAccentColor)
+            DictationBar(dictation: dictation, accent: .pcodeAccent)
         } else {
             HStack(spacing: 8) {
                 Button {

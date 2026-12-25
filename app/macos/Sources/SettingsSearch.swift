@@ -159,6 +159,8 @@ enum SettingsSearch {
                       ["font size", "zoom", "bigger", "larger", "smaller", "scale", "fonts"]),
                 Entry(.appearance, "appearance.lineWidth", "Line width", in: "Text",
                       ["column", "wrap", "measure", "characters", "prose width"]),
+                Entry(.appearance, "appearance.palette", "Colors", in: "Colors",
+                      ["colours", "palette", "accent", "purple", "violet", "blue", "highlight", "buttons", "spinner"]),
                 Entry(.appearance, "appearance.windowAppearance", "Appearance", in: "Theme",
                       ["dark mode", "light mode", "system appearance", "theme"]),
                 Entry(.appearance, "appearance.lightTheme", "Light theme", in: "Theme",

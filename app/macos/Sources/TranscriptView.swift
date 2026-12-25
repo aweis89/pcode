@@ -9,7 +9,7 @@ import SwiftUI
 final class NewDividerView: NSView {
     static let height: CGFloat = 14
     private static let label = "New"
-    private var lineColor: NSColor = .controlAccentColor
+    private var lineColor: NSColor = .pcodeAccent
     private var backgroundColor: NSColor = .clear
 
     override var isFlipped: Bool { true }
