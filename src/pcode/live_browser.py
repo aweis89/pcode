@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from pcode import live_chrome, live_passkeys
-from pcode.browser import _free_port, chrome_executable
+from pcode.browser import _free_port
 from pcode.live_browser_logins import ProjectLogins
 
 # The user's own clicks and keys hold control this long past the last one.
@@ -233,6 +233,7 @@ class LiveBrowser:
         self._closed = False
         self._path = secrets.token_urlsafe(16)
         self.chrome_url = ""
+        self._executable = ""
         self.viewers: set[Any] = set()
         self._agent_chrome: Any = None
         self._agent_down: dict[tuple, dict] = {}
@@ -278,9 +279,7 @@ class LiveBrowser:
         if self.running:
             return False
         await asyncio.to_thread(sweep_stale, live_root())
-        executable = chrome_executable()
-        if executable is None:
-            raise RuntimeError("The live browser needs Google Chrome installed.")
+        self._executable = executable = live_chrome.executable()
         if self.logins is not None and not self.profile.exists():
             self.profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             await self.logins.copy_to(self.profile)
@@ -460,8 +459,8 @@ class LiveBrowser:
                     error = (
                         "They were forgotten in another session. Choose Save Logins to start again."
                     )
-                elif (executable := chrome_executable()) and self.chrome_url:
-                    await logins.save(self.profile, self.chrome_url, executable)
+                elif self.chrome_url:
+                    await logins.save(self.profile, self.chrome_url, self._executable)
                 else:
                     error = "The browser isn't running."
             except Exception as failure:  # noqa: BLE001 - shown in the browser.

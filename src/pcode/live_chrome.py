@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import plistlib
 import re
 import shlex
 import subprocess
@@ -10,13 +11,44 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from pcode.browser import CHROME_START_SECONDS, _free_port
+from pcode.browser import CHROME_START_SECONDS, _free_port, chrome_executable
 
 # Chrome's own output, in its profile. It says there where it listens.
 LOG = "chrome.log"
 _LISTENING = re.compile(r"^DevTools listening on (ws://127\.0\.0\.1:\d+/\S+)\s*$", re.MULTILINE)
 # Taken on 127.0.0.1, it settles for IPv6, and then for not listening at all.
 _PORT_TAKEN = re.compile(r"DevTools listening on ws://\[|Cannot start http server for devtools")
+
+
+def browser_app() -> str:
+    """The browser the user chose over Chrome (`live_browser_app`), or "".
+
+    `PCODE_BROWSER_CHROME` overrides it, as it does for every browser pcode starts.
+    """
+    if os.environ.get("PCODE_BROWSER_CHROME", "").strip():
+        return ""
+    from pcode.preferences import load_preferences
+
+    return (load_preferences().get("live_browser_app") or "").strip()
+
+
+def executable() -> str:
+    """The browser to run. One the user chose is never swapped for Chrome: an employer may
+    manage that one, which is a reason to choose."""
+    if not (chosen := browser_app()):
+        if found := chrome_executable():
+            return found
+        raise RuntimeError("The live browser needs Google Chrome installed.")
+    path = Path(chosen).expanduser()
+    if path.suffix == ".app":
+        try:
+            info = plistlib.loads((path / "Contents" / "Info.plist").read_bytes())
+            path = path / "Contents" / "MacOS" / info["CFBundleExecutable"]
+        except OSError, KeyError, plistlib.InvalidFileException:
+            pass
+    if not (path.is_file() and os.access(path, os.X_OK)):
+        raise RuntimeError(f"`live_browser_app` is set to {chosen}, which isn't a browser.")
+    return str(path)
 
 
 def user_agent(executable: str) -> str | None:
@@ -33,10 +65,12 @@ def user_agent(executable: str) -> str | None:
         return None
     if not (found := re.search(r"\b(\d+)(?:\.\d+){3}\b", version)):
         return None
+    if version.startswith("Vivaldi"):
+        return None  # Its version is its own, not that of the Chrome it is built on.
     return (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
         f"(KHTML, like Gecko) Chrome/{found[1]}.0.0.0 Safari/537.36"
-    )
+    ) + (f" Edg/{found[1]}.0.0.0" if "Edge" in version else "")
 
 
 def start(executable: str, profile: Path, agent: str | None) -> subprocess.Popen:

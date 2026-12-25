@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -569,6 +570,49 @@ async def test_every_tab_and_frame_is_told_it_has_no_passkeys_before_it_runs():
             "Target.setAutoAttach",
             "Runtime.runIfWaitingForDebugger",
         ]
+
+
+@pytest.fixture
+def chosen_browser(monkeypatch, tmp_path):
+    """Another browser, chosen over Chrome in the settings."""
+    from pcode.preferences import save_preferences
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("PCODE_BROWSER_CHROME", raising=False)
+    app = tmp_path / "Other Browser.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleExecutable": "Other Browser"})
+    )
+    program = app / "Contents" / "MacOS" / "Other Browser"
+    program.write_text("#!/bin/sh\necho Microsoft Edge 159.0.4402.72\n")
+    program.chmod(0o755)
+    save_preferences(live_browser_app=str(app))
+    return program
+
+
+def test_a_chosen_browser_is_never_swapped_for_chrome(chosen_browser, monkeypatch):
+    assert live_chrome.executable() == str(chosen_browser)
+    chosen_browser.unlink()
+    with pytest.raises(RuntimeError, match="live_browser_app"):
+        live_chrome.executable()  # Chrome may be the one they are avoiding.
+
+
+def test_each_browser_keeps_its_own_logins(chosen_browser, monkeypatch, tmp_path):
+    chosen = ProjectLogins(tmp_path).path
+    monkeypatch.setenv("PCODE_BROWSER_CHROME", "/bin/echo")
+    assert ProjectLogins(tmp_path).path != chosen
+
+
+def test_a_repository_cannot_choose_the_browser():
+    from pcode.preferences import USER_ONLY
+
+    assert "live_browser_app" in USER_ONLY
+
+
+def test_edge_calls_itself_edge(chosen_browser):
+    agent = live_chrome.user_agent(str(chosen_browser))
+    assert agent.endswith("Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0")
 
 
 def test_a_projects_worktrees_share_its_logins(tmp_path):

@@ -151,6 +151,7 @@ def test_defaults_and_path_do_not_create_files():
         "conductor_model": "",
         "conductor_effort": "default",
         "conductor_profile": "",
+        "live_browser_app": None,
         "default_projects_dir": "~/Projects",
     }
     assert configure(["get", "model"]) == "null"
