@@ -1609,17 +1609,23 @@ final class ComposerSession: ObservableObject {
         send(.command(trimmed))
     }
 
-    /// Whether a `/continue` waits for the host to attach.
+    /// A `/continue` was just sent and the host has yet to show its turn. Not optimistic
+    /// `busy`: one the host refuses would then read as a turn that ran and failed again.
+    @Published private var continueSent = false
+
+    /// Whether a `/continue` waits for the host to attach, or for its answer.
     var continueWaiting: Bool {
-        outbox.contains { if case .command("/continue", _) = $0 { return true } else { return false } }
+        continueSent || outbox.contains(.command("/continue"))
     }
 
-    /// Continue the failed turn, once however often it is clicked: the session reads as
-    /// running at once, which takes the button away.
+    /// Continue the failed turn, once however often it is clicked: the notice with the
+    /// button goes at once, and returns if no turn has started shortly after.
     func continueFailedTurn() {
         guard !continueWaiting, !state.hasActiveTurn else { return }
         sendSessionCommand("/continue")
-        if client != nil, connection == .attached { markBusyOptimistically() }
+        guard client != nil, connection == .attached else { return }
+        continueSent = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.continueSent = false }
     }
 
     /// Reset the conversation with `/new`, then submit `rawPrompt` once the host confirms

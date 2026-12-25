@@ -12,8 +12,10 @@ from rich.console import Console
 from pcode.app import PreviewApp
 from pcode.diagnostics import transient
 from pcode.live import AgentRuntime
+from pcode.message_queue import COMMAND_MODE
 from pcode.preferences import save_preferences
 from pcode.queue_holds import HoldKind
+from pcode.running_turn import Stop
 from pcode.sessions import SessionError
 
 
@@ -705,6 +707,28 @@ def test_continue_sent_twice_continues_once_without_a_warning():
         await run_commands(controller)
         assert controller.activity.queued_modes == []
         assert "unavailable" not in output.getvalue()
+
+    asyncio.run(go())
+
+
+def test_continue_after_one_stopped_before_it_began_is_not_taken_for_a_repeat():
+    async def go():
+        controller = continuing_controller(StringIO())
+        controller.command("/continue")
+        await run_commands(controller)
+        controller.turns.take(controller.queue.take())
+        controller.turns.ask_to_stop(Stop.CTRL_C)
+        assert not controller._about_to_continue()
+
+    asyncio.run(go())
+
+
+def test_continue_yet_to_start_goes_along_when_the_session_moves():
+    async def go():
+        controller = continuing_controller(StringIO())
+        controller.command("/continue")
+        await run_commands(controller)
+        assert controller.queue.take_typed() == [("/continue", COMMAND_MODE)]
 
     asyncio.run(go())
 

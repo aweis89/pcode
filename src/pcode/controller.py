@@ -2084,7 +2084,7 @@ class SessionController:
         """Whether a `/continue` already waits, or was taken and has yet to begin."""
         turn = self.turns.current
         return any(message.mode == "continue" for message in self.queue.waiting) or (
-            self.turns.starting and turn.message.mode == "continue"
+            self.turns.starting and turn.stop is None and turn.message.mode == "continue"
         )
 
     def _only_mcp_working(self) -> bool:
