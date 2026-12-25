@@ -185,15 +185,19 @@ struct GUIActionTarget {
             case .success(let value): pid = value
             }
         }
+        var did = "Clicked"
         if posts {
             GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
-        } else if button != .left || clicks != 1 || !AXElement.press(at: point, pid: pid) {
-            return GUISandbox.inputFailure()
+        } else {
+            guard button == .left, clicks == 1, let pressed = AXElement.press(at: point, pid: pid) else {
+                return GUISandbox.inputFailure()
+            }
+            did = pressed
         }
         mark(point) { .click($0) }
         session.lastPID = pid
         let what = params["ref"] as? String ?? "(\(params["x"] ?? "?"), \(params["y"] ?? "?"))"
-        return ["ok": true, "message": "Clicked \(what)\(clicks > 1 ? " \(clicks)x" : "")."]
+        return ["ok": true, "message": "\(did) \(what)\(clicks > 1 ? " \(clicks)x" : "")."]
     }
 
     func type(_ params: [String: Any]) -> [String: Any] {
@@ -231,11 +235,12 @@ struct GUIActionTarget {
         if !posts {
             guard let field = named ?? focused, field.takesText,
                   !submit || field.actions.contains(kAXConfirmAction as String),
-                  field.fill(text, replacing: replacing != nil),
-                  !submit || field.perform(kAXConfirmAction as String) else { return GUISandbox.inputFailure() }
-            session.recorder?.mark(.typed(text, submit: submit))
+                  field.fill(text, replacing: replacing != nil) else { return GUISandbox.inputFailure() }
+            // The text is in: from here on nothing may ask to start over, or it goes in twice.
+            let confirmed = submit && field.perform(kAXConfirmAction as String)
+            session.recorder?.mark(.typed(text, submit: confirmed))
             session.lastPID = pid
-            return ["ok": true, "message": "Filled in \(text.count) character(s)\(submit ? " and confirmed" : "")."]
+            return ["ok": true, "message": "Filled in \(text.count) character(s)\(!submit ? "" : confirmed ? " and confirmed" : ", but the field didn't take Return; click the button that submits it")."]
         }
         if let replacing {
             if !replacing.selectAllText(), !replacing.value.isEmpty {

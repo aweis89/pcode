@@ -57,7 +57,8 @@ On macOS 27.3 and later you decide how much to allow:
 | **Shortcuts, scrolling, clicks elsewhere** | No | Yes |
 
 With **Choose Apps**, Pcode asks about each new app, and about full access only when
-an action can't be done without it.
+an action can't be done without it. A plain executable (`npm start`, a SwiftPM
+binary) isn't an app you can choose, so it always needs full access.
 
 macOS ties these permissions to the app's signature. If you build Pcode.app
 yourself, `make app` signs every build with a certificate it makes for your Mac,

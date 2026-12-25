@@ -114,8 +114,12 @@ enum GUIInput {
         return event
     }
 
-    /// The window a button last went down in: a drag and its release belong to it, wherever they are.
-    private static var gripped: (pid: pid_t, window: CGWindowID)?
+    private struct Grip: Hashable {
+        let pid: pid_t
+        let button: Int64
+    }
+    /// The window each button is down in: a drag and its release belong to it, wherever they are.
+    private static var grips: [Grip: CGWindowID] = [:]
 
     /// Undocumented fields: the event's window, and the window under the pointer (twice).
     private static let windowFields = [51, 91, 92].compactMap { CGEventField(rawValue: $0) }
@@ -128,13 +132,15 @@ enum GUIInput {
 
     private static func address(_ event: CGEvent?, at point: CGPoint, pid: pid_t) {
         guard let event else { return }
-        let drags: Set<CGEventType> = [
-            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseUp, .rightMouseUp, .otherMouseUp,
-        ]
+        let downs: Set<CGEventType> = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let ups: Set<CGEventType> = [.leftMouseUp, .rightMouseUp, .otherMouseUp]
+        let drags: Set<CGEventType> = [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let grip = Grip(pid: pid, button: event.getIntegerValueField(.mouseEventButtonNumber))
         let windows = GUIWindow.onScreen(of: pid)
-        let held = drags.contains(event.type) && gripped?.pid == pid ? gripped?.window : nil
+        let held = drags.contains(event.type) || ups.contains(event.type) ? grips[grip] : nil
+        if ups.contains(event.type) { grips[grip] = nil }
         guard let window = windows.first(where: { $0.id == held }) ?? windows.first(where: { $0.frame.contains(point) }) else { return }
-        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) { gripped = (pid, window.id) }
+        if downs.contains(event.type) { grips[grip] = window.id }
         for field in windowFields { event.setIntegerValueField(field, value: Int64(window.id)) }
         setWindowLocation?(event, CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
     }

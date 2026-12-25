@@ -349,9 +349,11 @@ final class GUISandbox: ObservableObject {
         return nil
     }
 
-    /// What it takes to control an app. A plain executable has no bundle ID to allow it by.
+    /// What it takes to control an app. Before 27.3 it's all or nothing, and a plain executable
+    /// has no bundle ID to allow it by.
     private static func control(_ bundleID: String?, name: String) -> GUISandboxPermission {
-        bundleID.map { .app(bundleID: $0, name: name) } ?? .accessibility
+        guard #available(macOS 27.3, *), let bundleID else { return .accessibility }
+        return .app(bundleID: bundleID, name: name)
     }
 
     /// Ask for a permission if it's missing; the refusal when it still is.
@@ -404,6 +406,8 @@ final class GUISandbox: ObservableObject {
             limited = isLimitedToChosenApps(permission)
             if permission == .accessibility, limited, !wasLimited { break }
         }
+        // They were asked and kept Choose Apps: that's an answer, so don't ask at every key press.
+        if !finished, !stopped, limited, permission == .accessibility { session.settledPermissions.insert(permission) }
         finished = true
         // Granted in System Settings while the prompt still showed, or the sandbox went off.
         takeDown?(nil)
@@ -528,6 +532,10 @@ final class GUISandbox: ObservableObject {
         case .success(let value): resolved = value
         }
         if let refusal = await require(Self.control(resolved.bundleID, name: resolved.name), session: session) { return refusal }
+        // Settings may have changed while the user was granting it.
+        guard !session.paused, !resolved.isSimulator || allowSimulator else {
+            return Self.failure(.paused, "The user paused the sandbox or turned off iOS Simulator meanwhile.")
+        }
         switch display.acquire(session.holderKey) {
         case .failure(let error): return Self.failure(.noDisplay, error.description)
         case .success: break

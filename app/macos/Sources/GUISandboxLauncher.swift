@@ -18,7 +18,7 @@ enum GUILauncher {
         var bundleID: String? {
             switch kind {
             case .bundle(let url), .simulator(let url): Bundle(url: url)?.bundleIdentifier
-            case .executable: nil
+            case .executable(let url): GUILauncher.enclosingApp(url).flatMap { Bundle(url: $0)?.bundleIdentifier }
             }
         }
     }

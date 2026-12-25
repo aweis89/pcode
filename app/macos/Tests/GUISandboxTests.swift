@@ -550,6 +550,7 @@ struct GUISandboxLifecycleTests {
     }
 
     @Test @MainActor func aLaunchAsksForItsOwnAppOnly() async {
+        guard #available(macOS 27.3, *) else { return }  // All or nothing before.
         let sandbox = sandboxMissing(.accessibility)
         sandbox.isGranted = { _ in false }
         let session = sandbox.session("s", directory: "/tmp")
