@@ -465,7 +465,8 @@ struct PeekForkFamily: View {
             }
             .buttonStyle(.plain)
             .focusable(false)
-            .disabled(isCurrent)
+            // Not `disabled`, which would grey out the one row to stand out.
+            .allowsHitTesting(!isCurrent)
             .onHover { inside in
                 hovering = inside
                 if inside { spotlight.show([member.id], from: source) } else { spotlight.hide(from: source) }
