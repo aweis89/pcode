@@ -86,6 +86,10 @@ enum SpinPalette: String, CaseIterable, Identifiable {
 /// unseen from time zero at those weights, so whatever it integrates over time
 /// has reached a pose a live view would show.
 struct StaticSpinnerView: View {
+    /// Live views draw at `CFAbsoluteTimeGetCurrent()`. Sheets use times as large, so a
+    /// design that loses precision there looks frozen here too.
+    private static let clockStart = 800_000_000.0
+
     let draw: SpinDraw
     let weights: [Double]
     let t: Double
@@ -98,7 +102,7 @@ struct StaticSpinnerView: View {
             let scratch = SpinScratch()
             let step = 1.0 / 30.0
             func frame(at time: Double) -> SpinFrame {
-                SpinFrame(size: size, t: time, dt: step, w: weights, c1: c1, c2: c2, isLight: isLight)
+                SpinFrame(size: size, t: Self.clockStart + time, dt: step, w: weights, c1: c1, c2: c2, isLight: isLight)
             }
             var unseen = gc
             unseen.opacity = 0

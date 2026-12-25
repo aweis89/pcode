@@ -5,7 +5,8 @@ private typealias M = SpinMath
 
 // Provider logos as activity indicators. Each one is its real mark at rest and
 // moves the mark's own parts per state: Claude's rays, OpenAI's six-fold knot,
-// Google's colour bands. They read the app's bundled SVGs, so the shapes match.
+// Google's colour bands. Claude and OpenAI are read from the app's bundled SVGs;
+// Google is redrawn as one stroke, so its colours can run along it.
 //
 // Turns are integrated in `SpinScratch` and pulled back to upright whenever the
 // state doesn't turn, so a logo always settles the right way up.
@@ -22,10 +23,15 @@ private enum LogoMotion {
         return 6 * x * (1 - x) / moving
     }
 
-    /// Moves `value` at `speed`, then eases it onto the nearest multiple of `grid`.
-    static func advance(_ value: inout Double, speed: Double, pull: Double, grid: Double, dt: Double) {
+    /// Moves `value` at `speed` while `pull` eases it onward to the next multiple of `grid`,
+    /// no faster than `limit`. One only just past a multiple goes back to it instead of
+    /// running all the way round.
+    static func advance(
+        _ value: inout Double, speed: Double, pull: Double, grid: Double, limit: Double, dt: Double
+    ) {
         value += speed * dt
-        value += ((value / grid).rounded() * grid - value) * (1 - exp(-9 * pull * dt))
+        let target = (value / grid - 0.08).rounded(.up) * grid
+        value += min((target - value) * (1 - exp(-9 * pull * dt)), limit * pull * dt)
     }
 
     /// Turns `value` in steps of `detent` while executing, freely at `spin` while thinking,
@@ -34,12 +40,14 @@ private enum LogoMotion {
         _ value: inout Double, _ f: SpinFrame, spin: Double, detent: Double, rest: Double, stepsPerSecond: Double
     ) {
         let rate = stepRate(M.fract(f.t * stepsPerSecond))
-        advance(
-            &value, speed: f.w[2] * detent * rate * stepsPerSecond, pull: rate == 0 ? f.w[2] : 0,
-            grid: detent, dt: f.dt)
+        value += f.w[2] * detent * rate * stepsPerSecond * f.dt
+        if rate == 0 {
+            // Between steps, take up whatever the frame timing left over.
+            value += ((value / detent).rounded() * detent - value) * (1 - exp(-9 * f.w[2] * f.dt))
+        }
         advance(
             &value, speed: f.w[1] * spin, pull: f.w[0] + f.w[3] + (spin == 0 ? f.w[1] : 0),
-            grid: rest, dt: f.dt)
+            grid: rest, limit: 9, dt: f.dt)
     }
 
     /// 1 at the start of each step, fading as it lands.
@@ -162,8 +170,10 @@ enum OpenAILogoSpinner {
                     Gradient.Stop(color: tail, location: start + 0.5),
                 ]
             }
+            // Wrapped: a gradient angle as large as the live clock is too coarse to move.
+            let angle = M.fract(t * 3.6 / M.tau) * M.tau
             lit.fill(
-                room, with: .conicGradient(Gradient(stops: stops), center: centre, angle: .radians(t * 3.6)))
+                room, with: .conicGradient(Gradient(stops: stops), center: centre, angle: .radians(angle)))
         }
         if f.w[3] > 0.004 {
             // Rings of light leaving the middle, one always on its way out.
@@ -210,7 +220,7 @@ enum GoogleLogoSpinner {
         LogoMotion.turn(&sc.v[0], f, spin: 5.2, detent: .pi / 2, rest: M.tau, stepsPerSecond: 1.6)
         // How far the colours have run along the stroke, in whole trips.
         LogoMotion.advance(
-            &sc.v[1], speed: 0.85 * f.w[3], pull: 1 - f.w[3], grid: 1, dt: f.dt)
+            &sc.v[1], speed: 0.85 * f.w[3], pull: 1 - f.w[3], grid: 1, limit: 1.5, dt: f.dt)
         let kick = LogoMotion.stepPulse(f, stepsPerSecond: 1.6) * f.w[2]
 
         // `open` turns the G into a ring of four arcs: the crossbar slides out and the
