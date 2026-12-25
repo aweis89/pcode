@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -9043,6 +9044,49 @@ extension TranscriptTests {
         toast.send("Copied.")
         toast.send(nil)
         #expect(!scrollView.isJumpToBottomVisible)
+    }
+
+    /// The mounted row claims the control, and gives it back while dictation covers it.
+    @Test @MainActor func editorRowClaimsTheJumpControlOnlyWhileItShows() async throws {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
+        let pane = SessionPane(
+            composer: ComposerSession(directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe1234"),
+            directory: "/tmp", sessionID: "jump")
+        pane.transcriptScrollView = scrollView
+        scrollView.followTurn(in: pane)
+        scrollView.transcriptDocumentView.onJumpToBottomVisibilityChanged?(true)
+        var rowShows = false
+        func row(hidden: Bool) -> AnyView {
+            AnyView(TranscriptLatestReader(pane: pane, rowHidden: hidden) { shows in
+                Color.clear.onChange(of: shows, initial: true) { rowShows = shows }
+            })
+        }
+        let host = NSHostingView(rootView: row(hidden: false))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 40),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        // Suspend rather than spin the run loop: the notification comes on the main queue.
+        func settle() async throws {
+            for _ in 0..<4 {
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await settle()
+        #expect(rowShows && !scrollView.isJumpToBottomVisible)
+        host.rootView = row(hidden: true)
+        try await settle()
+        #expect(!rowShows && scrollView.isJumpToBottomVisible)
+        host.rootView = row(hidden: false)
+        try await settle()
+        #expect(rowShows && !scrollView.isJumpToBottomVisible)
+        host.rootView = AnyView(EmptyView())
+        try await settle()
+        #expect(pane.jumpControlRows == 0 && scrollView.isJumpToBottomVisible)
     }
 
     /// Notes right after a failed turn (a sign-in, its outcome) join its block: the turn's

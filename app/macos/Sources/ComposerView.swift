@@ -770,7 +770,8 @@ struct NativeSessionPaneContent: View {
     private func fittedStrip<Row: View>(
         ownsModel: Bool, @ViewBuilder row: @escaping (ModelEffortRow?, Bool) -> Row
     ) -> some View {
-        TranscriptLatestReader(pane: pane) { showsLatest in
+        // Dictation's bar covers the row.
+        TranscriptLatestReader(pane: pane, rowHidden: dictation.isActive(for: session)) { showsLatest in
             if ownsModel {
                 ModelEffortHost(
                     pane: pane, session: session, interactive: interactive, aboveEditor: true

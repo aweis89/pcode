@@ -625,7 +625,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             updateSearchMarks()
         }
     }
-    /// The user scrolled (wheel, trackpad or the jump pill) to the transcript's end.
+    /// The user scrolled (wheel, trackpad or the jump control) to the transcript's end.
     var onUserScrolledToEnd: (() -> Void)?
     private var displayLink: CADisplayLink?
     /// True while `stepDisplayLink` scrolls the clip view itself. The glide remounts
@@ -652,7 +652,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var isPaneOnScreen = true
     private var deferredThinkingID: String?
     private var thinkingLayoutWork: DispatchWorkItem?
-    /// Invoked whenever the floating "Jump to bottom" pill visibility should change.
+    /// Invoked whenever the "Jump to bottom" control visibility should change.
     var onJumpToBottomVisibilityChanged: ((Bool) -> Void)?
     /// Invoked whenever the smooth-scroll conveyor glide starts or settles (drives bottom-edge dissolve).
     var onSmoothGlideActiveChanged: ((Bool) -> Void)?
@@ -3361,7 +3361,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// Re-pin to bottom and scroll immediately. `byReader` (the floating "Jump to bottom"
-    /// pill) resumes following even in a paused pane, so the pill doesn't come straight back
+    /// control) resumes following even in a paused pane, so the control doesn't come straight back
     /// with the next row that grows below the fold; programmatic calls leave it `.pausedAway`.
     func scrollToBottomAndPin(byReader: Bool = false) {
         stopGliding()
@@ -4367,7 +4367,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         refreshJumpToBottomVisibility()
     }
 
-    /// Re-evaluate the pill from the current distance and unread state. Cheap: the callback
+    /// Re-evaluate the control from the current distance and unread state. Cheap: the callback
     /// only fires on a change, so call it after anything that moves the bottom or viewport.
     func refreshJumpToBottomVisibility() {
         let scrollView = enclosingScrollView
@@ -4573,7 +4573,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             trimBottomSlackAfterUserScroll(in: scrollView)
             // A wheel scroll while pinned moves the viewport edge the phase may be waiting at.
             if turnPhaseView != nil { positionResultFooter() }
-            // Ordinary (non-streaming) scrolling also shows/hides the pill by distance.
+            // Ordinary (non-streaming) scrolling also shows/hides the control by distance.
             refreshJumpToBottomVisibility()
         }
         if shouldFinishWidthSettling {
