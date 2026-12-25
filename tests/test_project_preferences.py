@@ -52,6 +52,8 @@ def test_project_file_overlays_user_except_user_only_keys(tmp_path):
         **{key: "1" for key in USER_ONLY if key.startswith("conductor_")},
         # Nor where Conductor clones repositories.
         default_projects_dir="/evil",
+        # Nor which program runs as the browser.
+        live_browser_app="/evil",
         # Nor how many idle processes every other session may keep.
         claude_idle_total="99",
         bogus="x",
@@ -71,6 +73,7 @@ def test_project_file_overlays_user_except_user_only_keys(tmp_path):
     assert "email_owner" not in prefs and "email_turn_requests" not in prefs
     assert "autocompact" not in prefs
     assert "claude_idle_total" not in prefs
+    assert "live_browser_app" not in prefs
     assert rejected_project_keys() == sorted(USER_ONLY)
 
 

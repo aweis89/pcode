@@ -57,7 +57,7 @@ Sessions in a split are always the same width. Three show when each has room for
 
 ### Watch every running session
 
-Click the grid button on the sidebar's **Running** line to see up to six running sessions at once. They sit side by side while there's room, then in two rows. Each tile follows its session live. Click one to give it the message editor.
+Click the grid button above the sidebar's running sessions to see up to six running sessions at once. They sit side by side while there's room, then in two rows. Each tile follows its session live. Click one to give it the message editor.
 
 | To | Do this |
 | --- | --- |
@@ -70,7 +70,7 @@ A session that finishes keeps its tile, marked with a check, so you don't miss i
 
 #### Message all of them
 
-Type in the bar across the top of the grid and press `Return` (or type in the focused tile and press `⌘Return`) to tell every running session something at once: "staging is frozen until 5pm", "the disk is full, clean up after yourselves". Without the grid, click the megaphone on the **Running** line.
+Type in the bar across the top of the grid and press `Return` (or type in the focused tile and press `⌘Return`) to tell every running session something at once: "staging is frozen until 5pm", "the disk is full, clean up after yourselves". Without the grid, click the megaphone above the sidebar's running sessions.
 
 It goes to every session at work, in every project and Space, including those without a tile. Each one reads it at its next step and carries on. Finished sessions don't get it, since a message would start them again. If some couldn't be reached, such as `pcode` running in a plain terminal, the bar says how many.
 
@@ -139,9 +139,9 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 
 Use the filter button (three shrinking lines) to show only the projects you tick. It turns into the project's initials, or a count for several. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Choose **All Projects** in the same menu to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
-**To Do** treats sessions as a list to work through. **Pinned** and **To Do** stay at the top, **Running** sits near the bottom, directly above **Done**, and finished sessions tuck into **Done**.
+**To Do** treats sessions as a list to work through. Pinned sessions come first, each marked with a pin (in your accent color when it has an unread reply), then everything left to do. A pinned session that needs you or is running moves to that group and keeps its pin. Running sessions sit below a line near the bottom, directly above **Done**, and finished sessions tuck into **Done**. Click the line to fold the running sessions away.
 
-- **To Do** starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
+- Below the pins, the list starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
 - Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens up to half the sidebar by default, and you can drag its top divider to resize it or double-click to reset. Marking a session done also marks it read, dismisses its question and hides its work warning. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
 - Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).

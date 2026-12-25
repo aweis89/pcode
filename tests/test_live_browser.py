@@ -22,6 +22,7 @@ from pcode import live_browser, live_browser_logins, live_chrome, live_passkeys
 from pcode.browser import BrowserState
 from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 from pcode.live_browser_logins import ProjectLogins
+from pcode.preferences import preferences_path, save_preferences
 
 # Starts like Chrome does: it says where it listens, then stays up.
 FAKE_CHROME = """#!/bin/sh
@@ -575,8 +576,6 @@ async def test_every_tab_and_frame_is_told_it_has_no_passkeys_before_it_runs():
 @pytest.fixture
 def chosen_browser(monkeypatch, tmp_path):
     """Another browser, chosen over Chrome in the settings."""
-    from pcode.preferences import save_preferences
-
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.delenv("PCODE_BROWSER_CHROME", raising=False)
     app = tmp_path / "Other Browser.app"
@@ -591,17 +590,30 @@ def chosen_browser(monkeypatch, tmp_path):
     return program
 
 
-def test_a_chosen_browser_is_never_swapped_for_chrome(chosen_browser, monkeypatch):
-    assert live_chrome.executable() == str(chosen_browser)
-    chosen_browser.unlink()
+def test_a_chosen_browser_is_never_swapped_for_chrome(chosen_browser, tmp_path):
+    app = live_chrome.browser_app()
+    assert live_chrome.executable(app) == str(chosen_browser)
+    # Chrome may be the one they are avoiding, so nothing falls back to it.
+    (chosen_browser.parents[1] / "Info.plist").write_text("<plist>cut")
     with pytest.raises(RuntimeError, match="live_browser_app"):
-        live_chrome.executable()  # Chrome may be the one they are avoiding.
+        live_chrome.executable(app)
+    for broken in ('{"live_browser_app": "/x",}', '{"live_browser_app": 3}'):
+        preferences_path().write_text(broken)
+        with pytest.raises(ValueError):
+            LiveBrowser(tmp_path)
+    preferences_path().write_text('{"live_browser_app": "Microsoft Edge"}')
+    with pytest.raises(RuntimeError, match="isn't a browser"):
+        live_chrome.executable(live_chrome.browser_app())
 
 
-def test_each_browser_keeps_its_own_logins(chosen_browser, monkeypatch, tmp_path):
-    chosen = ProjectLogins(tmp_path).path
-    monkeypatch.setenv("PCODE_BROWSER_CHROME", "/bin/echo")
-    assert ProjectLogins(tmp_path).path != chosen
+def test_a_running_browser_keeps_to_the_one_it_began_with(chosen_browser, tmp_path):
+    live = LiveBrowser(tmp_path)
+    kept = live.logins.path
+    save_preferences(live_browser_app=f"{chosen_browser.parents[2]}/")
+    assert LiveBrowser(tmp_path).logins.path == kept  # The same app, spelled otherwise.
+    save_preferences(live_browser_app=None)
+    assert live._app and live.logins.path == kept
+    assert LiveBrowser(tmp_path).logins.path != kept
 
 
 def test_a_repository_cannot_choose_the_browser():

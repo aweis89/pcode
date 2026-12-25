@@ -570,7 +570,8 @@ def _toolset_class():
                     await self.show_live_target(live)  # Whose tab it is decides whose dialogs.
                     await live.begin_action()
                     # What the user did to the page meanwhile is news too: send all of it.
-                    self.__dict__["_pcode_compare"] = not drove
+                    lost = self.__dict__.pop("_pcode_lost", False)
+                    self.__dict__["_pcode_compare"] = not (drove or lost)
                     result = await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
                     await self.show_live_target(live)
                     return result
@@ -579,6 +580,7 @@ def _toolset_class():
                 try:
                     result = await asyncio.shield(work)
                 except asyncio.CancelledError:
+                    self.__dict__["_pcode_lost"] = True  # Its reply never reaches the agent.
                     live.abandon(work)
                     raise
                 finally:
@@ -659,19 +661,26 @@ def _toolset_class():
             async def guarded(page, deadlines):
                 if action in _CREDENTIAL_GATED and await secrets_in(page):
                     return _PENDING_CREDENTIAL
+                state = self.__dict__
+                state.pop("_pcode_reading", None)
                 if action in browser_reply.ACTIONS:
-                    compare = self.__dict__.pop("_pcode_compare", True)
-                    async with browser_reply.Watch(page, compare=compare) as watch:
-                        self.__dict__["_pcode_watch"] = watch
+                    if not state.pop("_pcode_compare", True):
+                        state.pop("_pcode_read", None)
+                    with browser_reply.Watch(page) as watch:
+                        state["_pcode_watch"] = watch
                         try:
                             result = await body(page, deadlines)
                         finally:
-                            del self.__dict__["_pcode_watch"]
+                            del state["_pcode_watch"]
                 else:
                     result = await body(page, deadlines)
                 if isinstance(result, str):
                     secrets = await secrets_in(page)
-                    return _scrub(result, secrets) if secrets else result
+                    if reading := state.pop("_pcode_reading", None):
+                        # Scrubbed, as a later reply quotes what has gone from the page.
+                        state["_pcode_read"] = (reading[0], _scrub(reading[1], secrets))
+                    result = _scrub(result, secrets) if secrets else result
+                    return self._note_new_tabs(action, page, result)
                 if isinstance(result, ToolReturn):
                     secrets = await secrets_in(page)
                     if secrets and isinstance(result.return_value, str):
@@ -683,6 +692,15 @@ def _toolset_class():
             return await PlaywrightBrowserToolset._in_operation(
                 self, action, timeout_ms, guarded, **kwargs
             )
+
+        def _note_new_tabs(self, action: str, page, reply: str) -> str:
+            """Say when a page opened a tab; one can turn up a moment after its click."""
+            known = self.__dict__.get("_pcode_tabs")
+            tabs = self.__dict__["_pcode_tabs"] = list(self._session.pages)
+            if known is None or action == "tabs":
+                return reply
+            opened = [tab for tab in tabs if tab is not page and all(tab is not k for k in known)]
+            return f"{reply}\n{browser_reply.NEW_TAB}" if opened else reply
 
         async def _pcode_secrets(self, page) -> list[str]:
             # What the agent typed itself (a test login it was given) is not a secret
@@ -705,18 +723,28 @@ def _toolset_class():
 
         async def _page_text(self, page, timeout_ms: int | None = None) -> str:
             watch = self.__dict__.get("_pcode_watch")
-            if watch is None or watch.page is not page:
-                return await super()._page_text(page, timeout_ms)
-            await watch.settled()
+            acting = watch is not None and watch.page is page
+            loaded = not acting or await watch.settled()
             text = await page.inner_text("body", timeout=timeout_ms)
             frames = await self._frame_text(page, self._frame_budget(timeout_ms))
-            return self._truncate_output("\n\n".join([watch.changes(text), *frames]))
+            text = "\n\n".join([text, *frames])
+            self.__dict__["_pcode_reading"] = (page, text)
+            read = self.__dict__.get("_pcode_read")
+            if acting and read is not None and read[0] is page:
+                text = browser_reply.changes(read[1], text)
+            if not loaded:
+                text = f"{browser_reply.STILL_LOADING}\n{text}"
+            return self._truncate_output(text)
 
         def _playwright_error(self, action: str, exc, timeout_ms: int) -> str:
-            if isinstance(exc, PlaywrightTimeoutError) and (
-                reason := browser_reply.timeout_reason(exc.message)
-            ):
-                return f"Error: {action} gave up after {timeout_ms}ms. {reason}"
+            if isinstance(exc, PlaywrightTimeoutError):
+                if action in browser_reply.ACTIONS and browser_reply.done_but_unread(exc.message):
+                    return (
+                        f"Error: {action} was done, but the page did not load or answer in time, "
+                        "so what it did is unknown. Do not repeat it; take a `snapshot` to see."
+                    )
+                if reason := browser_reply.timeout_reason(exc.message):
+                    return f"Error: {action} gave up after {timeout_ms}ms. {reason}"
             return super()._playwright_error(action, exc, timeout_ms)
 
         def _truncate_output(self, text: str) -> str:

@@ -26,8 +26,27 @@ def test_a_reply_leaves_out_the_menus_and_keeps_what_changed():
     assert "get_text" in said
 
 
+def test_a_reply_says_what_went_away():
+    said = changes(page("Mail from Ann", "Mail from Bob"), page("Mail from Ann"))
+    assert "[removed: Mail from Bob]" in said
+    said = changes(page("a") + "\nSaved!", page("a"))  # Last on the page.
+    assert "[removed: Saved!]" in said
+    many = changes(page(*(f"row {n} " + "x" * 90 for n in range(500))), page("empty"))
+    assert "[replaced: row 0 " in many and "494 more" in many and len(many) < 1000
+
+
+def test_a_grid_of_repeating_cells_is_compared_quickly():
+    old, new = (
+        "\n".join(line for n in range(1300) for line in (f"{name} {n}", "-", "Shipped"))
+        for name in ("Old", "New")
+    )
+    start = time.monotonic()
+    changes(old, new)
+    assert time.monotonic() - start < 2
+
+
 def test_a_page_that_did_not_change_says_so():
-    assert "did not change" in changes(page("a"), page("  a", ""))
+    assert "as you last read it" in changes(page("a"), page("  a", ""))
 
 
 def test_a_new_page_comes_whole():
@@ -36,18 +55,14 @@ def test_a_new_page_comes_whole():
 
 def test_rows_that_repeat_elsewhere_are_not_dropped():
     said = changes(page("Amazon", "Shipped", "Dec 20"), page("Amazon", "Delivered", "Dec 20"))
-    assert "Amazon\nDelivered\nDec 20" in said
+    assert "Amazon\n[replaced: Shipped]\nDelivered\nDec 20" in said
 
 
 def test_a_reply_waits_for_what_the_action_loads(monkeypatch):
     listeners = {}
     texts = ["before"]
 
-    async def inner_text(*_, **__):
-        return texts[-1]
-
     fake = SimpleNamespace(
-        inner_text=inner_text,
         on=lambda event, call: listeners.update({event: call}),
         remove_listener=lambda event, call: listeners.pop(event),
     )
@@ -55,7 +70,7 @@ def test_a_reply_waits_for_what_the_action_loads(monkeypatch):
     async def act(finishes):
         request = Mock(resource_type="xhr")
         start = time.monotonic()
-        async with Watch(fake, compare=True) as watch:
+        with Watch(fake) as watch:
             listeners["request"](request)
 
             async def load():
@@ -65,16 +80,17 @@ def test_a_reply_waits_for_what_the_action_loads(monkeypatch):
                     listeners["requestfinished"](request)
 
             loading = asyncio.create_task(load())
-            await watch.settled()
-            said = watch.changes(await inner_text())
+            loaded = await watch.settled()
+            said = texts[-1]
             await loading
         assert not listeners
-        return said, time.monotonic() - start
+        return loaded, said, time.monotonic() - start
 
-    said, took = asyncio.run(act(finishes=True))
-    assert said == "after" and took < 1.5
+    loaded, said, took = asyncio.run(act(finishes=True))
+    assert loaded and said == "after" and took < 1.5
     monkeypatch.setattr(browser_reply, "SETTLE_SECONDS", 0.6)
-    assert asyncio.run(act(finishes=False))[1] < 1.5  # Held open for news: don't wait for it.
+    loaded, _, took = asyncio.run(act(finishes=False))  # Held open for news.
+    assert not loaded and took < 1.5
 
 
 FOUND = """Page.click: Timeout 700ms exceeded.
@@ -88,13 +104,15 @@ Call log:
 @pytest.mark.parametrize(
     ("log", "why"),
     [
-        ('Timeout.\nCall log:\n  - waiting for locator("#a")\n', "Nothing on the page matches"),
+        ('Timeout.\nCall log:\n  - waiting for locator("#a")\n', "Nothing matching that selector"),
         (FOUND + "      - element is not visible\n", "hidden"),
         (FOUND + "      - element is not enabled\n", "disabled"),
+        (FOUND, "Do not repeat it"),
+        (FOUND + "  - element is not visible\n  - performing click action\n", "Do not repeat it"),
         (
             FOUND
             + "      - element is not visible\n"
-            + '      - <div id="o" data-token="secret">code 123</div> intercepts pointer events\n',
+            + '      - <div id="o" data-id="secret">code 123</div> intercepts pointer events\n',
             'covered by <div id="o">.',
         ),
     ],
@@ -107,3 +125,9 @@ def test_a_timeout_says_what_was_in_the_way(log, why):
 
 def test_a_slow_page_is_not_blamed_on_the_selector():
     assert timeout_reason("Page.goto: Timeout 30000ms exceeded.") is None
+
+
+def test_a_click_that_worked_is_not_reported_as_failed():
+    said = 'Page.inner_text: Timeout 700ms exceeded.\nCall log:\n  - waiting for locator("body")'
+    assert browser_reply.done_but_unread(said)
+    assert not browser_reply.done_but_unread(FOUND)

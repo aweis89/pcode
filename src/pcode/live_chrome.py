@@ -10,6 +10,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from pcode.browser import CHROME_START_SECONDS, _free_port, chrome_executable
 
@@ -27,24 +28,30 @@ def browser_app() -> str:
     """
     if os.environ.get("PCODE_BROWSER_CHROME", "").strip():
         return ""
-    from pcode.preferences import load_preferences
+    from pcode.preferences import read_preferences
 
-    return (load_preferences().get("live_browser_app") or "").strip()
+    # Not `load_preferences`, which skips what it can't read, and so would pick Chrome.
+    chosen = read_preferences().get("live_browser_app")
+    if chosen is None:
+        return ""
+    if not isinstance(chosen, str) or not chosen.strip():
+        raise ValueError("`live_browser_app` must be the path of a browser app.")
+    return os.path.normpath(Path(chosen.strip()).expanduser())
 
 
-def executable() -> str:
+def executable(chosen: str) -> str:
     """The browser to run. One the user chose is never swapped for Chrome: an employer may
     manage that one, which is a reason to choose."""
-    if not (chosen := browser_app()):
+    if not chosen:
         if found := chrome_executable():
             return found
         raise RuntimeError("The live browser needs Google Chrome installed.")
-    path = Path(chosen).expanduser()
+    path = Path(chosen)
     if path.suffix == ".app":
         try:
             info = plistlib.loads((path / "Contents" / "Info.plist").read_bytes())
             path = path / "Contents" / "MacOS" / info["CFBundleExecutable"]
-        except OSError, KeyError, plistlib.InvalidFileException:
+        except OSError, KeyError, ValueError, ExpatError:
             pass
     if not (path.is_file() and os.access(path, os.X_OK)):
         raise RuntimeError(f"`live_browser_app` is set to {chosen}, which isn't a browser.")

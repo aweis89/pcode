@@ -2,53 +2,48 @@
 
 Harness reads the page the moment an action returns, before a web app has redrawn it, and
 sends the whole text cut to a limit. On an app like Gmail that is mostly the menus, and as
-they were before the click.
+they were before the click. What changed is told against the text the agent last read, not
+the text just before the action: the page may have changed by itself in between.
 """
 
 import asyncio
-import contextlib
 import re
 import time
 from difflib import SequenceMatcher
 
-# Actions whose reply carries the page's text, which the agent had a chance to read before.
+# Actions whose reply carries the page's text.
 ACTIONS = frozenset({"click", "type_text", "press_key", "select_option", "hover", "scroll"})
 
 # A page is settled once nothing it asked for since the action has been pending this long.
 QUIET_SECONDS = 0.2
 # Some requests are held open for good, waiting for news.
 SETTLE_SECONDS = 2.0
-_READ_MS = 1000
 # Fewer unchanged lines than this in a row are kept, so what changed keeps its context.
 _RUN = 8
 _CONTEXT = 2
-# Comparing takes time by the product of the two; a longer page is sent whole.
-_MAX_LINES = 4000
+_MAX_LINES = 4000  # A longer page is sent whole.
+_REMOVED_LINES = 6
+_REMOVED_CHARS = 300
+
+STILL_LOADING = "[The page is still waiting for something it asked for, so more may change.]"
+NEW_TAB = "[A new tab opened. `tabs` lists it and switches to it.]"
 
 
 class Watch:
-    """One action on one page: how its text read before, and what it has loaded since."""
+    """What a page has asked for since an action began."""
 
-    def __init__(self, page, *, compare: bool) -> None:
+    def __init__(self, page) -> None:
         self.page = page
-        self.compare = compare
-        self.before: str | None = None
         self._pending: set = set()
         self._last = 0.0
 
-    async def __aenter__(self):
-        from playwright.async_api import Error
-
-        if self.compare:
-            # Without it the whole page is sent, as after any action before.
-            with contextlib.suppress(Error):
-                self.before = await self.page.inner_text("body", timeout=_READ_MS)
+    def __enter__(self):
         self.page.on("request", self._began)
         self.page.on("requestfinished", self._ended)
         self.page.on("requestfailed", self._ended)
         return self
 
-    async def __aexit__(self, *exc) -> None:
+    def __exit__(self, *exc) -> None:
         self.page.remove_listener("request", self._began)
         self.page.remove_listener("requestfinished", self._ended)
         self.page.remove_listener("requestfailed", self._ended)
@@ -63,45 +58,82 @@ class Watch:
             self._pending.discard(request)
             self._last = time.monotonic()
 
-    async def settled(self) -> None:
-        """Wait for what the action set off to load and be drawn."""
+    async def settled(self) -> bool:
+        """Wait for what the action set off to load and be drawn; False if some never did."""
         start = self._last = time.monotonic()
         while (now := time.monotonic()) - start < SETTLE_SECONDS:
             if not self._pending and now - self._last >= QUIET_SECONDS:
-                return
+                return True
             await asyncio.sleep(0.05)
-
-    def changes(self, after: str) -> str:
-        """`after` without the long stretches that read the same before the action."""
-        if self.before is None:
-            return after
-        return changes(self.before, after)
+        return not self._pending
 
 
-def changes(before: str, after: str) -> str:
-    old, new = ([line.strip() for line in text.splitlines()] for text in (before, after))
+def changes(read: str, now: str) -> str:
+    """What differs in `now` from what the agent last `read` of the same page."""
+    old, new = ([line.strip() for line in text.splitlines()] for text in (read, now))
     old, new = ([line for line in lines if line] for lines in (old, new))
-    if len(old) > _MAX_LINES or len(new) > _MAX_LINES:
-        return after
     if old == new:
-        return "[The page's text did not change. Use `get_text` or `snapshot` to read it.]"
+        return "[The page's text is as you last read it. Use `get_text` or `snapshot` to read it.]"
+    if max(len(old), len(new)) > _MAX_LINES:
+        return now
     kept: list[str] = []
-    left_out = 0
-    blocks = SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
-    for tag, _, _, start, end in blocks:
+    shortened = False
+    for tag, was, was_end, start, end in _blocks(old, new):
         lines = new[start:end]
-        if tag != "equal" or len(lines) < _RUN:
+        if tag != "equal":
+            if was_end > was:
+                kept.append(_removed(old[was:was_end], replaced=bool(lines)))
             kept += lines
-            continue
-        head = lines[:_CONTEXT] if start else []
-        tail = lines[-_CONTEXT:] if end < len(new) else []
-        gone = len(lines) - len(head) - len(tail)
-        left_out += gone
-        kept += [*head, f"[… {gone} unchanged lines]", *tail]
-    if not left_out:
-        return after
-    note = "[Only what changed on the page. Use `get_text` for all of it.]"
+        elif len(lines) < _RUN:
+            kept += lines
+        else:
+            head = lines[:_CONTEXT] if start or was else []
+            tail = lines[-_CONTEXT:] if end < len(new) or was_end < len(old) else []
+            kept += [*head, f"[… {len(lines) - len(head) - len(tail)} unchanged lines]", *tail]
+            shortened = True
+    if not shortened:
+        return now
+    note = "[Only what changed since you last read the page. Use `get_text` for all of it.]"
     return "\n".join([note, *kept])
+
+
+def _blocks(old: list[str], new: list[str]) -> list[tuple[str, int, int, int, int]]:
+    """`SequenceMatcher`'s opcodes, in time that stays short for thousands of lines.
+
+    `autojunk` keeps lines that repeat all over a page, such as a dash in each row, from
+    being compared with one another; without it 4000 lines took a minute.
+    """
+    same = 0
+    while same < min(len(old), len(new)) and old[same] == new[same]:
+        same += 1
+    matcher = SequenceMatcher(None, old[same:], new[same:], autojunk=True)
+    blocks = [
+        (tag, a + same, b + same, c + same, d + same) for tag, a, b, c, d in matcher.get_opcodes()
+    ]
+    if not same:
+        return blocks
+    if blocks and blocks[0][0] == "equal":
+        _, _, a, _, c = blocks.pop(0)
+        return [("equal", 0, a, 0, c), *blocks]
+    return [("equal", 0, same, 0, same), *blocks]
+
+
+def _removed(lines: list[str], *, replaced: bool) -> str:
+    said = " | ".join(lines[:_REMOVED_LINES])
+    if len(said) > _REMOVED_CHARS:
+        said = said[:_REMOVED_CHARS] + "…"
+    if (more := len(lines) - _REMOVED_LINES) > 0:
+        said += f" | … {more} more"
+    return f"[{'replaced' if replaced else 'removed'}: {said}]"
+
+
+# What the reply itself waits for, once the action is done.
+_AFTERWARDS = ("Page.inner_text:", "Page.wait_for_load_state:", "Page.title:", "Frame.inner_text:")
+
+
+def done_but_unread(message: str) -> bool:
+    """Whether Playwright timed out on reading the page after the action, not on the action."""
+    return message.startswith(_AFTERWARDS)
 
 
 def timeout_reason(log: str) -> str | None:
@@ -110,8 +142,9 @@ def timeout_reason(log: str) -> str | None:
         return None
     if "locator resolved to" not in log:
         return (
-            "Nothing on the page matches that selector. Take a `snapshot` for the elements it "
-            "has; one inside an iframe needs its `aria-ref=` handle."
+            "Nothing matching that selector appeared on the page. Take a `snapshot` for the "
+            "elements it has; one inside an iframe needs its `aria-ref=` handle. If the "
+            "snapshot fails too, the page is busy rather than the selector wrong."
         )
     # The last attempt's reason: the page may have changed while it was retrying.
     reasons = [
@@ -121,8 +154,12 @@ def timeout_reason(log: str) -> str | None:
         ),
         *((log.rfind(said), why) for said, why in _REASONS.items() if said in log),
     ]
-    if not reasons:
-        return None
+    # Nothing stood in the way, or no longer did: the page went busy with the action itself.
+    if not reasons or log.rfind("performing click action") > max(reasons)[0]:
+        return (
+            "The element was there and it may have been done before the page stopped answering. "
+            "Do not repeat it; take a `snapshot` to see."
+        )
     return f"The selector matches an element, but {max(reasons)[1]}."
 
 
@@ -142,5 +179,5 @@ _COVERED = re.compile(r"<(\w[\w-]*)([^>]*)>.* intercepts pointer events")
 def _name(match: re.Match) -> str:
     """The covering element by tag, id and class. Its other attributes and text can be private."""
     tag, attributes = match.groups()
-    known = re.findall(r'\b(id|class)="([^"]{1,60})', attributes)
+    known = re.findall(r'(?<![\w-])(id|class)="([^"]{1,60})', attributes)
     return "<" + " ".join([tag, *(f'{name}="{value}"' for name, value in known)]) + ">"

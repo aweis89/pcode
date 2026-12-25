@@ -321,6 +321,14 @@ enum SidebarRowLayout {
         unread && runningCommands == 0 && (activity == nil || activity == .idle)
     }
 
+    /// A pinned row's pin takes the status slot whenever no activity needs it, so pins stand
+    /// out without a heading and leave the title its room. Otherwise it joins the metadata.
+    static func pinLeads(
+        isPinned: Bool, activity: SessionPane.Activity?, runningCommands: Int = 0
+    ) -> Bool {
+        isPinned && runningCommands == 0 && (activity == nil || activity == .idle)
+    }
+
     /// Width of the trailing hover controls before they have been measured: the fixed
     /// buttons only (Mark as Read, Pin, Archive, …). A fork pill or browser globe is
     /// picked up by the measurement a frame later.

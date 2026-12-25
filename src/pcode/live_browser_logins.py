@@ -75,10 +75,10 @@ class ProjectLogins:
     - `<name>.*.gone`: one being deleted.
     """
 
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, app: str = "") -> None:
         self.project = project_checkout(workspace) or workspace.resolve()
         # Another browser can't read these: each encrypts them with a key of its own.
-        kept_for = f"{self.project}\0{app}" if (app := live_chrome.browser_app()) else self.project
+        kept_for = f"{self.project}\0{app}" if app else self.project
         digest = hashlib.sha256(str(kept_for).encode()).hexdigest()[:16]
         self.path = logins_root() / digest
 
