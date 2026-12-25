@@ -945,8 +945,7 @@ enum GlyphsSpinner {
     /// Enough to bend a stroke smoothly.
     private static let points = 9
 
-    static func draw(_ gc: inout GraphicsContext, _ f: SpinFrame, _ sc: SpinScratch) {
-        sc.v[0] += f.dt * f.blend(0.0, 2.4, 0.0, 0.0)  // progress along the loop
+    static func draw(_ gc: inout GraphicsContext, _ f: SpinFrame, _: SpinScratch) {
         let t = f.t
         let s = f.s
 
@@ -970,26 +969,14 @@ enum GlyphsSpinner {
             [(ax, ay), (bx, by)]
         }
 
-        if f.w[0] > 0.001 {
+        // Waiting and thinking look the same, so moving between them changes nothing.
+        let dots = f.w[0] + f.w[1]
+        if dots > 0.001 {
             // Typing dots: each stroke shrinks to a point and hops in turn.
             for k in 0..<strokes {
                 let hop = pow(max(0.0, sin(t * M.tau / 1.25 - Double(k) * 0.95)), 1.6)
                 let x = (Double(k) - 1.0) * 0.64
-                add(k, line(x - 0.004, 0.14 - 0.44 * hop, x + 0.004, 0.14 - 0.44 * hop), 0.64 + 0.36 * hop, f.w[0])
-            }
-        }
-        if f.w[1] > 0.001 {
-            // A thought turned over: three strokes chase each other round a figure of eight. Not a
-            // star, a knot or a ring, which are the provider logos above the editor.
-            for k in 0..<strokes {
-                let phase = Double(k) * M.tau / 3.0
-                let length = 1.50 + 0.20 * sin(t * 2.2 + phase)
-                let loop = (0..<points).map { i -> (Double, Double) in
-                    let a = sc.v[0] - phase - length * Double(i) / Double(points - 1)
-                    let d = 1.0 + sin(a) * sin(a)
-                    return (cos(a) / d, 1.38 * sin(a) * cos(a) / d)
-                }
-                add(k, loop, 1.0, f.w[1])
+                add(k, line(x - 0.004, 0.14 - 0.44 * hop, x + 0.004, 0.14 - 0.44 * hop), 0.64 + 0.36 * hop, dots)
             }
         }
         let del = M.clamp01(f.delegating)
@@ -1039,7 +1026,7 @@ enum GlyphsSpinner {
             }
         }
 
-        let width = f.blend(0.34, 0.20, 0.20, 0.20) * s
+        let width = f.blend(0.34, 0.34, 0.20, 0.20) * s
         var visible: [(path: Path, mix: Double, alpha: Double)] = []
         for k in 0..<strokes {
             let a = M.clamp01(alpha[k])

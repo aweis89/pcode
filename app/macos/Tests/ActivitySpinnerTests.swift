@@ -293,6 +293,27 @@ struct ActivitySpinnerTests {
         #expect(engine.delegatingWeight == 0.0)
     }
 
+    @MainActor @Test func glyphsSpinnerThinksWithTheWaitingDots() throws {
+        func png(_ weights: [Double]) throws -> Data {
+            let view = Canvas { gc, size in
+                let frame = SpinFrame(
+                    size: size, t: 800_000_003.7, dt: 1.0 / 30.0, w: weights,
+                    c1: GyroSpinner.RGB(r: 0.08, g: 0.54, b: 1.0),
+                    c2: GyroSpinner.RGB(r: 0.78, g: 0.36, b: 0.96), isLight: false
+                )
+                GlyphsSpinner.draw(&gc, frame, SpinScratch())
+            }
+            .frame(width: 28, height: 22)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            return try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        }
+        let waiting = try png([1, 0, 0, 0])
+        #expect(try png([0, 1, 0, 0]) == waiting)
+        #expect(try png([0, 0, 1, 0]) != waiting)
+    }
+
     @MainActor @Test func glyphsSpinnerRendersDistinctBranchingForkForSubAgents() throws {
         func pixels(_ image: CGImage) -> [UInt8] {
             var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
