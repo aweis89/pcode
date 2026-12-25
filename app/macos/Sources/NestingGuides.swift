@@ -5,7 +5,7 @@ import QuartzCore
 ///
 /// Nested rows are only shifted right, which leaves the eye to work out where a sub-agent's
 /// calls end and the lead agent's resume. One hairline per nesting level drops from under
-/// the parent's chevron, runs past its children, and turns into the last one with a
+/// the parent's chevron (or the start of an open live heading's text), runs past its children, and turns into the last one with a
 /// single rounded hook: a spine, not a file tree's elbow on every row.
 ///
 /// The document draws them (`TranscriptDocumentView.updateNestingGuides`) because a

@@ -744,7 +744,7 @@ struct PhaseText: View {
             ShimmerTextRepresentable(
                 text: text,
                 font: font,
-                baseColor: ink.withAlphaComponent(ink.alphaComponent * (isLight ? 0.66 : 0.78)),
+                baseColor: ink.withAlphaComponent(ink.alphaComponent * 0.78),
                 // The spinner's color, so the two lines of the heading read as one. On a dark
                 // page it peaks in white, as light does.
                 highlightColor: isLight ? .pcodeRunning : ink.withAlphaComponent(1),

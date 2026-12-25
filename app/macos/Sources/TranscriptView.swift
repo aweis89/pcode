@@ -2674,6 +2674,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             let dy = oldY + originShift - view.frame.minY
             view.layer?.glideRow(from: dy, limit: maxShift, duration: Self.collapseAnimationDuration, timing: timing)
+            if let known = previousRowFrames[id] {
+                view.layer?.stepRow(
+                    from: known.minX - view.frame.minX, duration: Self.collapseAnimationDuration, timing: timing)
+            }
         }
     }
 
@@ -3816,7 +3820,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func placeLiveHeading(in rows: inout [TranscriptItem]) {
+        let previous = liveHeadingID
         liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows, folds: groupTools) : nil
+        if let previous, previous != liveHeadingID { shrinkHolds.headingLeft(previous) }
     }
 
     /// Bring the heading's view in line with the row it stands on.

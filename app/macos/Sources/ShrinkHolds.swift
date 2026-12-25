@@ -16,8 +16,9 @@ final class ShrinkHolds {
 
     /// Rows kept taller than their content.
     private var heldIDs: Set<String> = []
-    /// Rows the reader just expanded or collapsed: their next height change is theirs.
-    private var readerResizedIDs: Set<String> = []
+    /// Rows whose next height change is free: the reader just expanded or collapsed them, or
+    /// the live heading left them.
+    private var freeIDs: Set<String> = []
 
     var isEmpty: Bool { heldIDs.isEmpty }
 
@@ -25,10 +26,14 @@ final class ShrinkHolds {
 
     func rowsReplaced() {
         heldIDs.removeAll(keepingCapacity: false)
-        readerResizedIDs.removeAll(keepingCapacity: false)
+        freeIDs.removeAll(keepingCapacity: false)
     }
 
-    func readerResized(_ rowID: String) { readerResizedIDs.insert(rowID) }
+    func readerResized(_ rowID: String) { freeIDs.insert(rowID) }
+
+    /// The live heading left the row, which gives back the spinner's line. Only work was under
+    /// it, so any answer text below arrived in the same pass and has not been seen yet.
+    func headingLeft(_ rowID: String) { freeIDs.insert(rowID) }
 
     /// Row `index` now measures `measured`: whether it stays at the height it has instead.
     func holds(
@@ -39,7 +44,7 @@ final class ShrinkHolds {
         let holds = shouldHold(
             index, measured: measured, rows: rows, entries: entries,
             viewportTop: viewportTop, viewportHeight: viewportHeight)
-        readerResizedIDs.remove(id)
+        freeIDs.remove(id)
         if holds {
             heldIDs.insert(id)
         } else {
@@ -56,7 +61,7 @@ final class ShrinkHolds {
         let row = rows[index], before = entries[index]
         // A first measurement only corrects an estimate; it was never shown at that height.
         guard before.isMeasured, measured < before.height - 0.5,
-              heldIDs.contains(row.id) || Self.mayHold(row.kind), !readerResizedIDs.contains(row.id),
+              heldIDs.contains(row.id) || Self.mayHold(row.kind), !freeIDs.contains(row.id),
               before.yOffset + before.height > viewportTop + 0.5
         else { return false }
         return Self.answerTextVisible(

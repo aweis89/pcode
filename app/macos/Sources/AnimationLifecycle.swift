@@ -849,7 +849,7 @@ final class ShimmerLabelNSView: NSView {
     private var currentFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
     private var baseColor: NSColor = .labelColor
     private var highlightColor: NSColor = .white
-    private var glintColor: NSColor?
+    private var glintColor: NSColor = .white
     private var steadyColor: NSColor = .labelColor
     private var isLight = false
     private var measuredSize: CGSize = .zero
@@ -927,7 +927,7 @@ final class ShimmerLabelNSView: NSView {
         font nextFont: NSFont,
         baseColor: NSColor,
         highlightColor: NSColor,
-        glintColor: NSColor? = nil,
+        glintColor: NSColor,
         steadyColor: NSColor,
         isLight: Bool,
         shimmerEnabled: Bool,
@@ -992,12 +992,12 @@ final class ShimmerLabelNSView: NSView {
         let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua) ?? effectiveAppearance
         var baseCG = baseColor.cgColor
         var hiCG = highlightColor.cgColor
-        var glintCG = (glintColor ?? highlightColor).cgColor
+        var glintCG = glintColor.cgColor
         var steadyCG = steadyColor.cgColor
         appearance.performAsCurrentDrawingAppearance {
             baseCG = baseColor.cgColor
             hiCG = highlightColor.cgColor
-            glintCG = (glintColor ?? highlightColor).cgColor
+            glintCG = glintColor.cgColor
             steadyCG = steadyColor.cgColor
         }
         let running = animationController?.isAnimating ?? false

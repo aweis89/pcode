@@ -449,10 +449,10 @@ struct AnimationLifecycleTests {
         window.contentView?.addSubview(view)
         view.update(
             text: "Waiting for model",
-            fontSize: 11.5,
-            fontWeight: .medium,
+            font: .systemFont(ofSize: 11.5, weight: .medium),
             baseColor: .secondaryLabelColor,
             highlightColor: .white,
+            glintColor: .white,
             steadyColor: .labelColor,
             isLight: false,
             shimmerEnabled: true,

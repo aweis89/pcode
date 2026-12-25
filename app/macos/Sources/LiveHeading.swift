@@ -92,6 +92,7 @@ final class LiveHeadingModel: ObservableObject {
     struct Style: Equatable {
         var font: NSFont
         var phase: NSColor
+        var clock: NSColor
         var summary: NSColor
         var separator: NSColor
         var isDark: Bool
@@ -99,6 +100,7 @@ final class LiveHeadingModel: ObservableObject {
         init(typography: TypographySnapshot, theme: TranscriptTheme) {
             font = ToolRowHeader.labelFont(typography)
             phase = ToolRowHeader.primaryColor(theme, running: true)
+            clock = ToolRowHeader.primaryColor(theme)
             summary = ToolRowHeader.secondaryColor(theme)
             separator = ToolRowHeader.separatorColor(theme)
             isDark = theme.isDark
@@ -157,6 +159,11 @@ struct LiveHeadingView: View {
                 .animation(.easeOut(duration: Motion.scaled(Self.leaveDuration))))
     }
 
+    private static let chevronGap: CGFloat = 4
+    /// Kept clear after the line for the row's highlight and its hover button.
+    private static let trailingRoom: CGFloat =
+        ToolRowHeader.hugTrailingPad + ToolRowHeader.controlsWidth(count: 1) + ToolRowHeader.trailingInset
+
     /// The width there is for the line, 0 until it is laid out.
     @State private var availableWidth: CGFloat = 0
 
@@ -166,7 +173,8 @@ struct LiveHeadingView: View {
         let full = ceil((phase as NSString).size(withAttributes: [.font: model.style.font]).width) + 1
         guard availableWidth > 0 else { return full }
         let clock: CGFloat = session.quietSince == nil ? 60 : 150
-        return min(full, max(40, availableWidth - ToolRowHeader.glyphX - clock))
+        let chevron = model.row?.canExpand == true ? Self.chevronGap + ToolRowHeader.chevronSize : 0
+        return min(full, max(40, availableWidth - ToolRowHeader.glyphX - Self.trailingRoom - clock - chevron))
     }
 
     private var phase: String { Self.phase(of: session) }
@@ -207,7 +215,7 @@ struct LiveHeadingView: View {
                 phase: phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
                 isLight: !model.style.isDark, phaseStabilized: true)
             if let startedAt = session.turnStartedAt {
-                LiveClockLabel(startedAt: startedAt, color: model.style.summary) { ComposerStatus.liveClock($0) }
+                LiveClockLabel(startedAt: startedAt, color: model.style.clock) { ComposerStatus.liveClock($0) }
                     .transition(.opacity)
             }
         }
@@ -238,6 +246,7 @@ struct LiveHeadingView: View {
         .padding(.leading, ToolRowHeader.glyphX)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { model.contentWidth = $0 }
+        .padding(.trailing, Self.trailingRoom)
     }
 
     /// Shown while the pointer is on the line or its work is open. Its room is always kept, so
@@ -249,7 +258,7 @@ struct LiveHeadingView: View {
             .foregroundStyle(Color(nsColor: model.style.phase).opacity(0.8))
             .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
             .frame(width: ToolRowHeader.chevronSize, height: ToolRowHeader.chevronSize)
-            .padding(.leading, 4)
+            .padding(.leading, Self.chevronGap)
             .opacity(isShown ? 1 : 0)
             .animation(Motion.micro(reduceMotion: reduceMotion), value: isShown)
     }
@@ -313,6 +322,17 @@ extension CALayer {
         glide.duration = duration
         glide.timingFunction = timing
         add(glide, forKey: "pcode.row.shift")
+    }
+
+    /// Slide a row that stepped in or out as the group it is under opened or closed.
+    func stepRow(from shift: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+        guard abs(shift) == TranscriptItem.depthIndent else { return }
+        let step = CABasicAnimation(keyPath: "transform.translation.x")
+        step.fromValue = shift
+        step.toValue = 0
+        step.duration = duration
+        step.timingFunction = timing
+        add(step, forKey: "pcode.row.step")
     }
 }
 

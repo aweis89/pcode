@@ -734,7 +734,7 @@ extension TranscriptTests {
         for id in ["old", "call-a", "call-b", "call-c"] { #expect(try frame(id).minX == edge) }
         #expect(try frame("call-a").maxX == column.originX + column.proseWidth)
 
-        // Opening the heading nests its own rows; what runs below doesn't move.
+        // Opening the heading nests all its work, running calls too; closing it brings them back.
         doc.upsertItem(Self.shellRow("call-a", running: false))
         doc.upsertItem(Self.shellRow("call-b", running: false))
         doc.layoutSubtreeIfNeeded()
@@ -742,9 +742,10 @@ extension TranscriptTests {
         #expect(try frame("call-c").minX == edge)
         doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
         doc.layoutSubtreeIfNeeded()
-        #expect(try frame("call-a").minX == edge + TranscriptItem.depthIndent)
-        #expect(try frame("call-c").minX == edge)
+        for id in ["call-a", "call-c"] { #expect(try frame(id).minX == edge + TranscriptItem.depthIndent) }
         doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
+        doc.layoutSubtreeIfNeeded()
+        #expect(try frame("call-c").minX == edge)
 
         doc.setTurnLive(false) { _ in NSView() }
         doc.layoutSubtreeIfNeeded()
@@ -791,6 +792,7 @@ extension TranscriptTests {
         Self.goLive(doc)
         doc.beginStreamingMessage(id: "note")
         doc.appendStreamingDelta("Looking at the code first.\n\n")
+        let noteID = doc.items[try #require(Narration.latestAnswerStart(in: doc.items)).index].id
         for id in ["call-a", "call-b"] { doc.upsertItem(Self.shellRow(id, running: false)) }
         doc.layoutSubtreeIfNeeded()
         let group = "tool-group-call-a"
@@ -799,7 +801,6 @@ extension TranscriptTests {
         #expect(row.frame.height == LiveHeading.height)
         #expect(row.hugRect.minY > LiveHeading.spinnerLineHeight)
         #expect(row.hugRect.maxY <= LiveHeading.height)
-        let noteID = doc.items[try #require(Narration.latestAnswerStart(in: doc.items)).index].id
         let noteY = try #require(Self.screenY(noteID, doc, scroll))
 
         doc.beginStreamingMessage(id: "answer")
@@ -814,6 +815,26 @@ extension TranscriptTests {
         doc.appendStreamingDelta("Really.\n\n")
         doc.layoutSubtreeIfNeeded()
         #expect(abs(try #require(Self.screenY(answerID, doc, scroll)) - answerY) < 0.5)
+    }
+
+    /// A reconnect catches up in one batch that mounts once, with the text already in place.
+    @Test @MainActor func aGroupLosesTheSpinnersLineInACatchUpToo() throws {
+        let (scroll, doc) = Self.liveDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.beginStreamingTurn(prompt: "Fix it")
+        Self.goLive(doc)
+        for id in ["call-a", "call-b"] { doc.upsertItem(Self.shellRow(id, running: false)) }
+        doc.layoutSubtreeIfNeeded()
+        let group = "tool-group-call-a"
+        #expect(doc.mountedRow(forItemID: group)?.frame.height == LiveHeading.height)
+        doc.coalescingProjection(deferringMounts: true) {
+            doc.beginStreamingMessage(id: "answer")
+            doc.appendStreamingDelta("All done.\n\n")
+        }
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.liveHeadingID == nil)
+        #expect(!doc.shrinkHolds.isHolding(group))
+        #expect(doc.mountedRow(forItemID: group)?.frame.height == ToolRowHeader.height)
     }
 
     @Test @MainActor func aModelGoneQuietAfterTextGetsItsHeadingBack() async throws {
