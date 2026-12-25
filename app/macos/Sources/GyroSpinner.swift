@@ -848,7 +848,7 @@ struct StripActivityIndicator: View {
             )
             // Each style keeps its own engine and integrated phases.
             .id(style)
-            .frame(width: 28, height: 22)
+            .frame(width: 24, height: 18.5)
         } else if style == .adaptive {
             MorphSpinner(
                 phase: phase,
@@ -857,12 +857,17 @@ struct StripActivityIndicator: View {
                 isLight: isLight,
                 phaseStabilized: phaseStabilized
             )
-            .frame(width: 28, height: 22)
+            .frame(width: 24, height: 18.5)
         } else {
             MinimalArcSpinner(primary: primary, secondary: secondary)
                 .frame(width: 12, height: 12)
         }
     }
+
+    /// Fits a canvas style's drawing in the step between a row's glyph edge and its text.
+    static let canvasScale: CGFloat = 0.9
+    /// Blank space left of that drawing, once scaled.
+    static let canvasMargin: CGFloat = 2.7
 
     static func showsParallelOverlay(style: ActivitySpinnerStyle, phase: String) -> Bool {
         style.morphs
@@ -871,7 +876,7 @@ struct StripActivityIndicator: View {
     }
 
     var body: some View {
-        HStack(spacing: style.morphs ? 5 : 6) {
+        HStack(spacing: 0) {
             spinner.overlay(alignment: .bottomTrailing) {
                 if Self.showsParallelOverlay(style: style, phase: phase) {
                     HStack(spacing: 1) {
@@ -881,6 +886,12 @@ struct StripActivityIndicator: View {
                     .accessibilityHidden(true)
                 }
             }
+            // Starts on the prose's edge like a tool row's glyph, and leaves the same step
+            // before the text. The canvases keep a margin around their drawing.
+            .scaleEffect(style == .shimmerArc ? 1 : Self.canvasScale, anchor: .leading)
+            .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
+            .frame(width: ToolRowHeader.textX - ToolRowHeader.glyphX, alignment: .leading)
+            .padding(.leading, ToolRowHeader.glyphX)
             PhaseText(
                 text: phase.isEmpty ? "Working" : phase,
                 primary: primary,

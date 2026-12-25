@@ -1,9 +1,8 @@
 import AppKit
 
 /// A demoted assistant message (`.narration`): the message's opening text, dimmed like
-/// thinking and clamped to two lines, with a chevron in the gutter to expand it in place, like
-/// the collapsed tool rows around it (the row hangs into the gutter the same way, so the text
-/// keeps the prose's left edge). Once expanded, the same row becomes a small "Show less"
+/// thinking and clamped to two lines, with a chevron on the prose's left edge to expand it in
+/// place, laid out like the collapsed tool rows around it (`ToolRowHeader`). Once expanded, the same row becomes a small "Show less"
 /// header above the message's own rows.
 final class NarrationRowView: NSView, TranscriptRowHosting {
     /// Same scale and muted colours as `ThinkingCardView`, the transcript's other quiet text.
@@ -186,7 +185,7 @@ final class NarrationRowView: NSView, TranscriptRowHosting {
             tapButton.toolTip = nil
         }
 
-        // The chevron hangs in the gutter beside the first line, where tool rows put theirs.
+        // The chevron sits beside the first line, where tool rows put theirs.
         glyphView.frame = header.glyphFrame(midY: firstLineMidY, within: totalHeight)
         glyphView.configure(
             status: .none,

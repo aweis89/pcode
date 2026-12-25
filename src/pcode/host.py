@@ -66,6 +66,7 @@ from pcode.host_protocol import (
 from pcode.jobs import registry as job_registry
 from pcode.message_queue import COMMAND_MODE
 from pcode.queue_holds import HoldKind
+from pcode.quiet_watch import QuietWatch, quiet_after
 from pcode.rpc import Peer, broadcast
 from pcode.runtime import (
     ChildPlan,
@@ -74,6 +75,7 @@ from pcode.runtime import (
     EditPreview,
     PlanUpdated,
     PreviewRuntime,
+    RunStatus,
     TextDelta,
     ThinkingDelta,
 )
@@ -914,6 +916,10 @@ class HostView:
 
     def turn_event(self, event) -> None:
         self._host.emit("turn_event", (event,), {})
+        # A status is not news by itself: a changed one restarts the watch
+        # (`_activity_changed`).
+        if not isinstance(event, RunStatus):
+            self._host.quiet.updated()
         if isinstance(event, PlanUpdated):
             # The turn's authoritative snapshot, read from the store after
             # every settled tool (`stream_events`), so planning calls need no hook.
@@ -1238,6 +1244,7 @@ class SessionHost:
         self.runs: dict[tuple, _Run] = {}
         self.run_ids = itertools.count(1)
         self.view = HostView(self)
+        self.quiet = QuietWatch(self._quiet_limit, self._publish_quiet)
         self.activity = MirroredActivity(self._activity_changed)
         # Started with no model, it previews until /model finishes startup. With
         # one, no preview stands in: a model that fails to start fails loudly.
@@ -2278,6 +2285,16 @@ class SessionHost:
         self.emit("state", (changes,), {})
         if "job_count" in changes:
             self.publish_commands()
+        if "status" in changes:
+            self.quiet.restart()
+
+    def _quiet_limit(self) -> float | None:
+        # Waiting on the user is its own state, however long they take.
+        return None if self._user_wait_count else quiet_after(self.activity.status)
+
+    def _publish_quiet(self, since: float) -> None:
+        if not self.stopped.is_set():
+            self.update(quiet_since=since, touch=False)
 
     def publish_commands(self) -> None:
         """Publish how many of the session's own commands run, for lists of sessions."""
@@ -2301,10 +2318,12 @@ class SessionHost:
                 self.update(waiting_for_user=True, touch=False)
             else:
                 self.entry.waiting_for_user = True
+        self.quiet.restart()
         try:
             yield
         finally:
             self._user_wait_count = max(0, self._user_wait_count - 1)
+            self.quiet.restart()
             if self._user_wait_count == 0 and self.entry.waiting_for_user:
                 if not self.stopped.is_set():
                     self.update(waiting_for_user=False, touch=False)
@@ -2318,6 +2337,7 @@ class SessionHost:
             changes["last_prompt"] = prompt
             changes["title"] = self.entry.title or prompt_title(prompt)
         self.update(**changes)
+        self.quiet.begin()
         profile = remote_profile.active()
         if profile is not None:
             remote_profile.BUDGET.start()
@@ -2336,6 +2356,7 @@ class SessionHost:
         controller.stop_turn()
 
     def turn_finished(self) -> None:
+        self.quiet.end()
         if self._turn_clock is not None:
             self._turn_clock.cancel()
             self._turn_clock = None

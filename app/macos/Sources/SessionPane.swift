@@ -693,8 +693,10 @@ final class SessionPane: ObservableObject, Identifiable {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 guard let self else { return }
-                let commandsChanged = status?.runningCommands != self.hostStatus?.runningCommands
+                let markChanged = status?.runningCommands != self.hostStatus?.runningCommands
+                    || status?.quietSince != self.hostStatus?.quietSince
                 self.hostStatus = status
+                self.composer.setQuietSince(status?.quietSince)
                 if let hostID = status?.hostID { self.lastHostID = hostID }
                 if self.forkedFrom == nil, let parent = status?.forkedFrom {
                     self.forkedFrom = parent
@@ -702,7 +704,7 @@ final class SessionPane: ObservableObject, Identifiable {
                 self.resolver.setHost(status)
                 self.resolve()
                 // Not a turn transition, but it moves the row and its Board card.
-                if commandsChanged { self.onActivityChange?() }
+                if markChanged { self.onActivityChange?() }
             }
         inspectorOpenSubscription = MainActor.assumeIsolated {
             self.changesStore.setDefersHunkParsing(!self.inspectorState.isOpen)

@@ -97,7 +97,7 @@ private struct SettingsThemedPreview<Content: View>: View {
     }
 }
 
-private struct SettingsPreviewChrome<Content: View>: View {
+struct SettingsPreviewChrome<Content: View>: View {
     let theme: TranscriptTheme
     let content: (TranscriptTheme) -> Content
 
@@ -181,6 +181,7 @@ struct AppearancePreview: View {
                     .foregroundStyle(Color(nsColor: theme.inlineCodeForeground))
                     + Text(AppearanceSample.proseTail))
                     .font(typography.proseFont())
+                    .foregroundStyle(Color(nsColor: theme.prose))
                     .lineLimit(2)
 
                 VStack(alignment: .leading, spacing: 2) {

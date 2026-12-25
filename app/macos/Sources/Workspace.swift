@@ -82,6 +82,7 @@ final class Workspace: ObservableObject {
     }
     /// Every running session at once, over the split, while it is open (`RunningGrid`).
     @Published var runningGrid: RunningGrid?
+    @MainActor lazy var everyoneMessage = EveryoneMessage()
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
     /// The saved sessions a split is waiting on while their old hosts exit.
     var pendingSplit = Set<String>()
@@ -858,7 +859,10 @@ final class Workspace: ObservableObject {
         }
         readState.pruneDismissedHosts(liveStatuses: statuses)
         if dormantIDs.contains(where: { previous[$0] != statuses[$0] })
-            || newDetached.contains(where: { previous[$0.key]?.runningCommands != $0.value.runningCommands }) {
+            || newDetached.contains(where: {
+                previous[$0.key]?.runningCommands != $0.value.runningCommands
+                    || previous[$0.key]?.quietSince != $0.value.quietSince
+            }) {
             resources.objectWillChange.send()
         }
         syncActivityTracker()
@@ -3608,6 +3612,11 @@ final class Workspace: ObservableObject {
             self.markSeen(pane)
             self.clearAcknowledgedFailure(for: pane)
             pane.dismissFailure()
+        }
+        pane.composer.onSendToEveryone = { [weak self, weak pane] in
+            guard let pane, let self = self?.presentation(for: pane), self.sendsToEveryone(from: pane) else { return false }
+            pane.composer.sendDraftToEveryone(through: self)
+            return true
         }
         pane.onBlankEnded = { [weak self] in
             // The draft row becomes a session row, sorted with the others.

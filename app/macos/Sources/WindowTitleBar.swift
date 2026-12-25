@@ -1318,7 +1318,8 @@ private struct ActiveSessionTitleContent: View {
                     activity: resolution.activity,
                     failureHelp: resolution.failureReason,
                     attention: resolution.attention,
-                    runningCommands: resolution.runningCommands
+                    runningCommands: resolution.runningCommands,
+                    quiet: resolution.isQuiet
                 )
                 .frame(width: 10, height: 10)
             }

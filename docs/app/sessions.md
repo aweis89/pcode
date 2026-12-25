@@ -66,7 +66,13 @@ Click the grid button on the sidebar's **Running** line to see up to six running
 | Take a tile out | `⌘W`, or the `×` beside its name. The session keeps running. |
 | Go back to the sessions you had open | `Esc`, or the grid button again |
 
-A session that finishes keeps its tile, marked with a check, so you don't miss its answer. A session that starts later gets a free place, or that of a finished one you've read. `+2` on the last tile means two more don't have room. Choosing a session that isn't in the grid closes it.
+A session that finishes keeps its tile, marked with a check, so you don't miss its answer. A session that starts later gets a free place, or that of a finished one you've read. `+2` on the last tile means two more don't have room. Sessions running as `pcode` in a plain terminal don't get a tile. Choosing a session that isn't in the grid closes it.
+
+#### Message all of them
+
+Type in the bar across the top of the grid and press `Return` (or type in the focused tile and press `⌘Return`) to tell every running session something at once: "staging is frozen until 5pm", "the disk is full, clean up after yourselves". Without the grid, click the megaphone on the **Running** line.
+
+It goes to every session at work, in every project and Space, including those without a tile. Each one reads it at its next step and carries on. Finished sessions don't get it, since a message would start them again. If some couldn't be reached, such as `pcode` running in a plain terminal, the bar says how many.
 
 ## Compare models on the same question
 
@@ -126,7 +132,7 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 **Status** (the default) shows the Space's projects together. Click a heading to collapse or expand its section. Empty sections disappear.
 
 1. **Needs You** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. A new request reopens the section. You can clear or restore a failure from its row menu.
-2. **Running** shows active turns, longest-running first. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner.
+2. **Running** shows active turns, longest-running first. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner. The spinner's center dot is solid while updates arrive and hollow once the turn has shown nothing new for a while (one to two minutes, depending on what it is doing). That is not an error: a long think or a silent build looks the same.
 3. **Pinned** shows pinned sessions, newest first. Pinning an unread session moves it here immediately without marking it read. Pinned sessions that need attention or are running appear in their respective sections.
 4. **Unread** lists unpinned replies newest first, so a reply that just arrived is at the top. When you open a reply, its unread dot clears as you read, but the selected row stays put until you switch sessions. Reading doesn't bump a conversation to the top of Idle.
 5. **Idle** shows drafts, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.

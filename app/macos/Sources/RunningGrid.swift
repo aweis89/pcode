@@ -128,6 +128,7 @@ struct RunningGridView: View {
     @ObservedObject private var list: SidebarStore
     let grid: RunningGrid
     let covered: Bool
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     init(workspace: Workspace, grid: RunningGrid, covered: Bool) {
         self.workspace = workspace
@@ -137,6 +138,21 @@ struct RunningGridView: View {
     }
 
     var body: some View {
+        VStack(spacing: ChromeStyle.panelChannelWidth) {
+            MessageEveryoneField(workspace: workspace) { workspace.selectedPane?.composer.focus() }
+                .pcodeInsetPanel(background: surfaceColors.background,
+                                 isDark: !NSColor(surfaceColors.background).isLightColor)
+            tiles
+        }
+        .background(RunningGridEscape(workspace: workspace))
+        // A place frees up when a finished tile is read or left, not only when a turn ends.
+        .onChange(of: workspace.gridRows.map(\.key)) { _, _ in workspace.updateRunningGrid() }
+        .onChange(of: workspace.replaceableTiles) { _, _ in workspace.updateRunningGrid() }
+        // Sessions can start while another surface covers this one.
+        .onAppear { DispatchQueue.main.async { workspace.updateRunningGrid() } }
+    }
+
+    private var tiles: some View {
         GeometryReader { proxy in
             let shown = grid.visible(in: proxy.size, focused: workspace.selected)
             let hidden = grid.tiles.count - shown.count + grid.waitingCount
@@ -150,12 +166,6 @@ struct RunningGridView: View {
                 }
             }
         }
-        .background(RunningGridEscape(workspace: workspace))
-        // A place frees up when a finished tile is read or left, not only when a turn ends.
-        .onChange(of: list.runningRows.map(\.key)) { _, _ in workspace.updateRunningGrid() }
-        .onChange(of: workspace.replaceableTiles) { _, _ in workspace.updateRunningGrid() }
-        // Sessions can start while another surface covers this one.
-        .onAppear { DispatchQueue.main.async { workspace.updateRunningGrid() } }
     }
 }
 
@@ -212,7 +222,8 @@ private struct RunningTile: View {
                 } else {
                     ActivityIndicator(
                         activity: status.activity, failureHelp: status.failureReason,
-                        attention: status.attention, runningCommands: status.runningCommands)
+                        attention: status.attention, runningCommands: status.runningCommands,
+                        quiet: status.isQuiet)
                 }
             }
             .frame(width: 11, height: 11)
@@ -323,6 +334,14 @@ extension Workspace {
             tiles.contains($0.id) && $0.id != selected && !$0.unseen
                 && rowFacts.activity(for: .pane($0)) == .idle && rowFacts.runningCommands(for: .pane($0)) == 0
         }.map(\.id))
+    }
+
+    /// The running sessions a tile can show: open here, or with a host to attach to.
+    var gridRows: [SidebarRow] {
+        sidebarList.runningRows.filter { row in
+            if case .pane = row { return true }
+            return row.sessionID.map { resources.allHostStatuses[$0] != nil } ?? false
+        }
     }
 
     @MainActor func toggleRunningGrid() {
@@ -441,20 +460,26 @@ extension Workspace {
         panes.contains { $0.id == paneID && includesProject(projectPath(for: $0)) && otherOwner(of: $0) == nil }
     }
 
-    /// Sessions running in the background, with no pane here yet, are attached to as they
-    /// are for Peek. None is started: its host is already up.
+    /// A pane for a session running in the background, attached to as it is for Peek.
+    /// Nil without a host to attach to, such as `pcode` in a plain terminal: opening that
+    /// would start a host of its own, which forks a session another process holds.
+    @MainActor func attachInBackground(_ row: SidebarRow) -> SessionPane? {
+        guard let id = row.sessionID, resources.allHostStatuses[id] != nil, resources.releasing[id] == nil,
+              let info = resources.sessionHistory.historyByID[id] ?? peekTarget(for: row).info else { return nil }
+        return open(info, select: false)
+    }
+
     @MainActor private func fill(_ grid: inout RunningGrid) {
         var running: [UUID] = []
         var unattached = 0
-        for row in sidebarList.runningRows {
+        for row in gridRows {
             switch row {
             case .pane(let pane):
                 if otherOwner(of: pane) == nil, !grid.dismissed.contains(pane.id) { running.append(pane.id) }
             case .dormant, .hosted, .recent:
                 // Past the last place, attaching would only cost a connection.
                 guard running.count < RunningGrid.maxTiles else { unattached += 1; continue }
-                guard let id = row.sessionID, let info = resources.sessionHistory.historyByID[id] ?? peekTarget(for: row).info,
-                      resources.releasing[id] == nil, let pane = open(info, select: false) else { continue }
+                guard let pane = attachInBackground(row) else { continue }
                 running.append(pane.id)
             }
         }

@@ -162,6 +162,9 @@ final class ComposerSession: ObservableObject {
     @Published var comparedModels: [String] = []
     /// Start a comparison with the first message; returns whether it was taken.
     var onCompare: ((String) -> Bool)?
+    /// Send the draft to every running session (`sendDraftToEveryone`); false outside the grid.
+    var onSendToEveryone: (() -> Bool)?
+    var heldNotices = Set<AnyCancellable>()
 
     @Published private var checkoutChoice: WorktreeChoice = .automatic
     @Published private var checkoutLocked = false
@@ -299,6 +302,8 @@ final class ComposerSession: ObservableObject {
     let draftCommand = ComposerDraftCommand()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
+    /// When the running turn last showed anything new, while its host calls it quiet.
+    @Published private(set) var quietSince: Date?
     /// Stabilized phase text shown by the status strip (debounced on entry, held briefly).
     @Published private(set) var stabilizedPhase: String = ""
 
@@ -1663,7 +1668,7 @@ final class ComposerSession: ObservableObject {
     /// A prompt always ends a blank pane (`hasSentInput`); a command only if it has
     /// `marksSent` and waits for the host, since one sent to an attached host shows
     /// its effect (a turn, transcript rows) on its own.
-    private func send(_ item: Outgoing) {
+    func send(_ item: Outgoing) {
         // Even a command with no transcript row can have side effects in this checkout.
         if item.marksSent && !checkoutLocked { checkoutLocked = true }
         let attached = client != nil && connection == .attached
@@ -2213,6 +2218,10 @@ final class ComposerSession: ObservableObject {
         }
     }
 
+    func setQuietSince(_ since: Date?) {
+        if quietSince != since { quietSince = since }
+    }
+
     private func updatePhaseClock(at now: Date = Date()) {
         let raw = rawComposerStatus
         let active = raw.busy || raw.starting
@@ -2327,6 +2336,8 @@ final class ComposerSession: ObservableObject {
                 clearDraft()
             }
             return true
+        case .submitToEveryone:
+            return onSendToEveryone?() ?? false
         case .interruptSubmit:
             let text = textView.string
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

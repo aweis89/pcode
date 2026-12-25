@@ -678,6 +678,10 @@ extension TranscriptTests {
         let liveHeight = doc.layoutEngine.totalHeight
         #expect(liveHeight > bareHeight)
         #expect(phase.frame.height == TranscriptDocumentView.turnPhaseHeight)
+        // It spans what a tool row does, so its spinner and text line up with theirs.
+        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        #expect(phase.frame.minX == column.originX - min(ToolRowHeader.hang, column.originX))
+        #expect(phase.frame.maxX == column.originX + column.proseWidth)
         #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
         #expect(!scroll.showsLatest)
         #expect(result.isHidden)

@@ -166,6 +166,10 @@ def test_steering_reaches_the_parent_while_its_delegate_keeps_working():
         (end,) = [e for e in events if isinstance(e, ToolSummary) and e.call_id == "call-1"]
         assert end.outcome == "ok" and not end.failed and "Completed" in end.detail
         assert "CHILD REPORT" in end.result
+        # Each wait's status gives way to the model's once the model has the turn again.
+        statuses = [e.text for e in events if isinstance(e, RunStatus)]
+        waits = [n for n, text in enumerate(statuses) if "sub-agent" in text]
+        assert waits and all("Waiting for model…" in statuses[n:] for n in waits)
 
     asyncio.run(run())
 

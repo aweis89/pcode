@@ -712,9 +712,12 @@ struct ResultMarkdown: View, Equatable {
     let isDark: Bool
     let directory: String
     let openFile: @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void
+    /// What the reader draws its colours from, so a switch in Settings redraws an open card.
+    private let paletteID = AppPalette.current.id
+    private let prose = AppPalette.currentProse
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.markdown == rhs.markdown && lhs.typography == rhs.typography
+        lhs.paletteID == rhs.paletteID && lhs.prose == rhs.prose && lhs.markdown == rhs.markdown && lhs.typography == rhs.typography
             && lhs.background == rhs.background && lhs.foreground == rhs.foreground
             && lhs.isDark == rhs.isDark && lhs.directory == rhs.directory
     }

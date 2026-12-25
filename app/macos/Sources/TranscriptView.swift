@@ -174,15 +174,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
         let span = columnSpan(for: item, column: column)
-        // Collapsible rows hang into the gutter so their chevron sits left of the column and
-        // their text keeps the prose's left edge (`ToolRowHeader`).
-        guard Self.hangsIntoGutter(item) else { return span }
+        // Collapsible rows start a little left of the column, so their highlight has room
+        // around a chevron that sits on the prose's left edge (`ToolRowHeader`).
+        guard Self.hangsLeft(item) else { return span }
         let hang = min(ToolRowHeader.hang, max(0, span.x))
         return (span.x - hang, span.width + hang)
     }
 
     /// Rows whose view starts `ToolRowHeader.hang` points left of the column.
-    static func hangsIntoGutter(_ item: TranscriptItem) -> Bool {
+    static func hangsLeft(_ item: TranscriptItem) -> Bool {
         switch item.kind {
         case .tool, .toolGroup, .diff, .narration: return true
         default: return false
@@ -250,7 +250,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             measure = NaturalMeasure(width: 0, tableMetrics: metrics)
         case .diff(let payload, _):
             let patch = cachedDiffAttributedString(for: item.id, payload: payload).string
-            measure = NaturalMeasure(width: CodeBlockView.naturalWidth(code: patch, typography: typography))
+            measure = NaturalMeasure(width: DiffCardView.naturalWidth(patch: patch, typography: typography))
         default:
             measure = NaturalMeasure(width: 0)
         }
@@ -3818,8 +3818,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             width: column.proseWidth,
             height: max(footerHeight, 1))
         if let footer = turnPhaseView {
+            let row = ToolRowHeader.hung(frame)
             let phaseFrame = CGRect(
-                x: frame.minX, y: nextTurnPhaseY(), width: frame.width, height: Self.turnPhaseHeight)
+                x: row.minX, y: nextTurnPhaseY(), width: row.width, height: Self.turnPhaseHeight)
             if footer.frame != phaseFrame { footer.frame = phaseFrame }
         }
         if let footer = resultFooterView, footer.frame != frame { footer.frame = frame }

@@ -159,6 +159,10 @@ struct NativeSessionPaneContent: View {
     }
 
     private var editorPlaceholder: String {
+        workspace?.sendsToEveryone(from: pane) == true ? ComposerSession.gridPlaceholder(ownPlaceholder) : ownPlaceholder
+    }
+
+    private var ownPlaceholder: String {
         if session.isTurnRunning { return SendMode(named: session.nextSendMode).placeholder() }
         return session.isConductor ? Conductor.composerPlaceholder : ComposerEditorView.placeholder
     }

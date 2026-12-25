@@ -314,6 +314,7 @@ final class Typography: ObservableObject {
     static let shared: Typography = {
         let typography = Typography()
         AppPalette.use(typography.palette)
+        AppPalette.currentProse = typography.proseColor
         return typography
     }()
 
@@ -417,6 +418,9 @@ final class Typography: ObservableObject {
         static let lightTheme = "PCodeThemeLight"
         static let darkTheme = "PCodeThemeDark"
         static let palette = "PcodeColorPalette"
+        static let proseColor = "PcodeProseColor"
+        static let hardDark = "PcodeHardDark"
+        static let usesGhosttyThemes = "PcodeUsesGhosttyThemes"
     }
 
     private let defaults: UserDefaults
@@ -535,6 +539,33 @@ final class Typography: ObservableObject {
         }
     }
 
+    /// The colour of the agent's prose.
+    @Published var proseColor: ProseColor {
+        willSet { if self === Self.shared { AppPalette.currentProse = newValue } }
+        didSet { persistTheme(proseColor == .defaultValue ? nil : proseColor.rawValue, key: Keys.proseColor) }
+    }
+
+    /// Whether Pcode's dark canvas is the nearly black one.
+    @Published var hardDark: Bool {
+        didSet { defaults.set(hardDark, forKey: Keys.hardDark) }
+    }
+
+    /// Takes `lightTheme`/`darkTheme` (or the user's Ghostty config) instead of Pcode's canvases.
+    @Published var usesGhosttyThemes: Bool {
+        didSet { defaults.set(usesGhosttyThemes, forKey: Keys.usesGhosttyThemes) }
+    }
+
+    /// Where Pcode's canvases start before a choice here, as of the last config load.
+    private(set) static var configuredAppearance =
+        AppTheme.userConfig(arguments: CommandLine.arguments).defaultAppearance
+
+    /// Pcode's canvases for light and dark windows, or nil when Ghostty themes are in use.
+    var canvases: (light: AppCanvas, dark: AppCanvas)? {
+        usesGhosttyThemes ? nil : (
+            AppCanvas(palette: palette, tone: .light),
+            AppCanvas(palette: palette, tone: hardDark ? .hardDark : .dark))
+    }
+
     private func persistTheme(_ value: String?, key: String) {
         if let value {
             defaults.set(value, forKey: key)
@@ -551,7 +582,8 @@ final class Typography: ObservableObject {
             $lightTheme.map(AppTheme.normalized),
             $darkTheme.map(AppTheme.normalized),
             $windowAppearance)
-            .map { [$0.0, $0.1, $0.2, $0.3?.rawValue] }
+            .combineLatest($palette, $hardDark, $usesGhosttyThemes)
+            .map { [$0.0, $0.1, $0.2, $0.3?.rawValue, $1.id, "\($2)", "\($3)"] }
             .removeDuplicates()
             .dropFirst()
             // @Published emits in willSet; hop so didSet has run before the file is written.
@@ -626,6 +658,9 @@ final class Typography: ObservableObject {
         self.lightTheme = AppTheme.normalized(defaults.string(forKey: Keys.lightTheme))
         self.darkTheme = AppTheme.normalized(defaults.string(forKey: Keys.darkTheme))
         self.palette = AppPalette.named(defaults.string(forKey: Keys.palette))
+        self.proseColor = defaults.string(forKey: Keys.proseColor).flatMap(ProseColor.init) ?? .defaultValue
+        self.hardDark = defaults.bool(forKey: Keys.hardDark)
+        self.usesGhosttyThemes = defaults.bool(forKey: Keys.usesGhosttyThemes)
     }
 
     static func clampSize(_ value: Double) -> Double {
@@ -663,6 +698,9 @@ final class Typography: ObservableObject {
         lightTheme = nil
         darkTheme = nil
         palette = .violet
+        proseColor = .defaultValue
+        hardDark = false
+        usesGhosttyThemes = false
     }
 
     /// Prose/body font according to the selected style preset.
@@ -818,15 +856,32 @@ final class Typography: ObservableObject {
         let targetPath = path ?? Self.ghosttyOverrideFilePath
         let url = URL(fileURLWithPath: targetPath)
         let dir = url.deletingLastPathComponent()
-        let choice = AppTheme.Pair(light: lightTheme, dark: darkTheme)
+        let userConfig = AppTheme.userConfig(arguments: CommandLine.arguments)
+        Self.configuredAppearance = userConfig.defaultAppearance
+        let choice: AppTheme.Pair
+        if let canvases {
+            func write(_ canvas: AppCanvas) -> String? {
+                let file = dir.appendingPathComponent(canvas.fileName)
+                let text = canvas.ghosttyTheme
+                if (try? String(contentsOf: file, encoding: .utf8)) != text {
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    guard (try? text.write(to: file, atomically: true, encoding: .utf8)) != nil else { return nil }
+                }
+                return file.path
+            }
+            choice = AppTheme.Pair(light: write(canvases.light), dark: write(canvases.dark))
+        } else {
+            choice = AppTheme.Pair(light: lightTheme, dark: darkTheme)
+        }
         // Empty theme file for a defaulted side the user's config leaves unset.
         let noThemePath = dir.appendingPathComponent("ghostty-theme-none").path
         let content = Self.ghosttyOverrideConfigText(
             codeFamily: codeFamily,
             codeFamilyAvailable: codeFamilyAvailable,
             theme: choice,
-            appearance: windowAppearance,
-            userConfig: AppTheme.userConfig(arguments: CommandLine.arguments),
+            // Pcode's canvases come in pairs, so a fixed Ghostty background can't pick the side.
+            appearance: windowAppearance ?? (usesGhosttyThemes ? nil : userConfig.defaultAppearance),
+            userConfig: userConfig,
             noThemePath: noThemePath)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

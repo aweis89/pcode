@@ -157,6 +157,17 @@ enum AppTheme {
             if choice == Pair(), theme.light != nil, theme.light == theme.dark { return nil }
             return .dark
         }
+
+        /// The side Pcode's own canvases start on: the configured window theme, else the side of
+        /// a fixed background (Ghostty paints it over any theme, so the text has to suit it).
+        var defaultAppearance: WindowAppearance {
+            switch windowTheme {
+            case "light": .light
+            case "system", "auto": .system
+            case nil: background.flatMap(AppTheme.appearance(ofHex:)) == .light ? .light : .dark
+            default: .dark
+            }
+        }
     }
 
     /// Apply settings in load order; an empty value resets the previous setting.
@@ -249,9 +260,12 @@ enum AppTheme {
             else { continue }
             background = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespaces)
         }
-        guard let background, let luminance = relativeLuminance(hex: background) else { return nil }
+        return background.flatMap(appearance(ofHex:))
+    }
+
+    static func appearance(ofHex hex: String) -> Appearance? {
         // Y 0.18 is mid-grey (L* ≈ 50).
-        return luminance >= 0.18 ? .light : .dark
+        relativeLuminance(hex: hex).map { $0 >= 0.18 ? .light : .dark }
     }
 
     static func relativeLuminance(hex: String) -> Double? {

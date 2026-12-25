@@ -1029,7 +1029,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         .accessibilityLabel("\(kind.title), \(count) sessions")
         .accessibilityValue(folded.wrappedValue ? "Collapsed" : "Expanded")
         .overlay(alignment: .trailing) {
-            if kind == .running { RunningGridButton(workspace: workspace).padding(.trailing, 4) }
+            if kind == .running { RunningControls(workspace: workspace).padding(.trailing, 4) }
         }
     }
 
@@ -1330,6 +1330,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             info: info,
             activity: state.resolution.activity,
             runningCommands: state.resolution.runningCommands,
+            quiet: state.resolution.isQuiet,
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
             onDismissAttention: { workspace.dismissAttention(row: row) },
@@ -1398,6 +1399,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             ageText: ageText,
             activity: state.resolution.activity,
             runningCommands: state.resolution.runningCommands,
+            quiet: state.resolution.isQuiet,
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
             onDismissAttention: { workspace.dismissAttention(row: row) },
