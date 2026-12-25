@@ -57,6 +57,20 @@ import Testing
         #expect(LiveBrowserDropdown(NSNull()) == nil)
     }
 
+    @Test func aDialogNamesTheSiteAskingNotItsAddress() {
+        let dialog = LiveBrowser.Dialog([
+            "type": "prompt", "message": "Name?", "defaultPrompt": "bob", "url": "http://localhost:3000/a?token=secret",
+        ])
+        #expect(dialog.site == "localhost:3000")
+        #expect(dialog.suggestion == "bob")
+        #expect(LiveBrowser.Dialog(["url": "about:blank"]).site == "This page")
+    }
+
+    @Test func onlyAFolderInputPicksFolders() {
+        #expect(LiveBrowserFiles.wantsFolder(["type", "file", "webkitdirectory", ""]))
+        #expect(!LiveBrowserFiles.wantsFolder(["type", "file", "id", "webkitdirectory"]))
+    }
+
     @Test func theMeterReportsTheWaitForTheFrameAfterAnInput() {
         var meter = LiveBrowserMeter()
         _ = meter.frame(at: 10)

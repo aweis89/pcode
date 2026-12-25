@@ -256,8 +256,14 @@ keeps running while hidden. Close its last tab or choose **… > Quit Browser** 
 While the page or its address has the keyboard, `⌘L`, `⌘T`, `⌘W`, `⌘R`, `⌘[`, `⌘]` and
 `⇧⌘[`, `⇧⌘]` work as in any browser.
 
+Upload buttons open the usual Mac file picker. When something you do makes a page ask a
+question ("Delete this?"), it appears over the page and the agent waits for your answer.
+One the agent sets off is dismissed, and the agent is told, so it can accept it on a
+second try.
+
 The browser's profile starts empty and is deleted when it closes, so logins don't last.
-File pickers, date pickers and right-click menus don't work in it yet. See
+Date pickers, right-click menus, and upload buttons inside a frame from another site don't
+work in it yet. See
 [Tools](../tools.md) for what the agent can do with it.
 
 ## Darken light websites
