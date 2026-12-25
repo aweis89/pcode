@@ -24,10 +24,13 @@ an empty `setup` removes the feature.
 import asyncio
 from pathlib import Path
 
+from pcode import notifications as notif
 from pcode import sandbox
 from pcode.browser import STATE, TAB_MARK, show_remote_debugging_toggle
 from pcode.browser_pane import pane_browser_capability
+from pcode.conversation_ids import base_conversation
 from pcode.live_browser import LiveBrowser
+from pcode.sessions import session_title
 from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 
 DELEGATE_INSTRUCTIONS = (
@@ -114,7 +117,7 @@ async def _start(pcode, *, acting: bool = False) -> None:
     await STATE.arm()
     if note := await STATE.ensure_chrome():
         pcode.ui.notify(note)
-    if (live := STATE.live) is None:
+    if (live := STATE.live) is None or not STATE.enabled:  # They may have just quit it.
         return
     introduce = acting and not live.introduced
     if introduce or not live.viewers:
@@ -130,6 +133,26 @@ async def _show_live(pcode, *, reveal: bool) -> str | None:
         "live_open", {"chrome": live.chrome_url, "control": live.control_url, "reveal": reveal}
     )
     return _refusal(result)
+
+
+def _flag_hand_over(pcode, ctx, reason: str) -> notif.SessionNotification | None:
+    """Mark the session as needing the user, wherever Pcode.app lists it; None if it can't be."""
+    session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+    session_dir = pcode.session_dir
+    # A question they haven't answered keeps its card; the browser's own banner still asks.
+    if not session_id or notif.has_open_question(session_dir, session_id):
+        return None
+    try:
+        return notif.publish(
+            session_dir=session_dir,
+            session_id=session_id,
+            kind="handover",
+            message=reason.strip() or "The agent needs you in the browser.",
+            workspace=str(pcode.workspace),
+            title=session_title(session_dir, session_id),
+        )
+    except OSError, ValueError:
+        return None
 
 
 def _refusal(result: dict) -> str | None:
@@ -336,21 +359,25 @@ def _capability(pcode, toolset):
         if STATE.session.page is None:
             await toolset.navigate("about:blank")
         try:
-            return await wait_unless_steered(ctx, _handed_back(STATE.live, reason), since=since)
+            # Never cut short for other tools' results: they may be typing a password.
+            return await wait_unless_steered(
+                ctx, _handed_back(ctx, STATE.live, reason), since=since, for_other_results=False
+            )
         except WaitEnded:
             return (
-                "The user sent a message instead of handing the browser back, so it is yours "
+                "A message arrived before the user handed the browser back, so it is yours "
                 "again. What you asked for may not be done: do what the message says, and call "
                 "this again if you still need them there."
             )
 
-    async def _handed_back(live, reason: str) -> str:
-        await live.request_user(reason)
+    async def _handed_back(ctx, live, reason: str) -> str:
         shown_once = False
         # The app answers this once the user hands back, and the host counts the session as
         # waiting for them until it does. It is asked again if the app went away meanwhile.
-        asking = None
+        asking = flag = None
         try:
+            flag = _flag_hand_over(pcode, ctx, reason)
+            await live.request_user(reason)
             while live.control.held:
                 if not STATE.enabled:
                     return _USER_QUIT
@@ -376,6 +403,8 @@ def _capability(pcode, toolset):
         finally:
             if asking is not None:
                 asking.cancel()
+            if flag is not None:
+                notif.settle(pcode.session_dir, flag)
             await live.cancel_request()
         if not STATE.enabled:
             return _USER_QUIT

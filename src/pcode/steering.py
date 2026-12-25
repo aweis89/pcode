@@ -176,12 +176,15 @@ def steering_mark(ctx) -> int:
     return sum(capability.deliveries for capability in _steering(ctx))
 
 
-async def wait_unless_steered(ctx, work, *, since: int, may_end=lambda: True):
+async def wait_unless_steered(
+    ctx, work, *, since: int, may_end=lambda: True, for_other_results: bool = True
+):
     """Await `work`, or cancel it and raise `WaitEnded` once the user's message needs the model.
 
     Only for work that is safe to stop watching: a wait on something that carries
     on without us. `may_end` holds the check off until that is so. `since` is
-    the tool's `steering_mark`.
+    the tool's `steering_mark`. `for_other_results` also ends it soon after a message when
+    it keeps other tools' results from the model.
     """
     task = asyncio.ensure_future(work)
     try:
@@ -189,7 +192,7 @@ async def wait_unless_steered(ctx, work, *, since: int, may_end=lambda: True):
             if may_end():
                 if steering_pending(ctx) or steering_mark(ctx) != since:
                     raise WaitEnded("The user sent a follow-up, so the wait ended.")
-                if holding_back_results(ctx):
+                if for_other_results and holding_back_results(ctx):
                     raise WaitEnded(
                         "The user sent a message recently and this wait was holding back your "
                         "other results, so it ended. Finish what the user asked first."

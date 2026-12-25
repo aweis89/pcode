@@ -10,6 +10,7 @@ import asyncio
 import re
 import time
 from difflib import SequenceMatcher
+from urllib.parse import urlsplit
 
 # Actions whose reply carries the page's text.
 ACTIONS = frozenset({"click", "type_text", "press_key", "select_option", "hover", "scroll"})
@@ -65,29 +66,58 @@ class Watch:
             self._pending.discard(request)
             self._last = time.monotonic()
 
-    async def settled(self) -> bool:
+    async def settled(self, seconds: float | None = None) -> bool:
         """Wait for what the action set off to load and be drawn; False if some never did."""
+        seconds = SETTLE_SECONDS if seconds is None else seconds
         start = self._last = time.monotonic()
-        while (now := time.monotonic()) - start < SETTLE_SECONDS:
+        while (now := time.monotonic()) - start < seconds:
             if not self._pending and now - self._last >= QUIET_SECONDS:
                 return True
             await asyncio.sleep(0.05)
         return not self._pending
 
 
-async def drawn(page, read, watch: Watch) -> str:
-    """The text of a page just opened, by `read`, once it has any."""
-    end = time.monotonic() + EMPTY_SECONDS
+async def drawn(page, read, watch: Watch, seconds: float = EMPTY_SECONDS) -> tuple[str, bool]:
+    """The text of a page just opened, by `read`, once it has any, and whether it settled.
+
+    Waits `seconds` at most, or what is left of them, besides the reads themselves.
+    """
+    from playwright.async_api import Error as PlaywrightError
+
+    end = time.monotonic() + min(seconds, EMPTY_SECONDS)
+
+    def left(most: float) -> float:
+        return max(0.0, min(most, end - time.monotonic()))
+
+    settled = await watch.settled(left(SETTLE_SECONDS))
     if (text := await read()).strip():
-        return text
-    while not text.strip():
-        # Without a script nothing is going to draw it.
-        if time.monotonic() > end or not await page.evaluate("document.scripts.length > 0"):
-            return EMPTY
+        return text, settled
+    try:
+        scripts = page.evaluate("document.scripts.length > 0")
+        scripted = await asyncio.wait_for(scripts, left(EMPTY_SECONDS))
+    except PlaywrightError, TimeoutError:
+        scripted = True  # On its way to another page, or too busy to say.
+    # Without a script nothing is going to draw it, unless one just did and removed itself.
+    while not (text := await read()).strip():
+        if not scripted or not left(1):
+            return EMPTY, settled
         await asyncio.sleep(0.2)
-        text = await read()
-    await watch.settled()  # That was only the first of it.
-    return await read()
+    settled = await watch.settled(left(SETTLE_SECONDS))  # That was only the first of it.
+    return await read(), settled
+
+
+def site(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+
+
+def named_key(key: str) -> str:
+    """The key as shown to someone watching, or nothing when it types a character."""
+    *held, last = key.split("+")
+    types = len(last) < 2 and not {"Control", "Meta", "Alt", "ControlOrMeta"} & set(held)
+    return "" if types else key[:24]
 
 
 def changes(read: str, now: str) -> str:

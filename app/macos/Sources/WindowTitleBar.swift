@@ -332,6 +332,9 @@ struct WindowTitleBar: View {
                        help: ShortcutAction.toggleLiveBrowser.help("Live browser")) {
             workspace.toggleLiveBrowser()
         }
+        .overlay(alignment: .topTrailing) {
+            if !liveOpen, let pane = workspace.selectedPane { LiveBrowserMark(pane: pane).padding(3) }
+        }
         .disabled(workspace.selectedPane == nil)
         titleBarToggle("terminal", active: shellOpen, help: ShortcutAction.toggleShell.help("Toggle terminal drawer")) {
             workspace.toggleShell()

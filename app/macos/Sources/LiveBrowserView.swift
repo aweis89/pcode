@@ -46,7 +46,7 @@ private struct LiveBrowserView: View {
         VStack(spacing: 0) {
             if browser.listedPages.count > 1 { LiveBrowserTabs(browser: browser) }
             LiveBrowserToolbar(browser: browser, pane: pane)
-            if !browser.reason.isEmpty { request }
+            if browser.isAsking { request.transition(.opacity) }
             ZStack {
                 LiveSurfaceHost(surface: browser.surface)
                 if browser.showsStartPage { LiveBrowserStartPage(browser: browser, project: pane.directory) }
@@ -55,7 +55,14 @@ private struct LiveBrowserView: View {
                 if browser.status == .closed { closed }
             }
             .overlay { LiveStageBorder(held: browser.held, agentActive: browser.agentActive && !browser.userDriving) }
-            .overlay(alignment: .bottom) { if browser.changingLogins || browser.notice != nil { loginsNotice } }
+            .overlay(alignment: .bottom) {
+                if browser.changingLogins || browser.notice != nil {
+                    loginsNotice
+                } else if let action = browser.action, !action.isAtCursor, browser.shownID == browser.agentPageID {
+                    LiveAgentCaption(action: action).transition(.opacity.combined(with: .offset(y: 6)))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: browser.action == nil)
             .overlay(alignment: .bottomTrailing) { statsBadge }
         }
     }
@@ -74,16 +81,22 @@ private struct LiveBrowserView: View {
     }
 
     private var request: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-            Text(browser.reason).font(.callout).lineLimit(3)
+        HStack(spacing: 10) {
+            Image(systemName: SessionAttention.symbolName(forKind: SessionAttention.handover))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.pcodeAttention)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Your turn").font(.caption.weight(.semibold)).foregroundStyle(Color.pcodeAttention)
+                Text(browser.reason).font(.callout.weight(.medium)).lineLimit(3).textSelection(.enabled)
+            }
             Spacer(minLength: 4)
             Button("Done, Hand Back") { browser.handBack() }
-                .controlSize(.small)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).tint(.pcodeAttention)
         }
-        .padding(8)
-        .background(.orange.opacity(0.12))
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(Color.pcodeAttention.opacity(0.13))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.pcodeAttention.opacity(0.35)).frame(height: 1) }
+        .accessibilityElement(children: .contain)
     }
 
     private var loginsNotice: some View {

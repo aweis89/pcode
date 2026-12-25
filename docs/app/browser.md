@@ -252,8 +252,16 @@ keeps running while hidden. Close its last tab or choose **… > Quit Browser** 
   looking at.
 - **See the agent at work:** the browser opens beside the conversation the first time the
   agent uses it. Put it away and it stays away.
-- **Watch or cut in:** a pointer shows where the agent clicks. Click or type to hold it
-  off for a moment, or press **Take Over** to keep it off until **Hand Back**.
+  Its cursor moves to what it uses and says what it is doing, with a highlight around the
+  button or field. What it types is never in a caption. Pcode draws all this over the page,
+  so sites can't see it. While the browser is hidden, a dot on its title bar button shows
+  the agent is using it.
+- **Cut in:** click or type to hold it off for a moment, or press **Take Over** to keep it
+  off until **Hand Back**.
+- **Know when it's your turn:** when the agent needs you, to sign in for example, the
+  session is marked **Your turn** in the sidebar, Inbox and board, and you get a
+  notification, even if the browser is hidden or you're in another session. Open it to go
+  straight to the page, then press **Done, Hand Back**. Sending a message also ends the wait.
 
 While the page or its address has the keyboard, `⌘L`, `⌘T`, `⌘W`, `⌘R`, `⌘[`, `⌘]` and
 `⇧⌘[`, `⇧⌘]` work as in any browser.

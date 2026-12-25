@@ -21,6 +21,7 @@ from pydantic_ai.exceptions import ToolFailed
 
 from pcode import notifications as notif
 from pcode.conversation_ids import base_conversation
+from pcode.sessions import session_title
 
 DESCRIPTION = (
     "Notify the user (desktop/in-app toast and Inbox attention flag) when blocked or "
@@ -70,18 +71,6 @@ def _is_side(ctx: RunContext) -> bool:
         return True
     capabilities = getattr(ctx, "capabilities", None) or {}
     return any(isinstance(c, AsideGuard) for c in capabilities.values())
-
-
-def _session_title(session_dir, session_id: str) -> str:
-    if not session_id:
-        return ""
-    from pcode.sessions import SessionError, first_prompt, read_info
-
-    try:
-        info = read_info(session_dir / session_id)
-        return info.name or info.title or first_prompt(info, session_dir) or ""
-    except SessionError, OSError, ValueError:
-        return ""
 
 
 def _question_text(questions: tuple[notif.AskedQuestion, ...]) -> str:
@@ -141,7 +130,7 @@ def setup(pcode) -> None:
                 # One button can't say which of several picks were meant.
                 options=[o.label for o in only.options] if only and not only.multi_select else None,
                 workspace=workspace,
-                title=_session_title(session_dir, session_id),
+                title=session_title(session_dir, session_id),
                 questions=asked,
             )
 
@@ -195,7 +184,7 @@ def setup(pcode) -> None:
             )
 
         def _publish() -> notif.SessionNotification:
-            title = _session_title(session_dir, session_id)
+            title = session_title(session_dir, session_id)
             return notif.publish(
                 session_dir=session_dir,
                 session_id=session_id,

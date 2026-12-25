@@ -94,7 +94,14 @@ to open one profile twice, so every live browser starts on a copy.
   then, so a tab the user glances at mid-turn never pulls the agent away.
 - Tabs neither of them opened (a managed Chrome's extensions open some) stay out of the tab
   strip and are listed in the `…` menu.
-- The relay sends the app the agent's mouse position, drawn as a pointer over the page.
+- The relay sends the app the agent's mouse position and its current action (`action` in
+  `state`: the tool, and a site or named key, never text it types). `LiveAgentOverlay` draws
+  them over Chrome's frames. Nothing is put into the page, so sites can't see it and it is
+  never in the agent's screenshots. The app measures the highlighted element itself.
+- `browser_request_human` raises an attention flag of kind `handover`, so every place that
+  lists sessions shows it. An open question keeps its own flag instead. The hand-back, a
+  message or quitting removes it, in the app (`handedBack`) and on disk (`settle`).
+- Core Animation effects are missing from `gdbg.py snap`, which draws the end state.
 
 ## Traps
 

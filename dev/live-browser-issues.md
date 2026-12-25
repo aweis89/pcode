@@ -13,11 +13,16 @@ once it is fixed and covered by a test. Never put anything personal from a page 
 - **Vivaldi draws pages at the wrong size**, so clicks would miss. Refuse it, or fix the scale.
 - **A profile saved by one browser can't move to another.** Changing `live_browser_app` means
   signing in everywhere again, with nothing to explain why.
+- **A message doesn't end a hand-over a sub-agent asked for.** The sub-agent has no steering, so
+  the browser stays the user's until they press Hand Back.
 - **Still missing:** date pickers, right-click menus, and file pickers inside a frame from
   another site.
 
 ## Fixed
 
+- A hand-over could end after 5 seconds with no message, while the user was still typing.
+- `navigate` failed on a blank page that redirected by script, and could hang on a frozen one.
+- Waiting for the user showed only as a generic "Waiting", with no word of what for.
 - `go_back` hung for a minute: Playwright misses pages restored from the back/forward cache.
 - `navigate` came back empty from apps that draw themselves after loading.
 - A message sent while the agent waited for a hand-back didn't reach it until then.

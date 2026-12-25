@@ -23,8 +23,10 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-KINDS = ("question", "blocked", "incomplete", "info")
-ATTENTION_KINDS = frozenset({"question", "blocked", "incomplete"})
+KINDS = ("question", "handover", "blocked", "incomplete", "info")
+ATTENTION_KINDS = frozenset({"question", "handover", "blocked", "incomplete"})
+# Only the user can settle these: a finished job or a scheduled prompt doesn't.
+USERS_KINDS = frozenset({"question", "handover"})
 ATTENTION_FILE = "attention.json"
 # What starts a turn, or joins one, with no answer in it (`Steer.source`).
 UNATTENDED_SOURCES = frozenset({"job", "schedule", "side"})
@@ -232,17 +234,26 @@ def load_attention(session_dir: Path, session_id: str) -> SessionNotification | 
 def message_arrived(session_dir: Path, session_id: str, source: str = "") -> None:
     """A message reached the session, which settles whatever it had asked for.
 
-    A question is the exception for messages nobody wrote: a finished job or a scheduled
-    prompt gets the agent going again without answering anything.
+    What only the user can settle is the exception for messages nobody wrote: a finished job
+    or a scheduled prompt gets the agent going again without answering anything.
     """
-    if source in UNATTENDED_SOURCES and has_open_question(session_dir, session_id):
-        return
+    if source in UNATTENDED_SOURCES:
+        flag = load_attention(session_dir, session_id)
+        if flag is not None and flag.kind in USERS_KINDS:
+            return
     clear_attention(session_dir, session_id)
 
 
 def has_open_question(session_dir: Path, session_id: str) -> bool:
     flag = load_attention(session_dir, session_id)
     return flag is not None and flag.kind == "question"
+
+
+def settle(session_dir: Path, event: SessionNotification) -> None:
+    """Remove `event`'s flag, unless the session has asked for something else since."""
+    flag = load_attention(session_dir, event.session_id)
+    if flag is not None and flag.id == event.id:
+        clear_attention(session_dir, event.session_id)
 
 
 def clear_attention(session_dir: Path, session_id: str) -> bool:

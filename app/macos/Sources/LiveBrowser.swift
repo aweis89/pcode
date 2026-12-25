@@ -80,6 +80,11 @@ final class LiveBrowser: ObservableObject {
     @Published private(set) var held = false
     @Published private(set) var reason = ""
     @Published private(set) var agentActive = false
+    /// What the agent is doing, for a moment after it is done too: most actions are over in a blink.
+    @Published private(set) var action: LiveAgentAction?
+    private var doing: LiveAgentAction?
+    private var forgetting: DispatchWorkItem?
+    private var ringed: CGRect?
     @Published private(set) var picking = false
     @Published var showsStats = false
     /// The project's saved logins, or nil when the host can't keep any.
@@ -211,6 +216,9 @@ final class LiveBrowser: ObservableObject {
         held = false
         reason = ""
         agentActive = false
+        forgetting?.cancel()
+        (action, doing) = (nil, nil)
+        surface.agent.hide()
         answerHandBack()
     }
 
@@ -324,7 +332,7 @@ final class LiveBrowser: ObservableObject {
         // Not this one until it can hear the page: a dialog left to the user has to be heard.
         control?.send(["type": "shown", "target": ""])
         ours.insert(id)
-        surface.hidePointer()
+        surface.agent.hide()
         surface.show(nil)  // Never the last tab's picture under this one's name.
         let decoder = decoder
         // The socket's own queue handles frames, so a busy main thread never holds up Chrome.
@@ -492,7 +500,7 @@ final class LiveBrowser: ObservableObject {
 
     // MARK: Who drives
 
-    private func heardFromHost(_ message: LiveBrowserSocket.Message) {
+    func heardFromHost(_ message: LiveBrowserSocket.Message) {
         switch message["type"] as? String {
         case "state":
             let driving = message["driver"] as? String == "user"
@@ -506,10 +514,10 @@ final class LiveBrowser: ObservableObject {
             if reason != self.reason { self.reason = reason }
             let active = message["agent_active"] as? Bool ?? false
             if active != agentActive { agentActive = active }
-            if driving { surface.hidePointer() }
             usersTab = message["users_tab"] as? String ?? ""
             let logins = Logins(message["logins"])
             if logins != self.logins { self.logins = logins }
+            agentDoes(LiveAgentAction(message["action"]))
             let target = message["target"] as? String ?? ""
             if target != agentPageID {
                 agentPageID = target
@@ -518,7 +526,10 @@ final class LiveBrowser: ObservableObject {
             }
         case "pointer":
             guard shownID == agentPageID, !userDriving, let x = message["x"] as? Double, let y = message["y"] as? Double else { return }
-            surface.showPointer(at: CGPoint(x: x, y: y), pressed: message["pressed"] as? Bool ?? false)
+            let pressed = message["pressed"] as? Bool ?? false
+            surface.agent.move(to: CGPoint(x: x, y: y), pressed: pressed)
+            // Before the press: that may take the page away.
+            if !pressed { ring(LiveBrowserScripts.box(at: CGPoint(x: x, y: y))) }
         case "logins":
             changingLogins = false
             show(Notice(
@@ -530,6 +541,56 @@ final class LiveBrowser: ObservableObject {
             takeAnswered = Date()
             runQueued()
         default: break
+        }
+    }
+
+    // MARK: Showing what the agent does
+
+    /// The agent asked the user to do something here, and waits for them.
+    var isAsking: Bool { held && !reason.isEmpty }
+    private var showsAgent: Bool { shownID == agentPageID && !userDriving }
+
+    private func agentDoes(_ next: LiveAgentAction?) {
+        if userDriving {
+            forgetting?.cancel()
+            doing = nil
+            if action != nil { action = nil }
+            return surface.agent.hide()
+        }
+        guard next != doing else { return }
+        let last = doing
+        doing = next
+        if let next {
+            forgetting?.cancel()
+            ringed = nil
+            action = next
+            guard showsAgent else { return }
+            surface.agent.begin(next)
+            // Typing moves no mouse: show the field it went to, now and as it ends.
+            if next.isTyping {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    if self?.doing == next { self?.ring(LiveBrowserScripts.focusedBox, moving: true) }
+                }
+            }
+            return
+        }
+        if last?.isTyping == true { ring(LiveBrowserScripts.focusedBox, moving: true) }
+        let forget = DispatchWorkItem { [weak self] in self?.action = nil }
+        forgetting = forget
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: forget)
+    }
+
+    /// Highlights the element `script` finds in the agent's page, moving the cursor there if asked.
+    private func ring(_ script: String, moving: Bool = false) {
+        guard showsAgent else { return }
+        let page = shownID
+        evaluate(script) { [weak self] value in
+            guard let self, showsAgent, shownID == page, let box = value as? [Double], box.count == 4 else { return }
+            let rect = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+            guard rect != ringed else { return }
+            ringed = rect
+            surface.agent.mark(rect)
+            if moving { surface.agent.move(to: CGPoint(x: rect.minX + min(rect.width / 2, 60), y: rect.midY), pressed: false) }
         }
     }
 
@@ -769,7 +830,7 @@ final class LiveBrowser: ObservableObject {
         let height = surface.window?.contentView?.bounds.height ?? 0
         return [
             "ok": true, "status": "\(status)", "stats": meter.summary, "driver": userDriving ? "user" : "agent",
-            "held": held, "start_page": showsStartPage, "url": shownPage?.url ?? "", "tabs": listedPages.map(\.url), "input_ms": meter.recent,
+            "held": held, "reason": reason, "action": action?.caption ?? "", "agent": surface.agent.debugState, "start_page": showsStartPage, "url": shownPage?.url ?? "", "tabs": listedPages.map(\.url), "input_ms": meter.recent,
             "dialog": dialog?.message ?? "", "logins_saved": logins?.saved ?? false, "notice": notice?.text ?? "",
             "menu": surface.menuForTesting?.items.map(\.title) ?? [],
             "frame": [frame.minX, height - frame.maxY, frame.width, frame.height],
@@ -981,6 +1042,31 @@ enum LiveBrowserScripts {
           for (const type of ['input', 'change']) s.dispatchEvent(new Event(type, { bubbles: true })); })()
         """
     }
+
+    /// The control at `point`, or whatever is there: `[x, y, width, height]`.
+    static func box(at point: CGPoint) -> String {
+        """
+        (() => { const x = \(point.x), y = \(point.y);
+          let e = document.elementFromPoint(x, y);
+          for (let i; (i = e?.shadowRoot?.elementFromPoint(x, y)) && i !== e;) e = i;
+          e = e?.closest('a, button, input, select, textarea, label, summary, [role], [tabindex], [contenteditable]') ?? e;
+          \(measured) })()
+        """
+    }
+
+    static let focusedBox = """
+        (() => { let e = document.activeElement;
+          while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
+          \(measured) })()
+        """
+
+    /// Nothing for what fills the page: a ring around that points at nothing.
+    private static let measured = """
+        if (!e || e.matches('html, body, iframe')) return null;
+          const r = e.getBoundingClientRect();
+          if (!r.width || !r.height || r.width * r.height > innerWidth * innerHeight * 0.4) return null;
+          return [r.x, r.y, r.width, r.height];
+        """
 
     static let selection = """
         (() => { const e = document.activeElement;

@@ -270,6 +270,8 @@ final class SessionPane: ObservableObject, Identifiable {
     /// so selecting it reveals the waiting tab in Browser.
     var pendingBrowserReveal = false
     /// Called when an agent browser action wants the session's browser surfaced in Browser.
+    /// The user is done with what the agent asked of them in the live browser, or it is moot.
+    var onLiveHandedBack: (@MainActor () -> Void)?
     var onBrowserActionReveal: (@MainActor (_ isRequestHuman: Bool) -> Void)?
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
     var debugActivityTimer: Timer?
@@ -741,7 +743,10 @@ final class SessionPane: ObservableObject, Identifiable {
                         completion(result)
                         return
                     }
-                    browser.whenHandedBack { completion(["ok": true]) }
+                    browser.whenHandedBack { [weak self] in
+                        completion(["ok": true])
+                        self?.onLiveHandedBack?()
+                    }
                     return
                 }
                 if action != "open" && action != "cancel_handoff",

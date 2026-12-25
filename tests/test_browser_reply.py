@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from pcode import browser_reply
 from pcode.browser_reply import Watch, changes, timeout_reason
@@ -133,21 +134,51 @@ def test_a_click_that_worked_is_not_reported_as_failed():
     assert not browser_reply.done_but_unread(FOUND)
 
 
-def test_a_page_that_draws_itself_late_is_waited_for(monkeypatch):
-    async def opened(texts, scripts=True):
-        async def read():
-            return texts.pop(0) if len(texts) > 1 else texts[0]
+async def _opened(texts, script=None, seconds=5.0):
+    """What `drawn` makes of a page whose reads give `texts` in turn, the last one for good."""
 
-        async def evaluate(_):
-            return scripts
+    async def read():
+        return texts.pop(0) if len(texts) > 1 else texts[0]
 
-        page = SimpleNamespace(evaluate=evaluate)
-        start = time.monotonic()
-        said = await browser_reply.drawn(page, read, Watch(page, True))
-        return said, time.monotonic() - start
+    async def evaluate(_):
+        return True if script is None else await script()
 
-    assert asyncio.run(opened(["", " \n", "Home", "Home\nRecords"]))[0] == "Home\nRecords"
-    said, took = asyncio.run(opened([""], scripts=False))  # An image, or a blank tab.
+    page = SimpleNamespace(evaluate=evaluate)
+    start = time.monotonic()
+    said, _ = await browser_reply.drawn(page, read, Watch(page, True), seconds)
+    return said, time.monotonic() - start
+
+
+def test_a_page_that_draws_itself_late_is_waited_for():
+    async def none():
+        return False
+
+    late = ["", " \n", "Home", "Home\nRecords"]
+    assert asyncio.run(_opened(late))[0] == "Home\nRecords"
+    said, took = asyncio.run(_opened([""], none))  # An image, or a blank tab.
     assert said == browser_reply.EMPTY and took < 0.5
-    monkeypatch.setattr(browser_reply, "EMPTY_SECONDS", 0.5)
-    assert asyncio.run(opened([""]))[0] == browser_reply.EMPTY
+    # Its only script drew it and removed itself between the read and the look for scripts.
+    assert asyncio.run(_opened(["", "Drawn"], none))[0] == "Drawn"
+    said, took = asyncio.run(_opened([""], seconds=0.5))
+    assert said == browser_reply.EMPTY and took < 1
+
+
+def test_a_page_on_its_way_elsewhere_or_frozen_is_not_an_error():
+    async def redirected():
+        raise PlaywrightError("Page.evaluate: Execution context was destroyed")
+
+    async def frozen():
+        await asyncio.Event().wait()
+
+    assert asyncio.run(_opened(["", "Welcome"], redirected))[0] == "Welcome"
+    said, took = asyncio.run(_opened([""], frozen, seconds=0.5))
+    assert said == browser_reply.EMPTY and took < 1
+
+
+def test_only_named_keys_are_shown():
+    shown = {
+        key: browser_reply.named_key(key) for key in ("Enter", "Control+a", "a", "Shift+P", "7")
+    }
+    assert shown == {"Enter": "Enter", "Control+a": "Control+a", "a": "", "Shift+P": "", "7": ""}
+    assert browser_reply.site("https://me:pw@example.com/a?t=1") == "example.com"
+    assert browser_reply.site("http://[") == ""

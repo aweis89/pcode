@@ -516,6 +516,17 @@ pre-compaction history for a run, which `history_at` takes from the tree.
 """
 
 
+def session_title(root: Path, identity: str) -> str:
+    """What a session is called where it is listed, or nothing if it can't be read."""
+    if not identity:
+        return ""
+    try:
+        info = read_info(root / identity)
+        return info.name or info.title or first_prompt(info, root) or ""
+    except SessionError, OSError, ValueError:
+        return ""
+
+
 def resolve_session(selector: str, root: Path | None = None, workspace: Path | None = None) -> Path:
     """Resolve an ID/prefix, or the newest session, optionally scoped to a workspace."""
     root = root or session_root()

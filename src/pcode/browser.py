@@ -568,7 +568,7 @@ def _toolset_class():
                 async def act():
                     await self.adopt_offered_tab(live)
                     await self.show_live_target(live)  # Whose tab it is decides whose dialogs.
-                    await live.begin_action()
+                    await live.begin_action(action, self.__dict__.pop("_pcode_detail", ""))
                     # What the user did to the page meanwhile is news too: send all of it.
                     lost = self.__dict__.pop("_pcode_lost", False)
                     self.__dict__["_pcode_compare"] = not (drove or lost)
@@ -708,6 +708,20 @@ def _toolset_class():
             typed = self.__dict__.setdefault("_pcode_typed", set())
             return [v for v in await _credential_values(page) if v not in typed]
 
+        async def navigate(self, url: str, timeout_ms: int | None = None) -> str:
+            self.__dict__["_pcode_detail"] = browser_reply.site(url)
+            return await super().navigate(url, timeout_ms)
+
+        navigate.__doc__ = PlaywrightBrowserToolset.navigate.__doc__
+
+        async def press_key(
+            self, key: str, selector: str | None = None, timeout_ms: int | None = None
+        ) -> str:
+            self.__dict__["_pcode_detail"] = browser_reply.named_key(key)
+            return await super().press_key(key, selector, timeout_ms)
+
+        press_key.__doc__ = PlaywrightBrowserToolset.press_key.__doc__
+
         async def type_text(
             self,
             selector: str,
@@ -724,15 +738,18 @@ def _toolset_class():
         async def _page_text(self, page, timeout_ms: int | None = None) -> str:
             watch = self.__dict__.get("_pcode_watch")
             acting = watch is not None and watch.page is page
-            loaded = not acting or await watch.settled()
+            opening = acting and watch.opening
+            loaded = opening or not acting or await watch.settled()
 
             async def read_page() -> str:
                 text = await page.inner_text("body", timeout=timeout_ms)
                 frames = await self._frame_text(page, self._frame_budget(timeout_ms))
                 return "\n\n".join([text, *frames])
 
-            if acting and watch.opening:
-                text = await browser_reply.drawn(page, read_page, watch)
+            if opening:
+                # Half of what is left: the page is checked again after this.
+                seconds = browser_reply.EMPTY_SECONDS if timeout_ms is None else timeout_ms / 2000
+                text, loaded = await browser_reply.drawn(page, read_page, watch, seconds)
             else:
                 text = await read_page()
             self.__dict__["_pcode_reading"] = (page, text)

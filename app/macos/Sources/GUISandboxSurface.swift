@@ -58,7 +58,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
     /// Around the picture: a hairline, or orange while the user holds the apps.
     private let outline = CALayer()
     private var held: AnyCancellable?
-    private let pointer = LiveBrowserPointer()
+    private let pointer = LiveAgentOverlay()
     private let stream = GUISandboxStream()
     private var watching: Task<Void, Never>?
     /// The app each button went down in; it gets the drag and the release.
@@ -123,6 +123,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
 
     override func layout() {
         super.layout()
+        pointer.frame = bounds
         place()
     }
 

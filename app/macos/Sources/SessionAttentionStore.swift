@@ -99,6 +99,12 @@ final class SessionAttentionStore: ObservableObject {
         }
     }
 
+    /// The live browser is the agent's again. pcode removes the file as well, unseen from here.
+    @MainActor
+    func handedBack(_ sessionID: String) {
+        if bySession[sessionID]?.kind == SessionAttention.handover { dismiss(sessionID) }
+    }
+
     /// A new turn answers whatever the session last asked for, unless that arrived moments ago:
     /// a fast mid-turn `notify_user` can get here ahead of the host poll.
     func turnStarted(_ sessionID: String, now: Date) {

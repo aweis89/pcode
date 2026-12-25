@@ -137,7 +137,7 @@
     ],
     "GUISandbox -> Core": [
       "ComposerSession",
-      "LiveBrowserPointer",
+      "LiveAgentOverlay",
       "LiveDriverControl",
       "LiveSurface",
       "LiveSurfaceHost",

@@ -136,6 +136,7 @@ class Control:
         self.brief_until = 0.0  # Taken by clicking or typing.
         self.reason = ""  # Why the agent asked for the user.
         self.agent_active = False
+        self.action: dict[str, str] | None = None  # What it is doing, for the app to show.
         self.target = ""
         self.user_drove = False  # Since the agent last acted.
         self.offered = ""  # The tab the user was looking at when they last sent a message.
@@ -212,6 +213,7 @@ class Control:
             "held": self.held,
             "reason": self.reason,
             "agent_active": self.agent_active,
+            "action": self.action if self.agent_active else None,
             "target": self.target,
             "users_tab": self.users_tab,
         }
@@ -304,8 +306,14 @@ class LiveBrowser:
         drove, self.control.user_drove = self.control.user_drove, False
         return drove
 
-    async def begin_action(self) -> None:
-        await self._change(lambda: self.control.set_agent_active(True))
+    async def begin_action(self, name: str = "", detail: str = "") -> None:
+        """`detail` is shown to the user and must never carry what the agent types."""
+
+        def begin() -> None:
+            self.control.action = {"name": name, "detail": detail}
+            self.control.set_agent_active(True)
+
+        await self._change(begin)
 
     async def end_action(self) -> bool:
         """Whether the user cut in while it ran, so its result can't be trusted."""
