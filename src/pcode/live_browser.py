@@ -163,7 +163,7 @@ class Control:
         self.shown = ""  # The tab on the user's screen.
         self.users_tab = ""  # The tab they last drove, until the agent acts there.
         # The app is showing a page's dialog or a file picker, and the user is deciding.
-        self.busy = False
+        self.deciding = False
         # A dialog was left to them. The page is frozen behind it: the agent would hang.
         self.dialog_open = False
         self.dialogs: list[str] = []  # What pages asked and were told, for the agent.
@@ -171,7 +171,7 @@ class Control:
 
     @property
     def user_driving(self) -> bool:
-        waiting = self.held or self.busy or self.dialog_open
+        waiting = self.held or self.deciding or self.dialog_open
         return waiting or time.monotonic() < self.brief_until
 
     @property
@@ -200,13 +200,13 @@ class Control:
         else:
             self.brief_until = time.monotonic() + BRIEF_HOLD_SECONDS
 
-    def set_waiting(self, *, busy: bool | None = None, dialog_open: bool | None = None) -> None:
+    def set_waiting(self, *, deciding: bool | None = None, dialog_open: bool | None = None) -> None:
         """The user has something to answer, or just did and may carry on."""
-        if busy or dialog_open:
+        if deciding or dialog_open:
             self.take(held=False)
-        elif self.busy or self.dialog_open:
+        elif self.deciding or self.dialog_open:
             self.brief_until = time.monotonic() + BRIEF_HOLD_SECONDS
-        self.busy = self.busy if busy is None else busy
+        self.deciding = self.deciding if deciding is None else deciding
         self.dialog_open = self.dialog_open if dialog_open is None else dialog_open
 
     def show(self, target: str) -> None:
@@ -413,7 +413,7 @@ class LiveBrowser:
         if self._thread is not None:
             await asyncio.to_thread(self._thread.join, 3)
             self._thread = None
-        self.control.busy = self.control.dialog_open = False  # Nobody is left to end them.
+        self.control.deciding = self.control.dialog_open = False  # Nobody is left to end them.
         process, self.process = self.process, None
         if process is not None and process.poll() is None:
             process.terminate()
@@ -524,7 +524,7 @@ class LiveBrowser:
                     self._broadcast()
                 elif message.get("type") == "busy":
                     self._busy_reports += 1
-                    self.control.set_waiting(busy=bool(message.get("on")))
+                    self.control.set_waiting(deciding=bool(message.get("on")))
                     self._broadcast()
         except ConnectionClosed:
             pass  # The app quit or crashed.
@@ -533,7 +533,7 @@ class LiveBrowser:
             # Nobody is left to press Hand Back, unless the agent is waiting to be answered.
             if not self.viewers:
                 self.control.shown = ""
-                self.control.busy = False
+                self.control.deciding = False
                 await self._cancel_users_dialog()
                 if not self.control.reason:
                     self.control.release()
