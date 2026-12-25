@@ -1158,6 +1158,7 @@ struct InspectorEscapeMonitor: NSViewRepresentable {
                 else {
                     return event
                 }
+                if WorkspacePreview.active(in: window) != nil { return event }
                 // These window monitors can run before the search field or Peek's own
                 // monitor. Even a file-list dropdown must yield to the topmost surface.
                 if let workspace = (window.windowController as? WorkspaceController)?.workspace,

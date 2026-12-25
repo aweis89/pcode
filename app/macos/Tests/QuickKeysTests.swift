@@ -240,6 +240,13 @@ struct QuickKeysTests {
             keys.end()
             scrim.removeFromSuperview()
 
+            // Nor under a file preview, which sits above the content view.
+            WorkspacePreview.show(NSAttributedString(string: "sample"), background: .white, from: left)
+            keys.begin(in: workspace)
+            #expect(keys.editors.tags.isEmpty)
+            keys.end()
+            #expect(WorkspacePreview.dismissActive(in: window))
+
             // No third editor: nothing moves and the panel stays.
             keys.begin(in: workspace)
             #expect(keys.press(.character("3")))
