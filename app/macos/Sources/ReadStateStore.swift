@@ -93,7 +93,7 @@ final class ReadStateStore: ObservableObject {
         }
     }
     /// Per session, how much of its transcript the user had seen when they last left
-    /// it read (`NewDivider.Position`, encoded), for the transcript's "New" divider.
+    /// it read (`UnreadBoundary.Position`, encoded), for where the transcript opens when unread.
     private var lastSeenPositions: [String: String] {
         didSet {
             if lastSeenPositions != oldValue {
@@ -184,11 +184,11 @@ final class ReadStateStore: ObservableObject {
         if lastSeenTurns[id] == nil { lastSeenTurns[id] = turns }
     }
 
-    func lastSeenPosition(_ id: String) -> NewDivider.Position? {
-        lastSeenPositions[id].flatMap(NewDivider.Position.init(encoded:))
+    func lastSeenPosition(_ id: String) -> UnreadBoundary.Position? {
+        lastSeenPositions[id].flatMap(UnreadBoundary.Position.init(encoded:))
     }
 
-    func recordLastSeen(_ position: NewDivider.Position, for id: String) {
+    func recordLastSeen(_ position: UnreadBoundary.Position, for id: String) {
         lastSeenPositions[id] = position.encoded
     }
 

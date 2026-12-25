@@ -26,6 +26,7 @@ import signal
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,14 @@ _FENCED_METHODS = {
 # Ids of commands the relay sends itself; Playwright counts up from 1.
 _RELAY_ID = 1_900_000_000
 _RELAY_REPLY = re.compile(r'\{"id":\s*19\d{8}\b')
+_DIALOG_ANSWER_ID = _RELAY_ID + 1_000_000  # Clear of the releases, which count up from it.
+_WATCHED_EVENT = re.compile(
+    r'\{"method":\s*"(Target\.(?:attachedTo|detachedFrom)Target|Page\.javascriptDialog(?:Opening|Closed))"'
+)
+_DIALOG_MESSAGE_CHARS = 300
+_DIALOGS_REPORTED = 5
+# How long the app has to say it is showing a dialog left to it; it takes 0.15 s.
+DIALOG_SHOWN_SECONDS = 3.0
 
 
 def live_root() -> Path:
@@ -95,6 +104,26 @@ def sweep_stale(root: Path) -> None:
         shutil.rmtree(profile, ignore_errors=True)
 
 
+def _user_agent(executable: str) -> str | None:
+    """What this Chrome calls itself with a window; hidden, it says HeadlessChrome.
+
+    Sites turn that name away. A flag rather than a command per page, so popups, workers
+    and first requests carry it too. Chrome itself reports only its major version.
+    """
+    try:
+        version = subprocess.run(
+            [executable, "--version"], capture_output=True, text=True, timeout=5
+        ).stdout
+    except OSError, subprocess.SubprocessError:
+        return None
+    if not (found := re.search(r"\b(\d+)(?:\.\d+){3}\b", version)):
+        return None
+    return (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{found[1]}.0.0.0 Safari/537.36"
+    )
+
+
 def _refusal(method: str) -> dict:
     """What Chrome would answer if `method` failed for good.
 
@@ -107,6 +136,14 @@ def _refusal(method: str) -> dict:
         details = {"exceptionId": 1, "text": "Uncaught", "lineNumber": 0, "columnNumber": 0}
         return {"result": {"result": thrown, "exceptionDetails": {**details, "exception": thrown}}}
     return {"error": {"code": -32000, "message": FENCED}}
+
+
+@dataclass
+class _Accept:
+    """The agent's go-ahead for the next dialog its actions open."""
+
+    text: str | None
+    used: bool = False
 
 
 class Control:
@@ -123,10 +160,19 @@ class Control:
         # The action the user cut into is still unwinding, and must stay refused even
         # if they hand back first: Playwright would otherwise retry its click.
         self.interrupted = False
+        self.shown = ""  # The tab on the user's screen.
+        self.users_tab = ""  # The tab they last drove, until the agent acts there.
+        # The app is showing a page's dialog or a file picker, and the user is deciding.
+        self.deciding = False
+        # A dialog was left to them. The page is frozen behind it: the agent would hang.
+        self.dialog_open = False
+        self.dialogs: list[str] = []  # What pages asked and were told, for the agent.
+        self.accepting: _Accept | None = None
 
     @property
     def user_driving(self) -> bool:
-        return self.held or time.monotonic() < self.brief_until
+        waiting = self.held or self.deciding or self.dialog_open
+        return waiting or time.monotonic() < self.brief_until
 
     @property
     def fenced(self) -> bool:
@@ -135,14 +181,42 @@ class Control:
     def set_agent_active(self, active: bool) -> None:
         self.agent_active = active
         self.interrupted = active and self.user_driving  # They got in just before it began.
+        if active and self.users_tab == self.target:
+            self.users_tab = ""
+        if active and self.accepting is not None:
+            # Good for one action, but until the next begins: a page may ask late.
+            if self.accepting.used:
+                self.accepting = None
+            else:
+                self.accepting.used = True
 
     def take(self, *, held: bool) -> None:
         self.interrupted = self.agent_active
         self.user_drove = True
+        self.users_tab = self.shown
+        self.accepting = None  # Never for something the user sets off.
         if held:
             self.held = True
         else:
             self.brief_until = time.monotonic() + BRIEF_HOLD_SECONDS
+
+    def set_waiting(self, *, deciding: bool | None = None, dialog_open: bool | None = None) -> None:
+        """The user has something to answer, or just did and may carry on."""
+        if deciding or dialog_open:
+            self.take(held=False)
+        elif self.deciding or self.dialog_open:
+            self.brief_until = time.monotonic() + BRIEF_HOLD_SECONDS
+        self.deciding = self.deciding if deciding is None else deciding
+        self.dialog_open = self.dialog_open if dialog_open is None else dialog_open
+
+    def show(self, target: str) -> None:
+        self.shown = target
+        if self.user_driving:
+            self.users_tab = target  # A popup they opened, or a tab they switched to.
+
+    def dialog_is_users(self, target: str) -> bool:
+        """Whether they set it off and can see it."""
+        return target == self.shown != "" and (self.user_driving or target == self.users_tab)
 
     def release(self) -> None:
         self.held = False
@@ -157,6 +231,7 @@ class Control:
             "reason": self.reason,
             "agent_active": self.agent_active,
             "target": self.target,
+            "users_tab": self.users_tab,
         }
 
 
@@ -178,6 +253,11 @@ class LiveBrowser:
         self._agent_chrome: Any = None
         self._agent_down: dict[tuple, dict] = {}
         self._barrier: asyncio.Future | None = None
+        self._agent_targets: dict[str, str] = {}  # The tab each of Playwright's sessions is in.
+        self._openers: dict[str, str] = {}
+        self._users_dialog: str | None = None  # The session it would have been told on.
+        self._busy_reports = 0
+        self._dialog_checks: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._stop: asyncio.Event | None = None
@@ -220,6 +300,7 @@ class LiveBrowser:
         self.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
         port_file = self.profile / "DevToolsActivePort"
         port_file.unlink(missing_ok=True)
+        user_agent = await asyncio.to_thread(_user_agent, executable)
         self.chrome_url = ""
         self.process = subprocess.Popen(
             [
@@ -232,6 +313,7 @@ class LiveBrowser:
                 "--window-size=1280,900",
                 # Frames stream at the scale Chrome starts with, not a page's own setting.
                 "--force-device-scale-factor=2",
+                *([f"--user-agent={user_agent}"] if user_agent else []),
                 *shlex.split(os.environ.get("PCODE_LIVE_BROWSER_ARGS", "")),
                 "about:blank",
             ],
@@ -299,6 +381,17 @@ class LiveBrowser:
     async def set_target(self, target: str) -> None:
         await self._change(lambda: setattr(self.control, "target", target))
 
+    async def answer_next_dialog(self, *, accept: bool, text: str | None = None) -> None:
+        accepting = _Accept(text) if accept else None  # Dismissing is what happens anyway.
+        await self._change(lambda: setattr(self.control, "accepting", accepting))
+
+    def take_dialogs(self) -> list[str]:
+        """What pages asked since the last call, and the answer each got."""
+        dialogs, self.control.dialogs = self.control.dialogs, []
+        if (earlier := len(dialogs) - _DIALOGS_REPORTED) > 0:
+            return [f"{earlier} earlier ones", *dialogs[earlier:]]
+        return dialogs
+
     async def request_user(self, reason: str) -> None:
         def ask() -> None:
             self.control.reason = reason
@@ -320,6 +413,7 @@ class LiveBrowser:
         if self._thread is not None:
             await asyncio.to_thread(self._thread.join, 3)
             self._thread = None
+        self.control.deciding = self.control.dialog_open = False  # Nobody is left to end them.
         process, self.process = self.process, None
         if process is not None and process.poll() is None:
             process.terminate()
@@ -418,17 +512,31 @@ class LiveBrowser:
                     if not was_driving or message.get("held"):
                         self._broadcast()
                 elif message.get("type") == "release":
+                    await self._cancel_users_dialog()  # The agent could do nothing behind it.
                     self.control.release()
                     self._broadcast()
                 elif message.get("type") == "offer":
                     self.control.offered = str(message.get("target") or "")
+                elif message.get("type") == "shown":
+                    self.control.show(str(message.get("target") or ""))
+                    if self._agent_targets.get(self._users_dialog or "") != self.control.shown:
+                        await self._cancel_users_dialog()
+                    self._broadcast()
+                elif message.get("type") == "busy":
+                    self._busy_reports += 1
+                    self.control.set_waiting(deciding=bool(message.get("on")))
+                    self._broadcast()
         except ConnectionClosed:
             pass  # The app quit or crashed.
         finally:
             self.viewers.discard(socket)
             # Nobody is left to press Hand Back, unless the agent is waiting to be answered.
-            if not self.viewers and not self.control.reason:
-                self.control.release()
+            if not self.viewers:
+                self.control.shown = ""
+                self.control.deciding = False
+                await self._cancel_users_dialog()
+                if not self.control.reason:
+                    self.control.release()
 
     async def _settle_agent_input(self) -> None:
         """Finish what the agent had half done, and wait until Chrome has seen all of it."""
@@ -442,6 +550,79 @@ class LiveBrowser:
         await chrome.send(json.dumps({"id": _RELAY_ID, "method": "Browser.getVersion"}))
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._barrier, 0.25)
+
+    async def _cancel_users_dialog(self) -> None:
+        """The user can't answer it any more, and its page stays frozen until someone does."""
+        if (session := self._users_dialog) is not None:
+            self._users_dialog_over()
+            await self._answer_dialog(session, accept=False)
+
+    def _users_dialog_over(self) -> None:
+        self._users_dialog = None
+        self.control.set_waiting(dialog_open=False)
+        self._broadcast()
+
+    async def _check_dialog_shown(self, session: str) -> None:
+        """The app may have missed it, attaching to the tab or leaving it just then."""
+        reports = self._busy_reports
+        await asyncio.sleep(DIALOG_SHOWN_SECONDS)
+        if self._users_dialog == session and self._busy_reports == reports:
+            await self._cancel_users_dialog()
+
+    async def _answer_dialog(self, session: str, *, accept: bool, text: str | None = None) -> None:
+        params = {"accept": accept} | ({"promptText": text} if text is not None else {})
+        command = {"id": _DIALOG_ANSWER_ID, "method": "Page.handleJavaScriptDialog"}
+        if self._agent_chrome is not None:
+            command |= {"params": params, "sessionId": session}
+            await self._agent_chrome.send(json.dumps(command))
+
+    async def _keep_from_agent(self, event: dict) -> bool:
+        """Follow dialogs, and answer those that aren't the user's.
+
+        True for an event to keep from Playwright: it would answer too, and dismiss the user's.
+        """
+        method, params = event["method"], event.get("params") or {}
+        session = event.get("sessionId", "")
+        if method == "Target.attachedToTarget":
+            # A frame from another site has a session of its own, under its tab's.
+            info = params["targetInfo"]
+            tab = info["targetId"] if info["type"] == "page" else self._agent_targets.get(session)
+            self._agent_targets[params["sessionId"]] = tab or ""
+            self._openers[info["targetId"]] = info.get("openerId", "")
+            return False
+        if method == "Target.detachedFromTarget":
+            self._agent_targets.pop(params["sessionId"], None)
+            if params["sessionId"] == self._users_dialog:
+                self._users_dialog_over()
+            return False
+        if method == "Page.javascriptDialogClosed":
+            if session == self._users_dialog:
+                self._users_dialog_over()
+            return False
+        control, kind = self.control, params.get("type")
+        target = self._agent_targets.get(session, "")
+        if self.viewers and control.dialog_is_users(target):
+            self._users_dialog = session
+            control.set_waiting(dialog_open=True)
+            self._broadcast()
+            check = asyncio.create_task(self._check_dialog_shown(session))
+            self._dialog_checks.add(check)
+            check.add_done_callback(self._dialog_checks.discard)
+            return True
+        if kind == "beforeunload":
+            await self._answer_dialog(session, accept=True)  # Leave, as the page was told to.
+            return True
+        # The agent's go-ahead is for its own tab, or one that tab opened. Before its first
+        # action it has none yet.
+        accepting = None
+        if control.target in ("", target, self._openers.get(target)):
+            accepting, control.accepting = control.accepting, None
+            message = str(params.get("message", ""))[:_DIALOG_MESSAGE_CHARS]
+            answer = "accepted" if accepting else "closed" if kind == "alert" else "dismissed"
+            control.dialogs.append(f"{kind} {json.dumps(message, ensure_ascii=False)}: {answer}")
+        text = accepting.text if accepting else None
+        await self._answer_dialog(session, accept=accepting is not None, text=text)
+        return True
 
     def _show_pointer(self, message: dict) -> None:
         """Tell the app where the agent's mouse went, so the user can see what it does."""
@@ -481,6 +662,9 @@ class LiveBrowser:
 
         async with connect(self.chrome_url, max_size=None, compression=None) as chrome:
             self._agent_chrome, self._agent_down = chrome, {}
+            self._agent_targets, self._openers = {}, {}
+            if self._users_dialog is not None:
+                self._users_dialog_over()
 
             async def to_chrome() -> None:
                 async for raw in socket:
@@ -504,6 +688,8 @@ class LiveBrowser:
                         barrier = self._barrier
                         if reply == _RELAY_ID and barrier is not None and not barrier.done():
                             barrier.set_result(None)
+                        continue
+                    if _WATCHED_EVENT.match(raw) and await self._keep_from_agent(json.loads(raw)):
                         continue
                     await socket.send(raw)
 

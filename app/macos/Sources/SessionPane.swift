@@ -238,10 +238,10 @@ final class SessionPane: ObservableObject, Identifiable {
     /// A finished turn's response that hasn't been looked at here yet. Kept
     /// by session ID in the workspace, so it survives restarts.
     @Published var unseen = false
-    /// Where the transcript draws its "New" divider while this pane is shown: what the
+    /// Where unread rows start in the transcript while this pane is shown: what the
     /// user had seen of the session when they selected it with a response unread. Nil
     /// otherwise, and cleared when the pane is left.
-    var newDividerPosition: NewDivider.Position?
+    var unreadBoundary: UnreadBoundary.Position?
     /// The viewport before background output moved the tail, including when pinned.
     var previousReadingPosition: TranscriptPosition?
     /// When this pane was opened.

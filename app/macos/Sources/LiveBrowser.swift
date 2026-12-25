@@ -25,6 +25,22 @@ final class LiveBrowser: ObservableObject {
         }
     }
 
+    /// A page's alert, confirm, prompt or "leave this page?", which hidden Chrome never draws.
+    struct Dialog: Equatable {
+        let kind: String
+        let message: String
+        let site: String
+        let suggestion: String
+
+        init(_ params: [String: Any]) {
+            kind = params["type"] as? String ?? "alert"
+            message = String((params["message"] as? String ?? "").prefix(2000))
+            let url = URLComponents(string: params["url"] as? String ?? "")
+            site = (url?.host).map { host in url?.port.map { "\(host):\($0)" } ?? host } ?? "This page"
+            suggestion = params["defaultPrompt"] as? String ?? ""
+        }
+    }
+
     static let icon = "macwindow.and.cursorarrow"
 
     enum Status: Equatable { case connecting, live, closed }
@@ -40,6 +56,8 @@ final class LiveBrowser: ObservableObject {
     @Published private(set) var agentActive = false
     @Published private(set) var picking = false
     @Published var showsStats = false
+    /// The shown page is frozen until this is answered.
+    @Published private(set) var dialog: Dialog?
     @Published private(set) var stats = ""
 
     /// Tabs either of us opened. Chrome's extensions open some of their own (`strayPages`).
@@ -97,6 +115,12 @@ final class LiveBrowser: ObservableObject {
     /// Buttons whose press reached the page; only those are released there.
     private var pressedInPage: Set<String> = []
     private var handBackWaiters: [() -> Void] = []
+    /// Open on the shown page, perhaps not on screen yet.
+    private var openDialog: Dialog?
+    private var dialogsHeard = 0
+    private var pickingFiles = false
+    /// The tab the user last drove, until the agent acts there.
+    private var usersTab = ""
     private var dragTimer: Timer?
 
     private let decoder = LiveBrowserFrameDecoder()
@@ -144,6 +168,7 @@ final class LiveBrowser: ObservableObject {
     func close() {
         guard status != .closed else { return }
         status = .closed
+        (dialog, openDialog) = (nil, nil)
         for socket in [control, chrome, page] { socket?.close() }
         (control, chrome, page) = (nil, nil, nil)
         dragTimer?.invalidate()
@@ -249,19 +274,21 @@ final class LiveBrowser: ObservableObject {
     }
 
     private func detach() {
-        page?.close()
-        page = nil
+        closePage()
         shownID = nil
+        control?.send(["type": "shown", "target": ""])
         surface.show(nil)
     }
 
     private func attach(_ id: String) {
         guard status != .closed, id != shownID,
               var parts = URLComponents(url: chromeURL, resolvingAgainstBaseURL: false) else { return }
-        page?.close()
         parts.path = "/devtools/page/\(id)"
         guard let url = parts.url else { return }
+        closePage()
         shownID = id
+        // Not this one until it can hear the page: a dialog left to the user has to be heard.
+        control?.send(["type": "shown", "target": ""])
         ours.insert(id)
         surface.hidePointer()
         surface.show(nil)  // Never the last tab's picture under this one's name.
@@ -275,8 +302,25 @@ final class LiveBrowser: ObservableObject {
                     socket?.call("Page.screencastFrameAck", ["sessionId": session])
                 }
                 if let data = params["data"] as? String { decoder.decode(data, from: id) }
-            } else if message["method"] as? String == "Inspector.targetCrashed" {
-                Task { @MainActor in if self?.shownID == id { self?.surface.show(nil) } }
+                return
+            }
+            switch message["method"] as? String {
+            case "Inspector.targetCrashed":
+                Task { @MainActor in
+                    guard let self, self.shownID == id else { return }
+                    self.surface.show(nil)
+                    self.dialogClosed()
+                }
+            case "Page.javascriptDialogOpening":
+                let dialog = Dialog(params)
+                Task { @MainActor in if self?.shownID == id { self?.dialogOpened(dialog) } }
+            case "Page.javascriptDialogClosed":
+                Task { @MainActor in if self?.shownID == id { self?.dialogClosed() } }
+            case "Page.fileChooserOpened":
+                guard let input = params["backendNodeId"] as? Int else { return }
+                let many = params["mode"] as? String == "selectMultiple"
+                Task { @MainActor in if self?.shownID == id { self?.pickFiles(for: input, many: many) } }
+            default: break
             }
         } onClose: { [weak self] in
             // The tab closed (Chrome says so too) or the browser did.
@@ -286,12 +330,85 @@ final class LiveBrowser: ObservableObject {
         page = opened
         decoder.page = id
         opened.open()
-        opened.call("Page.enable")
+        opened.call("Page.enable") { [weak self] result in
+            guard result != nil else { return }
+            Task { @MainActor in
+                if let self, self.shownID == id { self.control?.send(["type": "shown", "target": id]) }
+            }
+        }
+        opened.call("Page.setInterceptFileChooserDialog", ["enabled": true])
         // Another tab in front would otherwise hide this page, and Chrome stops drawing it.
         opened.call("Emulation.setFocusEmulationEnabled", ["enabled": true])
         applySize()
         if visible { startFrames() }
         status = .live
+    }
+
+    /// Leaves the shown page. An open dialog is cancelled first: only a client that heard it
+    /// open can answer it, and the page stays frozen until one does. Asked even when none is
+    /// known, since word of one may be on its way.
+    private func closePage() {
+        let page = page
+        self.page = nil
+        dialogClosed()
+        page?.call("Page.handleJavaScriptDialog", ["accept": false]) { _ in page?.close() }
+    }
+
+    // MARK: What a page asks
+
+    private func dialogOpened(_ dialog: Dialog) {
+        openDialog = dialog
+        dialogsHeard += 1
+        let heard = dialogsHeard
+        // One the agent set off is answered on its side within milliseconds: don't flash it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.openDialog != nil, self.dialogsHeard == heard else { return }
+                guard self.visible else { return self.answerDialog(false) }
+                self.dialog = dialog
+                self.reportBusy()
+            }
+        }
+    }
+
+    private func dialogClosed() {
+        openDialog = nil
+        guard dialog != nil else { return }
+        dialog = nil
+        reportBusy()
+    }
+
+    func answerDialog(_ accept: Bool, text: String? = nil) {
+        guard openDialog != nil else { return }
+        page?.call("Page.handleJavaScriptDialog", ["accept": accept, "promptText": text ?? ""])
+        dialogClosed()
+    }
+
+    /// The user is deciding something outside the page: the agent waits, however long it takes.
+    private func reportBusy() { control?.send(["type": "busy", "on": dialog != nil || pickingFiles]) }
+
+    /// Hidden Chrome has no file picker. The agent's uploads open one too, and answer it themselves.
+    private func pickFiles(for input: Int, many: Bool) {
+        guard visible, userDriving || usersTab == shownID, !pickingFiles, let window = surface.window, let page else { return }
+        pickingFiles = true
+        reportBusy()
+        page.call("DOM.describeNode", ["backendNodeId": input]) { [weak self] result in
+            let attributes = (result?["node"] as? [String: Any])?["attributes"] as? [String] ?? []
+            Task { @MainActor in
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = LiveBrowserFiles.wantsFolder(attributes)
+                panel.canChooseFiles = !panel.canChooseDirectories
+                panel.allowsMultipleSelection = many
+                panel.prompt = "Choose"
+                panel.beginSheetModal(for: window) { response in
+                    if response == .OK {
+                        page.call("DOM.setFileInputFiles", ["files": panel.urls.map(\.path), "backendNodeId": input])
+                    }
+                    self?.pickingFiles = false
+                    self?.reportBusy()
+                }
+            }
+        }
     }
 
     // MARK: What the user sees
@@ -305,6 +422,11 @@ final class LiveBrowser: ObservableObject {
             page?.call("Page.stopScreencast")
             holdWhileDragging(false)  // The button can't be let go of here any more.
             addressFocusHandled = true
+            // Unseen, it would keep the agent waiting for good. Not at once: a view that only
+            // moves, as when the pane is maximized, leaves the window for a moment.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                MainActor.assumeIsolated { if let self, !self.visible { self.answerDialog(false) } }
+            }
         }
     }
 
@@ -351,6 +473,7 @@ final class LiveBrowser: ObservableObject {
             let active = message["agent_active"] as? Bool ?? false
             if active != agentActive { agentActive = active }
             if driving { surface.hidePointer() }
+            usersTab = message["users_tab"] as? String ?? ""
             let target = message["target"] as? String ?? ""
             if target != agentPageID {
                 agentPageID = target
@@ -374,6 +497,7 @@ final class LiveBrowser: ObservableObject {
 
     func handBack() {
         guard status != .closed else { return }
+        answerDialog(false)  // The agent could do nothing behind it.
         control?.send(["type": "release"])
         takes += 1  // An answer still on its way is to a take this undoes.
         takePending = false
@@ -390,7 +514,7 @@ final class LiveBrowser: ObservableObject {
     /// Runs `input` once the user has control: at once while they hold it, else when the
     /// host answers. Input keeps the brief hold alive; the host drops it 2.5 s after the last.
     private func whenDriving(_ input: @escaping () -> Void) {
-        guard status == .live else { return }
+        guard status == .live, dialog == nil else { return }
         let age = Date().timeIntervalSince(takeAnswered)
         let mayDrive = held || age < 1.5
         if !queued.isEmpty || checkingPress || !mayDrive {
@@ -541,6 +665,7 @@ final class LiveBrowser: ObservableObject {
         guard let url = LiveBrowserAddress.url(from: address)
             ?? BrowserSettingsStore.shared.searchEngine.searchURL(for: address)?.absoluteString else { return }
         LiveBrowserRecents.add(address, url: url)
+        answerDialog(false)
         whenDriving { [weak self] in self?.page?.call("Page.navigate", ["url": url]) }
     }
 
@@ -549,9 +674,13 @@ final class LiveBrowser: ObservableObject {
 
     func focusPage() { surface.takeKeyboard() }
 
-    func reload() { whenDriving { [weak self] in self?.page?.call("Page.reload") } }
+    func reload() {
+        answerDialog(false)
+        whenDriving { [weak self] in self?.page?.call("Page.reload") }
+    }
 
     func go(_ step: Int) {
+        answerDialog(false)
         whenDriving { [weak self] in
             let page = self?.page
             page?.call("Page.getNavigationHistory") { history in
@@ -569,6 +698,7 @@ final class LiveBrowser: ObservableObject {
         return [
             "ok": true, "status": "\(status)", "stats": meter.summary, "driver": userDriving ? "user" : "agent",
             "held": held, "start_page": showsStartPage, "url": shownPage?.url ?? "", "tabs": listedPages.map(\.url), "input_ms": meter.recent,
+            "dialog": dialog?.message ?? "",
             "menu": surface.menuForTesting?.items.map(\.title) ?? [],
             "frame": [frame.minX, height - frame.maxY, frame.width, frame.height],
         ]
@@ -740,6 +870,13 @@ struct LiveBrowserDropdown: Equatable {
             Option(label: $0["label"] as? String ?? "", enabled: $0["enabled"] as? Bool ?? true, index: $0["index"] as? Int)
         }
         selected = value["selected"] as? Int ?? -1
+    }
+}
+
+enum LiveBrowserFiles {
+    /// From a file input's attributes, which Chrome lists as name, value, name, value.
+    static func wantsFolder(_ attributes: [String]) -> Bool {
+        stride(from: 0, to: attributes.count, by: 2).contains { attributes[$0] == "webkitdirectory" }
     }
 }
 

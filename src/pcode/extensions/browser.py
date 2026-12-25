@@ -62,7 +62,9 @@ LIVE_INSTRUCTIONS = (
     "user (sign-in, a CAPTCHA, a choice only they can make), never type credentials: call "
     "`browser_request_human` and continue from the page they leave you on. You start on the "
     'tab they were looking at when they wrote to you, so "this page" is that one: take a '
-    "snapshot before navigating away."
+    "snapshot before navigating away. A confirm or prompt your action opens is dismissed and "
+    "reported with the result; when accepting is what the user wants, call "
+    "`handle_next_dialog(accept=True)` first and then repeat the action."
 )
 
 TAB_MARK_INSTRUCTIONS = (

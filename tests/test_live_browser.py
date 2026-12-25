@@ -19,6 +19,8 @@ from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 
 # Starts like Chrome does: a port file in its profile, then it stays up.
 FAKE_CHROME = """#!/bin/sh
+[ "$1" = --version ] && { echo "Google Chrome 159.0.8154.113"; exit; }
+printf '%s\\n' "$@" > "${0%/*}/arguments"
 for argument; do case "$argument" in --user-data-dir=*) profile="${argument#*=}";; esac; done
 sleep 0.3
 printf '1\\n/devtools/browser/x\\n' > "$profile/DevToolsActivePort"
@@ -37,6 +39,9 @@ async def rig(monkeypatch, tmp_path):
     async def chrome(socket):
         async for raw in socket:
             message = json.loads(raw)
+            if message.get("method") == "Test.emit":  # A test having Chrome say something.
+                await socket.send(json.dumps(message["params"]))
+                continue
             seen.append(message)
             await socket.send(json.dumps({"id": message["id"], "result": {}}))
 
@@ -149,6 +154,205 @@ async def test_an_interrupted_action_stays_refused_after_a_quick_hand_back(rig):
             "exceptionDetails"
             not in (await ask(agent, id=2, method="Runtime.callFunctionOn", params={}))["result"]
         )
+
+
+class Dialogs:
+    """Playwright's end of the relay, on a tab whose page opens dialogs."""
+
+    def __init__(self, live, agent, seen):
+        self.live, self.agent, self.seen = live, agent, seen
+
+    async def emit(self, method, session="tab", **params):
+        event = {"method": method, "params": params, "sessionId": session}
+        await self.agent.send(json.dumps({"id": 0, "method": "Test.emit", "params": event}))
+
+    async def attach(self, session, target, kind="page", parent=""):
+        info = {"targetId": target, "type": kind}
+        await self.emit("Target.attachedToTarget", parent, sessionId=session, targetInfo=info)
+
+    async def opens(self, kind="confirm", session="tab", message="Delete?") -> dict | None:
+        """Open a dialog; the relay's answer to it, or None when it is left to the user."""
+        before = len(self.answers())
+        await self.emit("Page.javascriptDialogOpening", session, type=kind, message=message)
+        await self.emit("Test.mark", session)
+        heard = []
+        while True:
+            event = json.loads(await asyncio.wait_for(self.agent.recv(), 2))
+            if event.get("method") == "Test.mark":
+                break
+            heard.append(event.get("method"))
+        assert "Page.javascriptDialogOpening" not in heard  # Or Playwright answers as well.
+        await asyncio.sleep(0.05)
+        return (self.answers()[before:] or [None])[0]
+
+    def answers(self):
+        return [m["params"] for m in self.seen if m["method"] == "Page.handleJavaScriptDialog"]
+
+
+@pytest.fixture
+async def dialogs(rig):
+    live, seen = rig
+    async with connect(live.agent_url) as agent:
+        page = Dialogs(live, agent, seen)
+        await page.attach("tab", "T1")
+        yield page
+
+
+DISMISSED = {"accept": False}
+
+
+@pytest.fixture
+async def viewer(dialogs):
+    """The app, with the page on screen."""
+    async with connect(dialogs.live.control_url) as socket:
+        await socket.send(json.dumps({"type": "shown", "target": "T1"}))
+        yield socket
+
+
+async def drives(live, viewer):
+    """The user clicks, and then leaves it alone for longer than that holds the agent off."""
+    await ask(viewer, id=1, type="take", held=False)
+    live.control.brief_until = 0.0
+
+
+async def test_a_dialog_the_user_set_off_waits_for_them(dialogs, viewer):
+    live = dialogs.live
+    await drives(live, viewer)
+    assert await dialogs.opens() is None
+    live.control.brief_until = 0.0  # However long they think about it.
+    waiting = asyncio.create_task(live.wait_for_agent_turn())
+    await asyncio.sleep(0.1)
+    assert not waiting.done()
+    await dialogs.emit("Page.javascriptDialogClosed")
+    await asyncio.sleep(0.05)
+    live.control.brief_until = 0.0
+    assert await asyncio.wait_for(waiting, 2) is True
+
+    # From a frame of another site, too.
+    await dialogs.attach("frame", "F1", kind="iframe", parent="tab")
+    assert await dialogs.opens(session="frame") is None
+    assert live.take_dialogs() == []
+
+
+async def test_the_users_late_dialog_is_theirs_while_the_agent_works_elsewhere(dialogs, viewer):
+    live = dialogs.live
+    await dialogs.attach("other", "T9")
+    await live.set_target("T9")
+    await drives(live, viewer)
+    await live.answer_next_dialog(accept=True)
+    await live.begin_action()
+    assert await dialogs.opens() is None  # Never the agent's to accept.
+    await live.end_action()
+
+
+async def test_a_dialog_where_the_agent_acted_last_is_the_agents(dialogs, viewer):
+    live = dialogs.live
+    await live.set_target("T1")
+    await drives(live, viewer)
+    await live.begin_action()
+    assert await dialogs.opens() == DISMISSED
+    await live.end_action()
+
+
+async def test_accepting_reaches_only_the_agents_tab_and_its_popups(dialogs):
+    live = dialogs.live
+    await live.set_target("T9")
+    await live.answer_next_dialog(accept=True)
+    assert await dialogs.opens() == DISMISSED
+    assert live.take_dialogs() == []  # Nor is it told to repeat something for it.
+    info = {"targetId": "T10", "type": "page", "openerId": "T9"}
+    await dialogs.emit("Target.attachedToTarget", "", sessionId="popup", targetInfo=info)
+    assert await dialogs.opens(session="popup") == {"accept": True}
+
+
+async def test_the_agent_hears_what_was_dismissed_and_can_accept_it(dialogs):
+    live = dialogs.live
+    await live.begin_action()
+    assert await dialogs.opens() == DISMISSED
+    await live.end_action()
+    assert live.take_dialogs() == ['confirm "Delete?": dismissed']
+
+    await live.answer_next_dialog(accept=True, text="yes")
+    await live.begin_action()
+    assert await dialogs.opens("beforeunload") == {"accept": True}
+    assert await dialogs.opens("prompt") == {"accept": True, "promptText": "yes"}
+    assert await dialogs.opens() == DISMISSED  # One dialog, not every one after it.
+    await live.end_action()
+    assert live.take_dialogs() == ['prompt "Delete?": accepted', 'confirm "Delete?": dismissed']
+
+    for _ in range(20):
+        live.control.dialogs.append("alert")
+    assert len(live.take_dialogs()) == 6
+
+
+async def test_accepting_lapses_unused_or_when_the_user_takes_over(dialogs):
+    live = dialogs.live
+    await live.answer_next_dialog(accept=True)
+    for _ in range(2):
+        await live.begin_action()
+        await live.end_action()
+    assert await dialogs.opens() == DISMISSED
+
+    await live.answer_next_dialog(accept=True)
+    async with connect(live.control_url) as viewer:
+        await ask(viewer, id=1, type="take", held=False)
+    assert await dialogs.opens() == DISMISSED
+
+
+@pytest.mark.parametrize("how", ["leaves", "vanishes", "hands back", "never shows it"])
+async def test_a_dialog_the_user_cannot_answer_is_cancelled(dialogs, viewer, how, monkeypatch):
+    live = dialogs.live
+    if how == "never shows it":
+        monkeypatch.setattr(live_browser, "DIALOG_SHOWN_SECONDS", 0.1)
+    await drives(live, viewer)
+    assert await dialogs.opens() is None
+    if how == "leaves":
+        await viewer.send(json.dumps({"type": "shown", "target": "T2"}))
+    elif how == "vanishes":
+        await viewer.close()
+    elif how == "hands back":
+        await viewer.send(json.dumps({"type": "release"}))
+    await asyncio.sleep(0.2)
+    assert dialogs.answers() == [DISMISSED]
+    assert not live.control.dialog_open
+
+
+async def test_a_dialog_on_screen_is_left_alone(dialogs, viewer, monkeypatch):
+    monkeypatch.setattr(live_browser, "DIALOG_SHOWN_SECONDS", 0.1)
+    live = dialogs.live
+    await drives(live, viewer)
+    assert await dialogs.opens() is None
+    for on in (True, False):  # A file picker closing doesn't answer the dialog.
+        await viewer.send(json.dumps({"type": "busy", "on": on}))
+    await live.request_user("Sign in")
+    await live.cancel_request()  # Nor does stopping the agent.
+    await asyncio.sleep(0.2)
+    assert dialogs.answers() == [] and live.control.user_driving
+
+    await dialogs.emit("Target.detachedFromTarget", "", sessionId="tab")  # Its tab closed.
+    await asyncio.sleep(0.05)
+    assert not live.control.dialog_open
+
+
+async def test_a_file_picker_keeps_the_agent_waiting(rig):
+    live, _ = rig
+    async with connect(live.control_url) as viewer:
+        await viewer.send(json.dumps({"type": "busy", "on": True}))
+        await ask(viewer, id=1, type="take", held=False)
+        live.control.brief_until = 0.0
+        assert live.control.user_driving
+        await viewer.send(json.dumps({"type": "busy", "on": False}))
+        assert await asyncio.wait_for(live.wait_for_agent_turn(), 4) is True
+
+
+async def test_chrome_does_not_say_it_is_hidden(fake_chrome, tmp_path):
+    live = LiveBrowser()
+    try:
+        await live.ensure()
+        arguments = (tmp_path / "arguments").read_text()
+    finally:
+        await live.close()
+    assert "Chrome/159.0.0.0 Safari" in arguments and "HeadlessChrome" not in arguments
 
 
 def test_control_reads_agent_once_released():

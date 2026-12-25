@@ -864,47 +864,47 @@ struct ScrollScenarioTests {
         case "divider":
             r.step("history") { doc.setItems(history(6), pinToBottom: true); r.layout() }
             r.step("divider, no scroll") {
-                doc.showNewDivider(after: .init(prompts: 5, complete: true), scroll: false)
+                doc.showUnread(after: .init(prompts: 5, complete: true), scroll: false)
             }
             r.step("divider, scroll") {
-                doc.showNewDivider(after: .init(prompts: 3, complete: true), scroll: true)
+                doc.showUnread(after: .init(prompts: 3, complete: true), scroll: true)
             }
             r.step("history again") { doc.setItems(history(6), pinToBottom: true) }
-            r.step("rescroll") { doc.revealNewDivider(rescroll: true) }
-            r.step("mid-turn") { doc.showNewDivider(after: .init(prompts: 2, complete: false), scroll: true) }
+            r.step("rescroll") { doc.revealUnread(rescroll: true) }
+            r.step("mid-turn") { doc.showUnread(after: .init(prompts: 2, complete: false), scroll: true) }
             r.step("the answer") {
-                doc.showNewDivider(
+                doc.showUnread(
                     after: .init(prompts: 5, complete: true), scroll: true, preferAnswer: true,
                     previous: .turn("t2", offset: 40))
             }
             r.step("return") { doc.returnToPreviousPosition() }
-            r.step("no more scrolling") { doc.revealNewDivider(rescroll: true) }
+            r.step("no more scrolling") { doc.revealUnread(rescroll: true) }
             r.step("tall answer") {
                 doc.setItems(history(5) + history(1, from: 6, answer: 14), pinToBottom: true)
-                doc.showNewDivider(
+                doc.showUnread(
                     after: .init(prompts: 5, complete: true), scroll: true, preferAnswer: true, previous: nil)
             }
             r.step("return with none saved") { doc.returnToPreviousPosition() }
             r.step("reader scrolls first") {
                 doc.scrollToBottomAndPin()
-                doc.showNewDivider(after: .init(prompts: 9, complete: true), scroll: true)
+                doc.showUnread(after: .init(prompts: 9, complete: true), scroll: true)
                 r.scroll(by: [-50])
                 doc.reloadHistory { for item in history(10) { doc.upsertItem(item) } }
             }
-            r.step("removed") { doc.showNewDivider(after: nil, scroll: false) }
+            r.step("removed") { doc.showUnread(after: nil, scroll: false) }
             r.step("in a group") {
                 doc.groupTools = true
-                doc.showNewDivider(after: .init(prompts: 4, complete: false), scroll: true)
+                doc.showUnread(after: .init(prompts: 4, complete: false), scroll: true)
             }
             r.step("turned by a jump") {
-                doc.showNewDivider(after: .init(prompts: 4, complete: true), scroll: true)
+                doc.showUnread(after: .init(prompts: 4, complete: true), scroll: true)
                 doc.scrollToTurn("t9")
-                doc.revealNewDivider(rescroll: true)
+                doc.revealUnread(rescroll: true)
             }
             // Before it has a size, the scroll waits.
             r.step("no size") {
                 r.resize(height: 0)
-                doc.showNewDivider(after: .init(prompts: 3, complete: true), scroll: true)
+                doc.showUnread(after: .init(prompts: 3, complete: true), scroll: true)
             }
             r.step("sized") { r.resize(height: 420) }
 
@@ -923,9 +923,9 @@ struct ScrollScenarioTests {
             r.step("sized") { r.resize(height: 420) }
             r.step("demoted") { doc.demoteNotes = true; find(4, "Looking", .assistant); r.layout() }
             r.step("over a divider") {
-                doc.showNewDivider(after: .init(prompts: 2, complete: true), scroll: true)
+                doc.showUnread(after: .init(prompts: 2, complete: true), scroll: true)
                 find(7, "Paragraph 72", .assistant)
-                doc.revealNewDivider(rescroll: true)
+                doc.revealUnread(rescroll: true)
                 r.layout()
             }
 
@@ -1108,7 +1108,7 @@ struct ScrollScenarioTests {
                     doc.setResultFooterHeight(CGFloat(size * 90))
                 case 31: doc.setTurnLive(!doc.isTurnLive) { _ in NSView() }
                 case 32:
-                    doc.showNewDivider(
+                    doc.showUnread(
                         after: .init(prompts: 1 + next(turn), complete: size > 1), scroll: size > 0,
                         preferAnswer: size > 3, previous: .turn("t2", offset: 10))
                 default:

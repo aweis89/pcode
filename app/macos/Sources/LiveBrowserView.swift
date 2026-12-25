@@ -50,6 +50,7 @@ private struct LiveBrowserView: View {
             ZStack {
                 LiveSurfaceHost(surface: browser.surface)
                 if browser.showsStartPage { LiveBrowserStartPage(browser: browser, project: pane.directory) }
+                if let dialog = browser.dialog { LiveBrowserDialog(browser: browser, dialog: dialog) }
                 if browser.status == .connecting { ProgressView().controlSize(.small) }
                 if browser.status == .closed { closed }
             }
@@ -94,6 +95,61 @@ private struct LiveBrowserView: View {
                 .padding(8)
                 .allowsHitTesting(false)
         }
+    }
+}
+
+/// What the page asks, over the page it has frozen.
+private struct LiveBrowserDialog: View {
+    @ObservedObject var browser: LiveBrowser
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    let dialog: LiveBrowser.Dialog
+    @State private var text = ""
+    @FocusState private var typing: Bool
+
+    private var leaving: Bool { dialog.kind == "beforeunload" }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.25).contentShape(Rectangle()).onTapGesture {}
+            VStack(alignment: .leading, spacing: 12) {
+                Text(leaving ? "Leave this page?" : "\(dialog.site) says").font(.headline)
+                ScrollView {
+                    Text(verbatim: leaving ? "Changes you made may not be saved." : dialog.message)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)
+                if dialog.kind == "prompt" {
+                    TextField("", text: $text)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($typing)
+                        .onSubmit { answer(true) }
+                        .onExitCommand { answer(false) }
+                        .accessibilityLabel("Answer")
+                }
+                HStack {
+                    Spacer()
+                    if dialog.kind != "alert" { Button(leaving ? "Stay" : "Cancel") { answer(false) } }
+                    Button(leaving ? "Leave" : "OK") { answer(true) }.buttonStyle(.borderedProminent)
+                }
+            }
+            .font(.callout)
+            .padding(16)
+            .frame(maxWidth: 340)
+            .background(surfaceColors.background, in: RoundedRectangle(cornerRadius: 10))
+            .shadow(radius: 12)
+            .padding(16)
+        }
+        .onAppear {
+            text = dialog.suggestion
+            // Only from the page: a draft elsewhere keeps the keyboard.
+            typing = dialog.kind == "prompt" && browser.surface.window?.firstResponder === browser.surface
+        }
+    }
+
+    private func answer(_ accept: Bool) {
+        browser.answerDialog(accept, text: dialog.kind == "prompt" ? text : nil)
+        browser.focusPage()
     }
 }
 

@@ -43,6 +43,28 @@ key. Only the question of who may drive goes through the host.
   back first.
 - Scrolling and hovering while the agent is acting do nothing, so watching is safe.
 
+## Dialogs and file pickers
+
+Hidden Chrome draws neither, and Playwright dismisses every dialog it hears of.
+
+- The relay decides whose a dialog is, and Playwright is told of none. It is the user's if its
+  tab is on their screen (`shown`) and they are driving, or were the last to act on that tab
+  (`users_tab`); the app draws it over the page. The relay answers any other: dismissed,
+  unless `handle_next_dialog` said otherwise, which holds only for the agent's own tab. What
+  it said is added to the agent's tool result.
+- The app says which tab is `shown` only once it can hear that page. If it still misses a
+  dialog left to it, the relay cancels that after 3 s without a `busy`.
+- The app hears every dialog on the shown page, and draws one only if it is still open after
+  150 ms. That also covers a page no agent has connected to, where nobody else would answer.
+- Hiding the browser cancels its dialog, or the agent would wait on one nobody sees.
+- While a dialog or file picker is up the app reports `busy`, and the agent waits. The page
+  is frozen behind a dialog, so an agent that went ahead would hang.
+- Only a client that was connected when a dialog opened can answer it. So the app cancels one
+  before leaving its tab, and the relay cancels it if the app goes away. If no agent had
+  connected by then, that page stays frozen until its tab is closed.
+- The app and Playwright can both intercept file pickers, and both hear of each. The app
+  shows a picker only for a tab the user drove last.
+
 ## Tabs
 
 - Hiding the tab leaves Chrome running. Closing the last tab, or **Quit Browser**, ends it.
@@ -70,8 +92,8 @@ key. Only the question of who may drive goes through the host.
 - For tests, `PCODE_LIVE_BROWSER_ARGS` adds Chrome flags;
   `'--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'` keeps it offline.
 - **Hidden Chrome draws no native popups.** Dropdowns become an `NSMenu` here. Date
-  and color pickers, file choosers, context menus, and dropdowns inside
-  cross-origin frames don't show yet; JavaScript dialogs are dismissed by Playwright.
+  and color pickers, context menus, and dropdowns and file choosers inside
+  cross-origin frames don't show yet.
 - Hidden Chrome has its own clipboard, so copy and paste go through the page's
   selection and carry plain text only.
 - A killed host can't close its Chrome, and nobody can see it. The next live browser
@@ -95,5 +117,5 @@ In the app at 395x694, keys took about 25 ms and a constantly repainting page ra
 ## Not done
 
 Logins don't outlive the browser (the profile is deleted on close), there is no
-password manager, and hidden Chrome's user agent says `HeadlessChrome`, which some
-sign-in pages refuse.
+password manager. Chrome is started with the user agent it has when it isn't hidden, but
+pages can still see `navigator.webdriver`, so a strict sign-in page may refuse it.

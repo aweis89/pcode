@@ -3665,11 +3665,11 @@ final class Workspace: ObservableObject {
     /// The window became key or came on screen: the session it shows starts being read.
     func selectedMaybeSeen() {
         // A session can finish while its window is in the background, without a remount.
-        if let pane = selectedPane, pane.unseen, pane.newDividerPosition == nil, isViewed(pane),
+        if let pane = selectedPane, pane.unseen, pane.unreadBoundary == nil, isViewed(pane),
            let position = pane.sessionID.flatMap(resources.readState.lastSeenPosition) {
-            pane.newDividerPosition = position
+            pane.unreadBoundary = position
             let completed = pane.activity == .idle
-            pane.shownTranscript?.transcriptDocumentView.showNewDivider(
+            pane.shownTranscript?.transcriptDocumentView.showUnread(
                 after: position, scroll: completed, preferAnswer: completed, previous: pane.previousReadingPosition)
         }
         sidebarList.captureSelectedPosition()
@@ -3682,9 +3682,9 @@ final class Workspace: ObservableObject {
         cancelDwell()
         guard let pane = selectedPane else { return }
         recordLastSeen(pane)
-        if !pane.unseen, pane.newDividerPosition != nil {
-            pane.newDividerPosition = nil
-            pane.shownTranscript?.transcriptDocumentView.showNewDivider(after: nil, scroll: false)
+        if !pane.unseen, pane.unreadBoundary != nil {
+            pane.unreadBoundary = nil
+            pane.shownTranscript?.transcriptDocumentView.showUnread(after: nil, scroll: false)
         }
     }
 
@@ -3736,7 +3736,7 @@ final class Workspace: ObservableObject {
         let prompts = document.mainPromptCount
         guard prompts > 0 else { return }
         pane.previousReadingPosition = document.navigationPosition(snapshotBottom: true)
-        resources.readState.recordLastSeen(NewDivider.Position(
+        resources.readState.recordLastSeen(UnreadBoundary.Position(
             prompts: prompts, complete: pane.activity != .running && pane.activity != .waiting), for: id)
     }
 
@@ -4135,11 +4135,11 @@ final class Workspace: ObservableObject {
             // The composer being left keeps its unsent text as a draft (`drafts.py`).
             leaving.composer.saveDrafts()
             recordLastSeen(leaving)
-            leaving.newDividerPosition = nil
+            leaving.unreadBoundary = nil
         }
         if changing {
-            // Unread as it is opened: the transcript marks where the new part starts.
-            pane.newDividerPosition = pane.unseen
+            // Unread as it is opened: the transcript opens at the new part.
+            pane.unreadBoundary = pane.unseen
                 ? pane.sessionID.flatMap(resources.readState.lastSeenPosition)
                 : nil
             sidebarList.willSelect(pane)
