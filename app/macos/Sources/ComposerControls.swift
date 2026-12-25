@@ -114,7 +114,7 @@ struct ComposerModelPillLabel: View {
     var effort: String?
     /// What the model is doing, which its logo moves to; nil while idle.
     var activity: ActivityState?
-    /// The session retries or waits on the user, which turns the logo amber.
+    /// The session retries, waits on the user or lost its host, which turns the logo amber.
     var needsAttention = false
     /// The provider whose logo stays once the row has no room for its name.
     var logoProvider: String?
