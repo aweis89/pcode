@@ -1,6 +1,7 @@
 """Starting a hidden Chrome on a profile of ours."""
 
 import asyncio
+import getpass
 import json
 import os
 import plistlib
@@ -42,20 +43,84 @@ def browser_app() -> str:
 def executable(chosen: str) -> str:
     """The browser to run. One the user chose is never swapped for Chrome: an employer may
     manage that one, which is a reason to choose."""
-    if not chosen:
-        if found := chrome_executable():
-            return found
+    path = Path(chosen or chrome_executable() or "")
+    if not path.name:
         raise RuntimeError("The live browser needs Google Chrome installed.")
-    path = Path(chosen)
     if path.suffix == ".app":
-        try:
-            info = plistlib.loads((path / "Contents" / "Info.plist").read_bytes())
-            path = path / "Contents" / "MacOS" / info["CFBundleExecutable"]
-        except OSError, KeyError, ValueError, ExpatError:
-            pass
-    if not (path.is_file() and os.access(path, os.X_OK)):
+        name = _plist(path / "Contents" / "Info.plist").get("CFBundleExecutable")
+        if isinstance(name, str) and name:
+            path = path / "Contents" / "MacOS" / name
+    if chosen and not (path.is_file() and os.access(path, os.X_OK)):
         raise RuntimeError(f"`live_browser_app` is set to {chosen}, which isn't a browser.")
+    if _bundle_id(path).startswith("com.vivaldi."):
+        raise RuntimeError(
+            "Vivaldi draws pages at the wrong size, so clicks would miss. Set "
+            "`live_browser_app` to another browser, such as Chrome, Chromium or Edge."
+        )
     return str(path)
+
+
+def _bundle(executable: str | Path) -> Path | None:
+    """The `.app` a program is in."""
+    return next((p for p in Path(executable).resolve().parents if p.suffix == ".app"), None)
+
+
+def _bundle_id(executable: str | Path) -> str:
+    if (app := _bundle(executable)) is None:
+        return ""
+    info = _plist(app / "Contents" / "Info.plist")
+    return str(info.get("CFBundleIdentifier") or "")
+
+
+def _plist(path: Path) -> dict:
+    try:
+        found = plistlib.loads(path.read_bytes())
+    except OSError, ValueError, ExpatError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+# Where macOS keeps what an organization's device management sets, for the Mac and per user.
+MANAGED_PREFERENCES = Path("/Library/Managed Preferences")
+# Browsers to offer in place of a managed one, the closest to Chrome first.
+_UNMANAGED = ("Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser")
+APPLICATIONS = Path("/Applications")
+
+
+def _forces_extensions(bundle_id: str) -> bool:
+    """Whether an organization can put extensions in this browser, whatever its profile.
+
+    An enrollment token counts: the policies then come from its servers, not from this Mac.
+    """
+    if not bundle_id:
+        return False
+    for folder in (MANAGED_PREFERENCES, MANAGED_PREFERENCES / getpass.getuser()):
+        policy = _plist(folder / f"{bundle_id}.plist")
+        if policy.get("CloudManagementEnrollmentToken") or policy.get("ExtensionInstallForcelist"):
+            return True
+        settings = policy.get("ExtensionSettings")
+        if isinstance(settings, dict) and any(
+            isinstance(rule, dict)
+            and rule.get("installation_mode") in ("force_installed", "normal_installed")
+            for rule in settings.values()
+        ):
+            return True
+    return False
+
+
+def managed(executable: str) -> dict[str, str] | None:
+    """The browser's name when an organization manages it, and another to use `instead`."""
+    if not _forces_extensions(_bundle_id(executable)):
+        return None
+    instead = ""
+    for name in _UNMANAGED:
+        app = APPLICATIONS / f"{name}.app"
+        bundle_id = str(_plist(app / "Contents" / "Info.plist").get("CFBundleIdentifier") or "")
+        if bundle_id and not _forces_extensions(bundle_id):
+            instead = str(app)
+            break
+    app = _bundle(executable)
+    return {"browser": app.stem if app else "", "instead": instead}
 
 
 def user_agent(executable: str) -> str | None:
@@ -72,8 +137,6 @@ def user_agent(executable: str) -> str | None:
         return None
     if not (found := re.search(r"\b(\d+)(?:\.\d+){3}\b", version)):
         return None
-    if version.startswith("Vivaldi"):
-        return None  # Its version is its own, not that of the Chrome it is built on.
     return (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
         f"(KHTML, like Gecko) Chrome/{found[1]}.0.0.0 Safari/537.36"

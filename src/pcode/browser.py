@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
-from pcode import browser_reply
+from pcode import browser_controls, browser_reply
 
 # A coding agent's usual target is its own dev server on localhost, which the
 # Harness default (an SSRF guard for untrusted deployments) would refuse.
@@ -660,6 +660,10 @@ def _toolset_class():
                     return _PENDING_CREDENTIAL
                 state = self.__dict__
                 state.pop("_pcode_reading", None)
+                aim = browser_controls.AIM.get() if action in browser_controls.ACTIONS else None
+                watched = aim and browser_controls.Watched(page, action, aim)
+                if watched:
+                    await watched.begin()
                 if action in browser_reply.ACTIONS | browser_reply.LOADS:
                     if not state.pop("_pcode_compare", True) or action in browser_reply.LOADS:
                         state.pop("_pcode_read", None)
@@ -671,6 +675,11 @@ def _toolset_class():
                             del state["_pcode_watch"]
                 else:
                     result = await body(page, deadlines)
+                if watched and isinstance(result, str) and not result.startswith("Error"):
+                    if said := await watched.end():
+                        # After the line on what was done, ahead of the page's text.
+                        done, gap, text = result.partition("\n\n")
+                        result = f"{done}\n{said}{gap}{text}"
                 if isinstance(result, str):
                     secrets = await secrets_in(page)
                     if reading := state.pop("_pcode_reading", None):
@@ -705,6 +714,20 @@ def _toolset_class():
             typed = self.__dict__.setdefault("_pcode_typed", set())
             return [v for v in await _credential_values(page) if v not in typed]
 
+        async def click(self, selector: str, timeout_ms: int | None = None) -> str:
+            with browser_controls.aimed(selector):
+                return await super().click(selector, timeout_ms)
+
+        click.__doc__ = PlaywrightBrowserToolset.click.__doc__
+
+        async def select_option(
+            self, selector: str, values: list[str], timeout_ms: int | None = None
+        ) -> str:
+            with browser_controls.aimed(selector):
+                return await super().select_option(selector, values, timeout_ms)
+
+        select_option.__doc__ = PlaywrightBrowserToolset.select_option.__doc__
+
         async def navigate(self, url: str, timeout_ms: int | None = None) -> str:
             self.__dict__["_pcode_detail"] = browser_reply.site(url)
             return await super().navigate(url, timeout_ms)
@@ -715,7 +738,8 @@ def _toolset_class():
             self, key: str, selector: str | None = None, timeout_ms: int | None = None
         ) -> str:
             self.__dict__["_pcode_detail"] = browser_reply.named_key(key)
-            return await super().press_key(key, selector, timeout_ms)
+            with browser_controls.aimed(selector):
+                return await super().press_key(key, selector, timeout_ms)
 
         press_key.__doc__ = PlaywrightBrowserToolset.press_key.__doc__
 
@@ -727,7 +751,8 @@ def _toolset_class():
             timeout_ms: int | None = None,
         ) -> str:
             self.__dict__.setdefault("_pcode_typed", set()).add(text)
-            return await super().type_text(selector, text, sequential, timeout_ms)
+            with browser_controls.aimed(selector, text):
+                return await super().type_text(selector, text, sequential, timeout_ms)
 
         # The tool's description comes from the docstring; keep Harness's.
         type_text.__doc__ = PlaywrightBrowserToolset.type_text.__doc__

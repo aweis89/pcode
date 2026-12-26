@@ -28,6 +28,17 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     /// The recording under way, or an ended one the agent hasn't collected yet.
     @Published var recorder: GUIRecorder?
     var startingRecording = false
+    /// The user has been shown the agent's apps. Put away while they run, they stay away.
+    private var introduced = false
+    private var isShown: () -> Bool = { false }
+
+    /// Shows the apps, by `show`, the first time the agent opens one.
+    func introduce(isShown: @escaping () -> Bool, show: () -> Void) {
+        guard !introduced else { return }
+        introduced = true
+        self.isShown = isShown
+        show()
+    }
     /// The user brought the apps to their own display; the sweep leaves them there.
     @Published var takenOver = false
     @Published var activation: Activation = .unasked
@@ -105,7 +116,11 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         apps.removeAll { $0.pid == pid }
         if lastPID == pid { lastPID = apps.last?.pid }
         // However the last app went, nothing is left to record.
-        if apps.isEmpty { recorder?.finish(note: "The app is gone.") }
+        if apps.isEmpty {
+            recorder?.finish(note: "The app is gone.")
+            // Still watching: closing the empty tab then says nothing about the next app.
+            if isShown() { introduced = false }
+        }
     }
 
     func isSimulator(_ pid: pid_t) -> Bool { allowlist.simulator == pid }

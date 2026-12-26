@@ -661,9 +661,12 @@ def test_attach_opens_the_debugging_switch_when_chrome_is_not_listening(
     assert launched[-1] == [str(linux), page]
 
 
-def test_command_arguments_are_described_for_completion(tmp_path):
+def test_command_arguments_are_described_for_completion(tmp_path, fresh_state):
     _, extension = browser_extension(tmp_path)
     (command,) = extension.commands
+    assert command.argument_provider() == ("live", "launch", "attach")  # Nothing to turn off.
+    fresh_state.enabled = True
+    assert command.argument_provider() == ("off", "status")
     assert set(command.argument_descriptions) == set(command.arguments)
     assert "remote debugging" in command.argument_descriptions["attach"]
 
@@ -858,6 +861,7 @@ def _toolset_on(fresh_state, page):
 
 def _fake_page(**overrides):
     quiet = {"on": lambda *_: None, "remove_listener": lambda *_: None}
+    quiet["query_selector"] = AsyncMock(return_value=None)
     page = SimpleNamespace(**{"url": "https://x/doc", "frames": [], **quiet, **overrides})
     page.frames = page.frames or [page]  # The main frame alone: no child frames.
     return page

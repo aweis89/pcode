@@ -238,6 +238,7 @@ class LiveBrowser:
         self._path = secrets.token_urlsafe(16)
         self.chrome_url = ""
         self._executable = ""
+        self.managed: dict[str, str] | None = None  # See `live_chrome.managed`.
         self.introduced = False  # The user has been shown the agent using it.
         self.viewers: set[Any] = set()
         self._agent_chrome: Any = None
@@ -285,6 +286,7 @@ class LiveBrowser:
             return False
         await asyncio.to_thread(sweep_stale, live_root())
         self._executable = executable = live_chrome.executable(self._app)
+        self.managed = live_chrome.managed(executable)
         if self.logins is not None and not self.profile.exists():
             self.profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             await self.logins.copy_to(self.profile)
@@ -451,6 +453,8 @@ class LiveBrowser:
         state = self.control.snapshot()
         if self.logins is not None:
             state["logins"] = {"project": self.logins.project.name, "saved": self.logins.saved}
+        if self.managed is not None:
+            state["managed"] = self.managed
         return state
 
     def _change_logins(self, action: str, *, update: bool) -> None:

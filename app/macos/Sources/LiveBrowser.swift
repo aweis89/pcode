@@ -52,9 +52,26 @@ final class LiveBrowser: ObservableObject {
         }
     }
 
+    /// The browser's own organization can add extensions to it, which can read every page.
+    struct Managed: Equatable {
+        let browser: String
+        /// Another one on this Mac that nobody manages, as an app's path, or "".
+        let instead: String
+
+        init?(_ value: Any?) {
+            guard let value = value as? [String: Any], let browser = value["browser"] as? String else { return nil }
+            self.browser = browser.isEmpty ? "this browser" : browser
+            instead = value["instead"] as? String ?? ""
+        }
+
+        var insteadName: String { ((instead as NSString).lastPathComponent as NSString).deletingPathExtension }
+    }
+
     struct Notice: Equatable {
         let text: String
         let failed: Bool
+
+        init(_ text: String) { (self.text, failed) = (text, false) }
 
         init(action: String, error: String, project: String) {
             failed = !error.isEmpty
@@ -91,6 +108,15 @@ final class LiveBrowser: ObservableObject {
     @Published private(set) var logins: Logins?
     @Published private(set) var changingLogins = false
     @Published var confirmingSave = false
+    /// The user seems to have just signed in somewhere: offer to keep it.
+    @Published private(set) var offersToSave = false
+    private var declinedToSave = false
+    /// The tab a password was sent from, until it is known whether it was accepted.
+    private var signingInOn: String?
+    @Published private(set) var managed: Managed?
+    /// Where having read the notice about `managed` is remembered, by browser.
+    var defaults = UserDefaults.standard
+    static let managedSeenKey = "LiveBrowserManagedSeen"
     /// How saving or forgetting them went.
     @Published private(set) var notice: Notice?
     /// The shown page is frozen until this is answered.
@@ -523,6 +549,8 @@ final class LiveBrowser: ObservableObject {
             usersTab = message["users_tab"] as? String ?? ""
             let logins = Logins(message["logins"])
             if logins != self.logins { self.logins = logins }
+            let managed = Managed(message["managed"]).flatMap { hasRead($0) ? nil : $0 }
+            if managed != self.managed { self.managed = managed }
             agentDoes(LiveAgentAction(message["action"]))
             let target = message["target"] as? String ?? ""
             if target != agentPageID {
@@ -610,8 +638,68 @@ final class LiveBrowser: ObservableObject {
     func saveLogins() { changeLogins("save_logins") }  // The host refuses an update of none.
     func forgetLogins() { changeLogins("forget_logins") }
 
+    /// Called as the user presses Return or the mouse button, before the page hears of it.
+    private func watchForSignIn() {
+        guard logins != nil, !offersToSave, !declinedToSave, signingInOn == nil, let id = shownID else { return }
+        evaluate(LiveBrowserScripts.passwordFilled) { [weak self] filled in
+            guard let self, filled as? Bool == true, signingInOn == nil, shownID == id else { return }
+            signingInOn = id
+            checkSignIn(on: id, tries: 15)
+        }
+    }
+
+    /// Signed in once the page no longer asks for a password, however it got there.
+    private func checkSignIn(on id: String, tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard tries > 0, self.shownID == id, self.status == .live else { return self.signingInOn = nil }
+                // No answer, as between two pages, counts for nothing.
+                var asks = true
+                self.evaluate(LiveBrowserScripts.asksForPassword) { asks = $0 as? Bool ?? true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    MainActor.assumeIsolated {
+                        guard !asks, self.shownID == id else { return self.checkSignIn(on: id, tries: tries - 1) }
+                        self.signingInOn = nil
+                        self.signedIn()
+                    }
+                }
+            }
+        }
+    }
+
+    func signedIn() {
+        if logins != nil, !declinedToSave, !changingLogins { offersToSave = true }
+    }
+
+    func declineToSave() {
+        offersToSave = false
+        declinedToSave = true  // For as long as this browser runs.
+    }
+
+    // MARK: A managed browser
+
+    private func hasRead(_ managed: Managed) -> Bool {
+        (defaults.stringArray(forKey: Self.managedSeenKey) ?? []).contains(managed.browser)
+    }
+
+    func dismissManaged() {
+        guard let managed else { return }
+        defaults.set((defaults.stringArray(forKey: Self.managedSeenKey) ?? []) + [managed.browser], forKey: Self.managedSeenKey)
+        self.managed = nil
+    }
+
+    /// From the next browser on: this one may have pages open, and the agent at work in them.
+    func useInstead(savePreference: (String, String) -> Void = { NativeCommands.savePreference($0, $1) }) {
+        guard let managed, !managed.instead.isEmpty else { return }
+        savePreference("live_browser_app", managed.instead)
+        dismissManaged()
+        show(Notice("Set. To switch to \(managed.insteadName) now, choose Quit Browser in the … menu, then open it again."))
+    }
+
     private func changeLogins(_ type: String) {
         guard status != .closed, !changingLogins else { return }
+        offersToSave = false
         changingLogins = true
         notice = nil
         control?.send(["type": type, "update": logins?.saved == true])
@@ -710,6 +798,7 @@ final class LiveBrowser: ObservableObject {
     /// Later input waits for the answer, or the release would overtake the press.
     private func press(at point: CGPoint, _ params: [String: Any]) {
         meter.input()
+        watchForSignIn()
         checkingPress = true
         var answered = false
         let finish: @MainActor (Any?) -> Void = { [weak self] value in
@@ -770,6 +859,7 @@ final class LiveBrowser: ObservableObject {
     func key(_ params: [String: Any]) {
         let up = params["type"] as? String == "keyUp"
         whenDriving { [weak self] in
+            if !up, params["key"] as? String == "Enter" { self?.watchForSignIn() }
             if !up { self?.meter.input() }  // Letting go rarely changes the page.
             self?.page?.call("Input.dispatchKeyEvent", params)
         }
@@ -838,6 +928,7 @@ final class LiveBrowser: ObservableObject {
             "ok": true, "status": "\(status)", "stats": meter.summary, "driver": userDriving ? "user" : "agent",
             "held": held, "reason": reason, "action": action?.caption ?? "", "agent": surface.agent.debugState, "start_page": showsStartPage, "url": shownPage?.url ?? "", "tabs": listedPages.map(\.url), "input_ms": meter.recent,
             "dialog": dialog?.message ?? "", "logins_saved": logins?.saved ?? false, "notice": notice?.text ?? "",
+            "offers_to_save": offersToSave, "managed": managed?.browser ?? "",
             "menu": surface.menuForTesting?.items.map(\.title) ?? [],
             "frame": [frame.minX, height - frame.maxY, frame.width, frame.height],
         ]
@@ -1082,6 +1173,18 @@ enum LiveBrowserScripts {
           if (!r.width || !r.height || r.width * r.height > innerWidth * innerHeight * 0.4) return null;
           return [r.x, r.y, r.width, r.height];
         """
+
+    private static func passwords(_ test: String) -> String {
+        """
+        (() => { const find = (root) => [...root.querySelectorAll('*')].some(e =>
+            (e.matches('input[type=password], input[autocomplete=current-password]') && e.getClientRects().length && (\(test)))
+            || (e.shadowRoot && find(e.shadowRoot)));
+          return document.readyState === 'loading' ? null : find(document); })()
+        """
+    }
+
+    static let passwordFilled = passwords("e.value.length > 0")
+    static let asksForPassword = passwords("true")
 
     static let selection = """
         (() => { const e = document.activeElement;

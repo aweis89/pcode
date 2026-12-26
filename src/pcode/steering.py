@@ -176,21 +176,42 @@ def steering_mark(ctx) -> int:
     return sum(capability.deliveries for capability in _steering(ctx))
 
 
+_messages_sent = 0
+
+
+def message_sent() -> None:
+    """The user sent this process's session a message meant for the turn under way."""
+    global _messages_sent
+    _messages_sent += 1
+
+
+def messages_sent() -> int:
+    """For a sub-agent's waits: it has no steering of its own to see a message in."""
+    return _messages_sent
+
+
 async def wait_unless_steered(
-    ctx, work, *, since: int, may_end=lambda: True, for_other_results: bool = True
+    ctx,
+    work,
+    *,
+    since: int,
+    may_end=lambda: True,
+    for_other_results: bool = True,
+    messaged=lambda: False,
 ):
     """Await `work`, or cancel it and raise `WaitEnded` once the user's message needs the model.
 
     Only for work that is safe to stop watching: a wait on something that carries
     on without us. `may_end` holds the check off until that is so. `since` is
     the tool's `steering_mark`. `for_other_results` also ends it soon after a message when
-    it keeps other tools' results from the model.
+    it keeps other tools' results from the model. `messaged` is another way for a message to
+    have arrived.
     """
     task = asyncio.ensure_future(work)
     try:
         while not task.done():
             if may_end():
-                if steering_pending(ctx) or steering_mark(ctx) != since:
+                if steering_pending(ctx) or steering_mark(ctx) != since or messaged():
                     raise WaitEnded("The user sent a follow-up, so the wait ended.")
                 if for_other_results and holding_back_results(ctx):
                     raise WaitEnded(

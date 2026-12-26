@@ -49,6 +49,64 @@ import Testing
         #expect(answered == 2 && handedBack == 1)
     }
 
+    @Test func savingLoginsIsOfferedAfterSigningInUntilDeclined() throws {
+        let browser = try browser()
+        browser.signedIn()
+        #expect(!browser.offersToSave)  // This host can't keep any.
+        var message = state()
+        message["logins"] = ["project": "shop", "saved": false]
+        browser.heardFromHost(message)
+        browser.signedIn()
+        #expect(browser.offersToSave)
+        browser.askToSaveLogins()
+        #expect(browser.confirmingSave && browser.offersToSave)
+        browser.saveLogins()
+        #expect(!browser.offersToSave && browser.changingLogins)
+        browser.heardFromHost(["type": "logins", "action": "save", "error": ""])
+        browser.signedIn()
+        browser.declineToSave()
+        browser.signedIn()
+        #expect(!browser.offersToSave)
+    }
+
+    @Test func aManagedBrowserIsPointedOutOnceWithAnotherToUse() throws {
+        let defaults = try #require(UserDefaults(suiteName: "live-managed-\(UUID().uuidString)"))
+        var message = state()
+        message["managed"] = ["browser": "Google Chrome", "instead": "/Applications/Chromium.app"]
+        let first = try browser()
+        first.defaults = defaults
+        first.heardFromHost(message)
+        #expect(first.managed?.insteadName == "Chromium")
+        var saved: [String] = []
+        first.useInstead { saved = [$0, $1] }
+        #expect(saved == ["live_browser_app", "/Applications/Chromium.app"])
+        #expect(first.managed == nil && first.notice?.text.contains("Chromium") == true)
+        let next = try browser()
+        next.defaults = defaults
+        next.heardFromHost(message)
+        #expect(next.managed == nil)
+    }
+
+    @Test func theAgentsAppsAreShownOnceUnlessTheyAllQuitWhileWatched() {
+        let composer = ComposerSession(
+            directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe0001", existingHostID: "cafe0001")
+        let pane = SessionPane(composer: composer, directory: "/tmp", projectPath: "/tmp", sessionID: "apps")
+        let sandbox = GUISandboxSession(id: "apps", directory: "/tmp")
+        let inspector = pane.inspectorState
+        inspector.close()
+        sandbox.admit(1, name: "Shop")
+        pane.introduceApps(sandbox.introduce)
+        #expect(inspector.isOpen && inspector.activeTab == .gui)
+        sandbox.forget(1)
+        inspector.close()  // Nothing was left to see, so the next one is shown again.
+        sandbox.admit(1, name: "Shop")
+        pane.introduceApps(sandbox.introduce)
+        #expect(inspector.isOpen)
+        inspector.close()
+        pane.introduceApps(sandbox.introduce)
+        #expect(!inspector.isOpen)  // Put away while it ran.
+    }
+
     @Test func captionsNameTheSiteAndTheKeyButNeverText() throws {
         func caption(_ name: String, _ detail: String = "") throws -> String {
             try #require(LiveAgentAction(["name": name, "detail": detail])).caption

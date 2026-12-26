@@ -320,6 +320,7 @@ class ExtensionAPI:
         arguments: tuple[str, ...] = (),
         aliases: tuple[str, ...] = (),
         argument_descriptions: dict[str, str] | None = None,
+        argument_provider: Callable[[], tuple[str, ...]] | None = None,
         complete_paths: bool = False,
         free_arguments: bool | None = None,
     ) -> None:
@@ -330,6 +331,7 @@ class ExtensionAPI:
         Without `arguments`, any text is accepted; with them, only those values
         unless `free_arguments=True` keeps them as completions for free text.
         `argument_descriptions` labels each in the completion menu.
+        `argument_provider` picks which of them are worth offering right now.
         `complete_paths` completes the argument, after any leading `--option`
         words, as a filesystem path. Names taken by pcode itself are reported
         and skipped, never overridden.
@@ -358,6 +360,7 @@ class ExtensionAPI:
                 free_arguments=not arguments if free_arguments is None else free_arguments,
                 group="Extensions",
                 argument_descriptions=argument_descriptions,
+                argument_provider=argument_provider,
                 argument_completer=completer,
             )
         )

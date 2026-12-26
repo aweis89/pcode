@@ -47,6 +47,8 @@ private struct LiveBrowserView: View {
             if browser.listedPages.count > 1 { LiveBrowserTabs(browser: browser) }
             LiveBrowserToolbar(browser: browser, pane: pane)
             if browser.isAsking { request.transition(.opacity) }
+            if let managed = browser.managed { managedNotice(managed) }
+            if browser.offersToSave, !browser.isAsking { saveOffer }
             ZStack {
                 LiveSurfaceHost(surface: browser.surface)
                 if browser.showsStartPage { LiveBrowserStartPage(browser: browser, project: pane.directory) }
@@ -97,6 +99,32 @@ private struct LiveBrowserView: View {
         .background(Color.pcodeAttention.opacity(0.13))
         .overlay(alignment: .bottom) { Rectangle().fill(Color.pcodeAttention.opacity(0.35)).frame(height: 1) }
         .accessibilityElement(children: .contain)
+    }
+
+    private func managedNotice(_ managed: LiveBrowser.Managed) -> some View {
+        LiveBrowserStrip(
+            image: "building.2",
+            text: "Your organization manages \(managed.browser). Extensions it adds run here too, and some can read every page."
+        ) {
+            if !managed.instead.isEmpty {
+                Button("Use \(managed.insteadName)") { browser.useInstead() }
+                    .help("New browsers will be \(managed.insteadName). Logins saved in \(managed.browser) don't move to it.")
+            }
+            Button("OK") { browser.dismissManaged() }
+        }
+    }
+
+    private var saveOffer: some View {
+        let project = browser.logins?.project ?? "this project"
+        let saved = browser.logins?.saved == true
+        return LiveBrowserStrip(
+            image: "key.fill",
+            text: saved ? "Signed in? Add it to the logins saved for \(project)." : "Signed in? Stay signed in the next time you open a browser in \(project)."
+        ) {
+            Button("Not Now") { browser.declineToSave() }
+            Button(saved ? "Update Logins" : "Save Logins…") { browser.askToSaveLogins() }
+                .buttonStyle(.borderedProminent)
+        }
     }
 
     private var loginsNotice: some View {
@@ -242,6 +270,26 @@ private struct LiveBrowserTabItem: View {
     }
 }
 
+/// One thing to know about the browser, above its page.
+private struct LiveBrowserStrip<Actions: View>: View {
+    let image: String
+    let text: String
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: image).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(text).font(.callout).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            actions.controlSize(.small).fixedSize()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(.primary.opacity(0.05))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 private struct LiveBrowserToolbar: View {
     @ObservedObject var browser: LiveBrowser
     let pane: SessionPane
@@ -269,6 +317,7 @@ private struct LiveBrowserToolbar: View {
                     takeOver: browser.takeOver, handBack: browser.handBack)
             }
             .disabled(!usable)
+            if let logins = browser.logins { loginsMenu(logins) }
             menu
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
@@ -283,15 +332,6 @@ private struct LiveBrowserToolbar: View {
                     ForEach(browser.strayPages) { page in Button(page.name) { browser.show(page.id) } }
                 }
             }
-            if let logins = browser.logins {
-                Section("Logins for \(logins.project)") {
-                    Button(logins.saved ? "Update Saved Logins" : "Save Logins…") {
-                        browser.askToSaveLogins()
-                    }
-                    if logins.saved { Button("Forget Saved Logins") { browser.forgetLogins() } }
-                }
-                .disabled(browser.changingLogins || !usable)
-            }
             Toggle("Show Frame Rate and Input Delay", isOn: $browser.showsStats)
             Divider()
             Button(ShortcutAction.toggleLiveBrowser.help("Hide Browser")) { pane.inspectorState.hideLive() }
@@ -301,6 +341,21 @@ private struct LiveBrowserToolbar: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Browser options")
+    }
+
+    private func loginsMenu(_ logins: LiveBrowser.Logins) -> some View {
+        Menu {
+            Section(logins.saved ? "New browsers in \(logins.project) start signed in" : "New browsers in \(logins.project) start signed out") {
+                Button(logins.saved ? "Update Saved Logins" : "Save Logins…") { browser.askToSaveLogins() }
+                if logins.saved { Button("Forget Saved Logins") { browser.forgetLogins() } }
+            }
+            .disabled(browser.changingLogins || !usable)
+        } label: {
+            Image(systemName: logins.saved ? "key.fill" : "key").frame(width: 26, height: 26)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(logins.saved ? "Logins are saved for \(logins.project)" : "Save this browser's logins for \(logins.project)")
+        .accessibilityLabel("Saved logins")
         .confirmationDialog(
             "Save this browser's logins for \(browser.logins?.project ?? "this project")?", isPresented: $browser.confirmingSave
         ) {

@@ -30,7 +30,8 @@ from pcode.browser import STATE, TAB_MARK, show_remote_debugging_toggle
 from pcode.conversation_ids import base_conversation
 from pcode.live_browser import LiveBrowser
 from pcode.sessions import session_title
-from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
+from pcode.steering import WaitEnded, messages_sent, steering_mark, wait_unless_steered
+from pcode.worker_channel import current_worker
 
 DELEGATE_INSTRUCTIONS = (
     "A `browser` sub-agent shares the same browser window and login. Delegate to it "
@@ -85,7 +86,8 @@ FILE_INSTRUCTIONS = (
     "their whole result, which the output limits store or trim like any large one. "
     "Screenshots are in CSS pixels, the coordinates `click('x,y')` takes. Clicking, typing, "
     "pressing a key, choosing, hovering and scrolling reply with what changed on the page, "
-    "not all of it."
+    "not all of it, and with what the box or field you used now holds: there is no need to "
+    "check that again."
 )
 
 SUBAGENT_INSTRUCTIONS = (
@@ -353,16 +355,32 @@ def _capability(pcode, toolset):
         Args:
             reason: What they need to do, in a short sentence shown above the page.
         """
-        since = steering_mark(ctx)
+        since, sent, worker = steering_mark(ctx), messages_sent(), current_worker()
+
+        def messaged() -> bool:
+            # To the session, whose own agent is the one to read it, or to this sub-agent.
+            return worker is not None and (messages_sent() != sent or bool(worker.inbox))
+
         await _start(pcode)
         if STATE.session.page is None:
             await toolset.navigate("about:blank")
         try:
             # Never cut short for other tools' results: they may be typing a password.
             return await wait_unless_steered(
-                ctx, _handed_back(ctx, STATE.live, reason), since=since, for_other_results=False
+                ctx,
+                _handed_back(ctx, STATE.live, reason),
+                since=since,
+                for_other_results=False,
+                messaged=messaged,
             )
         except WaitEnded:
+            if worker is not None and not worker.inbox:
+                return (
+                    "The user sent your parent agent a message before handing the browser back, "
+                    "so it is yours again. Take a snapshot. If what you asked for is done, carry "
+                    "on; if not, stop and report what is still needed: your parent has the "
+                    "message and can ask them."
+                )
             return (
                 "A message arrived before the user handed the browser back, so it is yours "
                 "again. What you asked for may not be done: do what the message says, and call "
@@ -470,6 +488,11 @@ def setup(pcode) -> None:
             "whatever you log in to there."
         )
 
+    def worth_offering() -> tuple[str, ...]:
+        if STATE.enabled or STATE.session is not None:
+            return ("off", "status")
+        return ("live", "launch", "attach")
+
     def browser(argument: str) -> None:
         argument = argument.strip() or "status"
         if argument == "launch":
@@ -536,6 +559,7 @@ def setup(pcode) -> None:
         "A real browser the model can drive: `live` (Pcode.app), `launch`, `attach`",
         browser,
         arguments=("live", "launch", "attach", "off", "status"),
+        argument_provider=worth_offering,
         argument_descriptions={
             "live": "Hidden Chrome shown live in Pcode.app; either of you can drive",
             "launch": "Open pcode's own Chrome window, with its own logins",

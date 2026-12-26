@@ -59,6 +59,7 @@ from pcode.message_queue import (
 )
 from pcode.model_commands import ModelCommands
 from pcode.model_completions import ModelCompletions
+from pcode.notifications import UNATTENDED_SOURCES
 from pcode.preferences import (
     EFFORTS,
     SAVE_FLAG,
@@ -82,6 +83,7 @@ from pcode.session_names import SessionNames
 from pcode.session_overview import SessionOverview
 from pcode.shell_mode import execute, shell_command
 from pcode.side_questions import SideQuestions
+from pcode.steering import message_sent
 from pcode.tool_display import command_text, job_verdict
 
 if TYPE_CHECKING:
@@ -1642,6 +1644,8 @@ class SessionController:
         # At once, so Enter + Ctrl+C in one input batch cancels the pending
         # request rather than clearing the user's draft.
         self.refresh_busy()
+        if mode == "steering" and source not in UNATTENDED_SOURCES:
+            message_sent()  # A sub-agent waiting on the user goes on, too.
         if mode == "steering" and self.turns.running:
             # Queued above, released here: the wait returns its handle and the
             # next model request carries this message.

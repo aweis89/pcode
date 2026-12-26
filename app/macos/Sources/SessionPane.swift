@@ -84,6 +84,14 @@ final class SessionPane: ObservableObject, Identifiable {
         return ["ok": true]
     }
 
+    /// Show the agent's apps as it opens the first, but not over a page the user is in the middle of.
+    @MainActor
+    func introduceApps(_ introduce: (_ isShown: @escaping () -> Bool, _ show: () -> Void) -> Void) {
+        let state = inspectorState
+        if state.isOpen, state.activeTab == .live, liveBrowser?.userDriving == true { return }
+        introduce({ [weak state] in state?.isOpen == true && state?.activeTab == .gui }) { state.selectTab(.gui) }
+    }
+
     /// Show the live browser, starting it when there is none.
     @MainActor
     func showLiveBrowser() {
@@ -718,7 +726,9 @@ final class SessionPane: ObservableObject, Identifiable {
                 }
                 let sandbox = GUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
                 sandbox.askInComposer(composer)
-                completion(await GUISandbox.shared.perform(action, params: params, session: sandbox))
+                let reply = await GUISandbox.shared.perform(action, params: params, session: sandbox)
+                if action == "launch", reply["ok"] as? Bool == true { self.introduceApps(sandbox.introduce) }
+                completion(reply)
             }
         }
         observeComposer(composer)

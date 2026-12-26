@@ -24,7 +24,8 @@ from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 from pcode.live_browser_logins import ProjectLogins
 from pcode.notifications import load_attention, message_arrived
 from pcode.preferences import preferences_path, save_preferences
-from pcode.steering import Steering
+from pcode.steering import Steering, message_sent
+from pcode.worker_channel import WorkerHandle, bind_worker, unbind_worker
 
 # Starts like Chrome does: it says where it listens, then stays up.
 FAKE_CHROME = """#!/bin/sh
@@ -608,6 +609,42 @@ def test_a_chosen_browser_is_never_swapped_for_chrome(chosen_browser, tmp_path):
         live_chrome.executable(live_chrome.browser_app())
 
 
+def test_vivaldi_is_refused(chosen_browser):
+    info = {"CFBundleExecutable": "Other Browser", "CFBundleIdentifier": "com.vivaldi.Vivaldi"}
+    (chosen_browser.parents[1] / "Info.plist").write_bytes(plistlib.dumps(info))
+    with pytest.raises(RuntimeError, match="wrong size"):
+        live_chrome.executable(live_chrome.browser_app())
+
+
+@pytest.mark.parametrize(
+    ("policy", "warns"),
+    [
+        ({"CloudManagementEnrollmentToken": "t"}, True),
+        ({"ExtensionInstallForcelist": ["abc"]}, True),
+        ({"ExtensionSettings": {"abc": {"installation_mode": "force_installed"}}}, True),
+        ({"ExtensionSettings": {"*": {"installation_mode": "blocked"}}}, False),
+        ({"HomepageLocation": "https://example.com"}, False),
+    ],
+)
+def test_a_managed_browser_is_named_with_one_to_use_instead(monkeypatch, tmp_path, policy, warns):
+    def app(name, bundle_id):
+        contents = tmp_path / "Applications" / f"{name}.app" / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+        return contents / "MacOS" / name
+
+    chrome, edge = app("Google Chrome", "com.google.Chrome"), app("Microsoft Edge", "com.ms.Edge")
+    policies = tmp_path / "Managed"
+    policies.mkdir()
+    (policies / "com.google.Chrome.plist").write_bytes(plistlib.dumps(policy))
+    monkeypatch.setattr(live_chrome, "MANAGED_PREFERENCES", policies)
+    monkeypatch.setattr(live_chrome, "APPLICATIONS", tmp_path / "Applications")
+    instead = str(edge.parents[2])
+    expected = {"browser": "Google Chrome", "instead": instead} if warns else None
+    assert live_chrome.managed(str(chrome)) == expected
+    assert live_chrome.managed(str(edge)) is None
+
+
 def test_a_running_browser_keeps_to_the_one_it_began_with(chosen_browser, tmp_path):
     live = LiveBrowser(tmp_path)
     kept = live.logins.path
@@ -864,6 +901,21 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
         sent.append("use the address in my profile")
         assert "A message arrived" in await asyncio.wait_for(waiting, 3)
         assert not state.live.control.held and steering.has_messages()
+
+        # A sub-agent has no steering: it hears of messages to its parent, or to itself.
+        worker = WorkerHandle(id="w1", call_id="c1")
+        for message, said in (
+            (message_sent, "your parent agent"),
+            (lambda: worker.inbox.append("try the other account"), "A message arrived"),
+        ):
+            token = bind_worker(worker)
+            waiting = asyncio.create_task(tools["browser_request_human"].function(ctx, "Sign in"))
+            unbind_worker(token)
+            await asyncio.sleep(0.2)
+            assert not waiting.done()
+            message()
+            assert said in await asyncio.wait_for(waiting, 3)
+            assert not state.live.control.held
 
         # Hidden or not, the user is shown the agent's first use of the browser, and only that.
         async with connect(state.live.control_url):
