@@ -143,7 +143,9 @@ struct ComposerToolbarLayout: Equatable {
         }
         if display.isAuto { parts.append(textWidth(ComposerModelPillDisplay.autoPrefix, size: 10.5)) }
         if showsProvider, let provider = display.provider {
-            if showsLogo, ProviderLogo(provider: provider) != nil { parts.append(ComposerModelPillLabel.logoSize) }
+            if showsLogo, ProviderLogo(provider: provider, model: display.model) != nil {
+                parts.append(ComposerModelPillLabel.logoSize)
+            }
             parts.append(textWidth(ComposerCompaction.providerLabel(provider), size: 10.5))
             parts.append(1)
         }

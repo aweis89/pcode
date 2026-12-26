@@ -171,6 +171,7 @@ struct ClosedSessionComposerTray: View {
                 let isFallback = !seed.rateLimitFallbackFrom.isEmpty || !seed.servedModel.isEmpty
                 let team = seed.team
                 let effort = layout.effortLabel(effortLabel)
+                let activeModel = seed.servedModel.isEmpty ? seed.model : seed.servedModel
                 Button { onWake(.openModelPicker) } label: {
                     ComposerModelPillLabel(
                         display: layout.modelDisplay(modelDisplay),
@@ -179,7 +180,8 @@ struct ClosedSessionComposerTray: View {
                         isDark: theme.isDark,
                         aboveEditor: true,
                         showsLogo: layout.showsLogo,
-                        effort: effort
+                        effort: effort,
+                        logoModel: SessionMetadataDisplay.splitModel(activeModel).name
                     )
                     .frame(
                         maxWidth: layout.tier == .compact

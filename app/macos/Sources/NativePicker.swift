@@ -19,6 +19,8 @@ struct NativePickerView: View {
         let subtitle: String
         /// A model row's provider (or `team`, `chain`), whose icon leads the row.
         var provider: String?
+        /// A model row's raw model id, when the leading icon may come from the model family.
+        var model: String?
     }
 
     @ObservedObject var picker: TerminalPicker
@@ -221,7 +223,7 @@ struct NativePickerView: View {
             CardRow(highlighted: highlighted, current: current, showsCheck: checks,
                          namespace: highlightNamespace) {
                 if let provider = text.provider {
-                    ModelRowIcon(provider: provider)
+                    ModelRowIcon(provider: provider, model: text.model)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(text.title)
@@ -286,10 +288,12 @@ struct NativePickerView: View {
             return RowText(title: parts[1], subtitle: subtitle, provider: parts[0])
         }
         let provider = NativeCommands.providerNames[parts[0]] ?? parts[0]
-        if custom { return RowText(title: parts[1], subtitle: "Custom model · \(provider)", provider: parts[0]) }
+        if custom {
+            return RowText(title: parts[1], subtitle: "Custom model · \(provider)", provider: parts[0], model: parts[1])
+        }
         return RowText(
             title: parts[1], subtitle: row.detail.isEmpty ? provider : "\(provider) · \(row.detail)",
-            provider: parts[0])
+            provider: parts[0], model: parts[1])
     }
 
     /// A file row's name over the folder it is in (`src/app/main.swift` is "main.swift"
