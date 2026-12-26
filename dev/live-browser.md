@@ -89,6 +89,14 @@ The app offers to save after a sign-in it can only guess at (`watchForSignIn`): 
 pressed Return or clicked with a password filled in, and the page then stopped asking for one.
 Only whether a password field has text is read, never the text.
 
+## Pointing at an element
+
+`LiveBrowserPoint` gathers what goes in the draft. `Log.enable` and `Runtime.enable` make
+Chrome repeat what the page has logged since it loaded, so they are on only for that moment:
+sites can tell when `Runtime` stays enabled. React, Vue and Svelte leave an element's source
+on objects only the page's own scripts see, so that part is read there, and is believed only
+where it looks like a path or a component's name.
+
 ## Managed browsers
 
 `live_chrome.managed` looks for policies that can add extensions, whatever the profile. An
