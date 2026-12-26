@@ -48,6 +48,7 @@ from pcode.jobs import OUTPUT_TAIL_BYTES, WATCHED_PREFIX, format_duration
 from pcode.logins import Logins
 from pcode.mcp_servers import McpServers
 from pcode.message_queue import (
+    COMMAND_MODE,
     FRONTEND_COMMANDS,
     HANDOFF_TAG,
     MODEL_COMMANDS,
@@ -2299,6 +2300,9 @@ class SessionController:
             runtime.tool_notice = self.view.tool_result
         if hasattr(runtime, "retained_notice"):
             runtime.retained_notice = self.view.retained_note
+        if hasattr(runtime, "turn_journaled"):
+            # Clients read the turn's id from the journal, to offer editing it at once.
+            runtime.turn_journaled = self.view.session_changed
         if hasattr(runtime, "title_notice"):
             runtime.title_notice = self.names.apply_provider_title
         if hasattr(runtime, "provider_wake_notice"):
@@ -4355,12 +4359,57 @@ class SessionController:
     async def navigate_tree(self, identity: str | None, edit: bool = False) -> str:
         if self.activity.busy or self.activity.queued:
             raise ValueError("/tree is unavailable while working or messages are queued.")
+        with self._changing_branch():
+            return await self._switch_branch(identity, edit=edit)
+
+    async def edit_prompt(
+        self, identity: str, text: str, mode: str = "queue", *, tag: object = None
+    ) -> None:
+        """Go back to before the turn `identity` and send `text` there instead.
+
+        Unlike `navigate_tree`, at any time: what runs is stopped as Ctrl+C stops it,
+        and what waits is dropped, as both belong to the conversation being left.
+        `mode` is "queue", "shell" for a `!command`, or "command" for a slash command,
+        which `tag` goes with (see `command`).
+        """
+        with self._changing_branch():
+            # Before anything is stopped for an edit that cannot be made.
+            if self.runtime.recovery_blocked:
+                raise ValueError(self.runtime.recovery_blocked)
+            node = self.runtime.tree.nodes.get(identity)
+            if node is None or node.kind != "turn":
+                raise ValueError("That prompt is no longer in this conversation.")
+            compacting = self.compact_task is not None and not self.compact_task.done()
+            if self.turns.running or self.turns.starting or compacting:
+                self.cancel()
+            else:
+                self.clear_queue()
+            await self.turns.settled()
+            await self.holds.until_free(HoldKind.HISTORY)
+            await self._switch_branch(identity, edit=True)
+            if mode == COMMAND_MODE:
+                self.command(text, tag)
+            else:
+                # Ahead of anything sent while the turn was stopping.
+                self.queue.put(text, mode, first=True)
+            self.refresh_busy()
+
+    def take_back(self, text: str) -> str | None:
+        """Withdraw a waiting message to edit it: how it was sent, or None if it has gone."""
+        message = self.queue.take_back(text)
+        self.refresh_busy()
+        return message.mode if message is not None else None
+
+    def _changing_branch(self) -> Hold:
+        """The hold a branch change needs, unless something else has the conversation."""
         if self.holds.held(HoldKind.BRANCH):
             raise ValueError("The conversation is already changing branch; try again in a moment.")
         if self.holds.held(HoldKind.MOVE):
             raise ValueError("The session is moving to another process; try again once it has.")
-        with self.holds.take(HoldKind.BRANCH):
-            draft = await self.runtime.navigate(identity, edit=edit)
+        return self.holds.take(HoldKind.BRANCH)
+
+    async def _switch_branch(self, identity: str | None, *, edit: bool) -> str:
+        draft = await self.runtime.navigate(identity, edit=edit)
         self._persist_session_context()
         self.activity.turn_outcome = ""
         self.auth_retry.clear()

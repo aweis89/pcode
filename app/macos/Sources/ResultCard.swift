@@ -860,7 +860,7 @@ struct PaneResultView: View {
             guard let pane, !pane.isTurnInFlight, !pane.treeStore.isBusy, !pane.treeStore.isNavigatingTree else { return }
             pane.treeStore.isNavigatingTree = true
             HostControlRPC.navigateTree(
-                nodeID: answer.id, edit: false, sessionID: pane.sessionID, hostID: pane.controlHostID
+                nodeID: answer.id, sessionID: pane.sessionID, hostID: pane.controlHostID
             ) { [weak pane] result in
                 guard let pane else { return }
                 pane.treeStore.isNavigatingTree = false

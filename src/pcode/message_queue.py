@@ -67,6 +67,8 @@ FRONTEND_COMMANDS = frozenset(
 # The tag of the `/detach` a terminal queues to move its session into a host
 # once idle: the move carries typed commands to the host, never that one.
 HANDOFF_TAG = object()
+# How a message someone wrote is sent, as opposed to pcode's own wake-ups.
+TYPED_MODES = frozenset({"steering", "queue", "interrupt", "shell"})
 # The mode `take_typed` gives a slash command among the messages it returns.
 COMMAND_MODE = "command"
 
@@ -272,6 +274,18 @@ class MessageQueue:
         self._messages.remove(message)
         self._show()
         return message
+
+    def take_back(self, text: str) -> Message | None:
+        """Withdraw the newest waiting message that says `text`, telling its owner.
+        None once a model has it, or if pcode rather than a person sent it."""
+        for message in reversed(self.waiting):
+            if message.mode in TYPED_MODES and message.text.strip() == text.strip():
+                self._messages.remove(message)
+                self._show()
+                if message.owner is not None:
+                    message.owner.dropped()
+                return message
+        return None
 
     def _show(self) -> None:
         # In place, then the count: a host sends its terminals all three at once.

@@ -307,6 +307,8 @@ class AgentRuntime:
         self.tool_notice: Callable[[ToolSummary], None] = lambda event: None
         # A note that survives redraws, for output a model sends between turns.
         self.retained_notice = lambda text: None
+        # A saved turn is on disk under its id, before the model is asked anything.
+        self.turn_journaled = lambda: None
         # Copies session settings (the /advisor choice) into the manifest a turn saves.
         self.record_settings: Callable[[SessionInfo], None] = lambda info: None
         # The session's model team (`pcode.teams.Team`), set by the controller
@@ -1893,6 +1895,7 @@ class AgentRuntime:
             saved.info.status = "running"
             self.record_settings(saved.info)
             saved.save_info()
+            self.turn_journaled()
         else:
             self.tree.consume(
                 {

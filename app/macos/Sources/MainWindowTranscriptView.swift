@@ -449,47 +449,56 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                 pane.treeStore.visibleTurnID = turnID
             }
         }
-        let navigateFromTranscript: (_ nodeID: String, _ edit: Bool, _ focusComposer: Bool) -> Void = { nodeID, edit, focusComposer in
+        // From a live Peek: switch to the session first, so the restored context
+        // (or a prompt put back for editing) lands where you're looking.
+        let selectFromPeek: @MainActor (SessionPane) -> Void = { pane in
+            if let workspace = pane.commandWorkspace,
+               workspace.selected != pane.id,
+               workspace.panes.contains(where: { $0 === pane }) {
+                workspace.select(pane)
+            }
+        }
+        let navigateFromTranscript: (_ nodeID: String, _ focusComposer: Bool) -> Void = { nodeID, focusComposer in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
                 guard !pane.treeStore.isNavigatingTree, !pane.treeStore.isBusy else { return }
-                // From a live Peek: switch to the session first, so the restored context
-                // (and any prompt put back for editing) lands where you're looking.
-                if let workspace = pane.commandWorkspace,
-                   workspace.selected != pane.id,
-                   workspace.panes.contains(where: { $0 === pane }) {
-                    workspace.select(pane)
-                }
+                selectFromPeek(pane)
                 pane.treeStore.isNavigatingTree = true
                 HostControlRPC.navigateTree(
                     nodeID: nodeID,
-                    edit: edit,
                     sessionID: pane.sessionID,
                     hostID: pane.controlHostID
                 ) { [weak pane] result in
                     guard let pane else { return }
                     pane.treeStore.isNavigatingTree = false
                     switch result {
-                    case .success(let draft):
-                        if edit, !draft.isEmpty {
-                            pane.insertTreeDraft(draft)
-                        } else if focusComposer {
-                            pane.refocusAfterTreeNavigation()
-                        }
+                    case .success:
+                        if focusComposer { pane.refocusAfterTreeNavigation() }
                     case .failure(let error):
                         pane.composer.showToast(error.localizedDescription)
                     }
                 }
             }
         }
-        scrollView.transcriptDocumentView.menus.onEditAndForkTurn = { turnID in
-            navigateFromTranscript(turnID, true, true)
+        scrollView.transcriptDocumentView.menus.onEditTurn = { turnID, prompt in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                selectFromPeek(pane)
+                pane.editPrompt(turnID: turnID, shown: prompt)
+            }
+        }
+        scrollView.transcriptDocumentView.menus.onEditWaitingPrompt = { prompt in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                selectFromPeek(pane)
+                pane.editWaitingPrompt(prompt)
+            }
         }
         scrollView.transcriptDocumentView.menus.onBranchFromTurn = { turnID in
-            navigateFromTranscript(turnID, false, true)
+            navigateFromTranscript(turnID, true)
         }
         scrollView.transcriptDocumentView.menus.onSwitchBranchTarget = { targetID in
-            navigateFromTranscript(targetID, false, false)
+            navigateFromTranscript(targetID, false)
         }
         scrollView.transcriptDocumentView.menus.onForkSessionFromTurn = { turnID, turnNumber, promptExcerpt in
             guard let pane = paneFor() else { return }
@@ -745,7 +754,8 @@ struct MainWindowTranscriptView: View {
                     PendingPromptsOverlay(
                         prompts: controller.visiblePendingPrompts,
                         theme: transcriptTheme,
-                        typography: typography)
+                        typography: typography,
+                        onEdit: { nativePane.editWaitingPrompt($0.text) })
                         .background(
                             GeometryReader { proxy in
                                 Color.clear
@@ -754,8 +764,8 @@ struct MainWindowTranscriptView: View {
                                         pendingOverlayHeight = newHeight
                                     }
                             }
+                            .allowsHitTesting(false)
                         )
-                        .allowsHitTesting(false)
                 }
 
                 if showsConnectionCard {

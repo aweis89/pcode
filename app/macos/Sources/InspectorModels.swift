@@ -853,9 +853,10 @@ struct InspectorActions {
     let revealInTranscript: @MainActor (_ callID: String) -> Void
     let navigateTree: (@MainActor (
         _ nodeID: String?,
-        _ edit: Bool,
-        _ completion: @escaping @MainActor (Result<String, Error>) -> Void
+        _ completion: @escaping @MainActor (Result<Void, Error>) -> Void
     ) -> Void)?
+    /// Put a turn's prompt in the composer, to send in its place. Works while a turn runs.
+    let editPrompt: (@MainActor (_ nodeID: String, _ prompt: String) -> Void)?
     /// Fork the conversation from a specific turn into a brand-new parallel session.
     let forkFromTurn: (@MainActor (
         _ nodeID: String,
@@ -884,9 +885,9 @@ struct InspectorActions {
         revealInTranscript: @escaping @MainActor (_ callID: String) -> Void = { _ in },
         navigateTree: (@MainActor (
             _ nodeID: String?,
-            _ edit: Bool,
-            _ completion: @escaping @MainActor (Result<String, Error>) -> Void
+            _ completion: @escaping @MainActor (Result<Void, Error>) -> Void
         ) -> Void)? = nil,
+        editPrompt: (@MainActor (_ nodeID: String, _ prompt: String) -> Void)? = nil,
         forkFromTurn: (@MainActor (
             _ nodeID: String,
             _ turnNumber: Int?,
@@ -904,6 +905,7 @@ struct InspectorActions {
         self.scrollToTurn = scrollToTurn
         self.revealInTranscript = revealInTranscript
         self.navigateTree = navigateTree
+        self.editPrompt = editPrompt
         self.forkFromTurn = forkFromTurn
     }
 

@@ -106,10 +106,9 @@ enum HostControlRPC {
 
     static func navigateTree(
         nodeID: String?,
-        edit: Bool,
         sessionID: String?,
         hostID: String?,
-        completion: @escaping @MainActor (Result<String, Error>) -> Void
+        completion: @escaping @MainActor (Result<Void, Error>) -> Void
     ) {
         queue.async {
             guard let socketPath = SessionInfo.hostSocketPath(
@@ -124,7 +123,7 @@ enum HostControlRPC {
             let outcome = sendRequestWithReply(
                 socketPath: socketPath,
                 method: "navigate_tree",
-                args: [nodeID as Any, edit],
+                args: [nodeID as Any, false],
                 timeoutSeconds: 5.0,
                 maxReplyBytes: 1_048_576
             )
@@ -134,7 +133,7 @@ enum HostControlRPC {
                     if let dict = value as? [String: Any] {
                         let ok = (dict["ok"] as? Bool) ?? false
                         if ok {
-                            completion(.success((dict["draft"] as? String) ?? ""))
+                            completion(.success(()))
                         } else {
                             let msg = (dict["message"] as? String) ?? "Could not switch branch."
                             completion(.failure(ControlError(message: msg)))

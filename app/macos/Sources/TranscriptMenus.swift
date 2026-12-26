@@ -106,8 +106,20 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         }
     }
 
-    /// Restores context before `turnID` and puts its prompt in the composer to edit & fork.
-    var onEditAndForkTurn: ((String) -> Void)?
+    /// Puts the prompt that started `turnID` in the composer, to send in its place.
+    var onEditTurn: ((_ turnID: String, _ prompt: String) -> Void)?
+    /// The same for a main prompt with no turn ID yet: it waits to run, or has just started.
+    var onEditWaitingPrompt: ((String) -> Void)?
+    private final class TurnEditPayload: NSObject {
+        let turnID: String
+        let prompt: String
+
+        init(turnID: String, prompt: String) {
+            self.turnID = turnID
+            self.prompt = prompt
+        }
+    }
+
     /// Restores context after `turnID` so the next message branches from there.
     var onBranchFromTurn: ((String) -> Void)?
     /// Switches the active branch to `targetNodeID` (from the inline sibling branch switcher).
@@ -127,7 +139,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
     }
 
     private var hasAnyTurnAction: Bool {
-        onEditAndForkTurn != nil
+        onEditTurn != nil
             || onBranchFromTurn != nil
             || onForkSessionFromTurn != nil
             || onShowTurnInTree != nil
@@ -140,14 +152,17 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         in items: [TranscriptItem],
         copyMarkdown: String? = nil
     ) -> TurnRowActions? {
-        guard hasAnyTurnAction, let turn = TranscriptRowTurn.owning(itemAt: index, in: items) else { return nil }
+        guard hasAnyTurnAction else { return nil }
+        guard let turn = TranscriptRowTurn.owning(itemAt: index, in: items) else {
+            return waitingPromptActions(forItemAt: index, in: items)
+        }
         let turnID = turn.turnID
         return TurnRowActions(
             turnID: turnID,
             promptText: turn.promptText,
             isActiveHead: treeSnapshot.activeHeadTurnID == turnID,
             isBusy: treeSnapshot.isBusy,
-            onEditAndFork: onEditAndForkTurn.map { cb in { cb(turnID) } },
+            onEdit: onEditTurn.map { cb in { cb(turnID, turn.promptText) } },
             onBranchFromHere: onBranchFromTurn.map { cb in { cb(turnID) } },
             onForkSession: onForkSessionFromTurn.map { cb in
                 { [weak self] in
@@ -158,6 +173,18 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
             onBuildMoreMenu: { [weak self] in
                 self?.turnMoreMenu(for: turn, answerMarkdown: copyMarkdown)
             })
+    }
+
+    /// Only Edit, for a prompt the user can see as sent before its turn has an ID.
+    private func waitingPromptActions(forItemAt index: Int, in items: [TranscriptItem]) -> TurnRowActions? {
+        guard let onEditWaitingPrompt, items.indices.contains(index),
+              case .prompt(_, let text, isSide: false) = items[index].payload,
+              items[index].isMainTurnPrompt || items[index].id.hasPrefix(LocalPrompt.idPrefix),
+              items[index].promptSource.isEmpty
+        else { return nil }
+        return TurnRowActions(
+            turnID: "", promptText: text, isActiveHead: false, isBusy: treeSnapshot.isBusy,
+            onEdit: { onEditWaitingPrompt(text) }, onBranchFromHere: nil, onBuildMoreMenu: nil)
     }
 
     func promptSiblingActions(for turnID: String?) -> PromptSiblingActions? {
@@ -287,13 +314,10 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         let isBusy = treeSnapshot.isBusy
         var items: [NSMenuItem] = []
         if turn.isPromptRow {
-            if !turn.promptText.isEmpty, onEditAndForkTurn != nil {
-                let item = makeItem("Edit Prompt", #selector(editAndForkTurnFromMenu(_:)), turn.turnID)
-                item.isEnabled = !isBusy
-                item.toolTip = isBusy
-                    ? TurnActionTooltips.busyBranch
-                    : "Rewind before this prompt and edit it in the composer"
-                items.append(item)
+            if !turn.promptText.isEmpty, onEditTurn != nil {
+                items.append(makeItem(
+                    "Edit Prompt", #selector(editTurnFromMenu(_:)),
+                    TurnEditPayload(turnID: turn.turnID, prompt: turn.promptText)))
             }
         } else if treeSnapshot.activeHeadTurnID != turn.turnID, onBranchFromTurn != nil {
             let item = makeItem("Branch from Here", #selector(branchFromTurnFromMenu(_:)), turn.turnID)
@@ -332,8 +356,8 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         switch item.action {
         case #selector(copyTextFromMenu(_:)):
             return menuItem?.representedObject is String
-        case #selector(editAndForkTurnFromMenu(_:)):
-            return !treeSnapshot.isBusy && onEditAndForkTurn != nil && menuItem?.representedObject is String
+        case #selector(editTurnFromMenu(_:)):
+            return onEditTurn != nil && menuItem?.representedObject is TurnEditPayload
         case #selector(branchFromTurnFromMenu(_:)):
             return !treeSnapshot.isBusy && onBranchFromTurn != nil && menuItem?.representedObject is String
         case #selector(forkSessionFromTurnFromMenu(_:)):
@@ -375,11 +399,9 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         groupView.triggerInspect()
     }
 
-    @objc func editAndForkTurnFromMenu(_ sender: Any?) {
-        guard !treeSnapshot.isBusy,
-              let turnID = (sender as? NSMenuItem)?.representedObject as? String
-        else { return }
-        onEditAndForkTurn?(turnID)
+    @objc func editTurnFromMenu(_ sender: Any?) {
+        guard let payload = (sender as? NSMenuItem)?.representedObject as? TurnEditPayload else { return }
+        onEditTurn?(payload.turnID, payload.prompt)
     }
 
     @objc func branchFromTurnFromMenu(_ sender: Any?) {

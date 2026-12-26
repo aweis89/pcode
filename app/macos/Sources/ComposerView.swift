@@ -393,6 +393,9 @@ struct NativeSessionPaneContent: View {
                     cards(
                         verticalPadding: noticeVerticalPadding, paneHeight: geometry.size.height,
                         showsQuestion: interactive)
+                    if workerID == nil, !hideComposer, let edit = session.promptEdit {
+                        PromptEditBar(session: session, edit: edit)
+                    }
                     if workerID == nil, !hideComposer, !session.quotes.isEmpty {
                         ComposerQuoteList(session: session, accent: Color(nsColor: theme.accent))
                     }

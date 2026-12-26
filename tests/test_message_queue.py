@@ -21,6 +21,7 @@ import shlex
 import sys
 import threading
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
@@ -1189,6 +1190,113 @@ async def test_the_conversation_changes_branch_one_at_a_time():
             stage.activity.failed_auth_provider = "claude"
             assert not stage.controller.auth_retry.possible("claude")
         await tree
+
+
+# --- Editing a prompt already sent ---
+
+
+def editable(stage) -> list[str]:
+    """Turn "t1" can be edited; the prompts the model was asked before the switch."""
+    asked: list[str] = []
+
+    async def navigate(identity, *, edit=False):
+        assert (identity, edit) == ("t1", True)
+        assert stage.model.live == 0, "switched under a running turn"
+        asked.extend(stage.model.turns)
+        return "first"
+
+    stage.model.tree = SimpleNamespace(nodes={"t1": SimpleNamespace(kind="turn")}, active="t1")
+    stage.model.navigate = navigate
+    return asked
+
+
+@pytest.mark.parametrize("point", ["starting", "tool", "finishing"])
+@scenario
+async def test_an_edited_prompt_replaces_the_running_turn(point):
+    async with staged() as stage:
+        before = editable(stage)
+        stage.send("first")
+        async with stage.hold(f"{point} first"):
+            stage.send("follow-up")
+            editing = asyncio.create_task(stage.controller.edit_prompt("t1", "better"))
+            await stage.turn_over()
+        await editing
+        await stage.rest()
+        assert before == ["first"]
+        assert stage.model.turns == ["first", "better"]
+        assert "follow-up" not in stage.said
+        assert CLEARED.format(1) in stage.told()
+
+
+@scenario
+async def test_an_edited_prompt_goes_ahead_of_one_sent_while_the_turn_stops():
+    async with staged() as stage:
+        editable(stage)
+        stopping = stage.hold("stopping first")
+        stage.send("first")
+        async with stage.hold("tool first"):
+            editing = asyncio.create_task(stage.controller.edit_prompt("t1", "better"))
+            async with stopping:
+                stage.send("later")
+        await editing
+        await stage.rest()
+        assert stage.model.turns == ["first", "better", "later"]
+
+
+@scenario
+async def test_an_edited_prompt_is_sent_when_nothing_runs():
+    async with staged() as stage:
+        editable(stage)
+        stage.send("first")
+        await stage.rest()
+        await stage.controller.edit_prompt("t1", "better")
+        await stage.rest()
+        assert stage.model.turns == ["first", "better"]
+
+
+@scenario
+async def test_an_edited_prompt_waits_for_compaction_to_stop():
+    async with staged() as stage:
+        editable(stage)
+        compacting, stopping = stage.hold("compacting"), stage.hold("stopping compaction")
+        stage.command("/compact")
+        async with compacting:
+            editing = asyncio.create_task(stage.controller.edit_prompt("t1", "better"))
+            async with stopping:
+                await stage.turn_over()
+                assert not editing.done()
+        await editing
+        await stage.rest()
+        assert stage.said == ["better"]
+
+
+@scenario
+async def test_an_edit_that_cannot_be_made_stops_nothing():
+    async with staged() as stage:
+        editable(stage)
+        stage.send("first")
+        async with stage.hold("tool first"):
+            with pytest.raises(ValueError, match="no longer in this conversation"):
+                await stage.controller.edit_prompt("gone", "better")
+        await stage.rest()
+        assert stage.model.stopped == []
+
+
+@scenario
+async def test_a_waiting_message_is_taken_back_until_a_model_has_it():
+    async with staged() as stage:
+        owner = Owner()
+        stage.send("first")
+        async with stage.hold("tool first"):
+            stage.send("second", "queue", owner)
+            stage.send("third", "steering")
+            assert stage.controller.take_back("second") == "queue"
+            assert stage.activity.queued_prompts == ["third"]
+            assert owner.heard == ["dropped"]
+            assert stage.controller.take_back("first") is None
+        await stage.rest()
+        assert stage.controller.take_back("third") is None
+        assert stage.said == ["first", "third"]
 
 
 @scenario

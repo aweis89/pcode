@@ -510,7 +510,7 @@ struct ConversationTreeTests {
         #expect(activeSiblings["t2b"] == infoB)
     }
 
-    @Test func primaryActionDefaultsToEditAndForkOnActiveAndContinueOnInactive() {
+    @Test func primaryActionDefaultsToEditOnActiveAndContinueOnInactive() {
         let data = Self.jsonl([
             ["kind": "turn_started", "run_id": "t1", "parent_id": NSNull(), "prompt": "First prompt"],
             ["kind": "turn_completed", "run_id": "t1"],
@@ -529,8 +529,8 @@ struct ConversationTreeTests {
         let rowT2b = rows.first { $0.id == "t2b" }!
         let rowCmp = rows.first { $0.id == "cmp1" }!
 
-        #expect(ConversationTreePrimaryAction.forRow(rowT1) == .editAndFork(nodeID: "t1"))
-        #expect(ConversationTreePrimaryAction.forRow(rowT2b) == .editAndFork(nodeID: "t2b"))
+        #expect(ConversationTreePrimaryAction.forRow(rowT1) == .edit(nodeID: "t1"))
+        #expect(ConversationTreePrimaryAction.forRow(rowT2b) == .edit(nodeID: "t2b"))
         #expect(ConversationTreePrimaryAction.forRow(rowT2a) == .continueFromHere(nodeID: "t2a"))
         #expect(ConversationTreePrimaryAction.forRow(rowCmp) == .jump(nodeID: "cmp1"))
     }
@@ -599,7 +599,7 @@ struct ConversationTreeTests {
                 promptText: "Refactor the parser",
                 isActiveHead: true,
                 isBusy: false,
-                onEditAndFork: { edited = true },
+                onEdit: { edited = true },
                 onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }))
 
@@ -630,7 +630,7 @@ struct ConversationTreeTests {
                 promptText: "Refactor the parser",
                 isActiveHead: true,
                 isBusy: false,
-                onEditAndFork: { edited = true },
+                onEdit: { edited = true },
                 onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }),
             siblingActions: PromptSiblingActions(
@@ -649,7 +649,7 @@ struct ConversationTreeTests {
         row.nextBranchButton.performClick(nil)
         #expect(switchedTo == "t2c-tip")
 
-        // Busy state disables mutating controls with an explanatory tooltip.
+        // Mid-turn the branch switcher waits; editing never does.
         _ = row.configure(
             attributedText: attr,
             isSidePrompt: false,
@@ -663,17 +663,17 @@ struct ConversationTreeTests {
                 promptText: "Refactor the parser",
                 isActiveHead: true,
                 isBusy: true,
-                onEditAndFork: { edited = true },
+                onEdit: { edited = true },
                 onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }),
             siblingActions: PromptSiblingActions(
                 info: TurnSiblingInfo(index: 1, count: 3, previousTargetID: "t2a-tip", nextTargetID: "t2c-tip"),
                 isBusy: true,
                 onSelectTarget: { switchedTo = $0 }))
-        #expect(!row.editButton.isEnabled)
+        #expect(row.editButton.isEnabled)
         #expect(!row.previousBranchButton.isEnabled)
         #expect(!row.nextBranchButton.isEnabled)
-        #expect(row.editButton.toolTip?.localizedCaseInsensitiveContains("cancel") == true)
+        #expect(row.editButton.toolTip == TurnActionTooltips.edit)
     }
 
     @Test @MainActor func answerActionClusterAndContextMenuWireTreeActions() throws {
@@ -687,7 +687,7 @@ struct ConversationTreeTests {
         var branchedTurn: String?
         var forkedTurn: String?
         var shownInTree: String?
-        doc.menus.onEditAndForkTurn = { editedTurn = $0 }
+        doc.menus.onEditTurn = { turnID, prompt in editedTurn = "\(turnID): \(prompt)" }
         doc.menus.onBranchFromTurn = { branchedTurn = $0 }
         doc.menus.onForkSessionFromTurn = { turnID, _, _ in forkedTurn = turnID }
         doc.menus.onShowTurnInTree = { shownInTree = $0 }
@@ -772,8 +772,8 @@ struct ConversationTreeTests {
         ])
         doc.menus.forkSessionFromTurnFromMenu(promptMoreMenu.items.first { $0.title == "Fork into New Session…" })
         #expect(forkedTurn == "t1")
-        doc.menus.editAndForkTurnFromMenu(promptMoreMenu.items.first { $0.title == "Edit Prompt" })
-        #expect(editedTurn == "t1")
+        doc.menus.editTurnFromMenu(promptMoreMenu.items.first { $0.title == "Edit Prompt" })
+        #expect(editedTurn == "t1: First prompt")
 
         // Busy state disables mutating buttons and context-menu items.
         doc.applyTreeSnapshot(TranscriptTreeSnapshot(
@@ -827,9 +827,9 @@ struct ConversationTreeTests {
         #expect(promptContextMenu.items.first { $0.title == "Copy Prompt" } != nil)
         #expect(promptContextMenu.items.first { $0.title == "Copy Answer as Markdown" } == nil)
         #expect(promptContextMenu.items.first { $0.title == "Branch from Here" } == nil)
-        #expect(!doc.menus.validateUserInterfaceItem(editMenuItem))
+        #expect(doc.menus.validateUserInterfaceItem(editMenuItem))
 
-        // Busy state also disables mutating items directly in overflow menus.
+        // Busy state also disables branching directly in overflow menus; Edit always works.
         let busyAnswerMore = try #require(doc.menus.turnMoreMenu(
             for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: false),
             answerMarkdown: "First answer."))
@@ -838,7 +838,7 @@ struct ConversationTreeTests {
         let busyPromptMore = try #require(doc.menus.turnMoreMenu(
             for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: true),
             answerMarkdown: nil))
-        #expect(busyPromptMore.items.first { $0.title == "Edit Prompt" }?.isEnabled == false)
+        #expect(busyPromptMore.items.first { $0.title == "Edit Prompt" }?.isEnabled == true)
         #expect(busyPromptMore.items.first { $0.title == "Fork into New Session…" }?.isEnabled == true)
 
         // HEAD answer context menu omits Branch from Here and never emits double separators
@@ -944,7 +944,7 @@ struct ConversationTreeTests {
                 promptText: "Prompt text",
                 isActiveHead: true,
                 isBusy: false,
-                onEditAndFork: {},
+                onEdit: {},
                 onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }),
             siblingActions: PromptSiblingActions(
@@ -972,7 +972,7 @@ struct ConversationTreeTests {
             promptText: long.string,
             turnActions: TurnRowActions(
                 turnID: "t1", promptText: long.string, isActiveHead: true, isBusy: false,
-                onEditAndFork: {}, onBranchFromHere: {}, onBuildMoreMenu: { NSMenu() }))
+                onEdit: {}, onBranchFromHere: {}, onBuildMoreMenu: { NSMenu() }))
         row.frame = CGRect(x: 0, y: 0, width: 500, height: longHeight)
         container.frame = row.frame
         let covering = row.convert(row.editButton.bounds, from: row.editButton)
