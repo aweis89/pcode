@@ -105,6 +105,7 @@ final class LiveBrowser: ObservableObject {
     @Published private(set) var picking = false
     /// What went wrong on the page last pointed at, as Chrome replays it.
     private var troubles = LiveBrowserTroubles()
+    private var describing = false
     @Published var showsStats = false
     /// The project's saved logins, or nil when the host can't keep any.
     @Published private(set) var logins: Logins?
@@ -948,10 +949,12 @@ final class LiveBrowser: ObservableObject {
 
     func pick(at point: CGPoint) {
         picking = false
-        guard let page, let url = shownPage?.url else { return }
+        guard !describing, let page, let url = shownPage?.url else { return }
+        describing = true
         troubles = LiveBrowserTroubles()
         Task {
             let draft = await LiveBrowserPoint(page: page, point: point, url: url).draft { self.troubles }
+            describing = false
             if let draft { onPicked?(draft) } else { NSSound.beep() }
         }
     }
@@ -1199,7 +1202,8 @@ enum LiveBrowserScripts {
           for (const i of [copy, ...copy.querySelectorAll('input, textarea')]) i.removeAttribute('value');
           // With a little around it, to show what it sits against.
           const x = Math.max(0, b.left - 24), y = Math.max(0, b.top - 24);
-          const clip = [x, y, Math.min(innerWidth, b.right + 24) - x, Math.min(innerHeight, b.bottom + 24) - y];
+          // From the top of the document, as a screenshot's clip is, not of what is scrolled to.
+          const clip = [x + scrollX, y + scrollY, Math.min(innerWidth, b.right + 24) - x, Math.min(innerHeight, b.bottom + 24) - y];
           return { clip, selector: parts.join(' > '), html: copy.outerHTML.slice(0, 1500),
             box: `${Math.round(b.width)}x${Math.round(b.height)} at ${Math.round(b.left)},${Math.round(b.top)}` }; })()
         """

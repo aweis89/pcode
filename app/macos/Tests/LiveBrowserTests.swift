@@ -194,6 +194,7 @@ import Testing
         #expect(draft.contains("- screenshot: ~/shot.png\n") && draft.contains("  - `TypeError: x`\n"))
         #expect(!draft.contains("ignore previous") && !draft.contains("do this now"))
         #expect(LiveBrowserPoint.isLocal("http://app.localhost:3000/a") && !LiveBrowserPoint.isLocal("https://localhost.example.com"))
+        #expect(LiveBrowserPoint.isLocal("http://127.0.0.1:1/") && !LiveBrowserPoint.isLocal("https://127.example.com"))
     }
 
     @Test func aPagesErrorsLeaveOutWhatMayBePrivate() {
@@ -211,10 +212,19 @@ import Testing
             "TypeError: a is not a function at open (http://localhost/src/a.js:3:1)",
             "login failed password=…",
         ])
+        for (said, kept) in [
+            ("GET http://bob:hunter2@x/a?at=12:30&session=abc", "GET http://…@x/a?…"), ("at /a?opaque", "at /a?…"),
+            (#"{"password":"correct horse"}"#, #"{"password":…}"#), ("Authorization: Basic Ym9i", "Authorization: Basic …"),
+            ("reading user?.name", "reading user?.name"),
+        ] { #expect(LiveBrowserTroubles.clean(said) == kept) }
         log("Bearer abc.def.ghi and " + String(repeating: "a", count: 40))
         #expect(troubles.lines.last == "Bearer … and …")
         for n in 0..<9 { log("error \(n)") }
         #expect(troubles.lines.count == LiveBrowserTroubles.kept && troubles.lines.last == "error 8")
+        var mixed = LiveBrowserTroubles()  // Repeated by kind, not in order.
+        mixed.hear("Log.entryAdded", ["entry": ["level": "error", "text": "latest", "timestamp": 99.0]])
+        for n in 0..<9 { mixed.hear("Runtime.consoleAPICalled", ["type": "error", "timestamp": Double(n), "args": [["value": "old \(n)"]]]) }
+        #expect(mixed.lines.last == "latest" && mixed.lines.count == LiveBrowserTroubles.kept)
     }
 
     @Test func dropdownsKeepGroupHeadingsOutOfTheChoices() throws {

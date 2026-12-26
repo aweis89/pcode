@@ -19,7 +19,7 @@ struct LiveBrowserPoint {
               let element = await evaluate(LiveBrowserScripts.describe(at: point), in: world) as? [String: Any] else { return nil }
         // The page's own objects say this, so it can say anything: `LiveBrowserPick` checks it.
         let origin = Self.isLocal(url) ? await evaluate(LiveBrowserScripts.origin(at: point)) as? [String: Any] : nil
-        let picture = await picture(of: element, in: world)
+        let picture = await picture(of: element)
         await replayTroubles()
         return LiveBrowserPick.draft(element, url: url, origin: origin, screenshot: picture, troubles: troubles().lines)
     }
@@ -27,7 +27,7 @@ struct LiveBrowserPoint {
     /// A dev server on this Mac: only there are source paths worth looking for.
     static func isLocal(_ url: String) -> Bool {
         guard let host = URLComponents(string: url)?.host?.lowercased() else { return false }
-        return host == "localhost" || host.hasSuffix(".localhost") || host.hasPrefix("127.") || host == "[::1]" || host == "::1"
+        return host == "localhost" || host.hasSuffix(".localhost") || host.wholeMatch(of: /127(\.\d{1,3}){3}/) != nil || host == "[::1]" || host == "::1"
     }
 
     private func evaluate(_ script: String, in world: Int? = nil) async -> Any? {
@@ -36,14 +36,15 @@ struct LiveBrowserPoint {
         return (await page.ask("Runtime.evaluate", params)?["result"] as? [String: Any])?["value"]
     }
 
-    private func picture(of element: [String: Any], in world: Int) async -> String? {
+    private func picture(of element: [String: Any]) async -> String? {
         guard let clip = element["clip"] as? [Double], clip.count == 4, clip[2] > 0, clip[3] > 0 else { return nil }
-        _ = await evaluate(LiveBrowserScripts.maskSecrets, in: world)
-        let shot = await page.ask("Page.captureScreenshot", [
+        // Among the page's own objects, where fields once seen as passwords are remembered.
+        let masked = await evaluate(LiveBrowserScripts.maskSecrets) as? Bool == true
+        let shot = !masked ? nil : await page.ask("Page.captureScreenshot", [
             "format": "png", "clip": ["x": clip[0], "y": clip[1], "width": clip[2], "height": clip[3], "scale": 1],
         ])
-        _ = await evaluate(LiveBrowserScripts.unmaskSecrets, in: world)
-        guard let data = (shot?["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return nil }
+        // Still masked when it was taken, not another page that came in between.
+        guard await evaluate(LiveBrowserScripts.unmaskSecrets) as? Bool == true, let data = (shot?["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return nil }
         let saved = await Task.detached { PastedImage.save(data) }.value
         return saved?.unsendable == nil ? saved?.reference : nil
     }
@@ -77,37 +78,55 @@ extension LiveBrowserSocket {
 struct LiveBrowserTroubles: Equatable {
     static let events: Set<String> = ["Log.entryAdded", "Runtime.consoleAPICalled", "Runtime.exceptionThrown"]
     static let kept = 5
-    private(set) var lines: [String] = []
+    private static let longest = 1000
+    private var heard: [(time: Double, text: String)] = []
 
+    static func == (a: Self, b: Self) -> Bool { a.lines == b.lines }
+
+    /// Cheap: Chrome repeats up to a thousand of these, of any length.
     mutating func hear(_ event: String, _ params: [String: Any]) {
+        func short(_ value: Any?) -> String? { (value as? String).map { String($0.prefix(Self.longest)) } }
         var text: String?
+        var time = params["timestamp"] as? Double ?? 0
         switch event {
         case "Log.entryAdded":
             guard let entry = params["entry"] as? [String: Any], entry["level"] as? String == "error" else { return }
-            text = [entry["text"], entry["url"]].compactMap { $0 as? String }.joined(separator: " ")
+            time = entry["timestamp"] as? Double ?? 0
+            text = [entry["text"], entry["url"]].compactMap(short).joined(separator: " ")
         case "Runtime.consoleAPICalled":
             guard ["error", "assert"].contains(params["type"] as? String) else { return }
-            text = (params["args"] as? [[String: Any]] ?? [])
-                .compactMap { $0["description"] as? String ?? $0["value"].map { "\($0)" } }.joined(separator: " ")
+            text = (params["args"] as? [[String: Any]] ?? []).prefix(10)
+                .compactMap { short($0["description"]) ?? short($0["value"]) ?? ($0["value"] as? NSNumber)?.stringValue }
+                .joined(separator: " ")
         case "Runtime.exceptionThrown":
             let details = params["exceptionDetails"] as? [String: Any]
-            text = (details?["exception"] as? [String: Any])?["description"] as? String ?? details?["text"] as? String
+            text = short((details?["exception"] as? [String: Any])?["description"]) ?? short(details?["text"])
         default: return
         }
-        let line = Self.clean(text ?? "")
-        guard !line.isEmpty, !lines.contains(line) else { return }
-        lines = (lines + [line]).suffix(Self.kept)
+        if let text, !text.isEmpty { heard.append((time, String(text.prefix(Self.longest)))) }
     }
 
-    /// On one line, without what may be private: queries, long tokens, and named secrets.
+    /// The latest, oldest first. The two kinds are repeated one after the other, not in order.
+    var lines: [String] {
+        var kept: [String] = []
+        let sorted = heard.enumerated().sorted { ($0.element.time, $0.offset) < ($1.element.time, $1.offset) }
+        for (_, event) in sorted.suffix(50).reversed() where kept.count < Self.kept {
+            let line = Self.clean(event.text)
+            if !line.isEmpty, !kept.contains(line) { kept.append(line) }
+        }
+        return kept.reversed()
+    }
+
+    /// On one line, without what may be private: queries, logins, long tokens, and named secrets.
     static func clean(_ text: String) -> String {
         // An error's own words and where it was thrown; the rest of its stack is the framework's.
         var text = text.split(separator: "\n").prefix(2).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
-        text = String(text.prefix(2000)).replacingOccurrences(of: "`", with: "'")
+        text = String(text.prefix(longest)).replacingOccurrences(of: "`", with: "'")
         for (pattern, with) in [
-            (#"\?[^\s'"():]*=[^\s'"():]*"#, "?…"),
-            (#"(?i)\bbearer\s+\S+"#, "Bearer …"),
-            (#"(?i)\b(\w*(?:password|passwd|token|secret|api[_-]?key))(["']?\s*[:=]\s*)["']?[^\s"',}]+"#, "$1$2…"),
+            (#"//[^\s/@]+@"#, "//…@"),
+            (#"\?(?!\.)[^\s'"()]+"#, "?…"),
+            (#"(?i)\b(bearer|basic)\s+[\w.~+/=-]{4,}"#, "$1 …"),
+            (#"(?i)((?:password|passwd|token|secret|api[_-]?key|session|cookie)["']?\s*[:=]\s*)("[^"]*"?|'[^']*'?|[^\s"',}]+)"#, "$1…"),
             (#"[A-Za-z0-9_+=-]{32,}(?:\.[A-Za-z0-9_+=-]+)*"#, "…"),
         ] {
             text = text.replacingOccurrences(of: pattern, with: with, options: .regularExpression)
@@ -192,24 +211,39 @@ extension LiveBrowserScripts {
         """
     }
 
-    /// Shows fields that may hold a password, card or code as dots, until `unmaskSecrets`.
+    /// Shows fields that may hold a password, card or code as dots, and hides frames of other
+    /// sites, which can't be looked into, until `unmaskSecrets`. True once done.
     static let maskSecrets = """
-        (() => { const secret = /pass|card|cvc|cvv|otp|one-time|token|secret|cc-/i;
-          globalThis.pcodeMasked = [];
+        (() => { const secret = /pass|card|cvc|cvv|otp|one-time|token|secret|cc-|security code/i;
+          const seen = window[Symbol.for('pcode.credentialInputs')], masked = window[Symbol.for('pcode.masked')] = [];
+          const set = (e, name, value) => {
+            masked.push([e, name, e.style.getPropertyValue(name), e.style.getPropertyPriority(name)]);
+            e.style.setProperty(name, value, 'important');
+          };
           const visit = (root) => { for (const e of root.querySelectorAll('*')) {
             if (e.shadowRoot) visit(e.shadowRoot);
-            if (!e.matches('input, textarea') || !secret.test([e.type, e.name, e.id, e.autocomplete, e.placeholder, e.getAttribute('aria-label')].join(' '))) continue;
-            pcodeMasked.push([e, e.style.getPropertyValue('-webkit-text-security'), e.style.getPropertyPriority('-webkit-text-security')]);
-            e.style.setProperty('-webkit-text-security', 'disc', 'important');
+            if (e.matches('iframe, frame')) {
+              let inside = null;
+              try { inside = e.contentDocument; } catch {}
+              if (inside) visit(inside); else set(e, 'visibility', 'hidden');
+            }
+            if (!e.matches('input, textarea')) continue;
+            const said = [e.type, e.name, e.id, e.autocomplete, e.placeholder, e.getAttribute('aria-label'),
+              ...[...(e.labels || [])].map(l => l.innerText)].join(' ');
+            if (seen?.has(e) || secret.test(said)) set(e, '-webkit-text-security', 'disc');
           } };
-          visit(document); })()
+          visit(document);
+          return true; })()
         """
 
     static let unmaskSecrets = """
-        (() => { for (const [e, was, how] of globalThis.pcodeMasked || []) {
-            if (was) e.style.setProperty('-webkit-text-security', was, how); else e.style.removeProperty('-webkit-text-security');
+        (() => { const key = Symbol.for('pcode.masked'), masked = window[key];
+          if (!masked) return false;
+          for (const [e, name, was, how] of masked) {
+            if (was) e.style.setProperty(name, was, how); else e.style.removeProperty(name);
             if (!e.getAttribute('style')) e.removeAttribute('style');
           }
-          delete globalThis.pcodeMasked; })()
+          delete window[key];
+          return true; })()
         """
 }

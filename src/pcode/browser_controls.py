@@ -66,8 +66,15 @@ _READ = """(el) => {
   const name = clean(labelled) || clean(aria('label'))
     || clean([...(e.labels || [])].map((n) => n.innerText).join(' '))
     || clean(e.getAttribute('placeholder')) || clean(e.getAttribute('title'))
-    || clean(field || checkable || tag === 'select' ? e.getAttribute('name') : e.innerText);
-  const out = { kind, name, states: {} };
+    || clean(field || checkable || tag === 'select' ? e.getAttribute('name')
+      : e.matches('[role=combobox]') || e.querySelector(known) ? '' : e.innerText);
+  // What it sits among, to tell one row's "Done" from the next one's. Never told to anyone.
+  let near = e.closest('li, tr, [role=row], [role=listitem], [role=option]');
+  for (let n = e, i = 0; !near && n && i < 5; n = n.parentElement, i++) {
+    if (clean(n.innerText).length > name.length) near = n;
+  }
+  const around = near ? near.innerText.replace(/\\s+/g, ' ').trim().slice(0, 300) : '';
+  const out = { kind, name, around, states: {} };
   if (checkable) out.states.checked = e.indeterminate ? 'mixed' : String(e.checked);
   else if (aria('checked')) out.states.checked = aria('checked');
   for (const state of ['pressed', 'expanded', 'selected']) {
@@ -147,15 +154,25 @@ class Watched:
         """The same control, or None: a wrong claim is worse than none."""
         if self._element is not None and await self._element.evaluate("e => e.isConnected"):
             now = await self._element.evaluate(_READ)
-            # A list can put another row in the same element.
-            return now if _same(now, self._before) or _checked(now) is None else None
+            # A list can put another row in the same element, and a form its next field.
+            return now if self._is_same(now) else None
         # Drawn anew, as frameworks do. Rows of a list share a selector, and even a name.
         filled = self.action in ("type_text", "select_option")
         if not (self._only or (self._before is None and filled)) or await self._matches() != 1:
             return None
         again = await self.page.query_selector(self.aim.selector)
         found = None if again is None else await again.evaluate(_READ)
-        return found if self._before is None or _same(found, self._before) else None
+        return found if self._before is None or self._is_same(found) else None
+
+    def _is_same(self, now: dict | None) -> bool:
+        before = self._before
+        if now is None or before is None:
+            return False
+        if (now["kind"], now["name"]) != (before["kind"], before["name"]):
+            return False
+        # Text the agent just typed is its own proof, though a hint appears beside it.
+        typed = self.aim.text
+        return now["around"] == before["around"] or bool(typed and now.get("value") == typed)
 
     async def _bounded(self, work, otherwise):
         from playwright.async_api import Error as PlaywrightError
@@ -176,12 +193,6 @@ def _point(selector: str) -> list[int] | None:
 
 def _checked(state: dict | None) -> str | None:
     return None if state is None else state["states"].get("checked")
-
-
-def _same(one: dict | None, other: dict | None) -> bool:
-    if one is None or other is None:
-        return False
-    return (one["kind"], one["name"]) == (other["kind"], other["name"])
 
 
 _STATES = {

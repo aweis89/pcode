@@ -27,6 +27,12 @@ FORM = """
 <button id=late role=switch aria-checked=false
   onclick="setTimeout(() => this.setAttribute('aria-checked', 'true'), 500)">Wifi</button>
 <div id=soon></div>
+<ul id=todo><li>Milk <input type=checkbox aria-label=Done onclick="this.closest('li').remove()">
+<li>Eggs <input type=checkbox aria-label=Done></ul>
+<button id=follow aria-pressed=false
+  onclick="this.innerText = 'Follow Bob'; this.ariaPressed = 'true'">Follow Ann</button>
+<div id=combo role=combobox aria-expanded=false onclick="this.ariaExpanded = 'true'">
+  <span contenteditable>5555CARD</span></div>
 <script>
   const draw = (on) => {
     app.innerHTML = `<label><input type=checkbox id=again ${on ? 'checked' : ''}> Weekly</label>`;
@@ -87,8 +93,10 @@ def test_replies_say_what_became_of_the_control():
                 assert said in text, text
                 assert "hunter22" not in text and "4111" not in text
             # Another row takes this one's place, or its element: nothing is claimed about it.
-            for row in (".row", "#reused", "#soon input"):
-                assert "[The checkbox" not in await tools.click(row), row
+            for row in (".row", "#reused", "#soon input", "#todo li:first-child input", "#follow"):
+                text = await tools.click(row)
+                assert "[The checkbox" not in text and "[The button" not in text, (row, text)
+            assert "[The combobox is now expanded.]" in await tools.click("#combo")
             assert "[The checkbox" not in await tools.click("#away")
             await browser.close()
 
