@@ -109,6 +109,28 @@ struct BranchSwitcherTests {
         #expect(WorkGlance.status(of: pr, checkedAt: Date()).tone == .good)
     }
 
+    /// Asked about one branch while another gets checked out.
+    @Test @MainActor func anAnswerAboutAnotherBranchIsDropped() async throws {
+        final class Reply: @unchecked Sendable { var text = "" }
+        let reply = Reply()
+        let store = BranchPRs(run: { _, _ in (0, reply.text) }, trusted: { _ in true })
+        let checkout = "refs/heads/topic abc"
+        reply.text = """
+            {"number": 3, "title": "", "url": "", "state": "OPEN", "isDraft": false, "branch": "side", \
+            "base": "main", "checks": "", "reviews": ""}
+            """
+        try await store.refresh(project: "/p", directory: "/w", checkout: checkout)
+        #expect(store.entry(for: "/w", checkout: checkout) == nil)
+        // Nobody to ask is not the same as none.
+        reply.text = ""
+        try await store.refresh(project: "/p", directory: "/w", checkout: checkout)
+        #expect(store.entry(for: "/w", checkout: checkout)?.hasNone == false)
+        reply.text = #"{"none": "refs/heads/topic abc"}"#
+        try await store.refresh(project: "/p", directory: "/w", checkout: checkout)
+        let entry = try #require(store.entry(for: "/w", checkout: checkout))
+        #expect(entry.hasNone && entry.isAbout("topic") && !entry.isAbout("top") && !entry.isAbout(nil))
+    }
+
     @Test func readsWhatPcodeSaysOfTheBranch() {
         let noise = "direnv: loading ~/.envrc\n"
         let standing: BranchStanding? = BranchStanding.decode(noise + """

@@ -92,34 +92,46 @@ final class CheckoutWatch: ObservableObject {
     private var checkout: String?
 
     /// Reading the branch is a couple of small files, so a switch made in a terminal shows
-    /// within seconds. GitHub is asked only when an answer is due.
+    /// within seconds. GitHub is asked only when an answer is due, and not waited for.
     func follow(project: String, directory: String) async {
-        let provider = GitDiffProvider()
         while !Task.isCancelled {
-            let name = await Task.detached(priority: .utility) { GitHead.branch(in: directory) }.value
-            guard !Task.isCancelled else { return }
-            if name != branch { branch = name }
-            await showPullRequest(directory, provider)
+            await look(at: directory)
             if let checkout, NSApp.isActive {
-                await BranchPRs.shared.refreshIfDue(project: project, directory: directory, checkout: checkout)
-                // The branch can have changed while GitHub answered.
-                await showPullRequest(directory, provider)
+                Task {
+                    await BranchPRs.shared.refreshIfDue(
+                        project: project, directory: directory, checkout: checkout)
+                }
             }
             try? await Task.sleep(for: .seconds(3))
         }
     }
 
-    private func showPullRequest(_ directory: String, _ provider: GitDiffProvider) async {
-        let latest = await provider.branchCheckout(in: directory)
+    func look(at directory: String) async {
+        let latest = await GitDiffProvider().branchCheckout(in: directory)
+        let name = await Task.detached(priority: .utility) { GitHead.branch(in: directory) }.value
         guard !Task.isCancelled else { return }
+        if name != branch { branch = name }
         let entry = latest.flatMap {
             WorkWatch.shown(
                 BranchPRs.shared.entry(for: directory, checkout: $0),
                 carrying: pullRequest, from: checkout, to: $0)
         }
+        // Never one branch's pull request beside another's name.
+        .flatMap { $0.isAbout(name) ? $0 : nil }
         checkout = latest
         if entry != pullRequest { pullRequest = entry }
     }
+}
+
+extension Notification.Name {
+    /// The app changed which branch, or which commit of it, a checkout has out.
+    static let pcodeBranchChanged = Notification.Name("PCodeBranchChanged")
+}
+
+/// The checkouts whose branch the app is changing, whichever window or card asked.
+@MainActor
+private enum BranchChanges {
+    static var roots: Set<String> = []
 }
 
 extension Workspace {
@@ -132,12 +144,20 @@ extension Workspace {
             ids.insert(pane.sessionID ?? pane.id.uuidString)
             if pane.isTurnInFlight || pane.composer.state.jobCount > 0 { isWorking = true }
         }
-        // Those with no pane here: other windows, and sessions running in the background.
+        // Those with no pane here: other windows, sessions running in the background, and
+        // pcode at work in a terminal, which only its session's lock tells of.
         for (id, host) in resources.allHostStatuses {
+            let saved = resources.sessionHistory.historyByID[id]?.workspace
+            guard let place = host.workspace.isEmpty ? saved : host.workspace,
+                  GitHead.root(of: place) == root else { continue }
+            ids.insert(id)
+            if host.isWorking || host.runningCommands > 0 { isWorking = true }
+        }
+        for id in resources.sessionHistory.lockedRunningIDs {
             guard let info = resources.sessionHistory.historyByID[id],
                   GitHead.root(of: info.workspace) == root else { continue }
             ids.insert(id)
-            if host.isWorking || host.runningCommands > 0 { isWorking = true }
+            isWorking = true
         }
         return (ids, isWorking)
     }
@@ -174,8 +194,15 @@ struct BranchStanding: Decodable, Equatable {
         decode(await run("status", project: project, directory: directory, base: base))
     }
 
-    static func update(project: String, directory: String, base: String?) async -> Outcome {
-        outcome(await run("update", project: project, directory: directory, base: base))
+    /// Why the base could not be fetched, or nil when it was.
+    static func fetch(project: String, directory: String, base: String?) async -> String? {
+        let reply: Update? = decode(await run("fetch", project: project, directory: directory, base: base))
+        return reply == nil ? "Could not fetch the base branch." : reply?.error
+    }
+
+    /// Only if `branch` is still the one checked out.
+    static func merge(project: String, directory: String, branch: String, base: String?) async -> Outcome {
+        outcome(await run("merge", project: project, directory: directory, branch: branch, base: base))
     }
 
     static func outcome(_ output: String) -> Outcome {
@@ -191,10 +218,13 @@ struct BranchStanding: Decodable, Equatable {
             .compactMap { try? JSONDecoder().decode(T.self, from: Data($0.utf8)) }.first
     }
 
-    private static func run(_ action: String, project: String, directory: String, base: String?) async -> String {
-        let arguments = ["--branch-update", action, project, directory] + [base].compactMap { $0 }
+    private static func run(
+        _ action: String, project: String, directory: String, branch: String? = nil, base: String?
+    ) async -> String {
+        let arguments = ["--branch-update", action, project, directory] + [branch, base].compactMap { $0 }
+        // Long, since Git hooks run after a merge: stopping it then would report a failure.
         return await Task.detached(priority: .userInitiated) {
-            NativeCommands.runPcode(arguments, directory: project, timeout: 90).output
+            NativeCommands.runPcode(arguments, directory: project, timeout: 600).output
         }.value
     }
 }
@@ -298,13 +328,13 @@ private struct BranchCard: View {
     private var base: String { standing?.base ?? "" }
     /// An open pull request says what the branch is for better than the repository does.
     private var pullRequestBase: String? {
-        guard let pr = pullRequest?.pr, pr.state == .open, !pr.base.isEmpty else { return nil }
+        guard let pr = pullRequest?.pr, pr.state == .open, pr.branch == branch, !pr.base.isEmpty else { return nil }
         return pr.base
     }
 
     /// Only once GitHub has said there is none: not knowing is not the same.
     private var canCreatePullRequest: Bool {
-        guard let pullRequest, pullRequest.checkedAt != nil, pullRequest.pr == nil, let standing else { return false }
+        guard let pullRequest, pullRequest.hasNone, let standing, pullRequest.isAbout(standing.branch) else { return false }
         return standing.remote && standing.branch != standing.base && (standing.ahead > 0 || standing.dirty)
     }
 
@@ -406,25 +436,41 @@ private struct BranchCard: View {
     }
 
     private func update() {
-        // Asked again now: a turn may have started since the last look.
-        guard check(), work == nil else { return }
-        work = .updating
-        (done, error) = (nil, nil)
-        let (project, directory, base) = (project, directory, pullRequestBase)
+        guard work == nil, check() else { return }
+        let (project, directory, branch, base) = (project, directory, branch, pullRequestBase)
         // Not tied to the card: closing it must not stop Git halfway.
-        Task { @MainActor in
-            defer { work = nil }
-            switch await BranchStanding.update(project: project, directory: directory, base: base) {
-            case .updated(let message):
-                done = message
-                workspace.checkoutChanged(directory)
+        change(.updating) {
+            if let problem = await BranchStanding.fetch(project: project, directory: directory, base: base) {
+                error = problem
+                return
+            }
+            // Again after the network: a turn may have started meanwhile.
+            guard isFree() else {
+                error = "A session started working here, so nothing was merged."
+                return
+            }
+            switch await BranchStanding.merge(project: project, directory: directory, branch: branch, base: base) {
+            case .updated(let message): done = message
             case .failed(let message): error = message
             case .conflicts(let files):
                 conflicts = files
                 error = "Merging \(self.base) conflicts, so it was undone:\n" + files.prefix(5).joined(separator: "\n")
                     + (files.count > 5 ? "\nand \(files.count - 5) more" : "")
             }
+            workspace.checkoutChanged(directory)
             standing = await BranchStanding.load(project: project, directory: directory, base: base) ?? standing
+        }
+    }
+
+    /// One change at a time in a checkout, whichever card or window it comes from.
+    private func change(_ kind: Work, _ body: @escaping @MainActor () async -> Void) {
+        guard let root = GitHead.root(of: directory), BranchChanges.roots.insert(root).inserted else { return }
+        work = kind
+        (done, error) = (nil, nil)
+        Task { @MainActor in
+            await body()
+            BranchChanges.roots.remove(root)
+            work = nil
         }
     }
 
@@ -498,11 +544,8 @@ private struct BranchCard: View {
 
     private func pick(_ branch: GitBranch) {
         guard check(), canPick(branch) else { return }
-        work = .switching
-        (done, error) = (nil, nil)
         let directory = directory
-        Task { @MainActor in
-            defer { work = nil }
+        change(.switching) {
             do {
                 try await GitDiffProvider().switchBranch(to: branch, in: directory)
                 workspace.checkoutChanged(directory)
@@ -544,9 +587,13 @@ private struct BranchCard: View {
         others = max(0, sharing.ids.count - 1)
         blocked = !FolderTrust.shared.isTrusted(project)
             ? "Trust this project to change its branch: its Git hooks would run."
-            : sharing.isWorking ? "A session is working in this checkout. Wait until it is done." : nil
+            : sharing.isWorking ? "A session is working in this checkout. Wait until it is done."
+            : work == nil && GitHead.root(of: directory).map(BranchChanges.roots.contains) == true
+                ? "This branch is being changed." : nil
         return blocked == nil
     }
+
+    private func isFree() -> Bool { !workspace.sessions(sharing: directory).isWorking }
 }
 
 extension Workspace {
@@ -557,6 +604,7 @@ extension Workspace {
             pane.filesStore.refreshTree()
             Task { await pane.changesStore.refreshGit() }
         }
+        NotificationCenter.default.post(name: .pcodeBranchChanged, object: nil)
     }
 }
 

@@ -531,7 +531,9 @@ enum TitleBarGeometry {
     /// A longer title truncates rather than costing the controls their labels.
     static let labelledTitleCap: CGFloat = 300
 
-    /// How far in the leading zone starts: `wanted`, less whatever the zones need of it.
+    /// How far in the leading zone starts: `wanted`, less whatever the zones need of it. A very
+    /// long title counts only up to its cap, so that renaming a session doesn't move the
+    /// project, and the panel tabs become icons sooner for it.
     static func leadingOffset(
         wanted: CGFloat, availableWidth: CGFloat, leadingIdeal: CGFloat, centerIdeal: CGFloat,
         trailingIdeal: CGFloat, spacing: CGFloat = 12
@@ -1204,11 +1206,14 @@ private struct ActiveSessionTitleContent: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .allowsHitTesting(false)
+                // The stack would otherwise share its width out evenly, and cut a branch that fits.
+                .layoutPriority(1)
             if let branchLabel {
                 Text("/")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
                     .allowsHitTesting(false)
+                    .layoutPriority(1)
                 BranchMenuButton(
                     name: branchLabel, canSwitch: !ownsWorktree, project: workspace.projectPath(for: pane),
                     pullRequest: pullRequest, pane: pane, workspace: workspace)
@@ -1220,7 +1225,7 @@ private struct ActiveSessionTitleContent: View {
     }
 
     /// The project, its branch's pull request, then what the session changed. Without room for
-    /// all, the project's name shortens first, then the link goes: the changes' card has it too.
+    /// all, the branch's name shortens first, then the link goes: the changes' card has it too.
     private var leadingCluster: some View {
         HStack(spacing: 6) {
             projectPill
@@ -1347,6 +1352,10 @@ private struct ActiveSessionTitleContent: View {
         .task(id: followsCheckout ? [workspace.projectPath(for: pane), pane.workDirectory] : []) {
             guard followsCheckout else { return }
             await checkout.follow(project: workspace.projectPath(for: pane), directory: pane.workDirectory)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pcodeBranchChanged)) { _ in
+            guard followsCheckout else { return }
+            Task { await checkout.look(at: pane.workDirectory) }
         }
         .onAppear {
             wasRunning = pane.activity == .running

@@ -165,7 +165,7 @@ _BRANCH_QUERY = """
 query($owner:String!, $name:String!, $branch:String!, $head:String!) {
   viewer { login }
   repository(owner:$owner, name:$name) {
-    nameWithOwner
+    nameWithOwner isFork
     pullRequests(headRefName:$branch, first:20, orderBy:{field:CREATED_AT, direction:DESC}) {
       nodes {
         number title state isDraft isCrossRepository reviewDecision headRefOid baseRefName
@@ -185,7 +185,8 @@ def branch_status(args: list[str]) -> int:
 
     What the user sees in the title bar and on a session's result, whatever its plan or
     evidence says: `inspect` decides whether work may be completed or merged, this never does.
-    Exits 0 with nothing printed when there is none, 1 when it could not tell.
+    Prints `none` and the branch and commit when GitHub has none, nothing when there is
+    nobody to ask. Exits 1 when it could not tell.
     """
     if len(args) != 2:
         return 2
@@ -232,6 +233,10 @@ def branch_status(args: list[str]) -> int:
         ]
         row = next((r for r in rows if r["state"] == "OPEN"), rows[0] if rows else None)
         if row is None:
+            # Said outright, for this branch and commit: no output also means that nobody
+            # was asked. A fork's pull requests are usually in the repository above it.
+            if not found.get("isFork"):
+                print(json.dumps({"none": f"refs/heads/{branch} {head}"}))
             return 0
         print(
             json.dumps(

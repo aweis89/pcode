@@ -73,43 +73,56 @@ def status(path: Path, base: str = "") -> dict[str, object]:
     }
 
 
-def update(path: Path, base: str = "") -> str:
-    """Fetch the base and merge it in. Raises `WorktreeError`, leaving things as they were."""
+def _base(path: Path, base: str) -> str:
+    if name := base or base_branch(path):
+        return name
+    raise wt.WorktreeError(f"Could not tell which branch {_branch(path)} is based on.")
+
+
+def fetch(path: Path, base: str = "") -> None:
+    """Update the remote's copy of the base. Apart from `merge`, so that the app can check
+    once more that nobody is working here after what may be a slow request.
+    """
+    base = _base(path, base)
+    tracked = wt.tracking_ref(path, base)
+    if tracked and not wt._fetch(path, tracked[0], base):
+        # Merging what was fetched last would look like being up to date.
+        raise wt.WorktreeError(f"Could not fetch {base} from {tracked[0]}.")
+
+
+def merge(path: Path, branch: str, base: str = "") -> str:
+    """Merge the base into `branch`, the one the user saw. Raises with nothing changed."""
     from pcode.task_worktrees import parent_operation
 
     linked = wt.describe(path)
     top = Path(wt._git(path, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
     with parent_operation(top, linked.main if linked else top):
-        return _update(path, base)
+        return _merge(path, branch, base)
 
 
-def _update(path: Path, base: str) -> str:
-    branch = _branch(path)
-    if not branch:
-        raise wt.WorktreeError("No branch is checked out.")
+def _merge(path: Path, branch: str, base: str) -> str:
     published = bool(base)
-    base = base or base_branch(path)
-    if not base:
-        raise wt.WorktreeError(f"Could not tell which branch {branch} is based on.")
-    if wt.is_dirty(path):
-        raise wt.WorktreeError("There are uncommitted changes. Commit them first.")
-    if _merging(path):
-        raise wt.WorktreeError("A merge is already in progress here.")
-    tracked = wt.tracking_ref(path, base)
-    if tracked and not wt._fetch(path, tracked[0], base):
-        # Merging what was fetched last would look like being up to date.
-        raise wt.WorktreeError(f"Could not fetch {base} from {tracked[0]}.")
+    base = _base(path, base)
     source = _source(path, base, published=published)
     if not source:
         raise wt.WorktreeError(f"There is no {base} branch to update from.")
+    commit = wt._git(path, "rev-parse", f"{source}^{{commit}}").stdout.strip()
+    # Last, right before the merge: a terminal or an agent can change any of these.
+    if _branch(path) != branch:
+        raise wt.WorktreeError(f"{branch} is no longer checked out here.")
+    if _merge_head(path):
+        raise wt.WorktreeError("A merge is already in progress here.")
+    if wt.is_dirty(path):
+        raise wt.WorktreeError("There are uncommitted changes. Commit them first.")
     before = wt._git(path, "rev-parse", "HEAD").stdout
     how = "--ff-only" if branch == base else "--no-edit"
     result = wt._git(path, "merge", how, source, check=False)
     if result.returncode:
-        files = wt.conflicted_files(path)
-        if _merging(path):
+        # 1 is a merge of ours that conflicts. Git gives another code when it refuses to
+        # start, and then a merge in progress is someone else's work.
+        if result.returncode == 1 and _merge_head(path) == commit:
+            files = wt.conflicted_files(path)
             wt._git(path, "merge", "--abort")
-        if files:
             raise Conflicts(base, files)
         raise wt.WorktreeError((result.stderr or result.stdout).strip() or "Git could not merge.")
     if wt._git(path, "rev-parse", "HEAD").stdout == before:
@@ -117,8 +130,8 @@ def _update(path: Path, base: str) -> str:
     return f"Updated from {base}"
 
 
-def _merging(path: Path) -> bool:
-    return not wt._git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode
+def _merge_head(path: Path) -> str:
+    return wt._git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).stdout.strip()
 
 
 class Conflicts(wt.WorktreeError):
@@ -128,23 +141,27 @@ class Conflicts(wt.WorktreeError):
 
 
 def main(args: list[str]) -> int:
-    """`status|update PROJECT WORKSPACE [BASE]`: one line of JSON.
+    """`status|fetch PROJECT WORKSPACE [BASE]` or `merge PROJECT WORKSPACE BRANCH [BASE]`.
 
-    `BASE` is an open pull request's. An update that fails says why in `error`, and
-    `conflicts` names the files when that is the reason.
+    Prints one line of JSON. `BASE` is an open pull request's. A failure says why in
+    `error`, and `conflicts` names the files when that is the reason.
     """
-    if len(args) not in (3, 4) or args[0] not in ("status", "update"):
+    action, *rest = args or [""]
+    needed = {"status": 2, "fetch": 2, "merge": 3}.get(action)
+    if needed is None or len(rest) not in (needed, needed + 1):
         return 2
-    project, workspace = map(Path, args[1:3])
-    base = args[3] if len(args) == 4 else ""
+    project, workspace = map(Path, rest[:2])
+    base = rest[needed] if len(rest) > needed else ""
     reply: dict[str, object] = {}
     try:
         if not is_folder_trusted(project):
             raise wt.WorktreeError("This project is not trusted.")
-        if args[0] == "status":
+        if action == "status":
             reply = status(workspace, base)
+        elif action == "fetch":
+            fetch(workspace, base)
         else:
-            reply["message"] = update(workspace, base)
+            reply["message"] = merge(workspace, rest[2], base)
     except Conflicts as exc:
         reply = {"error": str(exc), "conflicts": exc.files}
     except (OSError, ValueError, RuntimeError) as exc:
