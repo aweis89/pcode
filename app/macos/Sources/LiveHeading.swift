@@ -103,6 +103,7 @@ final class LiveHeadingModel: ObservableObject {
         var summary: NSColor
         var separator: NSColor
         var isDark: Bool
+        var palette: AppPalette
 
         init(typography: TypographySnapshot, theme: TranscriptTheme) {
             font = ToolRowHeader.labelFont(typography)
@@ -111,6 +112,7 @@ final class LiveHeadingModel: ObservableObject {
             summary = ToolRowHeader.secondaryColor(theme)
             separator = ToolRowHeader.separatorColor(theme)
             isDark = theme.isDark
+            palette = theme.palette
         }
     }
 
@@ -212,6 +214,7 @@ struct LiveHeadingView: View {
         .animation(reduceMotion ? nil : .smooth(duration: Motion.scaled(0.28)), value: model.row)
         .animation(reduceMotion ? nil : .smooth(duration: Motion.scaled(0.28)), value: phase)
         .environment(\.colorScheme, style.isDark ? .dark : .light)
+        .pcodePalette(style.palette)
         .accessibilityElement(children: .combine)
     }
 

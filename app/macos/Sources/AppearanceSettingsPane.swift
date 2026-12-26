@@ -38,6 +38,14 @@ struct AppearanceSettingsPane: View {
                 PalettePicker(typography: typography)
                     .settingsAnchor("appearance.palette")
 
+                Toggle(isOn: $typography.matchesModel) {
+                    SettingLabel(
+                        "Match model",
+                        detail: "Each session's messages, buttons and status marks suit its model: Ember for Claude, "
+                            + "Jade for GPT, Cobalt for Gemini, Graphite for Grok. Everything else keeps the colors above.")
+                }
+                .settingsAnchor("appearance.matchesModel")
+
                 LabeledContent {
                     Picker("", selection: $typography.proseColor) {
                         ForEach(ProseColor.allCases) { option in
@@ -219,6 +227,7 @@ struct AppearanceSettingsPane: View {
             && typography.lightTheme == nil
             && typography.darkTheme == nil
             && typography.palette == .violet
+            && !typography.matchesModel
             && typography.proseColor == .defaultValue
             && typography.darkCanvas == .dark
             && !typography.usesGhosttyThemes

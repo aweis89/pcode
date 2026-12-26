@@ -294,6 +294,7 @@ struct PlanDrawer: View {
     /// Where the text starts (`PlanDrawerLayout.contentInset`).
     let contentInset: CGFloat
     let onClose: () -> Void
+    @Environment(\.pcodePalette) private var palette
 
     @State private var closeHovered = false
 
@@ -346,7 +347,7 @@ struct PlanDrawer: View {
                 .padding(.horizontal, contentInset - PlanStepRows.iconInset)
                 .padding(.bottom, 8)
         }
-        .pcodeCardSurface(.appOrDefault, flushTop: true)
+        .pcodeCardSurface(.appOrDefault(in: palette), flushTop: true)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Plan")

@@ -502,7 +502,7 @@ final class RowDisclosureGlyph: NSView {
             statusView.image = nil
         }
         if status == .running {
-            runningDot.startAnimating(color: .pcodeRunning)
+            runningDot.startAnimating(color: theme.palette.color(.running))
         } else if lastStatus == .running {
             runningDot.stopAnimating()
         }

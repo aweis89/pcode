@@ -1235,10 +1235,10 @@ struct SessionPaneView: View {
     var body: some View {
         if showInspector {
             InspectorSplit(pane: pane) {
-                paneContent
+                paneContent.pcodePalette(forModel: pane.modelName)
             }
         } else {
-            paneContent
+            paneContent.pcodePalette(forModel: pane.modelName)
         }
     }
 

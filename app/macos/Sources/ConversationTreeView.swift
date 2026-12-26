@@ -4,12 +4,6 @@ import SwiftUI
 extension SessionPane {
     /// A navigation reply still belongs to this editor after a window switch,
     /// but must not focus it (or queue focus for its next mount).
-    @MainActor func insertTreeDraft(_ draft: String) {
-        let textView = composer.editor.textView
-        textView.insertText(draft, replacementRange: textView.selectedRange())
-        refocusAfterTreeNavigation()
-    }
-
     @MainActor func refocusAfterTreeNavigation() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.composer.textView?.window?.isKeyWindow == true else { return }
@@ -50,30 +44,28 @@ enum ConversationTreePopup {
     @MainActor
     static func actions(for pane: SessionPane, dismiss: @escaping () -> Void) -> InspectorActions {
         return InspectorActions(
-            insertIntoComposer: { [weak pane] text in
-                guard !text.isEmpty else { return }
-                dismiss()
-                pane?.insertTreeDraft(text)
-            },
             scrollToTurn: { [weak pane] turnID in
                 dismiss()
                 pane?.showActivityForReveal()
                 _ = pane?.onScrollToTurn?(turnID)
                 pane?.refocusAfterTreeNavigation()
             },
-            navigateTree: { [weak pane] nodeID, edit, completion in
+            navigateTree: { [weak pane] nodeID, completion in
                 HostControlRPC.navigateTree(
                     nodeID: nodeID,
-                    edit: edit,
                     sessionID: pane?.sessionID,
                     hostID: pane?.controlHostID
                 ) { [weak pane] result in
                     completion(result)
-                    if case .success(let draft) = result, !edit || draft.isEmpty {
+                    if case .success = result {
                         dismiss()
                         pane?.refocusAfterTreeNavigation()
                     }
                 }
+            },
+            editPrompt: { [weak pane] nodeID, prompt in
+                dismiss()
+                pane?.editPrompt(turnID: nodeID, shown: prompt)
             },
             forkFromTurn: { [weak pane] nodeID, turnNumber, promptExcerpt in
                 guard let pane,
@@ -97,13 +89,13 @@ enum ConversationTreePopup {
 
 /// The default (Enter / primary button) action for a selected row in `ConversationTreeView`.
 enum ConversationTreePrimaryAction: Equatable, Sendable {
-    case editAndFork(nodeID: String)
+    case edit(nodeID: String)
     case continueFromHere(nodeID: String)
     case jump(nodeID: String)
     case none
 
     /// Decide the default action for `row`:
-    /// - Active-path user turn with prompt: **Edit prompt** (rewind before it and edit).
+    /// - Active-path user turn with prompt: **Edit prompt**.
     /// - Inactive branch row: **Continue from here** (switch to that branch).
     /// - Active-path non-prompt / continuation before HEAD: **Continue from here**.
     /// - Active-path non-prompt at HEAD: **Jump**.
@@ -113,7 +105,7 @@ enum ConversationTreePrimaryAction: Equatable, Sendable {
             return .continueFromHere(nodeID: row.id)
         }
         if row.node.kind == .turn && !row.node.continuation && !row.node.prompt.isEmpty {
-            return .editAndFork(nodeID: row.id)
+            return .edit(nodeID: row.id)
         }
         if !row.isActiveHead {
             return .continueFromHere(nodeID: row.id)
@@ -137,6 +129,7 @@ extension SessionPane {
 /// - While a turn is running, branching actions show a disabled state with an explanatory
 ///   tooltip rather than failing silently.
 struct ConversationTreeView: View {
+    private static let editTooltip = "Edit this prompt in the composer and send it from here"
     private static let busyNavigationTooltip = "Wait for or cancel the current turn before switching branches"
 
     @ObservedObject var store: ConversationTreeStore
@@ -509,7 +502,7 @@ struct ConversationTreeView: View {
                     let startFreshDisabled = store.isBusy || isNavigating
                     Group {
                         Button {
-                            triggerNavigate(nodeID: nil, edit: false)
+                            triggerNavigate(nodeID: nil)
                         } label: {
                             Text("Start fresh")
                                 .font(.system(size: 10, weight: .medium))
@@ -576,7 +569,7 @@ struct ConversationTreeView: View {
         .contextMenu {
             if !isActive {
                 Button("Start fresh (empty context)") {
-                    triggerNavigate(nodeID: nil, edit: false)
+                    triggerNavigate(nodeID: nil)
                 }
                 .disabled(store.isBusy || isNavigating || actions.navigateTree == nil)
             }
@@ -742,16 +735,16 @@ struct ConversationTreeView: View {
                                 disabled: !canMutate,
                                 helpText: busyHelp ?? "Switch to this branch and continue after this turn"
                             ) {
-                                triggerNavigate(nodeID: row.id, edit: false)
+                                triggerNavigate(nodeID: row.id)
                             }
                             if row.node.kind == .turn && !row.node.continuation && !row.node.prompt.isEmpty {
                                 rowActionButton(
                                     "Edit prompt",
                                     icon: "square.and.pencil",
-                                    disabled: !canMutate,
-                                    helpText: busyHelp ?? "Rewind before this turn and edit its prompt in the composer"
+                                    disabled: !canEdit(row.node),
+                                    helpText: Self.editTooltip
                                 ) {
-                                    triggerNavigate(nodeID: row.id, edit: true)
+                                    triggerEdit(row.node)
                                 }
                             }
                         } else {
@@ -759,11 +752,11 @@ struct ConversationTreeView: View {
                                 rowActionButton(
                                     "Edit prompt",
                                     icon: "square.and.pencil",
-                                    isPrimary: primary == .editAndFork(nodeID: row.id),
-                                    disabled: !canMutate,
-                                    helpText: busyHelp ?? "Rewind before this turn and edit its prompt in the composer"
+                                    isPrimary: primary == .edit(nodeID: row.id),
+                                    disabled: !canEdit(row.node),
+                                    helpText: Self.editTooltip
                                 ) {
-                                    triggerNavigate(nodeID: row.id, edit: true)
+                                    triggerEdit(row.node)
                                 }
                             }
                             if !row.isActiveHead {
@@ -774,7 +767,7 @@ struct ConversationTreeView: View {
                                     disabled: !canMutate,
                                     helpText: busyHelp ?? "Restore context after this turn to branch from here"
                                 ) {
-                                    triggerNavigate(nodeID: row.id, edit: false)
+                                    triggerNavigate(nodeID: row.id)
                                 }
                             }
                             rowActionButton(
@@ -844,13 +837,13 @@ struct ConversationTreeView: View {
             }
             if row.node.kind == .turn && !row.node.continuation && !row.node.prompt.isEmpty {
                 Button("Edit prompt") {
-                    triggerNavigate(nodeID: row.id, edit: true)
+                    triggerEdit(row.node)
                 }
-                .disabled(!canMutate)
+                .disabled(!canEdit(row.node))
             }
             if !row.isActiveHead {
                 Button("Continue from here") {
-                    triggerNavigate(nodeID: row.id, edit: false)
+                    triggerNavigate(nodeID: row.id)
                 }
                 .disabled(!canMutate)
             }
@@ -937,7 +930,7 @@ struct ConversationTreeView: View {
             HStack(spacing: 8) {
                 Group {
                     Button {
-                        triggerNavigate(nodeID: node.id, edit: false)
+                        triggerNavigate(nodeID: node.id)
                     } label: {
                         Label("Continue from here", systemImage: "play.fill")
                             .font(.system(size: 11, weight: .medium))
@@ -951,16 +944,16 @@ struct ConversationTreeView: View {
                 if node.kind == .turn && !node.continuation && !node.prompt.isEmpty {
                     Group {
                         Button {
-                            triggerNavigate(nodeID: node.id, edit: true)
+                            triggerEdit(node)
                         } label: {
                             Label("Edit prompt", systemImage: "square.and.pencil")
                                 .font(.system(size: 11, weight: .medium))
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(!canMutate)
+                        .disabled(!canEdit(node))
                     }
-                    .help(store.isBusy ? Self.busyNavigationTooltip : "Rewind before this turn and edit its prompt in the composer")
+                    .help(Self.editTooltip)
                 }
 
                 if let forkFromTurn = actions.forkFromTurn, !node.isSyntheticLive {
@@ -1353,19 +1346,15 @@ struct ConversationTreeView: View {
         let primary = ConversationTreePrimaryAction.forRow(row)
         let canMutate = !store.isBusy && !isNavigating && !row.node.isSyntheticLive && actions.navigateTree != nil
         switch primary {
-        case .editAndFork(let nodeID):
-            guard canMutate else {
-                if store.isBusy { statusBanner = Self.busyNavigationTooltip + "." }
-                return true
-            }
-            triggerNavigate(nodeID: nodeID, edit: true)
+        case .edit:
+            if canEdit(row.node) { triggerEdit(row.node) }
             return true
         case .continueFromHere(let nodeID):
             guard canMutate else {
                 if store.isBusy { statusBanner = Self.busyNavigationTooltip + "." }
                 return true
             }
-            triggerNavigate(nodeID: nodeID, edit: false)
+            triggerNavigate(nodeID: nodeID)
             return true
         case .jump(let nodeID):
             actions.scrollToTurn(nodeID)
@@ -1407,17 +1396,24 @@ struct ConversationTreeView: View {
         }
     }
 
-    private func triggerNavigate(nodeID: String?, edit: Bool) {
+    /// Any time, even mid-turn: nothing changes until the edit is sent.
+    private func triggerEdit(_ node: ConversationTurnNode) {
+        actions.editPrompt?(node.id, node.prompt)
+    }
+
+    private func canEdit(_ node: ConversationTurnNode) -> Bool {
+        actions.editPrompt != nil && !isNavigating && !node.isSyntheticLive
+            && node.kind == .turn && !node.continuation && !node.prompt.isEmpty
+    }
+
+    private func triggerNavigate(nodeID: String?) {
         guard let navigateTree = actions.navigateTree else { return }
         statusBanner = nil
         isNavigating = true
-        navigateTree(nodeID, edit) { result in
+        navigateTree(nodeID) { result in
             isNavigating = false
             switch result {
-            case .success(let draft):
-                if edit, !draft.isEmpty {
-                    actions.insertIntoComposer(draft)
-                }
+            case .success:
                 selectedNodeID = nil
             case .failure(let error):
                 statusBanner = error.localizedDescription

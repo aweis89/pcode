@@ -139,7 +139,7 @@ struct ActiveAgents: Equatable {
         case .waiting: state = .waiting
         case .completed: state = .done
         case .failed: state = .failed
-        case .cancelled: state = .cancelled
+        case .cancelled, .incomplete: state = .cancelled
         }
         let title = InspectorActivityView.cleanAgentTitle(for: agent)
         return Entry(
@@ -158,7 +158,7 @@ struct ActiveAgents: Equatable {
         case .waiting: return "Needs an answer"
         case .done: return "Done"
         case .failed: return "Failed"
-        case .cancelled: return "Stopped"
+        case .cancelled: return agent.status == .incomplete ? "Did not complete" : "Stopped"
         case .idle, .running:
             let phase = agent.activityPhase.trimmingCharacters(in: .whitespacesAndNewlines)
             let base = phase.isEmpty ? "Working" : phase

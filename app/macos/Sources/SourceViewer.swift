@@ -702,6 +702,7 @@ struct QuickOpenOverlay: View {
 /// Used by the Inspector Files tab (`.md` Reader view), the Task Detail sheet, and sub-agent
 /// reports in the Activity tab.
 struct MarkdownReaderView: View {
+    @Environment(\.pcodePalette) private var pcodePalette
     @Environment(\.openURL) private var openURL
     let markdown: String
     let typography: TypographySnapshot
@@ -727,7 +728,8 @@ struct MarkdownReaderView: View {
     private var theme: TranscriptTheme {
         TranscriptTheme.make(
             background: NSColor(surfaceBackground),
-            foreground: foregroundColor
+            foreground: foregroundColor,
+            palette: pcodePalette
         )
     }
 

@@ -281,11 +281,21 @@ struct RunningFooter<Content: View>: View {
     let count: Int
     /// The selected row's key when it lives inside Running, else `nil`.
     let selectedRowKey: String?
+    /// The selected row this last unfolded for. The open session leaves Running for each
+    /// question it asks, and coming back must not undo the user folding the section. Kept by
+    /// the sidebar, since this view goes away with the last running session.
+    @Binding var revealedRowKey: String?
     let workspace: Workspace
     /// False when the section below draws its own top edge.
     let showsOverflowLine: Bool
     @ViewBuilder var content: () -> Content
     @AppStorage("PCodeSidebarRunningCollapsed") private var collapsed = false
+
+    private func unfoldForSelection() {
+        guard let selectedRowKey, selectedRowKey != revealedRowKey else { return }
+        revealedRowKey = selectedRowKey
+        collapsed = false
+    }
 
     private func revealSelected(in proxy: ScrollViewProxy) {
         guard selectedRowKey != nil else { return }
@@ -308,12 +318,8 @@ struct RunningFooter<Content: View>: View {
                 }
             }
         }
-        .onAppear {
-            if selectedRowKey != nil { collapsed = false }
-        }
-        .onChange(of: selectedRowKey) { _, key in
-            if key != nil { collapsed = false }
-        }
+        .onAppear { unfoldForSelection() }
+        .onChange(of: selectedRowKey) { _, _ in unfoldForSelection() }
     }
 }
 

@@ -164,6 +164,8 @@ enum SettingsSearch {
                       ["column", "wrap", "measure", "characters", "prose width"]),
                 Entry(.appearance, "appearance.palette", "Colors", in: "Theme",
                       ["colours", "palette", "accent", "purple", "violet", "blue", "highlight", "buttons", "spinner"]),
+                Entry(.appearance, "appearance.matchesModel", "Match model", in: "Theme",
+                      ["claude", "gpt", "gemini", "grok", "per model", "palette", "colors", "automatic", "logo"]),
                 Entry(.appearance, "appearance.windowAppearance", "Appearance", in: "Theme",
                       ["dark mode", "light mode", "system appearance", "theme", "soft dark", "hard dark", "black", "oled", "dim"]),
                 Entry(.appearance, "appearance.proseColor", "Agent prose", in: "Theme",

@@ -118,20 +118,28 @@ Select text with the mouse and click **Ask About This**, or right-click the sele
 
 Quotes go with messages and `/btw` questions. Other commands and `!` shell lines leave them above the editor for the next message.
 
+## Edit a prompt
+
+Click the pencil beside any prompt you sent to change it, even while the agent is still working on it. The text goes into the editor, and nothing else changes until you send it: the running turn carries on, and `Esc` or **×** gives up the edit and brings back what you were typing.
+
+Sending the edit stops a turn that is still running, drops messages waiting behind it, and continues from just before that prompt. The earlier version stays as a [branch](#conversation-tree-t) you can switch back to. Changes the agent already made to your files are not undone.
+
+A message that is still waiting has the same pencil. Editing takes it out of the queue, and giving up the edit puts it back at the end. A steering message that has already joined a running turn can't be edited; edit the prompt that started the turn instead. Sessions that were already running when you updated pcode can only be edited while idle until you `/restart` them.
+
 ## Conversation tree (`⌥⌘T`)
 
 Press `⌥⌘T`, run `/tree`, or choose **Show in Tree** on any turn to open the **Conversation Tree**. It maps every turn, branch, `/btw` side thread, and **Compacted** checkpoint in the session as a visual rail graph, marking **HEAD**, **IN VIEW**, branch origins (`from #2`), tool counts, and failed or cancelled turns. Filter turns by text or toggle inactive branches, `/btw` rows, and compactions.
 
 Selecting any turn (with a full prompt and response preview for inactive branches) offers four actions:
 
-- **Edit prompt** rewinds context before that turn and loads its text into the composer to create a new branch.
+- **Edit prompt** puts its text in the composer; sending it creates a new branch from before that turn (see [Edit a prompt](#edit-a-prompt)).
 - **Continue from here** restores context after that turn (including onto an inactive branch) without rolling back workspace files.
 - **Jump** scrolls the transcript directly to that turn on the active path.
 - **Fork session** launches a separate parallel session starting from that turn.
 
-The first and last also have buttons in the transcript: the pencil beside a prompt goes back to just before it and puts its text in the editor, and the fork icon under an answer starts a separate session from there.
+The first and last also have buttons in the transcript: the pencil beside a prompt edits it, and the fork icon under an answer starts a separate session from there.
 
-You can also click **Start fresh** on **Conversation start** to begin an empty context inside the same session without deleting earlier branches. While a turn is running, branch switching pauses until the turn finishes, while jumping and forking remain available. See [conversation tree navigation](../conversation-tree.md) for branching semantics.
+You can also click **Start fresh** on **Conversation start** to begin an empty context inside the same session without deleting earlier branches. While a turn is running, branch switching pauses until the turn finishes, while editing, jumping and forking remain available. See [conversation tree navigation](../conversation-tree.md) for branching semantics.
 
 ## Relationship to the terminal transcript
 

@@ -242,7 +242,8 @@ struct ResultCard: View {
             foreground: theme.foreground,
             isDark: theme.isDark,
             directory: directory,
-            openFile: actions.openFileLink ?? { _, _, _ in })
+            openFile: actions.openFileLink ?? { _, _, _ in },
+            palette: theme.palette)
             .equatable()
     }
 
@@ -713,11 +714,11 @@ struct ResultMarkdown: View, Equatable {
     let directory: String
     let openFile: @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void
     /// What the reader draws its colours from, so a switch in Settings redraws an open card.
-    private let paletteID = AppPalette.current.id
+    let palette: AppPalette
     private let prose = AppPalette.currentProse
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.paletteID == rhs.paletteID && lhs.prose == rhs.prose && lhs.markdown == rhs.markdown && lhs.typography == rhs.typography
+        lhs.palette == rhs.palette && lhs.prose == rhs.prose && lhs.markdown == rhs.markdown && lhs.typography == rhs.typography
             && lhs.background == rhs.background && lhs.foreground == rhs.foreground
             && lhs.isDark == rhs.isDark && lhs.directory == rhs.directory
     }
@@ -860,7 +861,7 @@ struct PaneResultView: View {
             guard let pane, !pane.isTurnInFlight, !pane.treeStore.isBusy, !pane.treeStore.isNavigatingTree else { return }
             pane.treeStore.isNavigatingTree = true
             HostControlRPC.navigateTree(
-                nodeID: answer.id, edit: false, sessionID: pane.sessionID, hostID: pane.controlHostID
+                nodeID: answer.id, sessionID: pane.sessionID, hostID: pane.controlHostID
             ) { [weak pane] result in
                 guard let pane else { return }
                 pane.treeStore.isNavigatingTree = false
@@ -998,7 +999,7 @@ enum TranscriptResultFooter {
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .pcodePalette()
+            .pcodePalette(theme.palette)
         }
     }
 

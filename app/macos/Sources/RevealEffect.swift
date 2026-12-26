@@ -61,8 +61,12 @@ struct RevealEffectParams: Equatable {
 
     /// The Settings tunables while an effect is on; the built-in defaults for the plain
     /// feather, so moving a slider never changes the shipped reveal.
-    static func effective(for effect: RevealEffect, tuned: RevealEffectParams) -> RevealEffectParams {
-        effect == .feather ? RevealEffectParams() : tuned
+    static func effective(
+        for effect: RevealEffect, tuned: RevealEffectParams, accent: NSColor = .pcodeAccent
+    ) -> RevealEffectParams {
+        var params = effect == .feather ? RevealEffectParams() : tuned
+        params.tintColor = accent
+        return params
     }
 
     /// Accent colour for `.edgeTint`.

@@ -4981,6 +4981,41 @@ def test_host_client_navigate_tree_rpc():
     asyncio.run(run())
 
 
+def test_host_client_edit_prompt_rpc(monkeypatch):
+    from types import SimpleNamespace
+
+    from pcode import remote_profile
+    from pcode.host import HOST_CALLS, _Client
+
+    assert {"edit_prompt", "take_back"} <= HOST_CALLS
+    calls = []
+
+    async def edit(identity, text, mode, *, tag):
+        if identity == "gone":
+            raise ValueError("That prompt is no longer in this conversation.")
+        calls.append((identity, text, mode))
+
+    client = _Client.__new__(_Client)
+    client.number = 1
+    client.host = SimpleNamespace(
+        controller=SimpleNamespace(edit_prompt=edit, runtime=object()),
+        push_state=lambda: None,
+        touch=lambda _client: None,
+    )
+
+    async def run():
+        assert await client.edit_prompt("t1", "better") == {"ok": True}
+        refused = await client.edit_prompt("gone", "better")
+        assert not refused["ok"] and "no longer" in refused["message"]
+        monkeypatch.setattr(remote_profile, "active", lambda: object())
+        assert not (await client.edit_prompt("t1", "!ls", "shell"))["ok"]
+        client.host.controller.runtime = None
+        assert not (await client.edit_prompt("t1", "better"))["ok"]
+
+    asyncio.run(run())
+    assert calls == [("t1", "better", "queue")]
+
+
 def test_host_awaiting_user_publishes_waiting_for_user_flag(host_dir, tmp_path):
     entry = HostEntry(id="hwait01", pid=os.getpid(), model="test", workspace=str(tmp_path))
     host = SessionHost(entry, host_dir)
@@ -5580,13 +5615,13 @@ def test_a_client_can_ask_for_only_the_view_calls_it_draws():
 
 
 def test_confirm_args_keep_the_command_visible_to_older_clients():
-    from pcode.host import _confirm_args
+    from pcode.host_protocol import confirm_args
 
     args = ("Run?", "needs docker", "Directory: /w", "Run once", "Deny", "docker ps")
     # A client that reads `code` gets the reason and command separately.
-    assert _confirm_args(*args, takes_code=True) == args
+    assert confirm_args(*args, takes_code=True) == args
     # An older client shows only the message verbatim: the command must go there.
-    assert _confirm_args(*args, takes_code=False) == (
+    assert confirm_args(*args, takes_code=False) == (
         "Run?",
         "docker ps",
         "Directory: /w\nReason: needs docker",
@@ -5594,7 +5629,7 @@ def test_confirm_args_keep_the_command_visible_to_older_clients():
         "Deny",
     )
     # Without a command the old five-argument shape is unchanged.
-    assert _confirm_args("T", "m", "d", "A", "D", "", takes_code=False) == ("T", "m", "d", "A", "D")
+    assert confirm_args("T", "m", "d", "A", "D", "", takes_code=False) == ("T", "m", "d", "A", "D")
 
 
 def test_host_publishes_its_sessions_running_commands(host_dir, tmp_path):

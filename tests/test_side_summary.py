@@ -474,17 +474,17 @@ def test_read_session_self_resolves_current_session(tmp_path):
 
 
 def test_tui_replay_and_protocol2_client_kwargs_for_side_source(tmp_path):
-    from pcode.host import _client_kwargs
+    from pcode.host_protocol import client_kwargs
     from pcode.sessions import SavedSession
 
     # Older PROTOCOL=2 terminals (prompt_source=False) must not receive `source`.
-    assert _client_kwargs("turn_started", {"echo": True, "source": "side"}) == {"echo": True}
-    assert _client_kwargs("user", {"source": "side"}) == {}
+    assert client_kwargs("turn_started", {"echo": True, "source": "side"}) == {"echo": True}
+    assert client_kwargs("user", {"source": "side"}) == {}
     # Newer terminals advertising prompt_source=True keep `source`.
-    assert _client_kwargs(
+    assert client_kwargs(
         "turn_started", {"echo": True, "source": "side", "continuation": True}, prompt_source=True
     ) == {"echo": True, "source": "side"}
-    assert _client_kwargs("user", {"source": "side"}, prompt_source=True) == {"source": "side"}
+    assert client_kwargs("user", {"source": "side"}, prompt_source=True) == {"source": "side"}
 
     # PreviewApp.replay() preserves the "From side thread" header on side-origin turns & steering.
     sessions_dir = tmp_path / "sessions"
