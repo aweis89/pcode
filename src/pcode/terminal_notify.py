@@ -14,6 +14,7 @@ on every turn, which is why pytest turned the same feature off by default.
 import asyncio
 import os
 import re
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from time import monotonic
@@ -361,6 +362,11 @@ class Reconciler:
             self.close()
 
 
+# Held for every write to the terminal, so that the thread that scrolls it
+# (`pcode.conveyor`) and the event loop never land inside each other's sequences.
+TERMINAL_LOCK = threading.RLock()
+
+
 def _write_all(fd: int | None, data: bytes) -> bool:
     """Write all of `data` or report failure; False when the terminal is gone.
 
@@ -371,13 +377,14 @@ def _write_all(fd: int | None, data: bytes) -> bool:
     if fd is None:
         return False
     try:
-        blocking = os.get_blocking(fd)
-        os.set_blocking(fd, True)
-        try:
-            while data:
-                data = data[os.write(fd, data) :]
-        finally:
-            os.set_blocking(fd, blocking)
+        with TERMINAL_LOCK:
+            blocking = os.get_blocking(fd)
+            os.set_blocking(fd, True)
+            try:
+                while data:
+                    data = data[os.write(fd, data) :]
+            finally:
+                os.set_blocking(fd, blocking)
     except OSError:
         return False
     return True

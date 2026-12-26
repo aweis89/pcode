@@ -14,14 +14,20 @@ of prompt_toolkit's repaints one write under the same lock, so neither can land
 inside the other.
 """
 
+import fcntl
 import math
 import os
 import re
 import select
+import struct
 import sys
+import termios
 import threading
 from collections import deque
+from collections.abc import Callable
 from time import monotonic, sleep
+
+from prompt_toolkit.application import Application
 
 from pcode import smooth_scroll
 from pcode.pacing import QueuedRow
@@ -61,17 +67,17 @@ def maybe_kitty(env=None) -> bool:
     return env.get("TERM") == "xterm-kitty" and not (env.get("TMUX") or env.get("STY"))
 
 
+def window_size(fd: int) -> tuple[int, int, int, int]:
+    """The terminal's rows, columns, width and height in pixels; zeros if unknown."""
+    try:
+        return struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+    except OSError:
+        return 0, 0, 0, 0
+
+
 def cell_height(fd: int, rows: int) -> int | None:
     """The height of a cell in pixels, or None if the terminal does not say."""
-    import fcntl
-    import struct
-    import termios
-
-    try:
-        size = fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8)
-    except OSError:
-        return None
-    lines, _, _, height = struct.unpack("HHHH", size)
+    lines, _, _, height = window_size(fd)
     # A region is ignored unless it starts on an exact row, so a height that
     # is not whole cells (or is from before a resize) is no use.
     if lines != rows or not height or height % rows:
@@ -116,11 +122,16 @@ class Conveyor:
 
     ``write`` sends text to the terminal at once. ``lock`` is held for every
     write and state change here, and by whoever else writes to the terminal.
+    ``size`` is the terminal's, in any form: kitty drops its regions when that
+    changes, and the rows then have to be drawn some other way.
     """
 
-    def __init__(self, write, lock) -> None:
+    def __init__(self, write, lock, size=lambda: None) -> None:
         self._write = write
         self._lock = lock
+        self._size = size
+        self._made_at: object = None
+        self._lost = False
         self._belt = Belt()
         self._thread: threading.Thread | None = None
         self._at = 0.0
@@ -140,13 +151,24 @@ class Conveyor:
         """The transcript rows being animated, or 0 when nothing is moving."""
         return self._height
 
-    def add(self, rows: list[str], height: int, cell: int) -> None:
-        """Slide ``rows`` in under those still moving, in a region of ``height`` rows."""
+    @property
+    def lost(self) -> bool:
+        """Whether the terminal was resized under the rows still moving."""
         with self._lock:
-            if self._height and (height, cell) != (self._height, self._cell):
-                self._stop()
+            if self._height and not self._lost:
+                self._lost = self._size() != self._made_at
+            return self._lost
+
+    def add(self, rows: list[str], height: int, cell: int) -> None:
+        """Slide ``rows`` in under those still moving, in a region of ``height`` rows.
+
+        `halt` first if the region is to change, or what it holds is lost.
+        """
+        with self._lock:
+            assert self._height in (0, height)
             if not self._height:
                 self._height, self._cell = height, cell
+                self._made_at = self._size()
                 self._at = monotonic()
                 speed, cruise, at = self._stopped
                 if self._at - at < RESUME_SECONDS:
@@ -179,6 +201,8 @@ class Conveyor:
         with self._lock:
             if not self._height:
                 return False
+            if self.lost:
+                return True  # Draw nothing more, and wait to be halted.
             self._belt.step(now - self._at)
             self._at = now
             self._move(round((self._given - self._belt.rows) * self._cell))
@@ -192,10 +216,12 @@ class Conveyor:
         if not self._height:
             return
         try:
-            self._move(-(-self._position // self._cell) * self._cell)
+            if not self.lost:
+                self._move(-(-self._position // self._cell) * self._cell)
             self._write(f"\x1b]2254;a=r:i={_REGION}\x1b\\")
         finally:
             self._height = self._cell = 0
+            self._lost = False
             self._given = self._shown = self._position = 0
             self._waiting.clear()
             self._stopped = (self._belt.speed, self._belt.cruise, monotonic())
@@ -260,8 +286,9 @@ class ConveyorOutput:
     writes them the ordinary way.
     """
 
-    app: object
+    app: Application
     rows: list[QueuedRow]
+    resize_replay: Callable[[], list] | None
 
     def _init_conveyor(self) -> None:
         self.conveying = False
@@ -273,8 +300,22 @@ class ConveyorOutput:
         """Set up once the app runs: its output is what the conveyor writes to."""
         output = self.app.output
         fd = output.fileno()
-        self._conveyor = Conveyor(lambda text: write_all(fd, text), output.write_lock)
+        self._conveyor = Conveyor(
+            lambda text: write_all(fd, text), output.write_lock, lambda: window_size(fd)
+        )
         output.before_handoff = self._halt_conveyor
+        renderer = self.app.renderer
+        render = renderer.render
+
+        def released_render(*args, **kwargs) -> None:
+            # `after_render` never comes for a render that failed.
+            try:
+                render(*args, **kwargs)
+            except BaseException:
+                output.release()
+                raise
+
+        renderer.render = released_render
 
     def _halt_conveyor(self) -> None:
         """Stop the motion so something else can use the screen."""
@@ -297,6 +338,13 @@ class ConveyorOutput:
         if self._conveyor is None:
             return False
         self._drop_drawn()
+        if self._conveyor.lost:
+            # Rows drawn as it changed may have landed on others: a new cell
+            # size need not change the rows and columns a resize replay is for.
+            self._halt_conveyor()
+            if self.resize_replay is not None:
+                self.regenerate(self.resize_replay, same_content=True)
+            return False
         if not self.rows:
             return True
         room = self._conveyor_room()

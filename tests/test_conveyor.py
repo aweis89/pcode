@@ -269,6 +269,11 @@ class Rows(ConveyorOutput):
         self._conveyor, self.screen = make()
         self.room: tuple[int, int] | None = (6, CELL)
 
+    resize_replay = staticmethod(lambda: ["replayed"])
+
+    def regenerate(self, replay, *, same_content: bool = False) -> None:
+        self.replayed = (replay(), same_content)
+
     def _conveyor_room(self):
         return self.room
 
@@ -297,6 +302,42 @@ def test_an_interruption_leaves_undrawn_rows_for_an_ordinary_write():
     drawn = len(output.screen.text)
     assert 0 < drawn < 10 and output._riding == 0
     assert [row.text for row in output.rows] == texts[drawn:]
+
+
+def test_a_new_cell_size_stops_drawing_and_replays_the_transcript():
+    texts = [f"{n}\n" for n in range(10)]
+    output = Rows(texts)
+    size = [(24, 80, 800, 480)]
+    output._conveyor._size = lambda: size[0]
+    output._convey()
+    output._conveyor.step(output._conveyor._at + 0.3)
+    drawn = len(output.screen.text)
+    # The same rows and columns: nothing else notices this resize.
+    size[0] = (24, 80, 1600, 960)
+    assert output._conveyor.step(output._conveyor._at + 0.3)
+    size[0] = (24, 80, 800, 480)  # Changing back does not bring the region back.
+    assert output._conveyor.step(output._conveyor._at + 0.3)
+    assert len(output.screen.text) == drawn
+    assert not output._convey()
+    assert output.replayed == (["replayed"], True)
+    assert output._riding == 0 and output._conveyor.height == 0
+    assert [row.text for row in output.rows] == texts[drawn:]
+
+
+def test_a_failed_render_does_not_leave_the_terminal_held():
+    def render(*_args) -> None:
+        raise RuntimeError
+
+    output = Rows([])
+    held = SimpleNamespace(
+        fileno=lambda: 1, write_lock=threading.RLock(), release=lambda: released.append(1)
+    )
+    released: list[int] = []
+    output.app = SimpleNamespace(output=held, renderer=SimpleNamespace(render=render))
+    output._start_conveyor()
+    with pytest.raises(RuntimeError):
+        output.app.renderer.render()
+    assert released == [1]
 
 
 def test_the_editor_growing_moves_the_rest_to_a_smaller_region():

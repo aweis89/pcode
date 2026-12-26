@@ -1,12 +1,12 @@
 """The editor's terminal output: safe erases, a hidden cursor, and whole frames."""
 
-import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 
 from prompt_toolkit.output import Output
 
 from pcode.keyboard_protocol import keyboard_output
+from pcode.terminal_notify import TERMINAL_LOCK
 
 
 @Output.register
@@ -19,7 +19,7 @@ class CursorSafeOutput:
         self._visible = True
         # Shared with the conveyor's thread (`pcode.conveyor`), which writes
         # between frames: held, a frame's flushes wait to go out as one write.
-        self.write_lock = threading.RLock()
+        self.write_lock = TERMINAL_LOCK
         self._holding = False
         # Called before anything else takes the terminal.
         self.before_handoff: Callable[[], None] | None = None
