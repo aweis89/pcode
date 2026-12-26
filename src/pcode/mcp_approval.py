@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -10,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pcode.mcp_proxy import CachedTool
 
-PROMPT_TIMEOUT = 120
 MAX_SHOWN = 8_000
 
 
@@ -40,7 +38,6 @@ async def approve(
     tool: CachedTool,
     args: dict[str, Any],
     ask: Callable[[str, str], Awaitable[str]] | None,
-    turn: asyncio.Lock,
 ) -> None:
     """Return if the call may go ahead; otherwise tell the model that it was not made."""
     if reads_only(tool):
@@ -49,14 +46,12 @@ async def approve(
 
     answer = "unavailable"
     if ask is not None:
-        async with turn:
-            try:
-                async with asyncio.timeout(PROMPT_TIMEOUT):
-                    answer = await ask(server, describe(tool.name, args))
-            except TimeoutError:
-                answer = "timeout"
-            except ConnectionError:
-                answer = "disconnected"
+        try:
+            answer = await ask(server, describe(tool.name, args))
+        except ConnectionError:
+            answer = "disconnected"
+        except Exception:
+            answer = "failed"
     if answer == "accept":
         return
     reason = {
@@ -64,6 +59,7 @@ async def approve(
         "cancel": "the user dismissed the approval prompt",
         "timeout": "nobody answered the approval prompt",
         "disconnected": "the user's client disconnected",
+        "failed": "the approval prompt could not be shown",
     }.get(answer, "it needs the user's approval and nobody can be asked here")
     raise ToolFailed(
         f"The call to {server}/{tool.name} was not made: {reason}. "

@@ -61,7 +61,7 @@ Point `env` or `headers` at a [1Password secret reference](https://www.1password
 
 Use the reference as the whole value, or inside `{{ }}` as part of a longer one. This needs the [1Password CLI](https://www.1password.dev/cli/get-started/) (`op`), signed in.
 
-pcode reads the value when the server first connects, so 1Password may ask you to unlock it then, and waits up to a minute. It keeps the value in memory while the server is enabled and reads it again after a failed connection. After changing a key, run `/mcp disable NAME` and `/mcp enable NAME` to use the new one right away. References don't work in other fields, such as `client_secret`.
+pcode reads the value when the server first connects, so 1Password may ask you to unlock it then, and waits up to a minute. It keeps the value in memory while the server is enabled, and reads it again if a connection fails or the server refuses the key, so a key you change in 1Password is picked up. References don't work in other fields, such as `client_secret`.
 
 ## OAuth sign-in
 

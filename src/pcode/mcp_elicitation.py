@@ -7,8 +7,9 @@ from contextlib import asynccontextmanager
 from fastmcp.client.elicitation import ElicitResult
 from mcp_types import ElicitRequestFormParams
 
-# Leave time for dismissal and the server's response within the 300s read timeout.
-PROMPT_TIMEOUT = 120
+# The prompt itself gets `mcp.PROMPT_TIMEOUT`; this adds a wait for another one to close, and
+# leaves time for dismissal and the server's response within the 300s read timeout.
+PROMPT_TIMEOUT = 240
 
 
 def _confirmation(schema: dict) -> tuple[str, dict] | None:

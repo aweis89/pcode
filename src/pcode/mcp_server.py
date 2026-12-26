@@ -59,8 +59,10 @@ class McpServer:
         self.on_failure: Callable[[BaseException], None] = lambda error: None
         self._confirmation: Any = None
         self._ask: Callable[[str, str], Awaitable[str]] | None = None
-        self.approving = asyncio.Lock()  # Shared by a conversation's servers.
         self._secrets: dict[str, str] = {}  # What its `op://` references hold.
+        self.reading = asyncio.Lock()  # Shared: one 1Password prompt at a time.
+        self._read: asyncio.Task | None = None  # Under way now.
+        self._unread: tuple[int, str] = (0, "")  # How many failed, and the last one's error.
         self._catalog: ServerCatalog | None = None
         self._listed = False  # Whether `_catalog` came from this connection.
         self._lock = asyncio.Lock()  # Held to connect and to disconnect.
@@ -119,8 +121,14 @@ class McpServer:
 
     async def connect(self) -> bool:
         """Open the connection, or replace a lost one. False if it was open already."""
+        failed_reads, _ = self._unread
         async with self._lock:
             self._refuse_if_closed()
+            if self._unread[0] != failed_reads:
+                # While this waited. Don't have the user dismiss 1Password once per call.
+                from pcode.mcp import MCPConnectError
+
+                raise MCPConnectError(self.name, self._unread[1])
             if self._open:
                 if not self._lost():
                     return False
@@ -154,7 +162,7 @@ class McpServer:
             with _no_run_context():
                 await self.toolset.__aenter__()
         except Exception as error:
-            self._secrets.clear()  # One may have been changed since: read them again.
+            self._secrets = {}  # One may have been changed since: read them again.
             status = getattr(transport, "failed_status", None)
             # An OAuth failure has its own cause; the endpoint's 401 is just
             # the challenge that started the flow.
@@ -186,21 +194,42 @@ class McpServer:
         if not wanted:
             return
         try:
-            for reference in wanted:  # In turn, so that one unlock serves them all.
-                if reference not in self._secrets:
-                    self._secrets[reference] = await op_refs.read(reference)
+            async with self.reading:  # In turn, so that one unlock serves them all.
+                # A request being refused meanwhile starts a new dict, so hold on to this one.
+                secrets = self._secrets
+                for reference in wanted:
+                    if reference not in secrets:
+                        secrets[reference] = await self._read_reference(reference)
+            if not self.stdio:  # A header cannot end in a space or line break.
+                secrets = {reference: value.strip() for reference, value in secrets.items()}
+            filled = op_refs.fill(values, secrets)
+            if not self.stdio:
+                if not all(value.isascii() and value.isprintable() for value in filled.values()):
+                    raise op_refs.SecretReferenceError(
+                        "a 1Password value in its headers has a line break or another "
+                        "character that a header cannot hold."
+                    )
         except op_refs.SecretReferenceError as error:
-            raise MCPConnectError(self.name, f"MCP server '{self.name}': {error}") from error
-        filled = op_refs.fill(values, self._secrets)
-        if not self.stdio and not all(value.isprintable() for value in filled.values()):
-            # The HTTP library's own error would quote the value.
-            self._secrets.clear()
-            raise MCPConnectError(
-                self.name,
-                f"MCP server '{self.name}': a 1Password value in its headers has a line break or "
-                "another character that a header cannot hold.",
-            )
+            self._secrets = {}
+            message = f"MCP server '{self.name}': {error}"
+            self._unread = (self._unread[0] + 1, message)
+            raise MCPConnectError(self.name, message) from error
         setattr(self.transport, field, filled)
+
+    async def _read_reference(self, reference: str) -> str:
+        """Its value. `close` cuts this short, and nothing is launched after it."""
+        self._refuse_if_closed()
+        self._read = asyncio.ensure_future(op_refs.read(reference))
+        try:
+            value = await self._read
+        except asyncio.CancelledError:
+            if not asyncio.current_task().cancelling():
+                self._refuse_if_closed()
+            raise
+        finally:
+            self._read = None
+        self._refuse_if_closed()
+        return value
 
     def _forget_entering_task(self) -> None:
         """Drop FastMCP's record of the task that connected.
@@ -239,6 +268,8 @@ class McpServer:
     def close(self) -> None:
         """Refuse any further use and disconnect in the background, for good."""
         self.closed = True
+        if self._read is not None:
+            self._read.cancel()
         if self._idle is not None:
             self._idle.cancel()
         # Without a loop, its shutdown has already ended the connection. One still
@@ -278,6 +309,10 @@ class McpServer:
                     HTTP_IDLE_SECONDS, lambda: self._background(self._disconnect_unused())
                 )
 
+    def _refused(self) -> bool:
+        """Whether the endpoint's last answer was that the credentials won't do."""
+        return getattr(self.transport, "failed_status", None) in (401, 403)
+
     async def _request(self, send: Callable[[], Awaitable[Any]]) -> Any:
         """`send` over a live connection.
 
@@ -293,6 +328,10 @@ class McpServer:
                     forgotten = _session_forgotten(error)
                     if forgotten or _unanswered(error):
                         self._suspect = not self.stdio
+                    if self._secrets and self._refused():
+                        # A key changed in 1Password: reconnect with the new one.
+                        self._secrets = {}
+                        self._suspect = True
                     if retried or opened or not forgotten:
                         raise
                 else:
@@ -383,16 +422,22 @@ class McpServer:
         """Call one tool. A failed sign-in raises as itself, not as a closed connection."""
         from pydantic_ai.exceptions import ModelRetry
 
+        from pcode.mcp import MCPConnectError
+
         if self.config is not None and self.config.approve:
             from pcode.mcp_approval import approve
 
-            await approve(self.name, tool, args, self._ask, self.approving)
+            # A saved listing may be older than the tool's right to skip the prompt.
+            if not self._listed or not self.connected:
+                tool = (await self.catalog(ctx, refresh=True)).by_name().get(tool.name, tool)
+            await approve(self.name, tool, args, self._ask)
 
         async def send() -> Any:
             target = await self.toolset.get_tool_for_tool_def(tool.to_tool_def(), ctx)
             return await self.toolset.call_tool(tool.name, args, ctx, target)
 
         outcomes = None
+        referenced = bool(self._secrets)
         try:
             async with (
                 self._confirmation.calling() if self._confirmation else contextlib.nullcontext()
@@ -406,6 +451,12 @@ class McpServer:
                 failure = getattr(self.auth, "failure", None)
                 if failure is not None and auth_failure(failure) is not None:
                     raise failure from error
+                if referenced and self._refused() and not isinstance(error, MCPConnectError):
+                    raise ModelRetry(
+                        f"MCP server '{self.name}' refused its credentials, so the call was not "
+                        "made. The next call reads them from 1Password again: try once more, and "
+                        "if it is refused again, tell the user."
+                    ) from error
                 if auth_failure(error) is None and (reason := _unanswered(error)):
                     raise ModelRetry(
                         f"MCP server '{self.name}' gave no proper answer to the call ({reason}), "

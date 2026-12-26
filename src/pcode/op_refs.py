@@ -17,6 +17,9 @@ READ_TIMEOUT = 60.0
 _WHOLE = re.compile(r"op://\S.*")
 _EMBEDDED = re.compile(r"\{\{\s*(op://[^{}]*[^{}\s])\s*\}\}")
 
+# Every value read by this process, for `diagnostics.redact`: a library's error may quote one.
+VALUES: set[str] = set()
+
 
 class SecretReferenceError(RuntimeError):
     """A reference that could not be read. The message never holds a value."""
@@ -78,4 +81,5 @@ async def read(reference: str) -> str:
         value = ""
     if not value or "\0" in value:
         raise SecretReferenceError(f"Cannot use {reference}: its value is empty or not text.")
+    VALUES.add(value.strip())
     return value

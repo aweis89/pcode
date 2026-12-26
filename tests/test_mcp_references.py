@@ -4,11 +4,16 @@ import asyncio
 import json
 import os
 import sys
+from types import SimpleNamespace
 
+import httpx2
 import pytest
+from pydantic_ai.exceptions import ModelRetry
 
 from pcode import op_refs
+from pcode.diagnostics import error_report
 from pcode.mcp import MCPConnectError
+from pcode.mcp_proxy import CachedTool
 from pcode.mcp_server import build_server
 
 KEY = "op://Agents/mail/credential"
@@ -75,7 +80,6 @@ def test_a_failed_connection_reads_the_value_again(op, monkeypatch):
         async def refuse():
             raise ConnectionError("refused")
 
-        monkeypatch.setattr(server.toolset, "__aenter__", refuse, raising=False)
         monkeypatch.setattr(type(server.toolset), "__aenter__", lambda self: refuse())
         for value in ("s3cret-one", "s3cret-two"):
             op.set(values={KEY: value})
@@ -98,6 +102,107 @@ def test_a_value_that_cannot_be_used_costs_only_the_server(op, monkeypatch, valu
     with pytest.raises(MCPConnectError, match=says) as error:
         asyncio.run(http_server().connect())
     assert "a\nb" not in str(error.value)
+
+
+def test_outer_spaces_are_dropped_from_a_header(op):
+    op.set(values={KEY: " s3cret-one \n"})
+    server = http_server()
+    asyncio.run(server._fill_references())
+    assert server.transport.headers["Authorization"] == "Bearer s3cret-one"
+    assert server.transport.headers["X-Key"] == "s3cret-one"
+
+
+def test_a_library_error_that_quotes_a_value_is_redacted_in_reports(op):
+    asyncio.run(http_server()._fill_references())
+    error = MCPConnectError("mail", "failed")
+    error.__cause__ = ValueError("Illegal header value b's3cret-one'")
+    report = error_report(error)
+    assert "Illegal header value" in report and "s3cret-one" not in report
+
+
+def test_a_key_refused_by_a_call_is_read_again(op):
+    accepted = "s3cret-one"
+
+    async def answer(request):
+        if request.method != "POST":
+            return httpx2.Response(405)
+        message = json.loads(request.content)
+        if "id" not in message:
+            return httpx2.Response(202)
+        if message["method"] == "initialize":  # Lets anyone in, as some servers do.
+            result = {
+                "protocolVersion": message["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake", "version": "1"},
+            }
+        elif message["method"] == "tools/call":
+            if request.headers["x-key"] != accepted:
+                return httpx2.Response(401)
+            result = {"content": [{"type": "text", "text": "sent"}]}
+        elif message["method"] == "tools/list":
+            result = {"tools": [{"name": "send", "inputSchema": {"type": "object"}}]}
+        else:
+            error = {"code": -32601, "message": "Method not found"}
+            return httpx2.Response(
+                200, json={"jsonrpc": "2.0", "id": message["id"], "error": error}
+            )
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+    async def run():
+        nonlocal accepted
+        server = http_server()
+        server.transport.httpx_client_factory = lambda **kw: httpx2.AsyncClient(
+            transport=httpx2.MockTransport(answer), **kw
+        )
+        send = CachedTool("send", None, {"type": "object"})
+        ctx = SimpleNamespace(max_retries=1)
+        assert await server.call(send, {}, ctx) == "sent"
+        accepted = "s3cret-two"
+        op.set(values={KEY: accepted})
+        with pytest.raises(ModelRetry, match="refused its credentials"):
+            await server.call(send, {}, ctx)
+        assert await server.call(send, {}, ctx) == "sent"
+        await server.aclose()
+
+    asyncio.run(run())
+    assert len(op.calls) == 2
+
+
+def test_calls_waiting_on_a_failed_read_share_the_failure(op):
+    op.set(values={KEY: None})
+
+    async def run():
+        server = http_server()
+        return await asyncio.gather(*(server.connect() for _ in range(4)), return_exceptions=True)
+
+    errors = asyncio.run(run())
+    assert all(isinstance(error, MCPConnectError) for error in errors)
+    assert len(op.calls) == 1
+
+
+def test_disabling_the_server_stops_the_read_and_the_launch(op, tmp_path):
+    op.set(values={KEY: "hang"})
+    seen = tmp_path / "seen"
+
+    async def run():
+        server = build_server(
+            "local",
+            {
+                "command": sys.executable,
+                "args": ["-c", f"open({str(seen)!r}, 'w')"],
+                "env": {"API_KEY": KEY},
+            },
+        )
+        connecting = asyncio.create_task(server.connect())
+        async with asyncio.timeout(20):
+            while not op.calls:
+                await asyncio.sleep(0.01)
+            await server.aclose()
+            with pytest.raises(ModelRetry, match="no longer enabled"):
+                await connecting
+
+    asyncio.run(run())
+    assert not seen.exists()
 
 
 def test_a_missing_cli_says_so(monkeypatch, tmp_path):

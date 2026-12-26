@@ -1,6 +1,7 @@
 """Explicit, conversation-scoped MCP activation; configuration alone does nothing."""
 
 import asyncio
+import functools
 import json
 import os
 import re
@@ -19,6 +20,8 @@ from pcode.preferences import preferences_path
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}\Z")
 _ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+PROMPT_TIMEOUT = 120  # seconds for the user to answer a confirmation or approval
 
 
 class MCPConnectError(RuntimeError):
@@ -453,8 +456,8 @@ class MCPState:
     def __init__(self) -> None:
         self.enabled: dict[str, McpServer] = {}
         self.confirm: Callable[[str, str], Awaitable[str]] | None = None
-        # One approval at a time: a second prompt would dismiss the first.
-        self._approving = asyncio.Lock()
+        self._prompting = asyncio.Lock()
+        self._reading = asyncio.Lock()
         # Captured at enable, like the server, so a later config edit changes
         # neither until the server is disabled and enabled again.
         self.descriptions: dict[str, str] = {}
@@ -494,6 +497,19 @@ class MCPState:
         self._stopping.append(server)
         server.close()
 
+    async def _ask(self, confirm: Callable, server: str, message: str) -> str:
+        """One prompt at a time, of any server: a second would dismiss the first."""
+        async with self._prompting:
+            try:
+                async with asyncio.timeout(PROMPT_TIMEOUT) as deadline:
+                    answer = await confirm(server, message)
+            except TimeoutError:
+                return "timeout"
+            # A UI may swallow the cancellation: its late answer doesn't count.
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError
+            return "timeout" if deadline.expired() else answer
+
     async def enable(
         self, name: str, *, interactive: bool = True, workspace: Path | None = None
     ) -> None:
@@ -504,8 +520,8 @@ class MCPState:
             raise ValueError(f"Unknown MCP server '{name}'. Use /mcp list.")
         server = build_server(name, servers[name], interactive=interactive, workspace=workspace)
         if self.confirm is not None:
-            server.confirm_with(self.confirm)
-        server.approving = self._approving
+            server.confirm_with(functools.partial(self._ask, self.confirm))
+        server.reading = self._reading
         # Only OAuth needs an enable-time connection, which completes native auth
         # without a model call. Publish it only after a successful sign-in.
         if server.auth is not None:
