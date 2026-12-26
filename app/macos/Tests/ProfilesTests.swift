@@ -79,7 +79,6 @@ struct ProfilesTests {
 
         let work = store.addProfile(name: "Work")
         store.addDirectory(dir.appendingPathComponent("work").path, to: work.id)
-        store.setAllowAgent(false, forProfile: work.id)
 
         let env = store.environment(for: work)
         #expect(env["PCODE_PROFILE_ID"] == work.id.uuidString)
@@ -101,7 +100,6 @@ struct ProfilesTests {
         // Reload from disk and verify JSON round-trip.
         let reloaded = ProfileStore(fileURL: fileURL, configDirURL: dir, onDelete: { _ in })
         #expect(reloaded.profile(id: work.id)?.name == "Work")
-        #expect(reloaded.profile(id: work.id)?.allowAgent == false)
         #expect(reloaded.profile(id: work.id)?.directories.count == 1)
 
         // Deleting removes profile and triggers cleanup hook.
@@ -224,47 +222,6 @@ struct ProfilesTests {
         #expect(noInput.stdout.isEmpty)
     }
 
-    @Test func browserSettingsUsesUnifiedProfileStoreForDirectoryDefaults() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pcode-unified-browser-\(UUID().uuidString)", isDirectory: true)
-        let workDir = root.appendingPathComponent("work", isDirectory: true)
-        let repo = workDir.appendingPathComponent("service", isDirectory: true)
-        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let profileStore = ProfileStore(fileURL: nil, configDirURL: root, onDelete: { _ in })
-        var browserDeleted: [UUID] = []
-        let scratch = ScratchDefaults("profiles")
-        defer { scratch.remove() }
-        let browserStore = BrowserSettingsStore(
-            defaults: scratch.defaults,
-            profileStore: profileStore,
-            profileDeleted: { browserDeleted.append($0) }
-        )
-
-        let work = profileStore.addProfile(name: "Work")
-        profileStore.addDirectory(workDir.path, to: work.id)
-
-        // Browser defaults to the repo's unified profile automatically.
-        #expect(browserStore.defaultProfile(forProject: repo.path).id == work.id)
-        #expect(browserStore.profiles.contains { $0.id == work.id })
-
-        var notifiedID: UUID?
-        let token = NotificationCenter.default.addObserver(
-            forName: BrowserSettingsStore.profileWillBeDeletedNotification,
-            object: browserStore,
-            queue: nil
-        ) { note in
-            notifiedID = note.userInfo?["profileID"] as? UUID
-        }
-        defer { NotificationCenter.default.removeObserver(token) }
-
-        profileStore.deleteProfile(work.id)
-        #expect(notifiedID == work.id)
-        #expect(browserDeleted == [work.id])
-        #expect(browserStore.defaultProfile(forProject: repo.path).isDefault)
-    }
-
     @Test func fallbackModelsPersistReorderValidateAndLoadCatalog() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-fallbacks-\(UUID().uuidString)", isDirectory: true)
@@ -367,14 +324,12 @@ struct ProfilesTests {
                 id: work.id,
                 name: "Work",
                 directories: [],
-                allowAgent: true,
                 fallbackModels: ["openai-codex:gpt-5.4"]
             ),
         ])
         let encoder = JSONEncoder()
         try encoder.encode(external).write(to: fileURL, options: .atomic)
-        store.setAllowAgent(false, forProfile: work.id)
-        #expect(store.profile(id: work.id)?.allowAgent == false)
+        store.renameProfile(work.id, to: "Office")
         #expect(store.profile(id: work.id)?.fallbackModels == ["openai-codex:gpt-5.4"])
 
         // Lossy decoding: a non-string entry in fallback_models is skipped without dropping the profile.

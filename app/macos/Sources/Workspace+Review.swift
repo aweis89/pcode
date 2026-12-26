@@ -418,7 +418,7 @@ extension Workspace {
     func showReview(_ item: ReviewItem) {
         if reviewItems[item.id]?.changeKey == item.changeKey { return showReview(sessionID: item.id) }
         if let url = item.snapshot.prURL {
-            WebLinks(workspace: self, projectPath: item.project).open(url)
+            NSWorkspace.shared.open(url)
             return
         }
         if let saved = savedSession(item.id), saved.normalizedProjectPath == item.project { _ = open(saved) }

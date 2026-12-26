@@ -34,25 +34,9 @@ if [ -n "$version" ]; then
     pb "Set :CFBundleVersion $version"
 fi
 
-# Default web browser: System Settings only lists an app that claims the
-# http/https schemes *and* HTML documents. The HTML type ranks Alternate so it
-# doesn't take .html files until the user picks Pcode as default browser; then
-# AppHooksImpl.openDocument passes them on to the next browser.
-# SystemURLHandler receives the links. Test builds with their own
-# BUNDLE_ID declare these too, so they and the real app see each other as
-# "another browser". Appended (not replaced) so Pcode-Info.plist's entries
-# survive; skipped when already present so rerunning on the same bundle is harmless.
+# Appended (not replaced) so Pcode-Info.plist's entries survive; skipped when already
+# present so rerunning on the same bundle is harmless.
 array_count() { plutil -extract "$1" raw "$plist" 2>/dev/null || echo; }
-if ! plutil -p "$plist" | grep -q '"https"'; then
-    n=$(array_count CFBundleURLTypes)
-    [ -n "$n" ] || { pb "Add :CFBundleURLTypes array"; n=0; }
-    pb "Add :CFBundleURLTypes:$n dict"
-    pb "Add :CFBundleURLTypes:$n:CFBundleURLName string Web site URL"
-    pb "Add :CFBundleURLTypes:$n:CFBundleTypeRole string Viewer"
-    pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes array"
-    pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:0 string http"
-    pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:1 string https"
-fi
 # pcode://space/<name> (SystemURLHandler) lets global hotkey tools open a
 # workspace space. Only the release bundle ID claims it: LaunchServices picks
 # an arbitrary claimant, so a dev or test build would otherwise steal it.
@@ -79,22 +63,10 @@ if ! plutil -p "$plist" | grep -q '"com.pcode.sidebar-folder"'; then
     pb "Add :UTExportedTypeDeclarations:$n:UTTypeConformsTo array"
     pb "Add :UTExportedTypeDeclarations:$n:UTTypeConformsTo:0 string public.data"
 fi
-if ! plutil -p "$plist" | grep -q '"public.html"'; then
-    n=$(array_count CFBundleDocumentTypes)
-    [ -n "$n" ] || { pb "Add :CFBundleDocumentTypes array"; n=0; }
-    pb "Add :CFBundleDocumentTypes:$n dict"
-    pb "Add :CFBundleDocumentTypes:$n:CFBundleTypeName string HTML document"
-    pb "Add :CFBundleDocumentTypes:$n:CFBundleTypeRole string Viewer"
-    pb "Add :CFBundleDocumentTypes:$n:LSHandlerRank string Alternate"
-    pb "Add :CFBundleDocumentTypes:$n:LSItemContentTypes array"
-    pb "Add :CFBundleDocumentTypes:$n:LSItemContentTypes:0 string public.html"
-    pb "Add :CFBundleDocumentTypes:$n:LSItemContentTypes:1 string public.xhtml"
-fi
-
 # macOS shows these in its camera/microphone consent prompt. Upstream's text blames
-# "a program running within Ghostty"; in Pcode the askers are dictation and Browser pages (Meet, Zoom).
-camera_usage="$name or a page in its browser would like to use your camera."
-mic_usage="$name uses your microphone for dictation, and pages in its browser may ask to use it too."
+# "a program running within Ghostty"; in Pcode dictation asks for the microphone too.
+camera_usage="A program running in $name would like to use your camera."
+mic_usage="$name uses your microphone for dictation, and a program running in it may ask to use it too."
 pb "Set :NSCameraUsageDescription $camera_usage" 2>/dev/null || pb "Add :NSCameraUsageDescription string $camera_usage"
 pb "Set :NSMicrophoneUsageDescription $mic_usage" 2>/dev/null || pb "Add :NSMicrophoneUsageDescription string $mic_usage"
 speech_usage="$name transcribes your dictation on this Mac."

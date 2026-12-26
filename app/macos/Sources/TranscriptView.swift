@@ -317,7 +317,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var onReturnFocusToComposer: (() -> Void)?
     var onInspectDiff: ((_ callID: String, _ path: String) -> Void)?
     var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)?
-    var webLinks = WebLinks()
     /// Directories that relative paths written in the transcript resolve against (the
     /// session's working directory); with none, only absolute and `~/` paths become links.
     var pathLinkBaseDirectoriesProvider: (() -> [String])?
@@ -614,7 +613,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Right-click menu and the turn actions on rows, with the callbacks and tree state behind them.
     private(set) lazy var menus = TranscriptMenus(view: .init(
         copyText: { [weak self] text in self?.textSelection.copy(text) },
-        openLink: { [weak self] url, disposition in self?.openLink(url, disposition: disposition) },
+        openLink: { [weak self] url in self?.openLink(url) },
         promptStyle: { [weak self] in self?.promptStyle ?? TranscriptPreferences.shared.promptStyle },
         setPromptStyle: { [weak self] style in self?.promptStyle = style },
         groupTools: { [weak self] in self?.groupTools ?? TranscriptPreferences.shared.groupTools },
@@ -6157,9 +6156,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let point = convert(event.locationInWindow, from: nil)
         var click = TranscriptMenus.Click()
         click.canAskAboutSelection = onAskAbout != nil && selectedQuote() != nil
-        if let url = linkURL(at: point), BrowserLinkTarget.isWebLink(url) {
-            click.link = .init(url: url, opensInPcode: webLinks.enabled(), hasSession: webLinks.session != nil)
-        }
+        if let url = linkURL(at: point), ["http", "https"].contains(url.scheme?.lowercased()) { click.link = url }
         click.toolGroup = mountedViews.values.compactMap({ $0 as? ToolGroupCardView })
             .first(where: { $0.hasInspectAction && $0.frame.contains(point) })
         click.quote = quoteCopyText(at: point)
@@ -6289,7 +6286,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return rowView.linkURL(at: rowView.convert(docPoint, from: self))
     }
 
-    func openLink(_ url: URL, disposition: LinkDisposition? = nil) {
+    func openLink(_ url: URL) {
         if let taskID = TaskLink.taskID(from: url) {
             onOpenTask?(taskID)
         } else if let hash = CommitLink.hash(from: url) {
@@ -6306,7 +6303,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 NSSound.beep()
             }
         } else {
-            webLinks.open(url, disposition: disposition)
+            NSWorkspace.shared.open(url)
         }
     }
 

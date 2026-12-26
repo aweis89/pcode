@@ -24,12 +24,12 @@ browser).
   Space by status (Inbox/waiting on top, running below, idle after that), and
   hovering any row floats a **Peek** card where you can read the latest reply
   and send a follow-up without switching sessions.
-- **Command palette:** `⌘K` finds sessions, projects, tasks, and browser tabs
+- **Command palette:** `⌘K` finds sessions, projects, and tasks
   in this Space. You can also jump to Settings panes or run an app action
   and see its shortcut.
 - **Side-by-side observability:** live diffs render in **Files** (`⌥⌘1`) as the
   agent writes them, sub-agent streams and command outputs run live in
-  **Activity** (`⌥⌘2`), and the shared **Browser** (`⌥⌘G`, split `⌃⌥⌘2`)
+  **Activity** (`⌥⌘2`), and a **Browser** you share with the agent (`⌥⌘L`)
   handles localhost testing with private login handoff.
 - **Cross-provider orchestration:** run Claude, Antigravity, and ChatGPT
   subscriptions together with a slim Plan Usage panel (`⇧⌘U`), cross-provider
@@ -56,7 +56,7 @@ attaches the window to it.
 - **[Spaces and windows](sessions.md#spaces-and-windows):** group projects and
   tabs into Spaces like Work and Personal. Switch Spaces at the bottom of the
   sidebar or open them in separate windows. At the top, choose a surface:
-  Sessions, Browser, Board, or Terminal (`⌃⌘1`–`4`).
+  Sessions, Board, or Terminal (`⌃⌘1`, `⌃⌘3`, `⌃⌘4`).
 - **Sidebar (`⌥⌘S`):** projects, status-grouped sessions, Unread filter
   (`⌃⌘U`), session search (`⇧⌘O`), and floating **Peek** cards. See
   [projects and sessions](sessions.md).
@@ -77,7 +77,7 @@ attaches the window to it.
   the bottom drawer under Sessions without ending it; `⌃⌘4` or `⌃⌥⌘4` shows it
   full width or side by side; `⌘W` inside it closes the active tab).
 - **Quick access:** [Conductor](conductor.md) (`⌥⌘K`),
-  [Task Board](board.md) (`⌥⌘B`), and [Browser](browser.md) (`⌥⌘G`).
+  [Task Board](board.md) (`⌥⌘B`), and [browser](browser.md) (`⌥⌘L`).
 
 ## Install
 

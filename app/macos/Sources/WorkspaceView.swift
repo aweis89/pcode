@@ -208,15 +208,15 @@ private struct WorkspaceShortcutKeys: View {
     let boardEnabled: Bool
     @ObservedObject private var shortcuts = ShortcutStore.shared
 
-    /// Back/Forward, Next/Previous Unread, Browser History and Insert File are caught by
+    /// Back/Forward, Next/Previous Unread, and Insert File are caught by
     /// the navigation monitor, their menu items, or the composer instead.
     static let actions: [ShortcutAction] = [
-        .showSessions, .showBrowser, .showTerminal, .splitSessions, .splitBrowser, .splitTerminal,
+        .showSessions, .showTerminal, .splitSessions, .splitTerminal,
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
         .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .reviewChanges,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .toggleLiveBrowser, .conversationTree,
-        .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
+        .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
         .dictate,
     ]
@@ -273,7 +273,7 @@ struct WorkspaceView: View {
                 windowInset: WindowTitleBar.windowInset(for: workspace),
                 sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled),
             trailing: windowWidth - WindowTitleBarMetrics.trailingClearance(
-                sessionVisible: true, showingBrowserToolbar: false,
+                sessionVisible: true,
                 hasQuickKeys: quickKeys.showsHints))
     }
 
@@ -284,18 +284,6 @@ struct WorkspaceView: View {
         let titles = titleSpan.flatMap { workspace.sessionTitles(in: $0, controls: titleControlsAllowance) }
         VStack(spacing: 0) {
             WindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan)
-                .sheet(item: Binding(
-                    get: { workspace.browser.palette.flatMap { $0.poppedOut ? nil : $0 } },
-                    set: { if $0 == nil { workspace.browser.palette = nil } }
-                )) { request in
-                    BrowserPaletteView(
-                        browser: workspace.browser, registry: workspace.browserRegistry, pane: nil, mode: request.mode,
-                        newTabProject: workspace.browser.isFullWidth || workspace.showingBoard
-                            ? nil : workspace.browser.currentProjectPath
-                    ) {
-                        workspace.browser.palette = nil
-                    }
-                }
                 .background {
                     // Its own anchor: one view can't present two `.sheet(item:)`s.
                     Color.clear.sheet(
@@ -564,7 +552,6 @@ struct WorkspaceView: View {
                 startInEditMode: target.startInEditMode,
                 onDismiss: { workspace.editingTask = nil }
             )
-            .pcodeWebLinks(.init(workspace: workspace, projectPath: target.projectPath))
             .pcodeGhostty(ghostty)
         }
         .sheet(item: $workspace.editingSchedule) { target in
@@ -586,13 +573,6 @@ struct WorkspaceView: View {
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             case .board:
                 BoardView(filter: workspace.boardFilter, keyboard: workspace.boardKeyboard, workspace: workspace)
-                    .pcodeInsetPanel(background: surfaceColors.background,
-                                     isDark: !NSColor(surfaceColors.background).isLightColor)
-            case .browser:
-                GlobalBrowserView(browser: workspace.browser, sidebar: sidebar, store: workspace.browser.displayedStore,
-                                       swipe: .workspace(workspace),
-                                       paneControls: workspace.spaceLayout.right == nil
-                                           ? nil : AnyView(BrowserPaneControls(workspace: workspace)))
                     .pcodeInsetPanel(background: surfaceColors.background,
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             }
@@ -722,7 +702,7 @@ struct WorkspaceView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// A help string without its trailing shortcut, e.g. "Browser (⌥⌘G)" -> "Browser".
+    /// A help string without its trailing shortcut, e.g. "Board (⌥⌘B)" -> "Board".
     static func accessibilityLabel(fromHelp help: String) -> String {
         guard help.hasSuffix(")"), let open = help.lastIndex(of: "(") else { return help }
         return help[..<open].trimmingCharacters(in: .whitespaces)
@@ -789,7 +769,6 @@ private struct SidebarHostRoot: View {
                 spaceEditor: $spaceEditor,
                 onEditProjectSettings: onEditProjectSettings
             )
-            .pcodeWebLinks(.init(workspace: workspace))
             .pcodeGhostty(ghostty)
         )
     }
@@ -1270,7 +1249,6 @@ struct SessionPaneView: View {
                 onInteract: onInteract,
                 surfaceBackground: surfaceBackground)
         }
-        .pcodeWebLinks(.session(pane))
     }
 }
 

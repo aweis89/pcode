@@ -242,8 +242,6 @@ struct ScheduleStoreTests {
             directory: root, resumeSessionID: nil, launchHostID: "cafe0000", existingHostID: "cafe0000")
         let pane = SessionPane(composer: session, directory: root, projectPath: root, sessionID: id)
         defer {
-            workspace.browserRegistry.stop()
-            pane.browserStore.teardown()
             session.stop()
         }
         workspace.resources.panes = [pane]

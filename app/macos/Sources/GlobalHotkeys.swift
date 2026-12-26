@@ -54,7 +54,7 @@ final class GlobalHotkeys: ObservableObject {
     private var handler: EventHandlerRef?
     /// Overridable for tests; by default opens the space like its URL does.
     var onPress: (WorkspaceSurface) -> Void = { space in
-        SystemURLHandler.shared.open(URL(string: "pcode://space/\(space.rawValue)")!, fromSelf: false)
+        SystemURLHandler.shared.open(URL(string: "pcode://space/\(space.rawValue)")!)
     }
 
     init(defaults: UserDefaults = .standard, live: Bool = true) {

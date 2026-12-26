@@ -287,7 +287,8 @@ DEFAULT_DENY_READ = (
     "~/Library/Containers/com.1password.1password",
     "~/Library/Group Containers/*.com.1password",
     "~/.config/op",
-    # Pcode Browser extension storage (Bitwarden's vault view) and history. Its website
+    # What Pcode's old built-in browser left behind (`dev/webkit-browser.md`): extension
+    # storage (Bitwarden's vault view) and history. Its website
     # data lives under ~/Library/WebKit, above.
     "~/Library/Application Support/com.pcode.terminal*/browser-extensions",
     "~/Library/Application Support/com.pcode.terminal*/browser-history",

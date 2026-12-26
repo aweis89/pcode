@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum WorkspaceSurface: String, CaseIterable, Codable {
-    case sessions, browser, board, terminal
+    case sessions, board, terminal
 
     /// The user's tab order (drag a tab icon to change it), as comma-separated raw values.
     static let orderKey = "PCodeSurfaceOrder"
@@ -39,7 +39,6 @@ enum WorkspaceSurface: String, CaseIterable, Codable {
     var showAction: ShortcutAction {
         switch self {
         case .sessions: .showSessions
-        case .browser: .showBrowser
         case .board: .showBoard
         case .terminal: .showTerminal
         }
@@ -47,7 +46,7 @@ enum WorkspaceSurface: String, CaseIterable, Codable {
 }
 
 /// Focus drives command routing. Visibility drives mounting, so a click in the
-/// other pane never tears down the current transcript or browser.
+/// other pane never tears down the current transcript.
 struct SpaceLayout: Equatable {
     private(set) var left: WorkspaceSurface = .sessions
     private(set) var right: WorkspaceSurface?
@@ -166,7 +165,7 @@ struct SpaceLayout: Equatable {
             if previous.0 == focused { return previous.1 }
             if previous.1 == focused { return previous.0 }
         }
-        return focused == .sessions ? .browser : .sessions
+        return focused == .sessions ? .terminal : .sessions
     }
     var reopenOnLeft: Bool { previous?.1 == focused }
 
@@ -190,10 +189,14 @@ extension SpaceLayout: Codable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        left = try values.decode(WorkspaceSurface.self, forKey: .left)
-        right = try values.decodeIfPresent(WorkspaceSurface.self, forKey: .right)
-        if right == left { right = nil }
-        focused = try values.decode(WorkspaceSurface.self, forKey: .focused)
+        // A surface that is gone (`browser`) leaves its neighbour with the window.
+        func surface(_ key: CodingKeys) throws -> WorkspaceSurface? {
+            try values.decodeIfPresent(String.self, forKey: key).flatMap(WorkspaceSurface.init(rawValue:))
+        }
+        let sides = try [surface(.left), surface(.right)].compactMap { $0 }
+        left = sides.first ?? .sessions
+        right = sides.count == 2 && sides[1] != left ? sides[1] : nil
+        focused = try surface(.focused) ?? left
         if focused != left && focused != right { focused = left }
         maximized = try values.decode(Bool.self, forKey: .maximized) && right != nil
     }
@@ -204,7 +207,6 @@ extension Workspace {
         guard space != spaceLayout.focused else { return }
         switch space {
         case .board: openBoard(for: effectiveBoardProjectPath)
-        case .browser: browser.open()
         case .terminal:
             if showingBoard { leaveNavigationLocation() }
             ensureTerminal()
@@ -221,8 +223,7 @@ extension Workspace {
         var next = spaceLayout
         next.split(with: space, onLeft: onLeft)
         guard next != spaceLayout else { return }
-        if space == .browser && browser.presentation.isPoppedOut { browser.dock() }
-        else if space == .sessions || !spaceLayout.visible.contains(space) { activateSurface(space) }
+        if space == .sessions || !spaceLayout.visible.contains(space) { activateSurface(space) }
         spaceLayout = next
     }
 

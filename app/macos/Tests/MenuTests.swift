@@ -346,10 +346,6 @@ struct MenuTests {
         #expect(sortMenu.title == SidebarSortMenu.title)
         #expect(sortMenu.items.map(\.title) == ["Stable", "Status", "Recent"])
         #expect(sortMenu.items.compactMap { $0.representedObject as? String } == ["stable", "status", "classic"])
-        let globalBrowser = try #require(Self.item(withAction: "toggleGlobalBrowser:", in: menu))
-        #expect(globalBrowser.title == GlobalBrowserMenu.title)
-        #expect(globalBrowser.keyEquivalent == "g")
-        #expect(globalBrowser.keyEquivalentModifierMask == [.command, .option])
         let terminal = try #require(Self.item(withAction: "showTerminal:", in: menu))
         #expect(terminal.title == "Show Terminal")
         #expect(terminal.keyEquivalent == "4")
@@ -422,7 +418,6 @@ struct MenuTests {
         #expect(titles.contains("Resize Split"))
         #expect(Self.item(withAction: "toggleUnread:", in: menu) == nil)
         #expect(Self.item(withAction: "selectSort:", in: menu) == nil)
-        #expect(Self.item(withAction: "toggleGlobalBrowser:", in: menu) == nil)
         #expect(Self.item(withAction: "showTerminal:", in: menu) == nil)
         #expect(Self.item(withAction: "splitTerminal:", in: menu) == nil)
 
@@ -484,36 +479,6 @@ struct MenuTests {
         #expect(!Self.allTitles(in: menu).contains(second.name))
         #expect(menu.item(withTitle: "Previous Space")?.isEnabled == false)
         Self.assertCleanSeparators(in: menu)
-    }
-
-    @Test @MainActor
-    func mainMenuAddsNewBrowserWindowAfterSessionItemsOnce() throws {
-        let menu = Self.makeMainMenu()
-        AppMenu.configureMainMenu(menu, replacesTerminalWindows: true)
-        AppMenu.configureMainMenu(menu, replacesTerminalWindows: true)
-
-        let file = try #require(menu.items.first { $0.title == "File" }?.submenu)
-        let matches = file.items.filter { $0.title == BrowserWindowMenu.title }
-        #expect(matches.count == 1)
-        let item = try #require(matches.first)
-        #expect(item.keyEquivalent == "n")
-        #expect(item.keyEquivalentModifierMask == [.command, .option, .shift])
-        let index = try #require(file.items.firstIndex(of: item))
-        #expect(file.items[index - 1].action.map(NSStringFromSelector) == "forkSession:")
-
-        let terminal = Self.makeMainMenu()
-        AppMenu.configureMainMenu(terminal, replacesTerminalWindows: false)
-        let terminalFile = try #require(terminal.items.first { $0.title == "File" }?.submenu)
-        #expect(!terminalFile.items.contains { $0.title == BrowserWindowMenu.title })
-    }
-
-    @Test
-    func browserWindowDigitShortcutsPickTabsLikeSafari() {
-        #expect(BrowserWindowController.tabIndex(forDigit: 1, count: 3) == 0)
-        #expect(BrowserWindowController.tabIndex(forDigit: 3, count: 3) == 2)
-        #expect(BrowserWindowController.tabIndex(forDigit: 4, count: 3) == nil)
-        #expect(BrowserWindowController.tabIndex(forDigit: 9, count: 3) == 2)
-        #expect(BrowserWindowController.tabIndex(forDigit: 9, count: 0) == nil)
     }
 
     @Test @MainActor
@@ -661,7 +626,7 @@ struct MenuTests {
         #expect(splitTerminalOnLeftValidation.state == .on)
 
         var splitOtherSpaces = SpaceLayout()
-        splitOtherSpaces.split(with: .browser)
+        splitOtherSpaces.split(with: .board)
         #expect(TerminalMenu.showTerminalState(for: splitOtherSpaces) == .off)
         let splitOtherSpacesValidation = TerminalMenu.splitTerminalValidation(for: splitOtherSpaces)
         #expect(splitOtherSpacesValidation.enabled)

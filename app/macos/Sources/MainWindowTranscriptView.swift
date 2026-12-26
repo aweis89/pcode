@@ -328,7 +328,6 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                 pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
             }
         }
-        scrollView.transcriptDocumentView.webLinks = .session(paneFor)
         scrollView.transcriptDocumentView.pathLinkBaseDirectoriesProvider = {
             guard let pane = paneFor() else { return [] }
             return MainActor.assumeIsolated { [pane.filesStore.sessionDirectory] }

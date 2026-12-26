@@ -312,7 +312,6 @@ struct BoardView: View {
             )
             .id(activeProjectPath)
         }
-        .pcodeWebLinks(.init(workspace: workspace, projectPath: activeProjectPath.isEmpty ? nil : activeProjectPath))
         .onAppear { refreshCompletion() }
         .onChange(of: activeProjectPath) { refreshCompletion() }
     }

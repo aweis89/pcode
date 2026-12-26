@@ -11,7 +11,7 @@ struct SpacePresentationTests {
         let work = UUID(), personal = UUID()
         let store = SpacePresentations(defaults: defaults)
         var state = SpacePresentation()
-        state.layout.split(with: .browser, onLeft: true)
+        state.layout.split(with: .board, onLeft: true)
         state.layout.activate(.sessions)
         state.shellDrawerVisible = true
         state.fraction = 0.38
@@ -23,13 +23,11 @@ struct SpacePresentationTests {
         state.hideInactiveProjects = true
         state.projectFilter = ["/project"]
         state.sortMode = SidebarSortMode.stable.rawValue
-        state.browserTab = UUID()
         state.selection = try JSONDecoder().decode(SpacePane.self, from: Data(#"{"sessionID":"saved"}"#.utf8))
         state.selection?.paneID = UUID()
         store[work] = state
         store[personal] = SpacePresentation()
         #expect(store[work]?.boardSearch == state.boardSearch)
-        #expect(store[work]?.browserTab == state.browserTab)
         #expect(store[work]?.hideInactiveProjects == true)
         #expect(store[personal]?.hideInactiveProjects == false)
         #expect(store[work]?.selection == state.selection)
@@ -50,7 +48,6 @@ struct SpacePresentationTests {
         #expect(!restored.hideInactiveProjects)
         #expect(store[work]?.projectFilter == ["/project"] && restored.projectFilter.isEmpty)
         #expect(restored.sortMode == state.sortMode)
-        #expect(restored.browserTab == nil)
         reopened[work] = nil
         let afterDeletion = SpacePresentations(defaults: defaults)
         #expect(afterDeletion[work] == nil)
@@ -98,9 +95,9 @@ struct SpacePresentationTests {
         let second = Workspace(ghostty: ghostty, sharing: first)
         let resources = first.resources
         resources.activePresentations = { [weak first, weak second] in [first, second].compactMap { $0 } }
-        let registry = first.browserRegistry
+        let registry = first.spaceStore
         let one = registry.activeSpaceID
-        let two = registry.addSpace(name: "Second").id
+        let two = registry.add(name: "Second").id
         let root = Paths.normalize("/tmp/presentation-\(UUID())")
         let panes = (0..<3).map { index in
             let hostID = "cafe000\(index)"
@@ -111,8 +108,7 @@ struct SpacePresentationTests {
         defer {
             resources.spacePresentations[one] = nil
             resources.spacePresentations[two] = nil
-            registry.stop()
-            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in panes { pane.composer.stop() }
         }
         resources.panes = panes
         var saved = SpacePresentation()
@@ -127,8 +123,7 @@ struct SpacePresentationTests {
         #expect(first.selectedPane === panes[2])
         #expect(second.selectedPane === panes[0] && second.splitPanes.map(\.id) == [panes[1].id, panes[0].id])
         #expect(first.otherOwner(of: panes[1]) === second)
-        #expect(second.serviceOwner === first && first.browserRegistry === second.browserRegistry)
-        #expect(first.browser.globalStore !== second.browser.globalStore)
+        #expect(second.serviceOwner === first && first.spaceStore === second.spaceStore)
         #expect(first.switchSpace(two) === second)
         #expect(first.activeSpaceID == one && second.activeSpaceID == two)
 
@@ -169,8 +164,8 @@ struct SpacePresentationTests {
         let first = Workspace(ghostty: ghostty)
         let second = Workspace(ghostty: ghostty, sharing: first)
         let resources = first.resources
-        let registry = first.browserRegistry
-        let one = registry.activeSpaceID, two = registry.addSpace(name: "Second").id
+        let registry = first.spaceStore
+        let one = registry.activeSpaceID, two = registry.add(name: "Second").id
         let path = Paths.normalize("/tmp/drafts-\(UUID())")
         let drafts = (0..<3).map { index in
             let host = "beef000\(index)"
@@ -181,8 +176,7 @@ struct SpacePresentationTests {
         defer {
             resources.spacePresentations[one] = nil
             resources.spacePresentations[two] = nil
-            registry.stop()
-            for pane in drafts { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in drafts { pane.composer.stop() }
         }
         resources.panes = drafts
         resources.activePresentations = { [weak first, weak second] in [second, first].compactMap { $0 } }
@@ -213,10 +207,9 @@ struct SpacePresentationTests {
             return SessionPane(composer: session, directory: root, projectPath: root, sessionID: "column-\(index)")
         }
         defer {
-            workspace.browserRegistry.stop()
-            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in panes { pane.composer.stop() }
         }
-        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
         workspace.resources.panes = panes
         workspace.selected = panes[0].id
         // Room for two: the session just asked for shows, and an older one waits.
@@ -232,14 +225,14 @@ struct SpacePresentationTests {
         #expect(full.removed == panes[1].id && full.hidden == panes[2].id && full.landing == 1)
         #expect(workspace.selectedPane === panes[0] && workspace.splitPanes.count == 3)
 
-        // Beside a Browser with room for one, the click closes the Browser. The preview goes by
+        // Beside a Board with room for one, the click closes the Board. The preview goes by
         // the width Sessions has then, not the one it has now.
         let shown = workspace.sessionSplit
         workspace.closeSessionColumn(panes[1])
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 4000, height: 800),
                               styleMask: .borderless, backing: .buffered, defer: true)
         workspace.window = window
-        workspace.spaceLayout.place(.browser, beside: .sessions)
+        workspace.spaceLayout.place(.board, beside: .sessions)
         workspace.detailSize.width = 600
         let widened = workspace.previewOpeningAlongside(workspace.peekTarget(for: panes[3]))
         #expect(widened.effect == .add && widened.columns == 3 && widened.landing == 2)
@@ -277,10 +270,9 @@ struct SpacePresentationTests {
             return SessionPane(composer: session, directory: root, projectPath: root, sessionID: "pane-\(index)")
         }
         defer {
-            workspace.browserRegistry.stop()
-            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in panes { pane.composer.stop() }
         }
-        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
         workspace.resources.panes = panes
         workspace.selected = panes[0].id
         workspace.detailSize = CGSize(width: 1200, height: 800)
@@ -288,7 +280,7 @@ struct SpacePresentationTests {
         // Alone, the session is the only thing left to close.
         #expect(!workspace.closeFocusedPane())
 
-        for neighbor in [WorkspaceSurface.board, .browser] {
+        for neighbor in [WorkspaceSurface.board, .terminal] {
             // The session closes from beside its neighbour, which then has the window.
             workspace.spaceLayout.place(neighbor, beside: .sessions)
             #expect(workspace.focusedPane == .surface(.sessions) && workspace.closeFocusedPane())
@@ -310,17 +302,6 @@ struct SpacePresentationTests {
         #expect(workspace.spaceLayout.visible == [.board] && workspace.panes.count == 2)
         workspace.spaceLayout.keep(.sessions)
 
-        // One of two pages in Browser goes before Browser itself, and its tab stays open.
-        let store = workspace.browser.globalStore
-        let left = store.newTab(), right = store.newTab()
-        workspace.spaceLayout.split(with: .browser)
-        workspace.browser.presentation.split.begin(primary: left.id, secondary: right.id)
-        controller.close(self)
-        #expect(!workspace.browser.presentation.split.isActive && workspace.spaceLayout.focused == .browser)
-        #expect(workspace.browser.displayedStore.activeTabID == left.id && store.tabs.contains { $0.id == right.id })
-        controller.close(self)
-        #expect(workspace.spaceLayout.visible == [.sessions] && workspace.panes.count == 2)
-
         // Maximizing one of several sessions hides the others and the surface beside them.
         workspace.sessionSplit.open(panes[1].id)
         workspace.spaceLayout.place(.board, beside: .sessions)
@@ -329,16 +310,6 @@ struct SpacePresentationTests {
         #expect(workspace.sessionSplit.zoomed && workspace.spaceLayout.visible == [.sessions])
         workspace.toggleMaximize(workspace.focusedPane)
         #expect(!workspace.sessionSplit.zoomed && workspace.spaceLayout.isSplit)
-        // Two pages in Browser outlast being hidden, but not Browser closing.
-        workspace.spaceLayout.place(.browser, beside: .sessions)
-        workspace.browser.presentation.split.begin(primary: left.id, secondary: right.id)
-        workspace.toggleMaximize(workspace.focusedPane)
-        #expect(workspace.browser.presentation.split.isActive && workspace.browser.presentation.splitTabIDs.isEmpty)
-        workspace.toggleMaximize(workspace.focusedPane)
-        #expect(workspace.browser.presentation.splitTabIDs == [left.id, right.id])
-        workspace.toggleMaximize(workspace.focusedPane)
-        workspace.spaceLayout.remove(.browser)
-        #expect(!workspace.browser.presentation.split.isActive)
         workspace.spaceLayout.place(.board, beside: .sessions)
         #expect(!workspace.sessionSplit.zoomed)
 
@@ -365,10 +336,9 @@ struct SpacePresentationTests {
             return SessionPane(composer: session, directory: root, projectPath: root, sessionID: "inspected-\(index)")
         }
         defer {
-            workspace.browserRegistry.stop()
-            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in panes { pane.composer.stop() }
         }
-        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
         workspace.resources.panes = panes
         workspace.selected = panes[0].id
         workspace.detailSize = CGSize(width: 1200, height: 800)
@@ -431,13 +401,12 @@ struct SpacePresentationTests {
         #expect(!first.isOpen && first.closedForSplit)
     }
 
-    /// Peek only draws over Sessions, so a notification's Peek from the browser has
+    /// Peek only draws over Sessions, so a notification's Peek from the board has
     /// to bring Sessions on screen or the card opens with nowhere to render.
     @Test @MainActor func notificationPeekBringsSessionsOnScreen() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)
-        defer { workspace.browserRegistry.stop() }
-        workspace.spaceLayout.activate(.browser)
+        workspace.spaceLayout.activate(.board)
         #expect(!workspace.spaceLayout.visible.contains(.sessions))
         #expect(!workspace.peekNotificationSession("no-such-session-\(UUID().uuidString)"))
         #expect(workspace.spaceLayout.visible.contains(.sessions))
@@ -456,7 +425,6 @@ struct SpacePresentationTests {
         defer {
             defaults.set(group, forKey: groupKey)
             defaults.set(sort, forKey: sortKey)
-            recent.browserRegistry.stop()
         }
         recent.sidebarList.groupMode = .project
         recent.sidebarList.sortMode = .classic
@@ -464,10 +432,10 @@ struct SpacePresentationTests {
         stable.sidebarList.sortMode = .stable
         let path = Paths.normalize("/tmp/page-\(UUID())")
         let outside = path + "-other"
-        let registry = recent.browserRegistry
+        let registry = recent.spaceStore
         recent.presentedSpaceID = registry.activeSpaceID
-        registry.updateSpace(recent.activeSpaceID) { $0.projectScope = .explicit([path]) }
-        stable.presentedSpaceID = registry.addSpace(name: "Stable").id
+        registry.update(recent.activeSpaceID) { $0.projectScope = .explicit([path]) }
+        stable.presentedSpaceID = registry.add(name: "Stable").id
         // Undated rows sort by ID in Stable. The on-disk index is newest update first.
         let rows = try (0...HistoryStore.initialRecentLimit).reversed().map { index in
             try SessionSearchTests.info("page-\(index)", name: "Test", workspace: path)
@@ -499,12 +467,11 @@ struct SpacePresentationTests {
         let group = UserDefaults.standard.string(forKey: groupKey)
         defer {
             UserDefaults.standard.set(group, forKey: groupKey)
-            workspace.browserRegistry.stop()
         }
         workspace.sidebarList.groupMode = mode
         let root = Paths.normalize("/tmp/filter-\(UUID())")
         let one = root + "/one", two = root + "/two", three = root + "/three"
-        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
         workspace.updateProjectScope(.explicit([one, two, three]), in: workspace.activeSpaceID)
         // Newest first, so every session of `one` is older than a full page of `two`.
         let busy = try (0..<60).map { try SessionSearchTests.info("two-\($0)", name: "Two", workspace: two) }
@@ -556,8 +523,7 @@ struct SpacePresentationTests {
     @Test @MainActor func projectPickerScopesHistoryAndHomeEvenWhenTheSidebarIsEmpty() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)
-        defer { workspace.browserRegistry.stop() }
-        let id = workspace.browserRegistry.activeSpaceID
+        let id = workspace.spaceStore.activeSpaceID
         let root = Paths.normalize("/tmp/launcher-\(UUID())")
         let saved = try SessionSearchTests.info("aa000001", name: "Saved", workspace: root + "/.worktrees/a", project: root)
         workspace.resources.sessionHistory.allHistory = [saved, try SessionSearchTests.info("aa000002", name: "Other", workspace: "/other")]
@@ -576,12 +542,11 @@ struct SpacePresentationTests {
     @Test @MainActor func sidebarSwipeSwitchesSpacesWhenMultipleExistElseSurfaces() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)
-        let registry = workspace.browserRegistry
+        let registry = workspace.spaceStore
         let personal = registry.activeSpaceID
         workspace.presentedSpaceID = personal
         defer {
             workspace.resources.spacePresentations[personal] = nil
-            registry.stop()
         }
 
         let marker = SwipeMarker.workspace(workspace)
@@ -589,7 +554,7 @@ struct SpacePresentationTests {
         // Single Space: sidebar swipe falls back to switching workspace surfaces,
         // and swiping the footer bar does not nudge the sidebar.
         #expect(registry.spaces.count == 1)
-        let footer = SwipeMarker.browserSpace(workspace)
+        let footer = SwipeMarker.space(workspace)
         footer.scrub(0.6, false)
         #expect(workspace.activeSpaceSwipe.amount == 0)
         footer.scrub(0.8, true)
@@ -604,7 +569,7 @@ struct SpacePresentationTests {
         #expect(workspace.spaceLayout.focused != initialSurface)
 
         // Add a second Space: sidebar swipe now prioritizes switching Spaces.
-        let work = registry.addSpace(name: "Work").id
+        let work = registry.add(name: "Work").id
         defer { workspace.resources.spacePresentations[work] = nil }
         workspace.activateSpace(personal)
         workspace.activateSurface(.sessions)
@@ -639,21 +604,10 @@ struct SpacePresentationTests {
         #expect(workspace.activeSpaceID == work)
         #expect(workspace.spaceLayout.focused == .sessions)
 
-        // Inline browser sidebar tracks its own nudge while still driving shared preview step.
-        let inlineMarker = SwipeMarker.workspace(workspace, inlineBrowser: true)
-        inlineMarker.scrub(-0.7, false)
-        #expect(workspace.inlineSpaceSwipe.amount == -0.7)
-        #expect(workspace.activeSpaceSwipe.amount == 0)
-        #expect(workspace.spaceSwipePreview.step == -1)
-        inlineMarker.scrub(-0.8, true)
-        #expect(workspace.inlineSpaceSwipe.amount == 0)
-        #expect(workspace.spaceSwipePreview.step == nil)
-        #expect(workspace.activeSpaceID == personal)
-
         // Compact title-bar surface switcher stays on surfaces even with multiple Spaces.
         let compactSurfaces = SwipeMarker.surfaces(workspace)
         compactSurfaces.scrub(0.8, true)
-        #expect(workspace.activeSpaceID == personal)
+        #expect(workspace.activeSpaceID == work)
         #expect(workspace.spaceLayout.focused != .sessions)
     }
 

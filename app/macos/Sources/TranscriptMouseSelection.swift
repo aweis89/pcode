@@ -39,7 +39,7 @@ extension TranscriptDocumentView {
         if textSelection.pressIsClick {
             let point = convert(event.locationInWindow, from: nil)
             if let url = linkURL(at: point) {
-                openLink(url, disposition: LinkDisposition.forClick(event.modifierFlags))
+                openLink(url)
             } else {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
                 textSelection.select(nil)

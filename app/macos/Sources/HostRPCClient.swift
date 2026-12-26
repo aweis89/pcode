@@ -601,12 +601,10 @@ enum StripIdle: Equatable {
     /// A new session: what pcode can do, one line at a time.
     case tips([String])
 
-    /// The app's wording of the host's browser tip, whose `/browser attach` the app
-    /// doesn't offer: bare `/browser` (the tab picker) is how a session gets a browser here.
-    static let browserTip = "Run `/browser` to share a browser tab with me"
+    /// The app's wording of the host's browser tip: here bare `/browser` opens it.
+    static let browserTip = "Run `/browser` to open a browser we can both use"
 
-    /// The host's tips as the app shows them: any naming a `/browser` mode reworded
-    /// for the picker. The terminal keeps the host's own wording.
+    /// The host's tips as the app shows them: any naming a `/browser` mode reworded. The terminal keeps the host's own wording.
     static func nativeTips(_ tips: [String]) -> [String] {
         tips.map { $0.range(of: "`/browser ") == nil ? $0 : browserTip }
     }
@@ -671,9 +669,6 @@ struct HostClientState: Equatable {
     var thinkingMode = ""
     var sandbox: SandboxState? = nil
     var mcp: MCPState? = nil
-    var browserPaneEnabled = false
-    /// `session_state["browser_external"]`: a `/browser launch|attach` Chrome blocks sharing.
-    var browserExternal: BrowserExternal? = nil
     /// What a new session's empty status strip rotates through (`pcode.tips`).
     var tips: [String] = []
 
@@ -739,12 +734,6 @@ struct HostClientState: Equatable {
         }
         if let decodedMCP = MCPState.decode(state["mcp"]) {
             mcp = decodedMCP
-        }
-        if let paneEnabled = state["browser_pane"] as? Bool {
-            browserPaneEnabled = paneEnabled
-        }
-        if let external = state["browser_external"] {
-            browserExternal = BrowserExternal.decode(external)
         }
     }
 

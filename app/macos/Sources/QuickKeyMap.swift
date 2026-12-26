@@ -25,9 +25,6 @@ enum QuickKeyAction: String, CaseIterable {
     case sideChat
     // Terminal
     case newTerminalTab, nextTerminalTab, previousTerminalTab, closeTerminalTab, findInTerminal
-    // Browser
-    case newBrowserTab, findOnPage, reloadPage, pageBack, pageForward, editAddress, copyAddress, openExternally
-    case closeBrowserTab, reopenBrowserTab
     // Board
     case boardRun, boardEdit, boardDone, boardFilter, boardInbox, boardSummarize, boardCopyID
     case boardNextProject, boardPreviousProject
@@ -40,7 +37,7 @@ extension QuickCommand {
     var repeats: Bool {
         guard case .quick(let action) = self else { return false }
         return [
-            .widerPane, .narrowerPane, .nextTerminalTab, .previousTerminalTab, .pageBack, .pageForward,
+            .widerPane, .narrowerPane, .nextTerminalTab, .previousTerminalTab, 
             .boardNextProject, .boardPreviousProject,
         ].contains(action)
     }
@@ -84,7 +81,7 @@ enum QuickScope: Hashable {
     }
 
     /// The order surfaces are listed in, on the panel and in Settings.
-    static let surfaces: [WorkspaceSurface] = [.sessions, .terminal, .browser, .board]
+    static let surfaces: [WorkspaceSurface] = [.sessions, .terminal, .board]
     static let all: [QuickScope] = [.workspace] + surfaces.map(QuickScope.surface)
 }
 
@@ -138,13 +135,13 @@ struct QuickKeyMap: Equatable {
 
     /// Letters go to the surfaces first: they are pressed most. Every other workspace key is
     /// fixed too, so a surface's own keys must keep clear of them (`problem` checks it).
-    static let defaults: [QuickBinding] = workspace + sessions + terminal + browser + board
+    static let defaults: [QuickBinding] = workspace + sessions + terminal + board
 
     private static let workspace: [QuickBinding] = [
         .init(.workspace, "s", .app(.showSessions), "Sessions"),
         .init(.workspace, "t", .app(.showTerminal), "Terminal"),
-        .init(.workspace, "b", .app(.showBrowser), "Browser"),
         .init(.workspace, "k", .app(.showBoard), "Board"),
+        .init(.workspace, "b", .app(.toggleLiveBrowser), "Browser"),
         .init(.workspace, "j", .quick(.jump), "Jump to session…"),
         .init(.workspace, "n", .quick(.newSession), "New session"),
         .init(.workspace, "p", .app(.openProject), "New session in project…"),
@@ -154,7 +151,6 @@ struct QuickKeyMap: Equatable {
 
         .init(.workspace, "ws", .app(.splitSessions), "Sessions"),
         .init(.workspace, "wt", .app(.splitTerminal), "Terminal"),
-        .init(.workspace, "wb", .app(.splitBrowser), "Browser"),
         .init(.workspace, "wk", .app(.splitBoard), "Board"),
         .init(.workspace, "wh", .app(.focusLeftSpace), "Focus left"),
         .init(.workspace, "wl", .app(.focusRightSpace), "Focus right"),
@@ -175,7 +171,6 @@ struct QuickKeyMap: Equatable {
         .init(.workspace, "gk", .quick(.previousSession), "Previous session"),
         .init(.workspace, "gu", .app(.nextUnread), "Next unread"),
         .init(.workspace, "gs", .app(.findSession), "Find session…"),
-        .init(.workspace, "gt", .app(.findBrowserTab), "Find browser tab…"),
         .init(.workspace, "gr", .app(.reviewChanges), "Review work"),
         .init(.workspace, "gb", .app(.navigateBack), "Back"),
         .init(.workspace, "gf", .app(.navigateForward), "Forward"),
@@ -201,7 +196,7 @@ struct QuickKeyMap: Equatable {
         .init(.surface(.sessions), "ip", .app(.togglePlan), "Plan", savedAs: "v"),
         .init(.surface(.sessions), "if", .app(.inspectorFiles), "Files"),
         .init(.surface(.sessions), "ia", .app(.inspectorActivity), "Activity"),
-        .init(.surface(.sessions), "ib", .app(.toggleLiveBrowser), "Live browser"),
+        .init(.surface(.sessions), "ib", .app(.toggleLiveBrowser), "Browser"),
         .init(.surface(.sessions), "io", .app(.quickOpenFile), "Open file by name…"),
         .init(.surface(.sessions), "it", .app(.conversationTree), "Conversation tree"),
         .init(.surface(.sessions), "ie", .app(.expandInspector), "Expand"),
@@ -217,20 +212,6 @@ struct QuickKeyMap: Equatable {
         .init(.surface(.terminal), "f", .quick(.findInTerminal), "Find in output"),
         .init(.surface(.terminal), "d", .app(.toggleShell), "Dock or hide"),
         .init(.surface(.terminal), "q", .quick(.closeTerminalTab), "Close tab"),
-    ]
-
-    private static let browser: [QuickBinding] = [
-        .init(.surface(.browser), "a", .quick(.newBrowserTab), "New tab…"),
-        .init(.surface(.browser), "e", .quick(.editAddress), "Edit address"),
-        .init(.surface(.browser), "f", .quick(.findOnPage), "Find on page"),
-        .init(.surface(.browser), "r", .quick(.reloadPage), "Reload"),
-        .init(.surface(.browser), "y", .quick(.copyAddress), "Copy address"),
-        .init(.surface(.browser), "[", .quick(.pageBack), "Back"),
-        .init(.surface(.browser), "]", .quick(.pageForward), "Forward"),
-        .init(.surface(.browser), "o", .quick(.openExternally), "Open in default browser"),
-        .init(.surface(.browser), "i", .app(.browserHistory), "History"),
-        .init(.surface(.browser), "u", .quick(.reopenBrowserTab), "Reopen closed tab"),
-        .init(.surface(.browser), "q", .quick(.closeBrowserTab), "Close tab"),
     ]
 
     private static let board: [QuickBinding] = [

@@ -899,7 +899,6 @@ struct PaneResultView: View {
             }
         }
         // The transcript footer has its own hosting view, outside the pane's environment.
-        .pcodeWebLinks(.session(pane))
         .onAppear { pane.flushDeferredInspectorEvents() }
         .onChange(of: pane.sessionID) { _, _ in pane.flushDeferredInspectorEvents() }
         .onReceive(pane.deferredInspectorEventsBuffered) {

@@ -295,7 +295,6 @@ struct PaneRow<Actions: View>: View {
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
-    var onOpenBrowser: (() -> Void)? = nil
     var onMarkRead: (() -> Void)? = nil
     var onArchive: (() -> Void)? = nil
     var doneAction: DoneAction? = nil
@@ -349,11 +348,9 @@ struct PaneRow<Actions: View>: View {
                 forkLink: forkLink,
                 onOpenFork: onOpenFork,
                 forkSpotlight: forkSpotlight,
-                browserPane: pane,
                 onSelect: onSelect,
                 onTogglePin: onTogglePin,
                 onToggleForkCollapse: onToggleForkCollapse,
-                onOpenBrowser: onOpenBrowser,
                 onMarkRead: onMarkRead,
                 onArchive: onArchive,
                 doneAction: doneAction,
@@ -459,11 +456,9 @@ struct SessionRow<Actions: View>: View {
     var forkLink: SidebarForkLink? = nil
     var onOpenFork: ((String) -> Void)? = nil
     var forkSpotlight: ForkSpotlight? = nil
-    var browserPane: SessionPane? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
-    var onOpenBrowser: (() -> Void)? = nil
     /// Shown on hover beside Pin/Archive while unread: one click marks the session read.
     var onMarkRead: (() -> Void)? = nil
     /// Shown on hover beside the … button: one click archives the session.
@@ -573,13 +568,6 @@ struct SessionRow<Actions: View>: View {
             ForEach(forkLink.forks) { fork in
                 Button("Open Fork \(fork.title)", action: { onOpenFork(fork.id) })
             }
-        }
-        if let browserPane, let onOpenBrowser,
-           browserPane.browserStore.hasAnyTabAgentDriving
-            || browserPane.browserStore.hasAnyTabPaused
-            || browserPane.composer.state.browserPaneEnabled == true
-        {
-            Button("Open Browser", action: onOpenBrowser)
         }
         if SidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
            let onMarkRead
@@ -1000,13 +988,6 @@ struct SessionRow<Actions: View>: View {
                 EmptyView()
             }
         }
-        if let browserPane, let onOpenBrowser {
-            SidebarBrowserIndicator(
-                pane: browserPane,
-                compact: compact,
-                action: onOpenBrowser
-            )
-        }
         if let scheduleTitle {
             Image(systemName: "clock")
                 .font(.system(size: compact ? 7.5 : 8.5, weight: .medium))
@@ -1033,7 +1014,7 @@ struct SessionRow<Actions: View>: View {
         }
     }
 
-    /// Trailing hover overlay: fork toggle (collapsed or expanded), browser indicator,
+    /// Trailing hover overlay: fork toggle (collapsed or expanded),
     /// compact pin toggle, and the … session menu.
     @ViewBuilder private func hoverTrailingControls(compact: Bool) -> some View {
         HStack(spacing: compact ? 2 : 3) {
@@ -1063,13 +1044,6 @@ struct SessionRow<Actions: View>: View {
                         action: onToggleForkCollapse
                     )
                 }
-            }
-            if let browserPane, let onOpenBrowser {
-                SidebarBrowserIndicator(
-                    pane: browserPane,
-                    compact: compact,
-                    action: onOpenBrowser
-                )
             }
             if SidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
                let onMarkRead {

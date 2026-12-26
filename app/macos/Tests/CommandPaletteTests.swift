@@ -5,7 +5,6 @@ import Testing
 struct CommandPaletteTests {
     typealias Palette = CommandPalette
 
-    private let tabID = UUID()
 
     private var sources: Palette.Sources {
         Palette.Sources(
@@ -23,7 +22,6 @@ struct CommandPaletteTests {
                                 done: true),
                 Palette.TaskRow(id: "t1", projectPath: "/p/pcode", title: "Board column sorting", project: "pcode"),
             ],
-            tabs: [BrowserPalette.Tab(id: tabID, title: "Grafana dashboards", url: "https://grafana.example")],
             currentSessionID: "s-current")
     }
 
@@ -65,11 +63,9 @@ struct CommandPaletteTests {
         #expect(Palette.Scope.parse("> board") == (.commands, "board"))
         #expect(Palette.Scope.parse("@") == (.sessions, ""))
         #expect(Palette.Scope.parse("  #sort ") == (.tasks, "sort"))
-        #expect(Palette.Scope.parse("/graf") == (.tabs, "graf"))
         #expect(Palette.Scope.parse("board") == (.all, "board"))
 
         #expect(sections(Palette(query: "#", sources: sources)) == ["Tasks"])
-        #expect(sections(Palette(query: "/", sources: sources)) == ["Browser Tabs"])
         #expect(sections(Palette(query: "@", sources: sources)) == ["Sessions", "Projects"])
         // A prefix lists the current session too, and every command.
         #expect(Palette(query: "@", sources: sources).items.contains(.session(sources.sessions[0])))
@@ -130,10 +126,6 @@ struct CommandPaletteTests {
         #expect(palette.action([]) == .openSession("s2", alongside: false))
         #expect(palette.action(.command) == .openSession("s2", alongside: true))
         #expect(palette.modifierHint?.label == "Open Alongside")
-
-        palette = Palette(query: "/graf", sources: sources)
-        #expect(palette.action([]) == .switchToTab(tabID, beside: false))
-        #expect(palette.action(.option) == .switchToTab(tabID, beside: true))
 
         palette = Palette(query: "#sorting", sources: sources)
         #expect(palette.action([]) == .openTask(projectPath: "/p/pcode", id: "t1"))

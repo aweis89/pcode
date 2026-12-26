@@ -33,7 +33,7 @@ struct SpaceLayoutTests {
         solo.dockTerminal()
         #expect(solo.visible == [.sessions])
 
-        for neighbor in [WorkspaceSurface.sessions, .browser, .board] {
+        for neighbor in [WorkspaceSurface.sessions, .board] {
             for left in [true, false] {
                 var layout = SpaceLayout()
                 layout.activate(neighbor)
@@ -51,12 +51,26 @@ struct SpaceLayoutTests {
         }
     }
 
+    /// Layouts saved while the app still had a Browser surface.
+    @Test func aSavedLayoutLosesOnlyTheBrowser() throws {
+        func load(_ left: String, _ right: String?, focused: String) throws -> SpaceLayout {
+            let right = right.map { "\"\($0)\"" } ?? "null"
+            return try JSONDecoder().decode(SpaceLayout.self, from: Data("""
+                {"left":"\(left)","right":\(right),"focused":"\(focused)","maximized":false}
+                """.utf8))
+        }
+        #expect(try load("browser", nil, focused: "browser").visible == [.sessions])
+        let beside = try load("browser", "terminal", focused: "browser")
+        #expect(beside.visible == [.terminal] && beside.focused == .terminal && beside.right == nil)
+        #expect(try load("board", "sessions", focused: "sessions").visible == [.board, .sessions])
+    }
+
     @Test func draggingEitherEdgeAndResizing() {
         var layout = SpaceLayout()
-        layout.split(with: .browser, onLeft: true)
-        #expect(layout.visible == [.browser, .sessions])
+        layout.split(with: .terminal, onLeft: true)
+        #expect(layout.visible == [.terminal, .sessions])
         layout.split(with: .sessions, onLeft: true)
-        #expect(layout.visible == [.sessions, .browser])
+        #expect(layout.visible == [.sessions, .terminal])
         layout.split(with: .board, onLeft: false)
         #expect(layout.visible == [.sessions, .board])
         #expect(SpaceLayout.leftWidth(500, fraction: 0.8) == 250)
@@ -72,7 +86,7 @@ struct SpaceLayoutTests {
         #expect(solo.isSplit)
 
         var sessionsLeft = SpaceLayout()
-        sessionsLeft.split(with: .browser)
+        sessionsLeft.split(with: .board)
         sessionsLeft.activate(.sessions)
         sessionsLeft.undockTerminal()
         #expect(sessionsLeft.visible == [.sessions, .terminal])
@@ -80,7 +94,7 @@ struct SpaceLayoutTests {
         #expect(sessionsLeft.isSplit)
 
         var sessionsRight = SpaceLayout()
-        sessionsRight.split(with: .browser, onLeft: true)
+        sessionsRight.split(with: .board, onLeft: true)
         sessionsRight.activate(.sessions)
         sessionsRight.undockTerminal()
         #expect(sessionsRight.visible == [.terminal, .sessions])
@@ -89,7 +103,7 @@ struct SpaceLayoutTests {
 
         // Maximized split with sessions on left unmaximizes and places terminal on right.
         var maxSessionsLeft = SpaceLayout()
-        maxSessionsLeft.split(with: .browser)
+        maxSessionsLeft.split(with: .board)
         maxSessionsLeft.activate(.sessions)
         maxSessionsLeft.maximize()
         #expect(maxSessionsLeft.maximized)
@@ -101,7 +115,7 @@ struct SpaceLayoutTests {
 
         // Maximized split with sessions on right unmaximizes and places terminal on left.
         var maxSessionsRight = SpaceLayout()
-        maxSessionsRight.split(with: .browser, onLeft: true)
+        maxSessionsRight.split(with: .board, onLeft: true)
         maxSessionsRight.activate(.sessions)
         maxSessionsRight.maximize()
         #expect(maxSessionsRight.maximized)

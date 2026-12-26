@@ -217,7 +217,7 @@ private struct LiveBrowserTabItem: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            BrowserSiteIcon(url: page.url)
+            SiteIcon(url: page.url)
             Text(page.name).font(.caption).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
             if hovering || selected {
@@ -455,7 +455,7 @@ private struct LiveBrowserStartRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
-                BrowserSiteIcon(url: url)
+                SiteIcon(url: url)
                 Text(title).font(.callout.weight(.medium)).lineLimit(1)
                 Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)

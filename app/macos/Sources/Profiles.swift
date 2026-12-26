@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Darwin
 import Foundation
+import WebKit
 
 // Unified named profiles: folders, AI provider logins, and browser identity.
 // Shared with the Python CLI at `<config_dir>/profiles.json` (see `src/pcode/profiles.py`).
@@ -11,12 +12,11 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
     /// Fixed ID of the built-in Default profile (matches `BrowserProfile.defaultID`
     /// and `pcode.profiles.DEFAULT_PROFILE_ID`).
     static let defaultID = UUID(uuidString: "00000000-0000-0000-0000-00000000D3FA")!
-    static let defaultProfile = Profile(id: defaultID, name: "Default", directories: [], allowAgent: true)
+    static let defaultProfile = Profile(id: defaultID, name: "Default", directories: [])
 
     var id: UUID
     var name: String
     var directories: [String] = []
-    var allowAgent: Bool = true
     var fallbackModels: [String] = []
 
     var isDefault: Bool { id == Self.defaultID }
@@ -25,7 +25,6 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
         case id
         case name
         case directories
-        case allowAgent = "allow_agent"
         case fallbackModels = "fallback_models"
     }
 
@@ -33,13 +32,11 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
         id: UUID = UUID(),
         name: String,
         directories: [String] = [],
-        allowAgent: Bool = true,
         fallbackModels: [String] = []
     ) {
         self.id = id
         self.name = name
         self.directories = directories
-        self.allowAgent = allowAgent
         self.fallbackModels = fallbackModels
     }
 
@@ -58,7 +55,6 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
             .compactMap(\.value)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        allowAgent = try container.decodeIfPresent(Bool.self, forKey: .allowAgent) ?? true
         fallbackModels = (try container.decodeIfPresent([LossyString].self, forKey: .fallbackModels) ?? [])
             .compactMap(\.value)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -70,15 +66,11 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
         try container.encode(directories, forKey: .directories)
-        try container.encode(allowAgent, forKey: .allowAgent)
         if !fallbackModels.isEmpty {
             try container.encode(fallbackModels, forKey: .fallbackModels)
         }
     }
 
-    var asBrowserProfile: BrowserProfile {
-        BrowserProfile(id: id, name: name, allowAgent: allowAgent)
-    }
 }
 
 enum ProfileResolutionSource: Equatable, Sendable {
@@ -549,10 +541,22 @@ final class ProfileStore: ObservableObject {
         self.cliRunner = cliRunner
         self.onDelete = onDelete ?? { id in
             ProfileStore.removeProfileCredentials(id, configDirURL: configDirURL)
-            BrowserSettingsStore.removeProfileData(id)
+            ProfileStore.removeOldBrowserData(id)
             Conductor.removeProfileData(id)
         }
         self.config = fileURL.flatMap(Self.loadIfReadable(from:)) ?? ProfilesConfig()
+    }
+
+    /// Cookies, site data and history the built-in browser kept for a profile before it was
+    /// removed (`dev/webkit-browser.md`). They must not outlive the profile.
+    static func removeOldBrowserData(_ id: UUID) {
+        WKWebsiteDataStore.remove(forIdentifier: id) { _ in }
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let bundleID = Bundle.main.bundleIdentifier else { return }
+        let history = support.appendingPathComponent(bundleID).appendingPathComponent("browser-history")
+        for folder in [history, history.appendingPathComponent("agent")] {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString + ".json"))
+        }
     }
 
     nonisolated static func defaultConfigDirURL(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
@@ -725,21 +729,6 @@ final class ProfileStore: ObservableObject {
         fallbackCatalogByProfile.removeValue(forKey: id)
         fallbackCatalogErrorByProfile.removeValue(forKey: id)
         onDelete(id)
-    }
-
-    /// Reusing a signed-in website store requires a durable opt-out. `save`
-    /// is best effort, so an in-memory change alone is not sufficient.
-    func isHumanOnly(_ id: UUID) -> Bool {
-        guard config.profile(id: id)?.allowAgent == false else { return false }
-        guard let fileURL else { return true }
-        return Self.loadIfReadable(from: fileURL)?.profile(id: id)?.allowAgent == false
-    }
-
-    func setAllowAgent(_ allow: Bool, forProfile id: UUID) {
-        update { cfg in
-            guard let index = cfg.profiles.firstIndex(where: { $0.id == id }) else { return }
-            cfg.profiles[index].allowAgent = allow
-        }
     }
 
     /// Attach a folder to a profile (moving it off another profile if already claimed).

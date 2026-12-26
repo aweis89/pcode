@@ -54,7 +54,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/plan [request|status|off]`: discuss a change and maintain a written plan in `.pcode/plans/` before implementing. Approve in chat to start implementing.
 - `/manager [on [request]|off|status]`: legacy coordinator mode that adds `.pcode/manager/` memory (`decisions.md`, `lessons.md`). Automatic review gates for linked plan steps and delegation policy now work without `/manager` via [Sub-agents](subagents.md) (`/extensions off manager` disables the extension). See [Manager mode (legacy)](manager.md).
 - `/reflect [--project|--all] [focus]`: turn session friction into concrete diffs for instructions, skills, or extensions. See [Learning from a session](workspace.md#learning-from-a-session-reflect).
-- `/browser`: in Pcode.app, [share a tab or stop sharing](app/browser.md#share-tabs-with-a-coding-session). In the terminal, see [browser commands](tools.md#browser-per-conversation).
+- `/browser`: in Pcode.app, show or hide [the browser you share with the agent](app/browser.md). In the terminal, see [browser commands](tools.md#browser-per-conversation).
 - `/ponytail [lite|full|ultra|off|status]`: opt-in minimal-diff discipline ruleset ([Ponytail](workspace.md#ponytail-opt-in)).
 - `/continue` (alias `/retry`): resume a failed or cancelled turn from its last checkpoint without sending a new message; finished tool calls are not re-run.
 - `/jobs [stop ID|stop all|watch ID|unwatch]`: inspect and control background shell jobs; bare opens a popup (**Ctrl+W** watches output in the preview, **Ctrl+K** stops). See [Shell jobs](tools.md#shell-jobs).

@@ -16,8 +16,8 @@ struct ChromeTests {
                     let width = Layout.compactWidth(sidebarVisible: visible, boardEnabled: board)
                     let spaces = WorkspaceSurface.available(boardEnabled: board)
                     let expected: [WorkspaceSurface] = board
-                        ? [.sessions, .browser, .board, .terminal]
-                        : [.sessions, .browser, .terminal]
+                        ? [.sessions, .board, .terminal]
+                        : [.sessions, .terminal]
                     #expect(spaces == expected)
                     let buttons = Layout.toggleWidth * CGFloat(spaces.count)
                     #expect(width == (collapsed ? buttons + Layout.dividerWidth : 0))

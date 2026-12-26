@@ -327,42 +327,23 @@ final class TerminalStore: ObservableObject {
         guard let ghostty, let app = ghostty.app else { return nil }
         var config = Ghostty.SurfaceConfiguration()
         config.workingDirectory = directory
-        let profile: BrowserProfile = MainActor.assumeIsolated {
-            if let profileID, let explicit = BrowserSettingsStore.shared.profile(id: profileID) {
+        let profile: Profile = MainActor.assumeIsolated {
+            if let profileID, let explicit = ProfileStore.shared.profile(id: profileID) {
                 return explicit
             }
             if let projectPath, !projectPath.isEmpty {
-                return BrowserSettingsStore.shared.defaultProfile(forProject: projectPath)
+                return ProfileStore.shared.profile(forProject: projectPath)
             }
-            if let fallbackProfileID, let fallback = BrowserSettingsStore.shared.profile(id: fallbackProfileID) {
+            if let fallbackProfileID, let fallback = ProfileStore.shared.profile(id: fallbackProfileID) {
                 return fallback
             }
-            return BrowserSettingsStore.shared.defaultProfile(forProject: nil)
+            return ProfileStore.shared.profile(forProject: nil)
         }
-        let enableShims = MainActor.assumeIsolated {
-            BrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
-        }
-        var existingForShell = ProcessInfo.processInfo.environment
-        let profileBrowser = ProfileStore.shellVisibleBrowser(forProfileID: profile.id)
-        if let profileBrowser,
-           (existingForShell["BROWSER"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
-            existingForShell["BROWSER"] = profileBrowser
-            config.environmentVariables["BROWSER"] = profileBrowser
-        }
-        let openURLEnv = OpenURLServer.terminalEnvironment(
-            projectPath: projectPath,
-            profileID: profile.id,
-            profileName: profile.name,
-            paneID: nil,
-            hostID: nil,
-            socketPath: OpenURLServer.shared.socketPath,
-            enableShims: enableShims,
-            pcodeBinaryPath: WorkspaceMode.cachedCommandPath,
-            existingEnv: existingForShell,
-            prependPath: false
-        )
-        for (key, value) in openURLEnv {
-            config.environmentVariables[key] = value
+        config.environmentVariables["PCODE_PROFILE_ID"] = profile.id.uuidString
+        config.environmentVariables["PCODE_PROFILE_NAME"] = profile.name
+        let inherited = ProcessInfo.processInfo.environment["BROWSER"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if inherited.isEmpty, let browser = ProfileStore.shellVisibleBrowser(forProfileID: profile.id) {
+            config.environmentVariables["BROWSER"] = browser
         }
         let shell = Ghostty.SurfaceView(app, baseConfig: config)
         PCode.applyColorScheme(to: shell)
@@ -487,7 +468,6 @@ extension Workspace {
             dockTerminal()
             return
         }
-        guard !browser.isFullWidth else { return }
         spaceLayout.activate(.sessions)
         ensureTerminal()
         guard let shell = activeTerminalSurface else { return }

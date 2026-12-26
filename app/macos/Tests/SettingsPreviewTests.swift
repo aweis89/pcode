@@ -150,9 +150,9 @@ struct SettingsPreviewTests {
         let globals = GlobalHotkeys(defaults: defaults, live: false)
         let chord = Shortcut("j", [.command, .option, .control])
         globals.set(GlobalHotkey(shortcut: chord, keyCode: 38), for: .sessions)
-        globals.set(GlobalHotkey(shortcut: chord, keyCode: 38), for: .browser)
+        globals.set(GlobalHotkey(shortcut: chord, keyCode: 38), for: .board)
 
-        #expect(Set(warnings(store, globals).flaggedSpaces) == [.sessions, .browser])
+        #expect(Set(warnings(store, globals).flaggedSpaces) == [.sessions, .board])
         // Outside workspace mode the global rows (and their conflicts) aren't listed.
         #expect(warnings(store, globals, includesGlobals: false).flaggedSpaces.isEmpty)
 

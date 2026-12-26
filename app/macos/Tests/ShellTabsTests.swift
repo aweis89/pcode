@@ -56,8 +56,8 @@ struct ShellTabsTests {
     @Test @MainActor func sharedTerminalsStayPutAcrossSessionsAndMoveWhenSpaceDeletes() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)
-        let spaceA = workspace.browserRegistry.activeSpaceID
-        let spaceB = workspace.browserRegistry.addSpace(name: "Second").id
+        let spaceA = workspace.spaceStore.activeSpaceID
+        let spaceB = workspace.spaceStore.add(name: "Second").id
         workspace.presentedSpaceID = spaceA
         let rootA = Paths.normalize("/tmp/term-a-\(UUID())")
         let rootB = Paths.normalize("/tmp/term-b-\(UUID())")
@@ -69,8 +69,7 @@ struct ShellTabsTests {
             directory: rootB, projectPath: rootB, sessionID: "term-s2")
         defer {
             workspace.terminals.retireAll()
-            workspace.browserRegistry.stop()
-            for pane in [paneA, paneB] { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in [paneA, paneB] { pane.composer.stop() }
         }
         workspace.resources.panes = [paneA, paneB]
         workspace.selected = paneA.id
@@ -127,8 +126,8 @@ struct ShellTabsTests {
     @Test @MainActor func terminalRevealAndDockHandleHiddenSessionsSplitsAndRestoredDirectory() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)
-        let spaceA = workspace.browserRegistry.activeSpaceID
-        let spaceB = workspace.browserRegistry.addSpace(name: "Second").id
+        let spaceA = workspace.spaceStore.activeSpaceID
+        let spaceB = workspace.spaceStore.add(name: "Second").id
         workspace.resources.hasRestored = true
         workspace.presentedSpaceID = spaceA
         let rootA = Paths.normalize("/tmp/restore-a-\(UUID())")
@@ -143,16 +142,15 @@ struct ShellTabsTests {
             workspace.resources.spacePresentations[spaceA] = nil
             workspace.resources.spacePresentations[spaceB] = nil
             workspace.terminals.retireAll()
-            workspace.browserRegistry.stop()
-            for pane in [paneA, paneB] { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in [paneA, paneB] { pane.composer.stop() }
         }
         workspace.resources.panes = [paneA, paneB]
         workspace.selected = paneA.id
 
-        // Drawer left open while on full-width Browser is NOT mounted, so reveal switches to Terminal.
+        // Drawer left open while on a full-width Board is NOT mounted, so reveal switches to Terminal.
         let tab1 = try #require(workspace.ensureTerminal())
         workspace.shellDrawerVisible = true
-        workspace.spaceLayout.activate(.browser)
+        workspace.spaceLayout.activate(.board)
         #expect(!workspace.isTerminalDrawerMounted)
         workspace.selectTerminalTab(tab1.id, reveal: true)
         #expect(workspace.spaceLayout.focused == .terminal)
@@ -164,10 +162,10 @@ struct ShellTabsTests {
         workspace.selectTerminalTab(tab1.id, reveal: true)
         #expect(workspace.spaceLayout.focused == .terminal)
 
-        // ⌘J docks Terminal even when Browser is focused in a Browser+Terminal split.
-        workspace.spaceLayout.keep(.browser)
+        // ⌘J docks Terminal even when Board is focused in a Board+Terminal split.
+        workspace.spaceLayout.keep(.board)
         workspace.spaceLayout.split(with: .terminal)
-        workspace.spaceLayout.activate(.browser)
+        workspace.spaceLayout.activate(.board)
         #expect(workspace.canPerform(.toggleShell))
         workspace.toggleShell()
         #expect(workspace.shellDrawerVisible && !workspace.spaceLayout.visible.contains(.terminal))

@@ -4,14 +4,13 @@ import UniformTypeIdentifiers
 
 // MARK: - Profiles
 
-/// Unified profiles: folders, AI provider logins, and browser data stores (`ProfileStore`).
+/// Unified profiles: folders, and AI provider logins (`ProfileStore`).
 struct ProfilesSettingsPane: View {
     @ObservedObject var store: ProfileStore = .shared
 
     @State private var selectedID: UUID = Profile.defaultID
     @State private var nameDraft = ""
     @State private var pendingDelete: Profile?
-    @State private var pendingClearHistory: Profile?
     @State private var antigravityCodeDraft = ""
 
     private var selectedProfile: Profile {
@@ -30,7 +29,6 @@ struct ProfilesSettingsPane: View {
             ProfileFallbacksSection(store: store, profile: selectedProfile)
             ProfileMCPSection(store: store, profile: selectedProfile)
             ProfileEnvSection(store: store, profile: selectedProfile)
-            browserSection
         }
         .formStyle(.grouped)
         .onAppear {
@@ -57,18 +55,7 @@ struct ProfilesSettingsPane: View {
                 syncSelection(to: selectedProfile)
             }
         } message: { _ in
-            Text("Its stored AI logins, MCP sign-ins, browser cookies, site data and browsing history are deleted.")
-        }
-        .confirmationDialog(
-            "Clear browsing history for “\(pendingClearHistory?.name ?? "")”?",
-            isPresented: isPresent($pendingClearHistory),
-            presenting: pendingClearHistory
-        ) { profile in
-            Button("Clear History", role: .destructive) {
-                BrowserHistory.shared.clearAllHistory(profileID: profile.id)
-            }
-        } message: { _ in
-            Text("Your visits and saved agent visits are deleted. Address bar suggestions start over. Cookies and logins are kept.")
+            Text("Its stored AI logins, MCP sign-ins, and anything left from Pcode's old browser are deleted.")
         }
     }
 
@@ -115,7 +102,7 @@ struct ProfilesSettingsPane: View {
         } header: {
             Text("Profile")
         } footer: {
-            Text("Each profile keeps its own folders, AI logins, MCP sign-ins, environment variables and browser data.")
+            Text("Each profile keeps its own folders, AI logins, MCP sign-ins and environment variables.")
                 .settingsFooter()
         }
     }
@@ -215,51 +202,6 @@ struct ProfilesSettingsPane: View {
                     .settingsFooter(color: .red)
                     .lineLimit(2)
             }
-        }
-    }
-
-    private var browserSection: some View {
-        Section {
-            Toggle(
-                "Allow agent to control this profile's browser tabs",
-                isOn: Binding(
-                    get: { store.profile(id: selectedProfile.id)?.allowAgent ?? true },
-                    set: { allow in
-                        let id = selectedProfile.id
-                        // Site sessions outlive the last choice of password manager.
-                        if allow {
-                            let alert = NSAlert()
-                            alert.messageText = "Allow agent control of signed-in tabs?"
-                            alert.informativeText = "Agents may use sites you’re signed in to in “\(selectedProfile.name)”. This also closes any protected view using this profile. Sign out first if you don’t want to share those sessions."
-                            alert.addButton(withTitle: "Cancel")
-                            alert.addButton(withTitle: "Allow Agent Control")
-                            guard alert.runModal() == .alertSecondButtonReturn else { return }
-                        }
-                        store.setAllowAgent(allow, forProfile: id)
-                    }
-                )
-            )
-            .toggleStyle(.pcodeSettingsSwitch)
-            .settingsAnchor("profiles.allowAgent")
-
-            if BrowserSettingsStore.shared.requiresPageApproval(selectedProfile.id) {
-                Text("This profile shares website logins with protected browsing. Agents need your approval for each page and each click, even after Bitwarden is removed.")
-                    .settingsFooter()
-            }
-
-            LabeledContent {
-                Button("Clear Browsing History…") {
-                    pendingClearHistory = selectedProfile
-                }
-            } label: {
-                SettingLabel("Browsing history", detail: "Includes your visits and saved agent visits. Cookies and logins are kept.")
-            }
-            .settingsAnchor("profiles.history")
-        } header: {
-            Text("Browser")
-        } footer: {
-            Text("Each profile keeps its own cookies, logins and history, and is used by default for new browser tabs in matching projects.")
-                .settingsFooter()
         }
     }
 

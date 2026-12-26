@@ -8,7 +8,7 @@ import WebKit
 struct SidebarSwipe {
     enum Outcome: Equatable { case reveal, dismiss, unchanged }
     /// What a horizontal sidebar swipe switches: Spaces when the user has more than one,
-    /// falling back to workspace surfaces (Sessions, Browser, Board, Terminal) otherwise.
+    /// falling back to workspace surfaces (Sessions, Board, Terminal) otherwise.
     enum Target: Equatable { case spaces, surfaces }
 
     static func target(spaceCount: Int) -> Target {
@@ -182,20 +182,18 @@ final class SpaceSwipeStep: ObservableObject {
 }
 
 struct SwipeMarker: NSViewRepresentable {
-    enum Kind: Int { case workspace, inbox, browser }
+    enum Kind: Int { case workspace, inbox, space }
     let kind: Kind
     var owner: Workspace? = nil
     var setOpen: (Bool) -> Void = { _ in }
     var scrub: (CGFloat, Bool) -> Void = { _, _ in }
 
     /// Sidebar swipe: prioritizes switching Spaces when multiple exist, falling back to
-    /// switching surfaces (Sessions, Browser, Board, Terminal) when there is only one Space.
-    /// Pass `inlineBrowser: true` for Browser's inline tab sidebar so its horizontal nudge
-    /// stays isolated from the main sidebar in split layouts.
-    static func workspace(_ workspace: Workspace, inlineBrowser: Bool = false) -> Self {
+    /// switching surfaces (Sessions, Board, Terminal) when there is only one Space.
+    static func workspace(_ workspace: Workspace) -> Self {
         Self(kind: .workspace, owner: workspace, scrub: { amount, ended in
-            let spaceProgress = inlineBrowser ? workspace.inlineSpaceSwipe : workspace.activeSpaceSwipe
-            switch SidebarSwipe.target(spaceCount: workspace.browserRegistry.spaces.count) {
+            let spaceProgress = workspace.activeSpaceSwipe
+            switch SidebarSwipe.target(spaceCount: workspace.spaceStore.spaces.count) {
             case .spaces:
                 if workspace.spaceSwipe.amount != 0 { workspace.spaceSwipe.amount = 0 }
                 Self.scrubSpace(workspace, progress: spaceProgress, amount: amount, ended: ended)
@@ -220,8 +218,8 @@ struct SwipeMarker: NSViewRepresentable {
     }
 
     /// Always switches Spaces (used on the bottom Space strip).
-    static func browserSpace(_ workspace: Workspace) -> Self {
-        Self(kind: .browser, owner: workspace, scrub: { amount, ended in
+    static func space(_ workspace: Workspace) -> Self {
+        Self(kind: .space, owner: workspace, scrub: { amount, ended in
             Self.scrubSpace(workspace, progress: workspace.activeSpaceSwipe, amount: amount, ended: ended)
         })
     }
@@ -250,7 +248,7 @@ struct SwipeMarker: NSViewRepresentable {
         amount: CGFloat,
         ended: Bool
     ) {
-        guard workspace.browserRegistry.spaces.count > 1 else {
+        guard workspace.spaceStore.spaces.count > 1 else {
             if progress.amount != 0 { progress.amount = 0 }
             if workspace.spaceSwipePreview.step != nil { workspace.spaceSwipePreview.step = nil }
             return
@@ -259,7 +257,7 @@ struct SwipeMarker: NSViewRepresentable {
             if progress.amount != 0 { progress.amount = 0 }
             if workspace.spaceSwipePreview.step != nil { workspace.spaceSwipePreview.step = nil }
             if let step = SidebarSwipe.spaceStep(amount),
-               let next = workspace.browserRegistry.adjacentSpace(step, from: workspace.activeSpaceID) {
+               let next = workspace.spaceStore.adjacent(step, from: workspace.activeSpaceID) {
                 workspace.switchSpace(next.id)
             }
         } else {
@@ -297,72 +295,6 @@ struct SpaceSwipeOffset: ViewModifier {
                 view.offset(x: offset)
             }
             .clipped()
-    }
-}
-
-/// Compact destination pill shown over the inline browser sidebar when swiping Spaces
-/// while the main sidebar (and its `SpaceBar`) is hidden.
-private struct InlineSpaceSwipePreviewPill: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var preview: SpaceSwipeStep
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let target: Space? = preview.step.flatMap {
-            workspace.browserRegistry.adjacentSpace($0, from: workspace.activeSpaceID)
-        }
-        Group {
-            if let target {
-                HStack(spacing: 5) {
-                    if let icon = target.icon, target.iconIsEmoji {
-                        Text(icon).font(.system(size: 11))
-                    } else if let icon = target.icon, !icon.isEmpty {
-                        Image(systemName: icon)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(target.tint)
-                    } else {
-                        Circle().fill(target.tint).frame(width: 7, height: 7)
-                    }
-                    Text(target.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.regularMaterial, in: Capsule(style: .continuous))
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(target.tint.opacity(0.35), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
-                .padding(.bottom, 10)
-                .transition(.opacity)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-        }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: target?.id)
-    }
-}
-
-extension View {
-    /// Attaches inline-sidebar Space swipe handling (isolated horizontal nudge plus a compact
-    /// Space preview pill when the main sidebar's footer is hidden).
-    @ViewBuilder
-    func pcodeInlineSpaceSwipe(marker: SwipeMarker, showPreviewPill: Bool) -> some View {
-        if let workspace = marker.owner {
-            self
-                .modifier(SpaceSwipeOffset(swipe: workspace.inlineSpaceSwipe))
-                .overlay(alignment: .bottom) {
-                    if showPreviewPill {
-                        InlineSpaceSwipePreviewPill(
-                            workspace: workspace, preview: workspace.spaceSwipePreview)
-                    }
-                }
-                .background(SwipeMarker.workspace(workspace, inlineBrowser: true))
-        } else {
-            self.background(marker)
-        }
     }
 }
 
@@ -544,7 +476,7 @@ private struct NavigationInput: NSViewRepresentable {
                                                     boardDirection: workspace.showingBoard ? direction : nil) else { return false }
                 if event.type == .scrollWheel {
                     // Row markers are non-hitting siblings, not ancestors of the hit view.
-                    guard bounds.contains(convert(point, from: nil)), !workspace.browser.isFullWidth,
+                    guard bounds.contains(convert(point, from: nil)),
                           SwipeRegion.region(at: event) == nil else { return false }
                     track(event, direction: direction)
                     return true

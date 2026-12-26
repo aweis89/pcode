@@ -234,7 +234,6 @@ final class AgentStatusStore: ObservableObject {
         guard let target = Self.frontWorkspace() else { return false }
         if let pane = target.panes.first(where: { $0.id == item.paneID }) {
             let owner = target.presentation(for: pane)
-            if owner.browser.isFullWidth { owner.browser.dismiss() }
             owner.select(pane)
             owner.window?.makeKeyAndOrderFront(nil)
             if item.question?.kind == SessionAttention.handover { pane.showLiveBrowser() }

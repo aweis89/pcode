@@ -40,8 +40,6 @@ struct WorkTypesTests {
         let composer = ComposerSession(directory: root, resumeSessionID: nil, launchHostID: "cafe1234")
         let pane = SessionPane(composer: composer, directory: root, sessionID: id)
         defer {
-            workspace.browserRegistry.stop()
-            pane.browserStore.teardown()
             composer.stop()
         }
         workspace.resources.panes = [pane]

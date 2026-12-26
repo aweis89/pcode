@@ -337,7 +337,7 @@ enum VirtualDisplayProvider {
     /// Only the installed production app answers: isolated test apps and test hosts are
     /// short-lived, which is exactly what this avoids.
     static var isProvider: Bool {
-        Bundle.main.bundleIdentifier == OpenURLServer.productionBundleID
+        Bundle.main.bundleIdentifier == AppIdentity.productionBundleID
             && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
     }
 
@@ -432,7 +432,7 @@ final class CGVirtualDisplayBackend: VirtualDisplayBackend {
     }
 
     func requestFromProvider() -> Bool {
-        let production = OpenURLServer.productionBundleID
+        let production = AppIdentity.productionBundleID
         guard Bundle.main.bundleIdentifier != production,
               !NSRunningApplication.runningApplications(withBundleIdentifier: production).isEmpty
         else { return false }

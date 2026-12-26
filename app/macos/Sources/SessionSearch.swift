@@ -494,7 +494,6 @@ final class SessionSearchModel: ObservableObject {
 
     struct Rows {
         let titles: [SessionSearchRow]
-        let tabs: [BrowserEntry]
         let content: [SessionSearchRow]
         /// Sessions listing all their matches rather than the best few.
         var expandedIDs: Set<String> = []
@@ -505,20 +504,18 @@ final class SessionSearchModel: ObservableObject {
             case match(SessionSearchRow, HistorySearchHit.Turn)
             /// The rest of a session's matches, not listed yet.
             case more(SessionSearchRow, count: Int)
-            case tab(BrowserEntry)
 
             var id: String {
                 switch self {
                 case .session(let row): return row.id
                 case .match(let row, let turn): return "\(row.id)#\(turn.turnID)"
                 case .more(let row, _): return "\(row.id)#more"
-                case .tab(let tab): return "tab:\(tab.id)"
                 }
             }
 
             /// The session a match's `id` belongs to; nil for any other row's.
             static func sessionID(ofMatch id: String) -> String? {
-                guard !id.hasPrefix("tab:"), let mark = id.firstIndex(of: "#") else { return nil }
+                guard let mark = id.firstIndex(of: "#") else { return nil }
                 return String(id[..<mark])
             }
 
@@ -527,7 +524,7 @@ final class SessionSearchModel: ObservableObject {
                 switch self {
                 case .session(let row): return (row, row.turns.first)
                 case .match(let row, let turn): return (row, turn)
-                case .more, .tab: return nil
+                case .more: return nil
                 }
             }
         }
@@ -544,11 +541,6 @@ final class SessionSearchModel: ObservableObject {
         func lines(recent: Bool) -> [Line] {
             var lines = titles.flatMap { [Line(target: .session($0))] + matches(of: $0) }
             if !lines.isEmpty { lines[0].heading = recent ? ("Recent", nil) : ("Sessions", titles.count) }
-            if !tabs.isEmpty {
-                let start = lines.count
-                lines += tabs.map { Line(target: .tab($0)) }
-                lines[start].heading = ("Browser tabs", tabs.count)
-            }
             if !content.isEmpty {
                 let start = lines.count
                 for row in content {
@@ -584,7 +576,6 @@ final class SessionSearchModel: ObservableObject {
 
     func rows(
         sessions: [SessionInfo],
-        tabs: [BrowserEntry],
         profileName: (UUID) -> String? = { _ in nil }
     ) -> Rows {
         let path = scope == .project ? projectPath : nil
@@ -604,15 +595,7 @@ final class SessionSearchModel: ObservableObject {
         let hits = query.count >= Self.minContentQuery ? hits : []
         let rows = Self.merge(titles: titles, hits: hits, known: sessions,
                               projects: scope == .all ? nil : projects)
-        let matches = query.isEmpty ? [] : tabs.filter { tab in
-            guard tab.matches(query) else { return false }
-            if scope == .all { return true }
-            if let project = tab.projectPath.map(Paths.normalize) {
-                return (path == nil || project == path) && (projects?.contains(project) ?? true)
-            }
-            return path == nil && tab.belongs(to: spaceID)
-        }
-        return Rows(titles: rows.titles, tabs: matches, content: rows.content, expandedIDs: expandedIDs)
+        return Rows(titles: rows.titles, content: rows.content, expandedIDs: expandedIDs)
     }
 
     /// Friendly project/folder label for a search result row (never a raw Conductor profile UUID).
@@ -707,7 +690,6 @@ final class SessionSearchModel: ObservableObject {
 struct SessionSearchPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var search: SessionSearchModel
-    @ObservedObject private var registry: BrowserRegistry
     @ObservedObject private var peeked: PeekTargetMirror
     @ObservedObject private var profileStore = ProfileStore.shared
     @FocusState private var fieldFocused: Bool
@@ -716,7 +698,6 @@ struct SessionSearchPanel: View {
     init(workspace: Workspace, search: SessionSearchModel) {
         self.workspace = workspace
         self.search = search
-        self.registry = workspace.browserRegistry
         self.peeked = workspace.peekTargetMirror
     }
 
@@ -724,7 +705,6 @@ struct SessionSearchPanel: View {
         let recent = search.trimmedQuery.isEmpty
         let all = search.rows(
             sessions: workspace.resources.sessionHistory.allHistory,
-            tabs: registry.entries,
             profileName: { profileStore.profile(id: $0)?.name }).lines(recent: recent)
         let selected = search.selection
         let terms = SearchTerms(query: search.trimmedQuery)
@@ -810,7 +790,7 @@ struct SessionSearchPanel: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Search sessions and tabs", text: $search.query)
+            TextField("Search sessions", text: $search.query)
                 .textFieldStyle(.plain)
                 .focused($fieldFocused)
             if !search.query.isEmpty {
@@ -908,15 +888,6 @@ struct SessionSearchPanel: View {
                 .font(.caption)
                 .foregroundStyle(Color.accentColor)
                 .padding(.leading, SessionSearchSnippet.textInset)
-        case .tab(let tab):
-            VStack(alignment: .leading, spacing: 3) {
-                Text(SessionSearchModel.highlighted(tab.title, terms: terms))
-                Text([tab.profileName, tab.sessionName, tab.url].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .help(tab.url)
         }
     }
 
@@ -988,9 +959,6 @@ struct SessionSearchPanel: View {
             workspace.openSearchResult(sessionID: row.id, match: search.match(for: turn))
         case .more(let row, _):
             search.showAllMatches(ofSession: row.id)
-        case .tab(let tab):
-            workspace.endSessionSearch(openedID: target.id)
-            workspace.browser.showTab(tab.id)
         }
     }
 
@@ -1022,7 +990,6 @@ struct SessionSearchPanel: View {
         guard action != .pass else { return event }
         let all = search.rows(
             sessions: workspace.resources.sessionHistory.allHistory,
-            tabs: workspace.browserRegistry.entries,
             profileName: { ProfileStore.shared.profile(id: $0)?.name }).targets
         let selected = all.indices.contains(search.selection) ? all[search.selection] : nil
         switch action {

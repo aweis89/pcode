@@ -185,8 +185,8 @@ struct SettingsSearchTests {
         #expect(navigator.highlighted == "notifications.sounds", "the highlight outlives the scroll")
 
         // A pane opens at its top.
-        navigator.open(.forPane(.browser), defaults: defaults)
-        #expect(defaults.string(forKey: SettingsPane.storageKey) == "browser")
+        navigator.open(.forPane(.agents), defaults: defaults)
+        #expect(defaults.string(forKey: SettingsPane.storageKey) == "agents")
         #expect(navigator.request == nil && navigator.highlighted == nil)
     }
 

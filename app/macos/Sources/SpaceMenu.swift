@@ -25,7 +25,7 @@ final class SpaceMenu: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         let current = workspace
-        populate(menu, spaces: current?.browserRegistry.spaces ?? [], activeID: current?.activeSpaceID)
+        populate(menu, spaces: current?.spaceStore.spaces ?? [], activeID: current?.activeSpaceID)
     }
 
     func populate(_ menu: NSMenu, spaces: [Space], activeID: UUID?) {

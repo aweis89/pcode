@@ -17,10 +17,6 @@ protocol AppHooks: AnyObject {
     /// event handlers that must catch the event that launched the app.
     func applicationWillFinishLaunching()
 
-    /// A file Finder or `open` asked the app to open; return true if handled
-    /// instead of upstream's open-a-terminal-there / run-it.
-    func openDocument(_ path: String) -> Bool
-
     /// Show the workspace window: at launch, and on reopen with no windows.
     func showWorkspace(_ ghostty: Ghostty.App)
 
@@ -102,10 +98,6 @@ protocol AppHooks: AnyObject {
     /// A `file:` link clicked in `view` (a matched path or an OSC 8 target);
     /// return true if handled instead of upstream's opener.
     func openLocalFile(_ url: URL, from view: Ghostty.SurfaceView) -> Bool
-
-    /// An `http(s)` link clicked in `view` that upstream would open without
-    /// asking; return true if handled instead of upstream's opener.
-    func openWebLink(_ url: URL, from view: Ghostty.SurfaceView) -> Bool
 
     // MARK: SwiftUI
 

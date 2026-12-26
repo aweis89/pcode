@@ -147,8 +147,6 @@ enum AppMenu {
                 SessionSearchMenu.shared.install(in: fileMenu)
                 ForkMenu.shared.install(in: fileMenu)
                 BoardMenu.shared.installInFileMenu(fileMenu)
-                BrowserWindowMenu.shared.installInFileMenu(fileMenu)
-                BrowserPrintMenu.shared.installInFileMenu(fileMenu)
                 // After the installs above, which anchor on New Tab.
                 removeItems(in: fileMenu, actions: ["newTab:"])
             }
@@ -157,7 +155,6 @@ enum AppMenu {
                 removeItems(in: viewMenu, actions: viewWorkspaceRemovedActions)
                 TerminalMenu.shared.installInViewMenu(viewMenu)
                 BoardMenu.shared.installInViewMenu(viewMenu)
-                GlobalBrowserMenu.shared.installInViewMenu(viewMenu)
                 ConductorMenu.shared.installInViewMenu(viewMenu)
                 SidebarSortMenu.shared.install(in: viewMenu)
                 CommandPaletteMenu.shared.installInViewMenu(viewMenu)

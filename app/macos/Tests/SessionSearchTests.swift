@@ -208,7 +208,7 @@ struct SessionSearchTests {
     @Test @MainActor func searchProtectsBothPanesWhenNeitherIsSessions() {
         var layout = SpaceLayout()
         layout.activate(.terminal)
-        layout.split(with: .browser)
+        layout.split(with: .board)
         func reflows(_ width: CGFloat, _ fraction: CGFloat = 0.5) -> Bool {
             SidebarLayout.searchPresentation(
                 sidebarWidth: 250, totalWidth: width, layout: layout, fraction: fraction).reflows

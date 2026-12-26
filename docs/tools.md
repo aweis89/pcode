@@ -11,7 +11,7 @@
 | `tasks` | On | `task_create`, `task_list`, `task_update`, `task_delete` for project [Task Board](app/board.md) items | `/extensions off tasks` |
 | `schedules` | On | `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` for [scheduled prompts](schedules.md) | `/extensions off schedules` |
 | `notify` | On | `ask_user` for questions with answers to pick from, and `notify_user` for blockers and notices, in Pcode.app | `/extensions off notify` |
-| `browser` | On (idle until enabled) | Share tabs in the [built-in browser](app/browser.md) or use Chrome from the terminal | `/browser` in Pcode.app · [Terminal commands](#browser-per-conversation) |
+| `browser` | On (idle until enabled) | Use a [Chrome you share](app/browser.md) in Pcode.app, or one of your own from the terminal | `/browser` in Pcode.app · [Terminal commands](#browser-per-conversation) |
 | `gui_sandbox` | On (macOS; Pcode.app asks before each session uses it, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
@@ -51,7 +51,7 @@ You can also pass `--sandbox` / `--no-sandbox` for one launch (or toggle the com
 
 - **Writable:** the workspace, its repo's main checkout (covering `.worktrees/` siblings), temp dirs, `~/.cache`, `~/Library/Caches`, `~/.npm`, Go/Cargo dependency caches (`~/go/pkg/mod`, `~/go/pkg/sumdb`, `~/.cargo/registry`, `~/.cargo/git`), and paths you grant. Executable install dirs (`~/go/bin`, `~/.cargo/bin`, `~/.local/bin`, uv tools/Pythons, Homebrew) stay out unless granted.
 - **Read-only even inside writable roots:** pcode's config directory, any `.pcode/`, and any `.git/hooks/`.
-- **Unreadable:** SSH private keys (`~/.ssh/id_*`), `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.kube/config`, GitHub/Docker/uv/git logins, Bitwarden and 1Password app and CLI data, saved logins, cookies and extension storage in Chrome, Brave, Edge, Arc and Chromium, Pcode Browser's website data, extension storage and history, and pcode's, Codex's, and Claude Code's credential files and session state.
+- **Unreadable:** SSH private keys (`~/.ssh/id_*`), `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.kube/config`, GitHub/Docker/uv/git logins, Bitwarden and 1Password app and CLI data, saved logins, cookies and extension storage in Chrome, Brave, Edge, Arc and Chromium, what Pcode's old built-in browser saved, and pcode's, Codex's, and Claude Code's credential files and session state.
 
 Shell commands run inside macOS `sandbox-exec` (Seatbelt) or Linux `bwrap` (install your distro's `bubblewrap` package; on Ubuntu 24.04+, pcode prefers `/usr/bin/bwrap`). If no OS sandbox is available, `shell` refuses to run rather than running unprotected. Your own `!command` runs are never sandboxed.
 
@@ -197,17 +197,16 @@ Tell any agent to run `pcode app-ui --help` for full usage. View Only still expo
 
 ## Browser (per conversation)
 
-In Pcode.app, run `/browser` to [share a tab or stop sharing](app/browser.md#share-tabs-with-a-coding-session). To ask about a page without opening a project, choose **Ask agent** in Browser.
+In Pcode.app, run `/browser` or press `⌥⌘L` to open [a browser you and the agent share](app/browser.md).
 
 ### Terminal browser commands
 
-If a session is already using an external browser, disconnect it in the app's `/browser` picker or run `/browser off` in that session's terminal before sharing a built-in tab.
+If a session already uses a browser opened with `launch` or `attach`, run `/browser off` before opening the shared one.
 
 Browser tools are off until enabled per conversation. Changes take effect after the current turn finishes.
 
 | `/browser …` | Does |
 | --- | --- |
-| `pane` | Use the built-in browser when the terminal session is also attached to a Pcode.app window |
 | `live` | Experimental, Pcode.app only: share a hidden Chrome with the agent, shown in the Inspector's **Live** tab |
 | `launch` | Open pcode's own Chrome window with a persistent profile (`~/.local/state/pcode/chrome`; falls back to Playwright Chromium if Chrome is absent) |
 | `attach` | Join Chrome, Chromium, or Edge you already have open, including all existing logins |
@@ -216,7 +215,7 @@ Browser tools are off until enabled per conversation. Changes take effect after 
 
 `launch` and `attach` expose Harness's [Playwright tools](https://pydantic.dev/docs/ai/harness/playwright/) plus `browser_open()`, `browser_tabs()`, `save_file()`, `upload_file()`, and a `browser` sub-agent so multi-step browsing stays out of the main context. Because `launch` drives your real Chrome binary (`PCODE_BROWSER_CHROME` to override), standard sign-in pages accept it and logins persist across sessions.
 
-With the [live browser](app/browser.md#live-browser-experimental) (`⌥⌘L` in Pcode.app, or `/browser live`), you and the agent use the same page and take turns. Click or type in it to take over for a moment, or press **Take Over** to keep the agent off until you press **Hand Back**. If the agent needs you to sign in, it asks above the page and waits. A page's question ("Delete this?") waits for you if you set it off; one the agent sets off is dismissed and reported to it, and it can accept on a second try. Its logins are deleted when the browser closes, unless you [save them for the project](app/browser.md#keep-a-projects-logins). On a Chrome your employer manages, installed extensions may still sign that profile in to work accounts; set `PCODE_BROWSER_CHROME` to another Chromium browser to avoid that.
+With the [shared browser](app/browser.md) (`⌥⌘L` in Pcode.app, or `/browser live`), you and the agent use the same page and take turns. Click or type in it to take over for a moment, or press **Take Over** to keep the agent off until you press **Hand Back**. If the agent needs you to sign in, it asks above the page and waits. A page's question ("Delete this?") waits for you if you set it off; one the agent sets off is dismissed and reported to it, and it can accept on a second try. Its logins are deleted when the browser closes, unless you [save them for the project](app/browser.md#keep-a-projects-logins). On a Chrome your employer manages, installed extensions may still sign that profile in to work accounts; set `PCODE_BROWSER_CHROME` to another Chromium browser to avoid that.
 
 With `/browser attach`, the model works in its own tab and can list open tabs via `browser_tabs()`. The first run opens `chrome://inspect/#remote-debugging` (in Edge, enable `edge://inspect/#remote-debugging` first); override discovery with `PCODE_BROWSER_CDP_URL` or `PCODE_BROWSER_PORT_FILE`. **Attach is the higher-risk mode: the model can act as every account signed in to that browser**, and any page the model reads can try to steer its actions.
 

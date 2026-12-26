@@ -8,14 +8,14 @@ For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
 Tap `⌃` (press it and let go), then press a letter. That's the one thing to remember: a
 panel shows what every key does where you are, and you can stop looking at it once you
-know. The same letters work in Sessions, Terminal, Browser and Board, even while you're
+know. The same letters work in Sessions, Terminal and Board, even while you're
 typing in the composer or a shell, and the cursor stays where it was.
 
 | Keys | Action |
 | --- | --- |
 | `⌃` then `s` / `t` / `b` / `k` | Go to **S**essions, **T**erminal, **B**rowser or the Board (**k**anban) |
 | `⌃` then `w` then the same letter | Open it alongside instead |
-| `⌃` then `j` | [Jump to a session](#jump-to-a-session-or-tab) you can see, or a tab in Browser |
+| `⌃` then `j` | [Jump to a session](#jump-to-a-session) you can see |
 | `⌃` then `n` | New session in the project you're looking at, which the panel names |
 | `⌃` then `p` | New session in another project |
 | `⌃` then `c` | Show or hide Conductor |
@@ -28,8 +28,7 @@ typing in the composer or a shell, and the cursor stays where it was.
 | Hold `⌃` | [Talk](composer.md#dictation) into the composer until you let go |
 
 The top of the panel is for the surface you're on. In Sessions `m` picks the model, `v`
-starts [voice dictation](composer.md#dictation), `r` reviews changes and `y` forks; in Terminal `a` opens a tab and `f` searches the output; in
-Browser `e` edits the address and `r` reloads; on the Board `a` adds a task and `r` opens
+starts [voice dictation](composer.md#dictation), `r` reviews changes and `y` forks; in Terminal `a` opens a tab and `f` searches the output; on the Board `a` adds a task and `r` opens
 the selected card's start prompt or its changes.
 
 A key you hold for a normal shortcut is never affected: `⌃C`, `⌃`-click and
@@ -41,19 +40,18 @@ projects can be pressed again straight away without another tap.
 Shortcuts > Quick Keys** you can tap `⌘`, `⌥` or `⇧` instead, change any key, show the
 panel sooner or later, and hide the hints.
 
-While the panel is open, the buttons it can press show their letters too: the four surfaces,
+While the panel is open, the buttons it can press show their letters too: the three surfaces,
 **New Conversation**, **Conductor** and the sidebar's list.
 
 **Add your own.** Anything you bind with [`/bind`](../keybindings.md) appears under `x`: after
 `/bind f /worktree finish`, `⌃` `x` `f` finishes the current session's worktree.
 
-### Jump to a session or tab
+## Jump to a session
 
 Tap `⌃` and press `j`, and every session in the sidebar gets a letter. Press the letter to
-open it. In Browser the letters go on your tabs instead.
+open it.
 
-- **Alongside:** hold `⇧` with the letter to open the session next to the current one, or
-  the tab in a split.
+- **Alongside:** hold `⇧` with the letter to open the session next to the current one.
 - **Further down:** the up and down arrows scroll the list, and the letters follow. "Show
   more" has a letter too.
 - **Not in sight:** `/` searches your sessions or tabs.
@@ -68,7 +66,7 @@ are left and `Esc` clears it.
 
 ## Global shortcuts
 
-Settings › Keyboard Shortcuts › Global lets you give Sessions, Browser, Board,
+Settings › Keyboard Shortcuts › Global lets you give Sessions, Board,
 and Terminal each a shortcut that works from any app. Press it and Pcode comes to the
 front on that surface. None are set by default. Each needs two of `⌘`, `⌥` and
 `⌃`, so it can't take over a standard key like `⌘C`. A global shortcut beats the
@@ -92,7 +90,7 @@ first use of the gesture.
 | --- | --- |
 | `⌘`-click a sidebar session | Open it [alongside the current session](sessions.md#put-sessions-side-by-side) |
 | Drag a session's name in a split | Move it to another column |
-| Swipe left or right over the sidebar | Switch [Spaces](sessions.md#spaces-and-windows) when you have multiple Spaces, or step to the next or previous surface (Sessions, Browser, Board and Terminal) in tab order when you have only one Space. Reverse before lifting to cancel. |
+| Swipe left or right over the sidebar | Switch [Spaces](sessions.md#spaces-and-windows) when you have multiple Spaces, or step to the next or previous surface (Sessions, Board and Terminal) in tab order when you have only one Space. Reverse before lifting to cancel. |
 | Swipe sideways over the compact title-bar surface tabs | Step to the next or previous surface when the sidebar is hidden |
 | Swipe left on an Inbox card | Reveal task actions |
 | Pinch in the transcript | Adjust text size |
@@ -104,15 +102,15 @@ first use of the gesture.
 | Keys | Action |
 | --- | --- |
 | `⌘;` | Open [Quick Keys](#quick-keys) |
-| `⌘K` | Open the **command palette**: find sessions, projects, tasks, and browser tabs in this Space, plus settings and actions. Start with `>` for actions, `@` sessions, `#` tasks, or `/` browser tabs. `⌘Return` opens a session alongside the current one. |
+| `⌘K` | Open the **command palette**: find sessions, projects, and tasks in this Space, plus settings and actions. Start with `>` for actions, `@` sessions, or `#` tasks. `⌘Return` opens a session alongside the current one. |
 | `⌥⌘S` | Toggle sidebar auto-hide |
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
 | `⌥⌘1` / `⌥⌘2` | Open inspector to **Files** or **Activity** |
-| `⌥⌘L` | Show or hide the session's [live browser](browser.md#live-browser-experimental) |
+| `⌥⌘L` | Show or hide the session's [browser](browser.md) |
 | `⌃⌥Tab` | Return to the previous Space (Control-Option-Tab) |
-| `⌃⌘1`–`4` | Switch surfaces: Sessions, Browser, Board, or Terminal |
-| `⌃⌥⌘1`–`4` | Split with Sessions, Browser, Board, or Terminal |
+| `⌃⌘1`, `⌃⌘3`, `⌃⌘4` | Switch surfaces: Sessions, Board, or Terminal |
+| `⌃⌥⌘1`, `⌃⌥⌘3`, `⌃⌥⌘4` | Split with Sessions, Board, or Terminal |
 | `⌃⌘[` / `⌃⌘]` | Focus the pane to the left / right |
 | `⌃⌥⌘[` / `⌃⌥⌘]` | Move the focused session left / right in a session split |
 | `⌃⌥⌘R` | Rotate a session split: every session moves one place right |
@@ -125,8 +123,6 @@ first use of the gesture.
 | `⌘[` / `⌘]` in review | Previous / next review |
 | `⌘R` in review | Refresh the reviewed changes and status |
 | `⌃⌘↩` in review | Merge & Complete, or mark an already delivered change reviewed, when enabled |
-| `⌥⌘G` | Show or hide **Browser** for this Space |
-| `⌃⌘G` | Find an open browser tab |
 | `⌘W` | Close the focused overlay, picker, terminal tab, side thread, or pane. In any split, only the pane closes and its session keeps running. A session alone in the window ends. |
 | `⇧⌘,` | Reload Ghostty configuration |
 

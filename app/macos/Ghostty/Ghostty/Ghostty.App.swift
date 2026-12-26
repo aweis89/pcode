@@ -844,10 +844,6 @@ extension Ghostty {
                    Hooks.shared.openLocalFile(fileURL, from: view) {
                     return true
                 }
-                if let webURL = webURL(action),
-                   Hooks.shared.openWebLink(webURL, from: view) {
-                    return true
-                }
             }
 
             // OSC 8 targets are producer-controlled terminal output. Keep them

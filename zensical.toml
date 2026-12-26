@@ -28,7 +28,7 @@ nav = [
     { "The side panel" = [
       { "Files and changes" = "app/files.md" },
       { "Activity and sub-agents" = "app/activity.md" },
-      { "The built-in browser" = "app/browser.md" },
+      { "The browser" = "app/browser.md" },
       { "GUI Sandbox" = "app/gui-sandbox.md" },
     ] },
     { "Across projects" = [

@@ -194,17 +194,13 @@ When an agent spots an unrelated bug, missing test, or cleanup mid-turn, it file
 
 <div class="pcode-feature-row pcode-feature-row--reverse" markdown>
 <div class="pcode-feature-row__text" markdown>
-<span class="pcode-feature-row__kicker">Built-in browser</span>
+<span class="pcode-feature-row__kicker">Shared browser</span>
 
-## Agent browsing with private login handoff
+## A browser you both drive
 
-Dock a real browser in the **Browser** tab (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>4</kbd>) or expand **Browser** (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>G</kbd>) across sessions. Choose **Ask agent** to work directly in Browser, or run `/browser` in a coding session to share a tab. When a login wall appears, the agent pauses automatically so you can sign in (with 1Password and Bitwarden fill) without password fields ever reaching the model, then click **Resume Agent**.
+Press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>L</kbd> for a real Chrome beside the conversation that you and the agent both use. Watch its cursor click and type, or take over at any time. When a page needs you to sign in, the session is marked **Your turn** wherever you are, and the agent waits until you hand the page back.
 
-[The built-in browser →](app/browser.md){ .pcode-feature-row__link }
-</div>
-<div class="pcode-feature-row__media" markdown>
-![Inspector Browser tab rendering a local Acme Supply Orders page beside the session](assets/screenshots/app/inspector-browser-light.png#only-light)
-![Inspector Browser tab rendering a local Acme Supply Orders page beside the session](assets/screenshots/app/inspector-browser-dark.png#only-dark)
+[The browser →](app/browser.md){ .pcode-feature-row__link }
 </div>
 </div>
 

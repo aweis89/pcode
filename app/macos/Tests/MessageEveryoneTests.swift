@@ -62,10 +62,9 @@ struct MessageEveryoneTests {
             return SessionPane(composer: session, directory: root, projectPath: root, sessionID: "everyone-\(index)")
         }
         defer {
-            workspace.browserRegistry.stop()
-            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in panes { pane.composer.stop() }
         }
-        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
         workspace.resources.panes = panes
         workspace.resources.allHostStatuses = Dictionary(uniqueKeysWithValues: panes.enumerated().map { index, pane in
             let id = pane.sessionID ?? ""

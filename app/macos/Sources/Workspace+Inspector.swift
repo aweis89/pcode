@@ -3,10 +3,6 @@ import AppKit
 extension Workspace {
     func toggleInspector() {
         guard !showingDirectoryPicker else { return }
-        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
-            MainActor.assumeIsolated { browser.dismiss() }
-            return
-        }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             if runningGrid != nil {
@@ -38,14 +34,15 @@ extension Workspace {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             let state = pane.inspectorState
-            let covered = runningGrid != nil || conductor.isDockedVisible || pane.composer.btwDrawer.isOpen
-                || (showingGlobalBrowser && !browser.presentation.isPoppedOut)
+            // It sits beside the conversation, so from the Board or Terminal go there first.
+            let away = !spaceLayout.visible.contains(.sessions)
+            let covered = away || runningGrid != nil || conductor.isDockedVisible || pane.composer.btwDrawer.isOpen
             if state.isOpen, state.activeTab == .live, !covered {
                 state.hideLive()
                 pane.focusInput()
                 return
             }
-            if showingGlobalBrowser && !browser.presentation.isPoppedOut { browser.dismiss() }
+            if away { spaceLayout.activate(.sessions) }
             openFromRunningGrid(pane)
             dismissDockedConductorIfNeeded()
             pane.showLiveBrowser()
@@ -54,9 +51,6 @@ extension Workspace {
 
     func selectInspectorTab(_ tab: InspectorTab) {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
-        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
-            MainActor.assumeIsolated { browser.dismiss() }
-        }
         MainActor.assumeIsolated {
             dismissDockedConductorIfNeeded()
             pane.inspectorState.selectTab(tab)
@@ -65,10 +59,6 @@ extension Workspace {
 
     func toggleInspectorExpanded() {
         guard !showingDirectoryPicker else { return }
-        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
-            MainActor.assumeIsolated { browser.dismiss() }
-            return
-        }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             openFromRunningGrid(pane)

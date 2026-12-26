@@ -34,8 +34,7 @@ struct QuickKeysTests {
 
     @Test func workspaceLettersMeanTheSameOnEverySurface() {
         for surface in WorkspaceSurface.allCases {
-            for (key, action) in [("s", ShortcutAction.showSessions), ("t", .showTerminal),
-                                  ("b", .showBrowser), ("k", .showBoard)] {
+            for (key, action) in [("s", ShortcutAction.showSessions), ("t", .showTerminal), ("k", .showBoard)] {
                 guard case .command(let shown) = Map().match(key, surface: surface),
                       case .command(let split) = Map().match("w" + key, surface: surface) else {
                     Issue.record("\(key) is unbound")
@@ -189,7 +188,6 @@ struct QuickKeysTests {
     ) throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)
-        defer { workspace.browserRegistry.stop() }
         let keys = QuickKeys(store: QuickKeysStore(defaults: freshDefaults()))
         try body(keys, workspace)
         keys.end()
@@ -259,14 +257,14 @@ struct QuickKeysTests {
         try withKeys { keys, workspace in
             keys.begin(in: workspace)
             #expect(keys.state?.visible == false)
-            #expect(keys.press(.character("b")))
+            #expect(keys.press(.character("k")))
             #expect(keys.state == nil)
-            #expect(workspace.spaceLayout.focused == .browser)
+            #expect(workspace.spaceLayout.focused == .board)
 
             keys.begin(in: workspace)
             _ = keys.press(.character("w"))
             _ = keys.press(.character("s"))
-            #expect(workspace.spaceLayout.visible.sorted { $0.rawValue < $1.rawValue } == [.browser, .sessions])
+            #expect(workspace.spaceLayout.visible.sorted { $0.rawValue < $1.rawValue } == [.board, .sessions])
 
             // Pressed again, it is already open: nothing closes.
             let before = workspace.spaceLayout
@@ -300,7 +298,7 @@ struct QuickKeysTests {
 
     @MainActor @Test func repeatableCommandsHandBackTheFirstOtherKey() throws {
         try withKeys { keys, workspace in
-            workspace.splitWith(.browser)
+            workspace.splitWith(.board)
             workspace.spaceFraction = 0.5
             keys.begin(in: workspace)
             _ = keys.press(.character("w"))
@@ -322,9 +320,9 @@ struct QuickKeysTests {
                     .first { $0.key == key }?.title
             }
             #expect(title("m") == "Model…")
-            workspace.activateSurface(.browser)
+            workspace.activateSurface(.board)
             #expect(title("m") == nil)
-            #expect(title("r") == "Reload")
+            #expect(title("r") == "Start task…")
             #expect(title("n")?.hasPrefix("New session") == true)
         }
     }
@@ -363,7 +361,6 @@ struct QuickKeysTests {
         final class Log { var opened: [String] = [] }
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)
-        defer { workspace.browserRegistry.stop() }
         let keys = QuickKeys(store: QuickKeysStore(defaults: freshDefaults()))
         let frame = NSRect(x: 0, y: 0, width: 300, height: 200)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)

@@ -81,7 +81,6 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
             rootView: WindowVisibilityReader(
                 visibility: workspace.windowVisibility,
                 content: WorkspaceView(workspace: workspace, sidebar: workspace.sidebar)
-                    .pcodeWebLinks(.init(workspace: workspace))
                     .frame(minWidth: 700, minHeight: 400)
                     .pcodeGhostty(ghostty)))
         // The window keeps its own size; by default the controller shrinks it
@@ -126,24 +125,6 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
                 if !event.isARepeat { MainActor.assumeIsolated { self.workspace.switchToPreviousSpace() } }
                 return nil
             }
-            // Route New Tab before the workspace's New Task equivalent or a web
-            // content responder can consume it. Leave ⇧⌘T and other windows alone.
-            if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-               event.charactersIgnoringModifiers?.lowercased() == "t",
-               !self.workspace.showingQuickAddTask, !self.workspace.showingDirectoryPicker,
-               self.window?.attachedSheet == nil {
-                let handled = MainActor.assumeIsolated {
-                    // In a split the page can own the keyboard before workspace
-                    // focus catches up. Never send its ⌘T to a session inspector.
-                    if self.workspace.browser.handleShortcut(event) { return true }
-                    if self.workspace.browser.isFullWidth {
-                        self.workspace.browser.showPalette()
-                        return true
-                    }
-                    return false
-                }
-                if handled { return nil }
-            }
             // Bare Escape closes the topmost popup wherever the keyboard is, unless
             // what has the keyboard handles Escape itself.
             if event.keyCode == 53,
@@ -155,9 +136,6 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
                 }
                 if dismissed { return nil }
             }
-            // While the Browser has the keyboard, ⌘+/⌘-/⌘0 zoom the page and the Browser's
-            // own shortcuts (⇧⌘T, ⇧⌘C, ⌘1–9, ⌘F) act; anywhere else they pass on.
-            if MainActor.assumeIsolated({ self.workspace.browser.handleShortcut(event) }) { return nil }
             guard let action = FontSizeShortcut.match(event) else { return event }
             switch action {
             case .increase: self.increaseFontSize(self)

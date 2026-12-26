@@ -34,12 +34,12 @@ struct SpaceDraft: Identifiable {
 @MainActor
 struct ProjectSpaceMenu: View {
     @ObservedObject var workspace: Workspace
-    @ObservedObject var registry: BrowserRegistry
+    @ObservedObject var spaces: SpaceStore
     @Binding var editor: SpaceDraft?
     let path: String
 
     var body: some View {
-        let others = registry.spaces.filter { $0.id != workspace.activeSpaceID }
+        let others = spaces.spaces.filter { $0.id != workspace.activeSpaceID }
         Menu("Add to Space") {
             ForEach(others) { space in
                 let included = space.includesProject(path)
@@ -81,9 +81,9 @@ struct SpaceEditor: View {
                     }
                 }.frame(width: 160)
             }
-            Picker("Profile for new browser tabs", selection: $draft.space.profileID) {
-                Text("Same as the Current Tab").tag(UUID?.none)
-                ForEach(workspace.browser.globalStore.settings.profiles) { profile in
+            Picker("Profile for new terminals", selection: $draft.space.profileID) {
+                Text("Default").tag(UUID?.none)
+                ForEach(profiles.profiles) { profile in
                     Text(profile.name).tag(Optional(profile.id))
                 }
             }
@@ -158,14 +158,14 @@ struct SpaceEditor: View {
     }
 
     private func save() {
-        let registry = workspace.browserRegistry
+        let spaces = workspace.spaceStore
         let space = draft.space
         let id: UUID
         if draft.isNew {
-            id = registry.addSpace(name: draft.name, icon: space.icon, color: space.color, profileID: space.profileID).id
+            id = spaces.add(name: draft.name, icon: space.icon, color: space.color, profileID: space.profileID).id
         } else {
             id = space.id
-            registry.updateSpace(id) {
+            spaces.update(id) {
                 $0.name = draft.name
                 $0.icon = space.icon
                 $0.color = space.color

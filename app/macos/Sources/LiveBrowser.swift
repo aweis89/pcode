@@ -802,7 +802,7 @@ final class LiveBrowser: ObservableObject {
 
     func navigate(to address: String) {
         guard let url = LiveBrowserAddress.url(from: address)
-            ?? BrowserSettingsStore.shared.searchEngine.searchURL(for: address)?.absoluteString else { return }
+            ?? LiveBrowserAddress.search(for: address) else { return }
         LiveBrowserRecents.add(address, url: url)
         answerDialog(false)
         whenDriving { [weak self] in self?.page?.call("Page.navigate", ["url": url]) }
@@ -965,6 +965,15 @@ enum LiveBrowserAddress {
         let local = host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1"
         guard local || host.contains(".") else { return nil }
         return (local ? "http://" : "https://") + text
+    }
+
+    /// The results page for text that is no address, or nil if it is blank.
+    static func search(for text: String) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        // Only unreserved characters stay as they are, so none can end the query early.
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        return text.addingPercentEncoding(withAllowedCharacters: plain).map { "https://www.google.com/search?q=" + $0 }
     }
 }
 

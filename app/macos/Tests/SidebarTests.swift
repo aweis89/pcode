@@ -113,8 +113,8 @@ struct SidebarTests {
     }
 
     @Test func sidebarSwipeStepsOneTabThroughEveryTabInCustomOrder() {
-        let spaces = WorkspaceSurface.available(boardEnabled: true, order: "terminal,sessions,board,browser")
-        #expect(spaces == [.terminal, .sessions, .board, .browser])
+        let spaces = WorkspaceSurface.available(boardEnabled: true, order: "terminal,sessions,board")
+        #expect(spaces == [.terminal, .sessions, .board])
         var visited = [spaces[0]]
         while let next = SidebarSwipe.destination(1, from: visited.last!, in: spaces) { visited.append(next) }
         #expect(visited == spaces)
@@ -124,7 +124,7 @@ struct SidebarTests {
         #expect(SidebarSwipe.destination(1, from: .board,
                                               in: WorkspaceSurface.available(boardEnabled: false)) == nil)
         let noBoard = WorkspaceSurface.available(boardEnabled: false, order: "terminal,board,sessions")
-        #expect(noBoard == [.terminal, .sessions, .browser])
+        #expect(noBoard == [.terminal, .sessions])
         #expect(SidebarSwipe.destination(1, from: .terminal, in: noBoard) == .sessions)
     }
 
@@ -152,7 +152,7 @@ struct SidebarTests {
         // Never close the window: the test host quits when its last window closes.
         defer { sidebar.removeFromSuperview() }
         let bar = SwipeRegion(frame: NSRect(x: 10, y: 6, width: 230, height: 24))
-        bar.kind = .browser
+        bar.kind = .space
         sidebar.kind = .workspace
         sidebar.addSubview(bar)
         window.contentView?.addSubview(sidebar)
@@ -170,11 +170,11 @@ struct SidebarTests {
     @Test func surfaceOrderDropsUnknownIdsAndAppendsNewSurfaces() {
         #expect(WorkspaceSurface.ordered("") == WorkspaceSurface.allCases)
         #expect(WorkspaceSurface.ordered("browser,retired,,browser,terminal")
-            == [.browser, .terminal, .sessions, .board])
+            == [.terminal, .sessions, .board])
         let order = WorkspaceSurface.ordered("")
         #expect(WorkspaceSurface.ordered(WorkspaceSurface.encode(order)) == order)
-        #expect(WorkspaceSurface.reordered(order, moving: .sessions, onto: .board) == [.browser, .board, .sessions, .terminal])
-        #expect(WorkspaceSurface.reordered(order, moving: .terminal, onto: .browser) == [.sessions, .terminal, .browser, .board])
+        #expect(WorkspaceSurface.reordered(order, moving: .sessions, onto: .board) == [.board, .sessions, .terminal])
+        #expect(WorkspaceSurface.reordered(order, moving: .terminal, onto: .board) == [.sessions, .terminal, .board])
         #expect(WorkspaceSurface.reordered(order, moving: .board, onto: .board) == order)
     }
 

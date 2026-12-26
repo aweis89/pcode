@@ -27,10 +27,6 @@ REPO = Path(__file__).resolve().parent.parent
 
 # First match wins; anything unmatched is Core.
 AREAS = [
-    (
-        "Browser",
-        r"^(Browser|GlobalBrowser|WindowBrowser|InspectorBrowser|Credential|Bitwarden|DomainSuffix|OpenURLServer|SystemURLHandler)",
-    ),
     ("LSP", r"^LSP"),
     ("GUISandbox", r"^(GUISandbox|VirtualDisplay)"),
     ("Speech", r"^(Dictation|Speech|Narration)"),

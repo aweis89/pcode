@@ -216,9 +216,7 @@ final class SessionPane: ObservableObject, Identifiable {
     private var workspaceSubscription: AnyCancellable?
     private var hostSubscription: AnyCancellable?
     private var progressSubscription: AnyCancellable?
-    private var browserPauseSubscription: AnyCancellable?
     private var inspectorOpenSubscription: AnyCancellable?
-    private var lastBrowserPaused = false
 
     /// What the session is doing, from its host while hosted and the native composer
     /// or terminal (OSC 9;4): waiting on user input, a turn running, a failed/incomplete
@@ -266,14 +264,8 @@ final class SessionPane: ObservableObject, Identifiable {
     /// Whose stream the pane shows (Main or one worker) and whether finished workers are listed.
     let activeAgentsUI = ActiveAgentsUIState()
     weak var workerEditor: ComposerTextView?
-    let browserStore: InspectorBrowserStore
-    /// Set when a background `request_human` arrived while this session wasn't visible,
-    /// so selecting it reveals the waiting tab in Browser.
-    var pendingBrowserReveal = false
-    /// Called when an agent browser action wants the session's browser surfaced in Browser.
     /// The agent no longer waits for the user in the live browser.
     var onLiveHandedBack: (@MainActor () -> Void)?
-    var onBrowserActionReveal: (@MainActor (_ isRequestHuman: Bool) -> Void)?
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
     var debugActivityTimer: Timer?
     /// The history the stores above were last rebuilt from (`applyInspectorEvent`).
@@ -632,26 +624,6 @@ final class SessionPane: ObservableObject, Identifiable {
         inspectorState.openSource()
     }
 
-    /// Opens a web link clicked in this session in a new tab of this session, when
-    /// Settings › Browser › Open Links In is Pcode Browser. The tab gets the profile this
-    /// session's project uses, so it shares that profile's sign-ins, and shows up where
-    /// `disposition` (nil: the Session links setting) and the layout say
-    /// (`Workspace.openSessionLink`). Returns false (caller uses the system opener) for
-    /// non-web URLs or when the setting is Default Browser.
-    /// Only a workspace session pane qualifies: the Conductor shares this transcript but
-    /// isn't in `panes` and shows no inspector, so selecting it would empty the window.
-    /// `checkSetting: false` is for a caller that already checked it.
-    @MainActor
-    @discardableResult
-    func openWebLink(_ url: URL, checkSetting: Bool = true, disposition: LinkDisposition? = nil) -> Bool {
-        guard !checkSetting || BrowserSettingsStore.shared.opensWebLinksInPcode,
-              let workspace = WorkspaceController.existing?.workspace
-        else { return false }
-        let owner = workspace.presentation(for: self)
-        if owner !== workspace { WorkspaceController.focus(owner) }
-        return owner.openSessionLink(url, from: self, disposition: disposition)
-    }
-
     init(
         composer: ComposerSession,
         directory: String,
@@ -666,7 +638,6 @@ final class SessionPane: ObservableObject, Identifiable {
         self.resuming = sessionID != nil || restoringHost || forkedFrom != nil
         self.sessionID = sessionID
         self.forkedFrom = forkedFrom.flatMap { $0.isEmpty ? nil : $0 }
-        let browserProject = self.projectPath
         let inspectorBundle = MainActor.assumeIsolated {
             // One sequencer between the two, so the Activity tab can order them together.
             let activitySequencer = ActivitySequencer()
@@ -676,8 +647,7 @@ final class SessionPane: ObservableObject, Identifiable {
                 InspectorFilesStore(sessionDirectory: directory),
                 InspectorAgentsStore(sequencer: activitySequencer),
                 InspectorCommandsStore(sequencer: activitySequencer),
-                ConversationTreeStore(sessionID: sessionID),
-                InspectorBrowserStore(projectPath: browserProject, requiresTabConsent: true)
+                ConversationTreeStore(sessionID: sessionID)
             )
         }
         self.inspectorState = inspectorBundle.0
@@ -690,7 +660,6 @@ final class SessionPane: ObservableObject, Identifiable {
         self.agentsStore = inspectorBundle.3
         self.commandsStore = inspectorBundle.4
         self.treeStore = inspectorBundle.5
-        self.browserStore = inspectorBundle.6
         hostSubscription = $sessionID
             .combineLatest(HostWatcher.shared.$statuses)
             .map { sessionID, statuses in sessionID.flatMap { statuses[$0] } }
@@ -722,43 +691,23 @@ final class SessionPane: ObservableObject, Identifiable {
                     }
                 }
         }
-        lastBrowserPaused = MainActor.assumeIsolated { self.browserStore.hasAnyTabPaused }
-        browserPauseSubscription = browserStore.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                let paused = MainActor.assumeIsolated { self.browserStore.hasAnyTabPaused }
-                guard paused != self.lastBrowserPaused else { return }
-                self.lastBrowserPaused = paused
-                self.onActivityChange?()
-            }
         composer.onBrowserAction = { [weak self] action, params, completion in
             Task { @MainActor in
                 guard let self else {
                     completion(["ok": false, "error": "Session closed"])
                     return
                 }
-                if action == "live_open" || action == "live_request" {
-                    let result = self.openLiveBrowser(params)
-                    guard action == "live_request", result["ok"] as? Bool == true, let browser = self.liveBrowser else {
-                        completion(result)
-                        return
-                    }
-                    browser.whenHandedBack { completion(["ok": true]) }
+                // What a pcode from before the built-in browser was removed may still ask for.
+                guard action == "live_open" || action == "live_request" else {
+                    completion(["ok": false, "error": "This browser was removed. Quit this session and open it again."])
                     return
                 }
-                if action != "open" && action != "cancel_handoff",
-                   self.composer.state.browserPaneEnabled != true
-                {
-                    completion(["ok": false, "error": "Side-pane browser control is off."])
+                let result = self.openLiveBrowser(params)
+                guard action == "live_request", result["ok"] as? Bool == true, let browser = self.liveBrowser else {
+                    completion(result)
                     return
                 }
-                let background = ["new_tab", "switch_tab"].contains(action) && params["background"] as? Bool == true
-                if !background && ["open", "navigate", "request_human", "screenshot", "resize_viewport", "upload", "new_tab", "switch_tab"].contains(action) {
-                    self.onBrowserActionReveal?(action == "request_human")
-                }
-                let result = await self.browserStore.performRPCAction(action, params: params)
-                completion(result)
+                browser.whenHandedBack { completion(["ok": true]) }
             }
         }
         composer.onGUIAction = { [weak self, weak composer] action, params, completion in
@@ -1000,13 +949,6 @@ final class SessionPane: ObservableObject, Identifiable {
     /// Whether the composer holds unsent text (a pasted image is named in it).
     var hasDraft: Bool {
         !composer.isSubmitting && BlankPane.hasDraft(composer.textView?.string ?? "")
-    }
-
-    deinit {
-        let browser = browserStore
-        Task { @MainActor in
-            browser.teardown()
-        }
     }
 
     /// Explicitly dismiss a failed/interrupted mark on this pane (Clear Error or user submit).

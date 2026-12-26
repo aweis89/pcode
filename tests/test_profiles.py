@@ -32,7 +32,7 @@ def test_save_and_load_roundtrip(tmp_path: Path):
     cfg = profiles.ProfilesConfig(
         profiles=[
             profiles.default_profile(),
-            profiles.Profile(id=work_id, name="Work", directories=["~/work"], allow_agent=False),
+            profiles.Profile(id=work_id, name="Work", directories=["~/work"]),
         ],
         project_overrides={"/tmp/a": work_id},
     )
@@ -42,7 +42,6 @@ def test_save_and_load_roundtrip(tmp_path: Path):
     assert loaded.profiles[1].id == work_id
     assert loaded.profiles[1].name == "Work"
     assert loaded.profiles[1].directories == ["~/work"]
-    assert loaded.profiles[1].allow_agent is False
     assert loaded.project_overrides == {"/tmp/a": work_id}
 
 

@@ -8,7 +8,7 @@ extension Workspace {
     /// Nothing that takes typing is over the window, and no text is being composed.
     var canStartQuickKeys: Bool {
         guard let window, window.isKeyWindow || !NSApp.isActive, window.attachedSheet == nil,
-              commandPalette == nil, browser.palette == nil, !showingDirectoryPicker, !showingQuickAddTask,
+              commandPalette == nil, !showingDirectoryPicker, !showingQuickAddTask,
               PCode.keyboardPicker(in: window) == nil, PCode.keyboardOverlay(in: window) == nil else { return false }
         return (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
     }
@@ -31,7 +31,7 @@ extension Workspace {
         switch spaceLayout.focused {
         case .board: path = effectiveBoardProjectPath
         case .terminal: path = activeTerminalTab?.projectPath ?? selectedPane.map { projectPath(for: $0) }
-        case .sessions, .browser: path = selectedPane.map { projectPath(for: $0) }
+        case .sessions: path = selectedPane.map { projectPath(for: $0) }
         }
         return path.flatMap { $0.isEmpty ? nil : $0 }
     }
@@ -57,9 +57,9 @@ extension Workspace {
         switch path {
         case "":
             menu.shared.insert(.init(key: "/", title: "Search everything", target: .search), at: min(2, menu.shared.count))
-        case "g" where browserRegistry.spaces.count < 2: break
+        case "g" where spaceStore.spaces.count < 2: break
         case "g", "wn":
-            menu.shared += browserRegistry.spaces.prefix(9).enumerated().map { index, space in
+            menu.shared += spaceStore.spaces.prefix(9).enumerated().map { index, space in
                 QuickItem(
                     key: "\(index + 1)", title: space.name,
                     target: .command(.space(index, newWindow: path == "wn")), enabled: space.id != activeSpaceID)
@@ -94,7 +94,7 @@ extension Workspace {
         }
         let groups = map.groups(after: path, in: scope).compactMap { group -> QuickItem? in
             if group.keys == QuickKeyMap.customPrefix, ViLeaderBindings.custom().isEmpty { return nil }
-            if group.keys == "wn", browserRegistry.spaces.count < 2 { return nil }
+            if group.keys == "wn", spaceStore.spaces.count < 2 { return nil }
             return QuickItem(key: String(group.keys.suffix(1)), title: group.title, target: .group(group.keys))
         }
         return commands + groups
@@ -104,7 +104,6 @@ extension Workspace {
     private func quickTitle(_ binding: QuickBinding, map: QuickKeyMap, card: BoardCard?) -> String {
         switch binding.command {
         case .quick(.newSession): return quickProjectName.map { "New session in \($0)" } ?? "New session…"
-        case .quick(.jump): return browserOwnsSidebar ? "Jump to tab…" : binding.title
         case .quick(.zoomPane):
             return isMaximized(focusedPane) ? "Restore split" : "Maximize"
         case .quick(.swapPanes): return quickColumns ? "Rotate sessions" : "Swap sides"
@@ -114,7 +113,7 @@ extension Workspace {
         case .quick(.boardDone):
             return card.map { $0.column == .done || $0.task?.done == true } == true ? "Reopen" : binding.title
         case .app(let action) where WorkspaceSurface.allCases.contains { $0.splitAction == action }:
-            // Moved out of `w`, "Browser" alone wouldn't say which of the two it is.
+            // Moved out of `w`, "Board" alone wouldn't say which of the two it is.
             return map.keys(for: binding).hasPrefix("w") ? binding.title : action.title
         default: return binding.title
         }
@@ -134,7 +133,7 @@ extension Workspace {
             case .focusRightSpace: return canFocusPane(1)
             default: return canPerform(action)
             }
-        case .space(let index, _): return browserRegistry.spaces.indices.contains(index)
+        case .space(let index, _): return spaceStore.spaces.indices.contains(index)
         case .custom: return selectedPane != nil
         case .quick(let action): return canPerformQuick(action, card: card)
         }
@@ -151,9 +150,8 @@ extension Workspace {
 
     private func canPerformQuick(_ action: QuickKeyAction, card: BoardCard?) -> Bool {
         let shells = terminalTabs.count
-        let page = browser.displayedStore.activeTab
         switch action {
-        case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .newBrowserTab,
+        case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter,
              .newTerminalTab: return true
         case .lastSession: return previousSelection != nil
         case .nextSession, .previousSession: return steppedRows.contains { $0.key != sidebarList.selectedRowKey }
@@ -161,15 +159,10 @@ extension Workspace {
         case .onlyPane, .closePane, .swapPanes: return spaceLayout.isSplit || quickColumns
         case .equalPanes, .widerPane, .narrowerPane: return spaceLayout.isSplit
         case .nextWindow: return Self.quickWindows.count > 1
-        case .previousSpace: return browserRegistry.spaces.count > 1
+        case .previousSpace: return spaceStore.spaces.count > 1
         case .sideChat: return selectedPane != nil
         case .closeTerminalTab, .findInTerminal: return shells > 0
         case .nextTerminalTab, .previousTerminalTab: return shells > 1
-        case .findOnPage, .reloadPage, .editAddress, .closeBrowserTab: return !page.isClosed
-        case .pageBack: return page.canGoBack
-        case .pageForward: return page.canGoForward
-        case .copyAddress, .openExternally: return WindowBrowser.copyableURL(of: page) != nil
-        case .reopenBrowserTab: return !page.settings.isBitwardenIsolated
         case .boardRun: return card.map(canRunBoardCard) ?? false
         case .boardEdit, .boardCopyID: return card?.task != nil
         case .boardDone: return card.map(canToggleBoardCard) ?? false
@@ -187,10 +180,7 @@ extension Workspace {
         run(command)
         // Asking for the surface you are on goes to its main input, out of a drawer or filter.
         let again = spaceLayout.focused == before && command == .app(before.showAction)
-        // The other surfaces take the keyboard as they gain focus. Browser waits for a click,
-        // which would leave the keys going to the pane you just left.
-        let arrived = spaceLayout.focused == .browser && before != .browser
-        if again || arrived { focusSurfaceInput() }
+        if again { focusSurfaceInput() }
     }
 
     private func run(_ command: QuickCommand) {
@@ -203,7 +193,7 @@ extension Workspace {
                 perform(action)
             }
         case .space(let index, let newWindow):
-            let spaces = browserRegistry.spaces
+            let spaces = spaceStore.spaces
             guard spaces.indices.contains(index) else { return }
             if newWindow { openSpaceInNewWindow(spaces[index].id) } else { switchSpace(spaces[index].id) }
         case .custom(let key):
@@ -213,7 +203,6 @@ extension Workspace {
     }
 
     private func performQuick(_ action: QuickKeyAction) {
-        let page = browser.displayedStore.activeTab
         switch action {
         case .jump: QuickKeys.shared.startJump(in: self)
         case .newSession:
@@ -246,16 +235,6 @@ extension Workspace {
         case .closeTerminalTab: activeTerminalSurface.map(terminals.closeTab)
         case .findInTerminal: activeTerminalSurface?.find(nil)
 
-        case .newBrowserTab: browser.showPalette()
-        case .findOnPage: page.showFind()
-        case .reloadPage: page.reloadOrStop()
-        case .pageBack: page.goBack()
-        case .pageForward: page.goForward()
-        case .editAddress: page.requestAddressFocus()
-        case .copyAddress: browser.copyURL(of: page)
-        case .openExternally: page.openInDefaultBrowser()
-        case .closeBrowserTab: browser.closeTabs([page.id])
-        case .reopenBrowserTab: if !browser.reopenClosedTab() { NSSound.beep() }
 
         case .boardRun: selectedBoardCard.map(runBoardCard)
         case .boardEdit:
@@ -293,7 +272,6 @@ extension Workspace {
         case .sessions: selectedPane?.focusInput()
         case .board: boardKeyboard.takeFocus()
         case .terminal: activeTerminalSurface.map { Ghostty.moveFocus(to: $0) }
-        case .browser: browser.focusPage()
         }
     }
 
@@ -389,7 +367,6 @@ extension WorkspaceSurface {
     var splitAction: ShortcutAction {
         switch self {
         case .sessions: .splitSessions
-        case .browser: .splitBrowser
         case .board: .splitBoard
         case .terminal: .splitTerminal
         }
@@ -398,7 +375,6 @@ extension WorkspaceSurface {
     var symbol: String {
         switch self {
         case .sessions: "bubble.left.and.bubble.right"
-        case .browser: "globe"
         case .board: "rectangle.split.3x1"
         case .terminal: "terminal"
         }
