@@ -499,6 +499,10 @@ _USER_CUT_IN = (
     "The user took over the browser while this ran, so it may not have finished. The next "
     "browser tool waits until they hand it back; take a fresh snapshot then."
 )
+_REOPENED = (
+    "[The browser was closed while nobody used it, and has reopened on the same pages. They "
+    "loaded afresh, so earlier page state is stale.]"
+)
 _USER_DROVE = "[The user drove the browser since your last action; earlier page state is stale.]"
 
 
@@ -561,6 +565,7 @@ def _toolset_class():
             """Wait out the user, then act; say so when they drove or cut in."""
             async with live.turn:
                 drove = await live.wait_for_agent_turn()
+                reopened, live.reopened = live.reopened, False
 
                 async def act():
                     await self.adopt_offered_tab(live)
@@ -568,7 +573,7 @@ def _toolset_class():
                     await live.begin_action(action, self.__dict__.pop("_pcode_detail", ""))
                     # What the user did to the page meanwhile is news too: send all of it.
                     lost = self.__dict__.pop("_pcode_lost", False)
-                    self.__dict__["_pcode_compare"] = not (drove or lost)
+                    self.__dict__["_pcode_compare"] = not (drove or lost or reopened)
                     result = await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
                     await self.show_live_target(live)
                     return result
@@ -588,7 +593,9 @@ def _toolset_class():
                 return _USER_CUT_IN
             text = result.return_value if isinstance(result, ToolReturn) else result
             dialogs = live.take_dialogs()
-            if (drove or dialogs) and isinstance(text, str):
+            if (drove or dialogs or reopened) and isinstance(text, str):
+                if reopened:
+                    text = f"{_REOPENED}\n{text}"
                 if drove:
                     text = f"{_USER_DROVE}\n{text}"
                 if dialogs:
@@ -610,11 +617,16 @@ def _toolset_class():
         handle_next_dialog.__doc__ = PlaywrightBrowserToolset.handle_next_dialog.__doc__
 
         async def adopt_offered_tab(self, live) -> None:
-            """Work in the tab the user was looking at when they sent their message."""
-            offered, live.control.offered = live.control.offered, ""
-            if not offered or offered == live.control.target:
-                return
+            """Work in the tab the user was looking at when they sent their message, or in the
+            agent's own once Chrome has been closed and reopened."""
             session = self._session
+            offered, live.control.offered = live.control.offered, ""
+            if session.page is None:
+                offered = offered or live.control.target
+            elif offered == live.control.target:
+                return
+            if not offered:
+                return
             try:
                 before = await session.ensure_page()
                 for page in list(before.context.pages):
@@ -1123,7 +1135,8 @@ class BrowserState:
             if self.session is not None:  # After a crash, its tabs went with the old Chrome.
                 self.session.page = None
                 self.session.pages = []
-            return "Started the live browser."
+            # Back from being unused: no news, and nothing to put on screen again.
+            return "" if self.live.reopened else "Started the live browser."
         if self.cdp_url is None or self.attached:
             return ""
         if self._launch_lock is None:

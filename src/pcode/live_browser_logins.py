@@ -45,7 +45,7 @@ _LEFT_OUT = shutil.ignore_patterns(
 SETTLE_SECONDS = 6.0
 LOCK_SECONDS = 30.0
 # What `Storage.setCookies` takes of what `Storage.getCookies` gives.
-_COOKIE_FIELDS = (
+COOKIE_FIELDS = (
     "name",
     "value",
     "domain",
@@ -131,7 +131,7 @@ class ProjectLogins:
         try:
             token = await _in_thread(self._token)
             await asyncio.sleep(SETTLE_SECONDS)
-            cookies = (await _ask(chrome_url, ("Storage.getCookies", {})))[0]["cookies"]
+            cookies = (await ask(chrome_url, ("Storage.getCookies", {})))[0]["cookies"]
             await _in_thread(_copy_open_profile, profile, draft)
             process = live_chrome.start(executable, draft, agent)
             url = await live_chrome.ready(process, draft)
@@ -248,9 +248,9 @@ def _copy_open_profile(profile: Path, draft: Path, stop: threading.Event) -> Non
 
 
 async def _write_cookies(chrome_url: str, cookies: list[dict]) -> None:
-    kept = [{f: c[f] for f in _COOKIE_FIELDS if f in c} for c in cookies if not c.get("session")]
+    kept = [{f: c[f] for f in COOKIE_FIELDS if f in c} for c in cookies if not c.get("session")]
     commands = [("Storage.setCookies", {"cookies": [cookie]}) for cookie in kept]
-    replies = await _ask(chrome_url, *commands, ("Browser.close", {}), strict=False)
+    replies = await ask(chrome_url, *commands, ("Browser.close", {}), strict=False)
     # One Chrome won't take back is one site to sign in to again. All of them is a failure.
     if refused := sum(reply is None for reply in replies[: len(kept)]):
         _log.warning("Chrome refused %d of %d cookies to save", refused, len(kept))
@@ -258,8 +258,8 @@ async def _write_cookies(chrome_url: str, cookies: list[dict]) -> None:
             raise RuntimeError("Chrome didn't accept any of them.")
 
 
-async def _ask(
-    chrome_url: str, *commands: tuple[str, dict], strict: bool = True
+async def ask(
+    chrome_url: str, *commands: tuple[str, dict], strict: bool = True, seconds: float = 20
 ) -> list[dict | None]:
     """Send commands to Chrome's own debugging socket, for what each returned.
 
@@ -269,7 +269,7 @@ async def _ask(
     from websockets.exceptions import ConnectionClosed
 
     results = []
-    async with asyncio.timeout(20), connect(chrome_url, max_size=None) as socket:
+    async with asyncio.timeout(seconds), connect(chrome_url, max_size=None) as socket:
         for number, (method, params) in enumerate(commands, 1):
             await socket.send(json.dumps({"id": number, "method": method, "params": params}))
             try:

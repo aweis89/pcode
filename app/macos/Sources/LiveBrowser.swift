@@ -218,6 +218,7 @@ final class LiveBrowser: ObservableObject {
         self.control = control
         self.chrome = chrome
         control.open()
+        tellVisible()
         chrome.open()
         chrome.call("Target.setDiscoverTargets", ["discover": true])
         // The pages already open have all been announced by the time this is answered.
@@ -492,6 +493,7 @@ final class LiveBrowser: ObservableObject {
     func setVisible(_ visible: Bool) {
         guard visible != self.visible else { return }
         self.visible = visible
+        tellVisible()
         if visible {
             startFrames()
         } else {
@@ -505,6 +507,9 @@ final class LiveBrowser: ObservableObject {
             }
         }
     }
+
+    /// Out of sight and unused for long enough, the host closes Chrome until it is needed.
+    private func tellVisible() { control?.send(["type": "visible", "on": visible]) }
 
     private func startFrames() {
         // A ceiling, not a size: frames come at the page's own size, whatever it is resized to.

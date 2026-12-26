@@ -67,6 +67,21 @@ Hidden Chrome draws neither, and Playwright dismisses every dialog it hears of.
 - The app and Playwright can both intercept file pickers, and both hear of each. The app
   shows a picker only for a tab the user drove last.
 
+## Closing when unused
+
+`live_browser_rest.py`. After 30 minutes out of sight and untouched, only Chrome is stopped: the
+relay, the profile and the addresses of its pages stay, and `ensure` starts it again on them.
+
+- The app says whether the browser is on screen (`visible`). A viewer that never said is taken to
+  be showing it, so an older app's browser stays open.
+- Chrome writes some cookies late and a session's never, so all of them are read before and set
+  again after. They are held in memory only.
+- Any filled field keeps it open, bar a search box: frameworks keep `defaultValue` in step with
+  what is typed, so an edited field can't be told from an untouched one.
+- Tabs get new ids. The agent's own is mapped to the new one, and `adopt_offered_tab` takes it,
+  since Playwright's page went with the old Chrome. Its next result says the pages reloaded.
+- To the app it is a browser that closed: **Browser** in the title bar asks for it again.
+
 ## Saved logins
 
 `src/pcode/live_browser_logins.py`. One profile per project (its main checkout) in

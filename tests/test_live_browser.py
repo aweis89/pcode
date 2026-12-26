@@ -371,7 +371,7 @@ async def test_logins_are_kept_only_when_saved_and_until_forgotten(
         return [{"cookies": cookies} for _ in commands]
 
     monkeypatch.setattr(live_browser_logins, "SETTLE_SECONDS", 0)
-    monkeypatch.setattr(live_browser_logins, "_ask", chrome_says)
+    monkeypatch.setattr(live_browser_logins, "ask", chrome_says)
 
     async def change(viewer, kind):
         await viewer.send(json.dumps({"type": kind}))
@@ -413,7 +413,7 @@ async def test_a_failed_save_keeps_the_last_one_and_says_why(fake_chrome, monkey
         raise RuntimeError("Chrome refused")
 
     monkeypatch.setattr(live_browser_logins, "SETTLE_SECONDS", 0)
-    monkeypatch.setattr(live_browser_logins, "_ask", chrome_says)
+    monkeypatch.setattr(live_browser_logins, "ask", chrome_says)
     live = LiveBrowser(tmp_path)
     live.logins.path.mkdir(parents=True)
     (live.logins.path / "site").write_text("signed in")
@@ -467,7 +467,7 @@ async def test_a_save_cut_short_loses_nothing(logins, monkeypatch):
         return [{"cookies": []} for _ in commands]
 
     monkeypatch.setattr(live_browser_logins, "SETTLE_SECONDS", 0)
-    monkeypatch.setattr(live_browser_logins, "_ask", chrome_says)
+    monkeypatch.setattr(live_browser_logins, "ask", chrome_says)
     await cancel(logins.save(running, "ws://x", "/bin/echo"), 0.3)
     await asyncio.sleep(0.1)
     assert list(live_browser.live_root().iterdir()) == [running]
@@ -509,7 +509,7 @@ async def test_refused_cookies_are_not_called_saved(monkeypatch):
     async def refuse(url, *commands, strict=True):
         return [None for _ in commands]
 
-    monkeypatch.setattr(live_browser_logins, "_ask", refuse)
+    monkeypatch.setattr(live_browser_logins, "ask", refuse)
     with pytest.raises(RuntimeError, match="accept any"):
         await live_browser_logins._write_cookies("ws://x", [{"name": "a", "value": "1"}])
     await live_browser_logins._write_cookies("ws://x", [])
