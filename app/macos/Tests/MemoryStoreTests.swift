@@ -73,7 +73,7 @@ struct MemoryStoreTests {
         ].compactMap { $0 }
         let groups = MemorySheet.groups(entries, query: "") { _ in nil }
         #expect(groups.map { $0.entries.map(\.title) } == [["Alpha"], ["Zeta"], ["Beta"]])
-        #expect(Set(groups.map(\.id)).count == 3)
+        #expect(Set(groups.map(\.title)).count == 3)
         #expect(MemorySheet.groups(entries, query: "zet") { _ in nil }.count == 1)
     }
 
@@ -100,6 +100,23 @@ struct MemoryStoreTests {
         #expect(try JSONDecoder().decode(Profile.self, from: newer).memorySaving == .alwaysAsk)
         let plain = Data(#"{"id":"\#(id)","name":"Client"}"#.utf8)
         #expect(try JSONDecoder().decode(Profile.self, from: plain).memorySaving == .askGlobal)
+    }
+
+    @Test func undoKnowsWhichChangeItTakesBack() {
+        let output = "motd\n{\"id\": \"ab12\", \"title\": \"T\", \"revision\": 3}\n"
+        #expect(MemoryCenter.outcome(output) == .init(id: "ab12", revision: 3))
+        #expect(MemoryCenter.outcome("nothing") == nil)
+    }
+
+    @Test @MainActor func aLateDismissalLeavesTheOtherWindowsPopoverAlone() {
+        let center = MemoryCenter(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let first = NSObject(), second = NSObject()
+        center.setPresented(true, by: first)
+        center.setPresented(true, by: second)
+        center.setPresented(false, by: first)
+        #expect(center.showsButton(in: second) && !center.showsButton(in: first))
+        center.setPresented(false, by: second)
+        #expect(!center.showsButton(in: second))
     }
 
     @Test func failureShowsOnlyTheReason() {

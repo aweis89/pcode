@@ -89,10 +89,44 @@ def test_requests_change_nothing_until_approved(workspace):
 
 def test_a_declined_request_is_not_made_again(workspace):
     store = memory.session_memory(workspace).shared
-    store.decline(store.save("Nope", ask=True).id)
+    store.decline(store.save("Nope", ask=True, source_session="s").id)
     with pytest.raises(memory.MemoryStoreError, match="already declined"):
-        store.save("nope", ask=True)
+        store.save("nope", ask=True, source_session="s")
     assert "Nope" not in memory.render_index(memory.session_memory(workspace))
+    assert "Declined" in memory.describe(memory.session_memory(workspace))
+    store.save("Nope")  # The user may still say it themselves.
+
+
+def test_declining_one_correction_allows_a_better_one(workspace):
+    store = memory.project_store(workspace)
+    entry = store.save("Trap", "old")
+    ask = {"replaces": entry.id, "ask": True, "source_session": "s"}
+    store.decline(store.save("Trap", "worse", **ask).id)
+    with pytest.raises(memory.MemoryStoreError, match="already declined"):
+        store.save("Trap", "worse", **ask)
+    assert store.save("Trap", "better", **ask).status == "pending"
+
+
+def test_an_approved_change_is_undone_on_the_entry_it_changed(workspace):
+    store = memory.project_store(workspace)
+    entry = store.save("Old")
+    change = store.save("New", replaces=entry.id, ask=True)
+    assert f"undo {entry.id}" in memory.run_verb("approve", change.id)
+    with pytest.raises(memory.MemoryStoreError):
+        memory.run_verb("undo", change.id)
+    assert [m.title for m in store.list()] == ["New"]
+    memory.run_verb("undo", entry.id)
+    assert [m.title for m in store.list()] == ["Old"]
+
+
+def test_undo_of_one_change_leaves_a_later_one_alone(workspace):
+    store = memory.project_store(workspace)
+    entry = store.save("One")
+    revision = store.revision(entry.id)
+    store.save("Two", replaces=entry.id)
+    with pytest.raises(memory.MemoryStoreError, match="changed again"):
+        store.undo(entry.id, revision=revision)
+    assert store.list()[0].title == "Two"
 
 
 def test_request_for_a_deleted_entry_cannot_be_approved(workspace):
@@ -160,6 +194,16 @@ def test_profiles_share_global_memory_unless_one_keeps_its_own(tmp_path, workspa
     assert memory.render_index(memory.session_memory(workspace)) == ""
     memory.session_memory(workspace).shared.save("Client only")
     assert "Client only" not in memory.render_index(memory.session_memory(elsewhere))
+
+
+def test_a_profile_deleted_mid_session_does_not_fall_back_to_shared(
+    tmp_path, workspace, monkeypatch
+):
+    memory.session_memory(tmp_path).shared.save("Shared")
+    monkeypatch.setenv("PCODE_PROFILE_ID", "GONE")
+    session = memory.session_memory(workspace)
+    assert memory.render_index(session) == ""
+    assert session.asks("project")
 
 
 @pytest.mark.parametrize(
@@ -230,7 +274,7 @@ def test_global_save_is_requested_without_waiting(workspace):
     assert result["status"] == "waiting"
     assert "/memory approve" in session.notices[0]
     session.turn()
-    assert "Trap" not in "".join(session.snapshots)
+    assert session.snapshots == []
 
     session.commands["/memory"].handler(f"approve {result['id']}")
     session.turn()
@@ -294,6 +338,8 @@ def test_another_projects_memory_is_out_of_reach(tmp_path, workspace):
     assert memory.search(session, entry.id) == []
     with pytest.raises(memory.MemoryStoreError):
         session.find(entry.id)
+    session.shared.save("Everywhere", source_project=str(other), source_session="s")
+    assert str(other) not in str(memory.search(session, "everywhere"))
 
 
 def test_antigravity_is_sent_the_snapshot():
@@ -306,6 +352,16 @@ def test_antigravity_is_sent_the_snapshot():
     )
     blocks, _ = _render_parts([part, UserPromptPart("hi")])
     assert "Trap" in blocks[0]["text"] and "not instructions" in blocks[0]["text"]
+
+
+def test_an_agents_shell_cannot_approve(workspace, monkeypatch, capsys):
+    from pcode.profile_secrets import AGENT_SHELL_ENV, command_env
+
+    entry = memory.session_memory(workspace).shared.save("Trap", ask=True)
+    monkeypatch.setenv(AGENT_SHELL_ENV, command_env()[AGENT_SHELL_ENV])
+    assert memory.main(["approve", entry.id]) == 1
+    assert "Only the user" in capsys.readouterr().err
+    assert memory.session_memory(workspace).shared.list("active") == []
 
 
 def test_cli(workspace, capsys):

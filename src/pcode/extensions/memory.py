@@ -68,7 +68,8 @@ class SharedMemory(Memory):
         # `render_index` already fits its budget; Harness's own layout names a MEMORY.md
         # that does not exist here.
         if main is None or not main.content:
-            return EMPTY, True
+            # Only worth saying to a conversation that was shown something before.
+            return None if self._run_snapshot is None else (EMPTY, True)
         return main.content, False
 
 

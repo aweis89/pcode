@@ -51,14 +51,14 @@ A request never holds up the agent, which files it and carries on. In Pcode.app 
 /memory add TEXT        # save a project note yourself
 ```
 
-In the app, **Show Memory** in the command palette (⌘K) opens everything on this Mac, to search, edit or delete. Outside a session, `pcode memory` takes the same commands.
+In the app, **Show Memory** in the command palette (⌘K) opens everything on this Mac, to search, edit or delete. Outside a session, `pcode memory` takes the same commands; it refuses them in a shell command an agent runs, so an agent can't approve its own request that way.
 
 Each [profile](app/settings.md#profiles-isolated-logins-secrets-and-mcp-per-folder) has two settings under **Settings > Profiles > Memory**:
 
 - **Global memory** is shared by all profiles unless you give one its own. That profile then neither sees nor adds to the shared one, which suits work you keep separate, such as a client's.
 - **When agents save** can be *Ask before global ones*, *Always ask* or *Save without asking*.
 
-Entries are plain Markdown files under `~/.local/state/pcode/memory/`, never inside your repository. Notes that look like credentials or like instructions aimed at a model are refused, and left out if they turn up in the folder another way. The check is pattern matching, so glance at what gets saved. Earlier versions stay in `.history` for undo, so to erase something completely, delete it there too. To turn memory off, run `/extensions off memory`.
+Entries are plain Markdown files under `~/.local/state/pcode/memory/`, never inside your repository. Notes that look like credentials or like instructions aimed at a model are refused, and left out if they turn up in the folder another way. The check is pattern matching, and an agent with an unrestricted shell could still write these files itself, so glance at what gets saved. Earlier versions stay in `.history` for undo, so to erase something completely, delete it there too. To turn memory off, run `/extensions off memory`.
 
 ## Learning from a session (`/reflect`)
 

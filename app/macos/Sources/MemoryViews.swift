@@ -22,7 +22,7 @@ struct MemoryButton: View {
         let here = pending.filter { $0.sourceSession == workspace.selectedPane?.sessionID }.count
         let presented = Binding(
             get: { center.presenter == ObjectIdentifier(workspace) },
-            set: { center.presenter = $0 ? ObjectIdentifier(workspace) : nil })
+            set: { center.setPresented($0, by: workspace) })
         let help = Self.help(count: pending.count, here: here)
         Button { presented.wrappedValue.toggle() } label: {
             Image(systemName: "brain")
@@ -66,7 +66,7 @@ struct MemoryRequestsView: View {
                 Text("Memory requests").font(.headline)
                 Spacer()
                 Button("All Memory…") {
-                    center.presenter = nil
+                    center.setPresented(false, by: workspace)
                     DispatchQueue.main.async { workspace.showingMemory = true }
                 }
                 .controlSize(.small)
@@ -121,7 +121,8 @@ struct MemoryRequestCard: View {
             }
             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             if entry.action == .update, let old = center.target(of: entry) {
-                Text(old.title).strikethrough().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(old.body.isEmpty ? old.title : "\(old.title)\n\(old.body)")
+                    .strikethrough().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Text(entry.title).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
             if !entry.body.isEmpty {
@@ -132,7 +133,7 @@ struct MemoryRequestCard: View {
             HStack {
                 if !entry.sourceSession.isEmpty, entry.sourceSession != workspace.selectedPane?.sessionID {
                     Button("Open Session") {
-                        center.presenter = nil
+                        center.setPresented(false, by: workspace)
                         workspace.showingMemory = false
                         _ = workspace.openSessionFromNotification(
                             sessionID: entry.sourceSession, allowWorkspaceFallback: false)
@@ -190,8 +191,10 @@ struct MemorySheet: View {
     @State private var bodyDraft = ""
 
     struct Group: Identifiable, Equatable {
-        let id: String
+        let scope: MemoryEntry.Scope
+        let title: String
         let entries: [MemoryEntry]
+        var id: MemoryEntry.Scope { scope }
     }
 
     /// Active entries by where they apply: everywhere first, then projects by name.
@@ -214,13 +217,14 @@ struct MemorySheet: View {
             .map { scope, label in
                 var name = label
                 if repeated.contains(label), case .project(let path) = scope { name = Paths.abbreviate(path) }
-                return Group(id: name, entries: shown.filter { $0.scope == scope })
+                return Group(scope: scope, title: name, entries: shown.filter { $0.scope == scope })
             }
     }
 
     var body: some View {
         let groups = Self.groups(center.entries, query: query) { profiles.profile(id: $0)?.name }
         let pending = center.pending.filter { $0.matches(query) }
+        let declined = center.entries.filter { $0.status == .declined && $0.matches(query) }
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Memory").font(.headline)
@@ -229,7 +233,7 @@ struct MemorySheet: View {
             }
             Text("Lessons agents saved for later sessions. Each session starts with the ones for its project.")
                 .font(.caption).foregroundStyle(.secondary)
-            if groups.isEmpty, pending.isEmpty {
+            if groups.isEmpty, pending.isEmpty, declined.isEmpty {
                 Text(query.isEmpty ? "Nothing is saved yet." : "No memory matches.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -241,7 +245,11 @@ struct MemorySheet: View {
                         }
                     }
                     ForEach(groups) { group in
-                        Section(group.id) { ForEach(group.entries) { row($0) } }
+                        Section(group.title) { ForEach(group.entries) { row($0) } }
+                    }
+                    // Agents can't ask for these again, so say which they are.
+                    if !declined.isEmpty {
+                        Section("Declined") { ForEach(declined) { row($0) } }
                     }
                 }
                 .listStyle(.inset)
@@ -268,12 +276,12 @@ struct MemorySheet: View {
                     Spacer()
                     Button("Cancel") { editing = nil }
                     Button("Save") {
-                        center.edit(entry, title: titleDraft, body: bodyDraft)
-                        editing = nil
+                        center.edit(entry, title: titleDraft, body: bodyDraft) { editing = nil }
                     }
                     .disabled(titleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .controlSize(.small)
+                .disabled(center.busy.contains(entry.id))
             }
         } else {
             HStack(alignment: .top) {
@@ -291,10 +299,12 @@ struct MemorySheet: View {
                 .textSelection(.enabled)
                 Spacer(minLength: 8)
                 Menu {
-                    Button("Edit…") {
-                        titleDraft = entry.title
-                        bodyDraft = entry.body
-                        editing = entry.id
+                    if entry.status == .active {
+                        Button("Edit…") {
+                            titleDraft = entry.title
+                            bodyDraft = entry.body
+                            editing = entry.id
+                        }
                     }
                     if !entry.sourceSession.isEmpty {
                         Button("Open the Session That Saved It") {

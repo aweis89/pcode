@@ -8,7 +8,7 @@ import Foundation
 struct MemoryEntry: Identifiable, Equatable, Sendable {
     enum Status: String { case active, pending, declined }
     enum Action: String { case add, update, remove }
-    enum Scope: Equatable, Sendable {
+    enum Scope: Hashable, Sendable {
         /// Every project, for profiles that share memory.
         case shared
         /// Every project of one profile that keeps its own (its ID, lowercase).
@@ -108,13 +108,21 @@ final class MemoryCenter: ObservableObject {
 
     struct Change: Equatable {
         let id: String
+        /// The change Undo may take back: a later one, by an agent, is left alone.
+        let revision: Int
         let text: String
+    }
+
+    /// What a `pcode memory ... --json` change prints.
+    struct Outcome: Decodable, Equatable {
+        let id: String
+        let revision: Int
     }
 
     @Published private(set) var entries: [MemoryEntry] = []
     /// The window whose title bar shows the requests popover. It keeps the button there
     /// once the last request is settled, so its Undo can still be reached.
-    @Published var presenter: ObjectIdentifier?
+    @Published private(set) var presenter: ObjectIdentifier?
     /// The last change made here, which Undo takes back.
     @Published private(set) var lastChange: Change?
     @Published private(set) var failure: String?
@@ -123,6 +131,8 @@ final class MemoryCenter: ObservableObject {
     let root: URL
     private let watcher: ProjectFilesWatcher<MemoryEntry>
     private var subscription: AnyCancellable?
+    /// Counts dismissals, so a command that ends after its view closed leaves no old Undo.
+    private var noticeEpoch = 0
 
     init(root: URL) {
         self.root = root
@@ -143,6 +153,12 @@ final class MemoryCenter: ObservableObject {
 
     var pending: [MemoryEntry] { entries.filter { $0.status == .pending } }
 
+    func setPresented(_ presented: Bool, by window: AnyObject) {
+        let owner = ObjectIdentifier(window)
+        // SwiftUI can deliver one window's dismissal after another has taken over.
+        if presented { presenter = owner } else if presenter == owner { presenter = nil }
+    }
+
     func showsButton(in window: AnyObject) -> Bool {
         presenter == ObjectIdentifier(window) || entries.contains { $0.status == .pending }
     }
@@ -153,50 +169,63 @@ final class MemoryCenter: ObservableObject {
         return entries.first { $0.id == entry.target && $0.scope == entry.scope }
     }
 
-    func approve(_ entry: MemoryEntry) {
-        // An approved change or removal is undone on the entry it was about.
-        run("approve", entry.id, change: Change(
-            id: entry.action == .add ? entry.id : entry.target, text: "Approved “\(entry.title)”"))
-    }
+    func approve(_ entry: MemoryEntry) { run("approve", entry, done: "Approved “\(entry.title)”") }
 
-    func decline(_ entry: MemoryEntry) {
-        run("decline", entry.id, change: Change(id: entry.id, text: "Declined “\(entry.title)”"))
-    }
+    func decline(_ entry: MemoryEntry) { run("decline", entry, done: "Declined “\(entry.title)”") }
 
-    func delete(_ entry: MemoryEntry) {
-        run("delete", entry.id, change: Change(id: entry.id, text: "Deleted “\(entry.title)”"))
+    func delete(_ entry: MemoryEntry) { run("delete", entry, done: "Deleted “\(entry.title)”") }
+
+    /// `saved` runs only when pcode took the edit, so a refused draft stays open.
+    func edit(_ entry: MemoryEntry, title: String, body: String, saved: @escaping () -> Void) {
+        run("edit", id: entry.id, arguments: ["--title=\(title)", "--body=\(body)"],
+            done: "Edited “\(title)”", then: saved)
     }
 
     func undo() {
         guard let change = lastChange else { return }
-        run("undo", change.id, change: nil)
-    }
-
-    func edit(_ entry: MemoryEntry, title: String, body: String) {
-        run("edit", entry.id, arguments: ["--title=\(title)", "--body=\(body)"],
-            change: Change(id: entry.id, text: "Edited “\(title)”"))
+        run("undo", id: change.id, arguments: ["--revision=\(change.revision)"], done: nil)
     }
 
     func clearNotice() {
+        noticeEpoch += 1
         lastChange = nil
         failure = nil
     }
 
-    private func run(_ verb: String, _ id: String, arguments: [String] = [], change: Change?) {
+    private func run(_ verb: String, _ entry: MemoryEntry, done: String) {
+        run(verb, id: entry.id, done: done)
+    }
+
+    private func run(
+        _ verb: String, id: String, arguments: [String] = [], done: String?, then: (() -> Void)? = nil
+    ) {
         guard busy.insert(id).inserted else { return }
         failure = nil
+        let epoch = noticeEpoch
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = NativeCommands.runPcode(["memory", verb, id] + arguments, directory: NSHomeDirectory())
+            let result = NativeCommands.runPcode(
+                ["memory", verb, id, "--json"] + arguments, directory: NSHomeDirectory())
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy.remove(id)
+                if result.status == 0 { then?() }
+                guard epoch == self.noticeEpoch else { return }
                 if result.status == 0 {
-                    self.lastChange = change
+                    self.lastChange = done.flatMap { text in
+                        Self.outcome(result.output).map { Change(id: $0.id, revision: $0.revision, text: text) }
+                    }
                 } else {
+                    self.lastChange = nil
                     self.failure = Self.reason(result.output)
                 }
             }
         }
+    }
+
+    /// The JSON line in a command's output, past anything the login shell printed.
+    static func outcome(_ output: String) -> Outcome? {
+        output.split(whereSeparator: \.isNewline).reversed().lazy
+            .compactMap { try? JSONDecoder().decode(Outcome.self, from: Data($0.utf8)) }.first
     }
 
     /// The reason in a failed command's output (`pcode memory: <reason>`).

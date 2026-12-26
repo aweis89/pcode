@@ -24,6 +24,7 @@ import argparse
 import fcntl
 import json
 import os
+import shutil
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -282,8 +283,9 @@ class MemoryStore:
             for entry in entries:
                 if entry.title.casefold() != title.casefold() or entry.id == replaces:
                     continue
-                # A declined change to one entry says nothing about the same words as a new one.
-                if entry.status == "declined" and entry.target == replaces:
+                # What was declined is this text: not a better one, nor the user's own.
+                same = entry.target == replaces and (not replaces or entry.body == body)
+                if entry.status == "declined" and same and source_session:
                     raise MemoryStoreError(
                         "The user already declined this memory. Don't ask again."
                     )
@@ -325,6 +327,8 @@ class MemoryStore:
             title, body = _checked(
                 memory.title if title is None else title, memory.body if body is None else body
             )
+            if reason := problem(f"{title}\n{body}"):
+                raise MemoryStoreError(f"Not saved: {reason}.")
             return self._write(replace(memory, title=title, body=body))
 
     def request_removal(
@@ -340,6 +344,8 @@ class MemoryStore:
             for entry in entries:
                 if entry.action == "remove" and entry.target == memory_id:
                     if entry.status == "declined":
+                        if entry.updated_at < target.updated_at:
+                            continue  # The entry they kept has changed since.
                         raise MemoryStoreError("The user already chose to keep this memory.")
                     raise MemoryStoreError(
                         f"Its removal is already waiting for approval ({entry.id})."
@@ -401,19 +407,31 @@ class MemoryStore:
                         source_project=request.source_project,
                     )
                 )
-            self._remove(request.id)
+            # Without its history: undoing the request would bring it back and leave the change.
+            self._path(request.id).unlink(missing_ok=True)
+            shutil.rmtree(self.directory / ".history" / request.id, ignore_errors=True)
             return changed
 
     def decline(self, memory_id: str) -> Memory:
         with self._lock():
             return self._write(replace(self._pending(memory_id), status="declined"))
 
-    def undo(self, memory_id: str) -> Memory | None:
-        """Put back what the last change to `memory_id` replaced; None when that was nothing."""
+    def revision(self, memory_id: str) -> int:
+        """The number of the last change to `memory_id`; 0 when nothing can be undone."""
+        kept = self._history(memory_id)
+        return int(kept[-1].stem) if kept else 0
+
+    def undo(self, memory_id: str, *, revision: int | None = None) -> Memory | None:
+        """Put back what the last change to `memory_id` replaced; None when that was nothing.
+
+        With `revision`, only when that is still the last change.
+        """
         with self._lock():
             kept = self._history(memory_id)
             if not kept:
                 raise MemoryStoreError(f"Nothing to undo for memory {memory_id!r}.")
+            if revision is not None and revision != int(kept[-1].stem):
+                raise MemoryStoreError("This memory has changed again since, so it was left alone.")
             text = kept[-1].read_text(encoding="utf-8")
             if text:
                 _atomic_write(self._path(memory_id), text)
@@ -464,12 +482,14 @@ def session_memory(workspace: Path) -> SessionMemory:
     config = load_profiles()
     named = os.environ.get(PROFILE_ID_ENV, "").strip()
     profile_id = _effective_profile_id(workspace=None if named else workspace)
-    profile = config.profile(profile_id) or config.default
-    folder = f"profile-{profile.id.lower()}" if profile.own_memory else "global"
+    profile = config.profile(profile_id)
+    # A profile deleted under a running session, or an unreadable file: it may have kept its
+    # own memory, so never fall back to the shared one.
+    own = profile is None or profile.own_memory
     return SessionMemory(
         project=project_store(workspace),
-        shared=MemoryStore(memory_root() / folder),
-        saving=profile.memory_saving,
+        shared=MemoryStore(memory_root() / (f"profile-{profile_id.lower()}" if own else "global")),
+        saving="always_ask" if profile is None else profile.memory_saving,
     )
 
 
@@ -524,7 +544,9 @@ def search(memory: SessionMemory, query: str, *, limit: int = 8) -> list[dict]:
             if entry.id == needle:
                 score = 1000
             if (score or not words) and not problem(text):
-                scored.append((score, {"scope": scope, **entry.to_dict()}))
+                # Not where it came from: that names one project to the sessions of another.
+                found = {"id": entry.id, "title": entry.title, "body": entry.body}
+                scored.append((score, {"scope": scope, **found, "updated_at": entry.updated_at}))
     scored.sort(key=lambda item: -item[0])
     return [entry for _, entry in scored[:limit]]
 
@@ -569,7 +591,34 @@ def run_verb(verb: str, memory_id: str) -> str:
     if verb == "undo":
         return f"Restored: {result.title}" if result else f"Undone: {memory_id} is removed."
     done = {"approve": "Approved", "decline": "Declined", "delete": "Deleted"}[verb]
-    return f"{done}: {result.title}"
+    # An approved change is undone on the entry it changed, not on the request.
+    return f"{done}: {result.title}\n/memory undo {result.id}"
+
+
+def _change(args: argparse.Namespace) -> dict:
+    """Carry out a CLI verb; returns the entry's ID and the revision that undoes the change."""
+    from pcode.profile_secrets import AGENT_SHELL_ENV
+
+    if os.environ.get(AGENT_SHELL_ENV):
+        # Not a wall (an agent's shell can write the files), but it can't do it by mistake.
+        raise MemoryStoreError(
+            "Only the user settles memory requests. Agents use memory_save and memory_delete."
+        )
+    if args.command == "add":
+        store = project_store(args.project)
+        entry = store.save(" ".join(args.title))
+    elif args.command == "edit":
+        store = find_anywhere(args.id)
+        entry = store.edit(args.id, args.title, args.body)
+    elif args.command == "undo":
+        store = find_anywhere(args.id)
+        entry = store.undo(args.id, revision=args.revision)
+    else:
+        store = find_anywhere(args.id)
+        entry = getattr(store, args.command)(args.id)
+    memory_id = entry.id if entry else args.id
+    title = entry.title if entry else ""
+    return {"id": memory_id, "title": title, "revision": store.revision(memory_id)}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -578,18 +627,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     listing = commands.add_parser("list", help="List memories for a project (the default)")
     listing.add_argument("--json", action="store_true")
     listing.add_argument("-C", dest="project", default=".")
-    for verb in VERBS:
-        commands.add_parser(verb).add_argument("id")
-    edit = commands.add_parser("edit", help="Change an entry or a waiting request")
-    edit.add_argument("id")
-    edit.add_argument("--title")
-    edit.add_argument("--body")
+    changes = {verb: commands.add_parser(verb) for verb in (*VERBS, "edit", "add")}
+    for verb, change in changes.items():
+        change.add_argument("--json", action="store_true")
+        if verb != "add":
+            change.add_argument("id")
+    changes["undo"].add_argument("--revision", type=int, help="Only if this is the last change")
+    changes["edit"].add_argument("--title")
+    changes["edit"].add_argument("--body")
+    changes["add"].add_argument("title", nargs="+")
+    changes["add"].add_argument("-C", dest="project", default=".")
     args = parser.parse_args(argv)
     try:
-        if args.command in VERBS:
-            print(run_verb(args.command, args.id))
-        elif args.command == "edit":
-            print(f"Saved: {find_anywhere(args.id).edit(args.id, args.title, args.body).title}")
+        if args.command in changes:
+            done = _change(args)
+            print(json.dumps(done) if args.json else f"{done['id']}  {done['title'] or 'removed'}")
         else:
             memory = session_memory(Path(getattr(args, "project", ".")).resolve())
             if getattr(args, "json", False):
@@ -615,11 +667,21 @@ def describe(memory: SessionMemory) -> str:
     waiting = [m for s in ("project", "global") for m in memory.store(s).list("pending")]
     if waiting:
         verb = {"add": "", "update": "change: ", "remove": "remove: "}
-        lines = [f"  {item.id}  {verb[item.action]}{item.title}" for item in waiting]
+        titles = {m.id: m.title for s in ("project", "global") for m in memory.store(s).list()}
+        lines = []
+        for item in waiting:
+            lines.append(f"  {item.id}  {verb[item.action]}{item.title}")
+            if item.action == "update":
+                lines.append(f"            was: {titles.get(item.target, 'deleted')}")
+            lines += [f"            {line}" for line in item.body.splitlines()]
         sections.append("\n".join(["Waiting for you (/memory approve ID or decline ID)", *lines]))
     for scope, title in (("project", "This project"), ("global", "Every project")):
         entries = memory.store(scope).list("active")
         lines = [f"  {item.id}  {item.title}" for item in entries] or ["  (none)"]
         sections.append("\n".join([title, *lines]))
+    declined = [m for s in ("project", "global") for m in memory.store(s).list("declined")]
+    if declined:
+        lines = [f"  {item.id}  {item.title}" for item in declined]
+        sections.append("\n".join(["Declined (undo ID to reconsider)", *lines]))
     sections.append(f"Files: {memory.shared.directory}\n       {memory.project.directory}")
     return "\n\n".join(sections)
