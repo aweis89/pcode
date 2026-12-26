@@ -59,7 +59,7 @@ from pcode.message_queue import (
 )
 from pcode.model_commands import ModelCommands
 from pcode.model_completions import ModelCompletions
-from pcode.notifications import UNATTENDED_SOURCES
+from pcode.notifications import UNATTENDED_SOURCES, message_sent
 from pcode.preferences import (
     EFFORTS,
     SAVE_FLAG,
@@ -83,7 +83,6 @@ from pcode.session_names import SessionNames
 from pcode.session_overview import SessionOverview
 from pcode.shell_mode import execute, shell_command
 from pcode.side_questions import SideQuestions
-from pcode.steering import message_sent
 from pcode.tool_display import command_text, job_verdict
 
 if TYPE_CHECKING:

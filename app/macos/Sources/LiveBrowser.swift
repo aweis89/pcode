@@ -1176,9 +1176,12 @@ enum LiveBrowserScripts {
 
     private static func passwords(_ test: String) -> String {
         """
-        (() => { const find = (root) => [...root.querySelectorAll('*')].some(e =>
-            (e.matches('input[type=password], input[autocomplete=current-password]') && e.getClientRects().length && (\(test)))
-            || (e.shadowRoot && find(e.shadowRoot)));
+        (() => { const key = Symbol.for('pcode.credentialInputs');
+          if (!window[key]) Object.defineProperty(window, key, { value: new WeakSet() });
+          const seen = window[key];  // One shown as text by "show password" still asks for it.
+          const asks = (e) => { if (e.matches('input[type=password]')) seen.add(e); return seen.has(e); };
+          const find = (root) => [...root.querySelectorAll('*')].some(e =>
+            (asks(e) && e.getClientRects().length && (\(test))) || (e.shadowRoot && find(e.shadowRoot)));
           return document.readyState === 'loading' ? null : find(document); })()
         """
     }

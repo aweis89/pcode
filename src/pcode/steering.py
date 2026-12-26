@@ -176,20 +176,6 @@ def steering_mark(ctx) -> int:
     return sum(capability.deliveries for capability in _steering(ctx))
 
 
-_messages_sent = 0
-
-
-def message_sent() -> None:
-    """The user sent this process's session a message meant for the turn under way."""
-    global _messages_sent
-    _messages_sent += 1
-
-
-def messages_sent() -> int:
-    """For a sub-agent's waits: it has no steering of its own to see a message in."""
-    return _messages_sent
-
-
 async def wait_unless_steered(
     ctx,
     work,

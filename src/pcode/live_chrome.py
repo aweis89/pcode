@@ -113,7 +113,9 @@ def managed(executable: str) -> dict[str, str] | None:
     if not _forces_extensions(_bundle_id(executable)):
         return None
     instead = ""
-    for name in _UNMANAGED:
+    # With that set, choosing another in the settings would change nothing.
+    fixed = os.environ.get("PCODE_BROWSER_CHROME", "").strip()
+    for name in () if fixed else _UNMANAGED:
         app = APPLICATIONS / f"{name}.app"
         bundle_id = str(_plist(app / "Contents" / "Info.plist").get("CFBundleIdentifier") or "")
         if bundle_id and not _forces_extensions(bundle_id):

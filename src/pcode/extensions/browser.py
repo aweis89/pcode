@@ -30,7 +30,7 @@ from pcode.browser import STATE, TAB_MARK, show_remote_debugging_toggle
 from pcode.conversation_ids import base_conversation
 from pcode.live_browser import LiveBrowser
 from pcode.sessions import session_title
-from pcode.steering import WaitEnded, messages_sent, steering_mark, wait_unless_steered
+from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 from pcode.worker_channel import current_worker
 
 DELEGATE_INSTRUCTIONS = (
@@ -86,8 +86,8 @@ FILE_INSTRUCTIONS = (
     "their whole result, which the output limits store or trim like any large one. "
     "Screenshots are in CSS pixels, the coordinates `click('x,y')` takes. Clicking, typing, "
     "pressing a key, choosing, hovering and scrolling reply with what changed on the page, "
-    "not all of it, and with what the box or field you used now holds: there is no need to "
-    "check that again."
+    "not all of it, and with what became of the box or field you used, which needs no "
+    "second check unless the reply is unsure."
 )
 
 SUBAGENT_INSTRUCTIONS = (
@@ -355,11 +355,11 @@ def _capability(pcode, toolset):
         Args:
             reason: What they need to do, in a short sentence shown above the page.
         """
-        since, sent, worker = steering_mark(ctx), messages_sent(), current_worker()
+        since, sent, worker = steering_mark(ctx), notif.messages_sent(), current_worker()
 
         def messaged() -> bool:
             # To the session, whose own agent is the one to read it, or to this sub-agent.
-            return worker is not None and (messages_sent() != sent or bool(worker.inbox))
+            return worker is not None and (notif.messages_sent() != sent or bool(worker.inbox))
 
         await _start(pcode)
         if STATE.session.page is None:

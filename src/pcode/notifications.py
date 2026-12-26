@@ -229,6 +229,20 @@ def load_attention(session_dir: Path, session_id: str) -> SessionNotification | 
     return SessionNotification.from_dict(raw)
 
 
+_messages_sent = 0
+
+
+def message_sent() -> None:
+    """The user sent this process's session a message meant for the turn under way."""
+    global _messages_sent
+    _messages_sent += 1
+
+
+def messages_sent() -> int:
+    """For a sub-agent's waits: it has no steering of its own to see a message in."""
+    return _messages_sent
+
+
 def message_arrived(session_dir: Path, session_id: str, source: str = "") -> None:
     """A message reached the session, which settles whatever it had asked for.
 

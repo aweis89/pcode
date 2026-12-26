@@ -40,7 +40,7 @@ key. Only the question of who may drive goes through the host.
   and retries a plain protocol error until the tool times out.
 - `browser_request_human` also ends when the user sends a message: it may be the answer. A
   sub-agent has no steering, so its wait counts messages sent to the session
-  (`steering.messages_sent`) and watches its own inbox.
+  (`notifications.messages_sent`) and watches its own inbox.
 - An action the user cut into stays refused until it has unwound, even if they hand
   back first.
 - Scrolling and hovering while the agent is acting do nothing, so watching is safe.
