@@ -322,6 +322,88 @@ struct RecordedChangesTests {
         #expect(store.files(for: .session).map(\.added) == [1])
     }
 
+    private func made(
+        _ name: String, in repo: Repo, gone: Bool, commits: [String] = [], uncommitted: Bool = false, files: [[String: Any]]
+    ) -> [String: Any] {
+        [
+            "version": 1, "root": repo.url.path + "/.worktrees/" + name, "main": repo.url.path, "base": "master",
+            "head": commits.last ?? "", "uncommitted": uncommitted, "merged": false, "pushed": NSNull(),
+            "unlanded": commits, "commits": commits, "files": files, "gone": gone, "admin": "/x", "made": 1,
+        ]
+    }
+
+    private func decoded(_ worktrees: [[String: Any]]) throws -> RecordedChanges {
+        try JSONDecoder().decode(
+            RecordedChanges.self, from: JSONSerialization.data(withJSONObject: ["version": 1, "worktrees": worktrees]))
+    }
+
+    /// A session in the main checkout that made its worktrees itself, and removed them.
+    @Test func worktreesTheSessionMadeAndRemovedStillCount() async throws {
+        let repo = try Repo(branch: "master")
+        defer { try? FileManager.default.removeItem(at: repo.url) }
+        try repo.commit("a.txt", "one\n")
+        try repo.git("checkout", "-q", "-b", "first")
+        let first = try repo.commit("a.txt", "one\ntwo\n")
+        try repo.git("checkout", "-q", "-b", "second")
+        let second = try repo.commit("a.txt", "one\ntwo\nthree\n")
+        try repo.git("checkout", "-q", "master")
+        try repo.git("merge", "-q", "--ff-only", "first")
+        let change: [[String: Any]] = [["path": "a.txt", "names": [String](), "kind": "modified", "added": 1, "removed": 0]]
+        let recorded = try decoded([
+            made("first", in: repo, gone: true, commits: [first], files: change),
+            made("second", in: repo, gone: true, commits: [second], files: change),
+            made("unused", in: repo, gone: true, files: []),
+        ])
+
+        // One row for the file both changed, and none for edits made in worktrees that are gone.
+        let main = repo.url.path
+        let inside = ["first/a.txt", "unused/b.txt"].map { FileDiff(path: main + "/.worktrees/" + $0, added: 5) }
+        for isRunning in [true, false] {
+            #expect(recorded.files(with: inside, in: main, isRunning: isRunning).map(\.absolutePath) == [main + "/a.txt"])
+        }
+        #expect(recorded.diffs.map(\.added) == [2])
+        #expect(RecordedChanges.checkedPaths(recorded.diffs, recorded: recorded, in: main).isEmpty)
+        #expect(recorded.toAsk?.worktrees.count == 2)
+
+        let provider = GitDiffProvider()
+        #expect(await provider.mergeState(of: recorded) == .unmerged(base: "master"))
+        try repo.git("merge", "-q", "--ff-only", "second")
+        #expect(await provider.mergeState(of: recorded) == .merged(base: "master", pushed: nil))
+        // Merged isn't said while Git can't speak for one of them.
+        let lost = try decoded([
+            made("first", in: repo, gone: true, commits: [first], files: change),
+            made("lost", in: repo, gone: true, commits: [String(repeating: "a", count: 40)], files: change),
+        ])
+        #expect(await provider.mergeState(of: lost) == nil)
+
+        // An edit in the main checkout is not one of theirs, though the file is.
+        let store = SessionChangesStore(sessionDirectory: main)
+        store.setRecordedChanges(recorded, isRunning: false)
+        await store.loadRecordedPatches()
+        #expect(store.files(for: .session).map(\.added) == [2])
+        #expect(store.files(for: .session).first?.hunks.count == 2)
+        let edit = FileDiff(path: "a.txt", absolutePath: main + "/a.txt", added: 9)
+        #expect(recorded.files(with: [edit], in: main, isRunning: false).map(\.added) == [2, 9])
+        #expect(recorded.movedPaths([edit], in: main).isEmpty)
+    }
+
+    @Test func aWorktreeTheSessionMadeIsAskedWhileItIsThere() async throws {
+        let repo = try Repo(branch: "master")
+        defer { try? FileManager.default.removeItem(at: repo.url) }
+        try repo.commit("a.txt", "one\n")
+        try repo.git("worktree", "add", "-q", "-b", "topic", ".worktrees/topic")
+        let file = repo.url.path + "/.worktrees/topic/a.txt"
+        try "two\n".write(toFile: file, atomically: true, encoding: .utf8)
+        let recorded = try decoded([
+            made("topic", in: repo, gone: false, uncommitted: true, files: [
+                ["path": "a.txt", "names": [String](), "kind": "modified", "added": 1, "removed": 1]
+            ])
+        ])
+        #expect(recorded.diffs.map(\.absolutePath) == [file])
+        #expect(await GitDiffProvider().mergeState(of: recorded) == .uncommitted(base: "master"))
+        #expect(await GitDiffProvider().recordedPatches(of: recorded)?[file]?.added == 1)
+    }
+
     @Test func theEditStreamHasFilesOnlyShellCommandsChanged() {
         func diff(_ path: String, at seconds: TimeInterval, id: String? = nil, patch: String = "p") -> FileDiff {
             FileDiff(id: id, path: path, rawPatch: patch, lastModifiedAt: Date(timeIntervalSince1970: seconds))

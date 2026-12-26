@@ -644,13 +644,9 @@ struct GitDiffProvider: Sendable {
         }
     }
 
-    /// The patches behind a session's recorded changes, by path in its repository: its own
-    /// commits oldest first, then what is uncommitted in its worktree. They are there after a
-    /// merge, when nothing differs from the base branch any more, and after the worktree is
-    /// gone. Added up per file as `session_changes.py` counts them, less any commit Git has since
-    /// thrown away. Nil when Git can't say.
-    func recordedPatches(of recorded: RecordedChanges) async -> [String: FileDiff]? {
-        let directory = recorded.hasWorktree ? recorded.root : recorded.main
+    /// One worktree's part of `recordedPatches`, by path in the repository.
+    func patches(of recorded: RecordedWorktree) async -> [String: FileDiff]? {
+        let directory = recorded.place
         guard isExistingDirectory(directory) else { return nil }
         var files: [String: FileDiff] = [:]
         func add(_ diffs: [FileDiff]) {
@@ -721,10 +717,11 @@ struct GitDiffProvider: Sendable {
     /// Where recorded changes stand. With their worktree gone, that is whether the branch they
     /// were meant for has the commits made there, asked in the main checkout. Changes that
     /// were never committed went with the worktree, so nothing is said about them.
-    func mergeState(of recorded: RecordedChanges) async -> MergeState? {
+    func mergeState(of recorded: RecordedWorktree) async -> MergeState? {
         guard !recorded.files.isEmpty else { return nil }
         if recorded.hasWorktree {
-            let state = await mergeState(in: recorded.root, absolutePaths: recorded.diffs.compactMap(\.absolutePath))
+            let state = await mergeState(
+                in: recorded.root, absolutePaths: recorded.files.map { recorded.root + "/" + $0.path })
             // That asks about the commit checked out, which has only some of the session's.
             guard recorded.head.isEmpty, case .merged = state else { return state }
         } else if recorded.uncommitted {
@@ -1188,7 +1185,7 @@ struct GitDiffProvider: Sendable {
             .replacingOccurrences(of: "\\\\", with: "\\")
     }
 
-    private func mergeFileDiffs(_ lhs: FileDiff, _ rhs: FileDiff) -> FileDiff {
+    func mergeFileDiffs(_ lhs: FileDiff, _ rhs: FileDiff) -> FileDiff {
         let combinedPatch = [lhs.rawPatch, rhs.rawPatch]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
