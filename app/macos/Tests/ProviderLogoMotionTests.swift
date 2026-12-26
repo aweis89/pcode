@@ -69,6 +69,13 @@ struct ProviderLogoMotionTests {
         }
     }
 
+    @Test func antigravitySpinsAFullTurn() {
+        let gesture = ProviderLogoGesture(.antigravity)
+        #expect(gesture == .spin)
+        let half = gesture.transform(cycle: 0.5, amount: 1, size: 13)
+        #expect(half.m11 < -0.99 && half.m22 < -0.99)
+    }
+
     @Test func holdsStillWhileIdleOrWaitingOnTheUser() {
         for inView in [false, true] {
             #expect(LiveProviderLogo.activity(phase: "Thinking", isRunning: false, headingInView: inView) == nil)
