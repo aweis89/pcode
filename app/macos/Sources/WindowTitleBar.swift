@@ -182,7 +182,7 @@ struct WindowTitleBar: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ChromeStyle.frameBackground(for: NSColor(surfaceColors.background))
+            surfaceColors.frame
                 .allowsHitTesting(false)
             // Clicks that no title-bar control claims land here and move the window.
             WindowDragArea()

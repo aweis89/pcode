@@ -13,12 +13,23 @@ struct SurfaceColors: Equatable {
     var foreground: Color
     var divider: Color
     var backgroundOpacity: Double
+    /// The window frame is darker than a dark session (`AppCanvas.Tone.recessesFrame`).
+    var recessesFrame: Bool
 
-    init(background: Color, foreground: Color, divider: Color, backgroundOpacity: Double = 1) {
+    /// The sidebar, title bar and gutters around the panels: solid, no vibrancy behind it.
+    var frame: Color {
+        Color(nsColor: ChromeStyle.frameNSColor(for: NSColor(background), recessed: recessesFrame))
+    }
+
+    init(
+        background: Color, foreground: Color, divider: Color, backgroundOpacity: Double = 1,
+        recessesFrame: Bool = false
+    ) {
         self.background = background
         self.foreground = foreground
         self.divider = divider
         self.backgroundOpacity = backgroundOpacity
+        self.recessesFrame = recessesFrame
     }
 
     init(_ config: Ghostty.Config) {
@@ -26,7 +37,8 @@ struct SurfaceColors: Equatable {
             background: config.backgroundColor,
             foreground: config.foregroundColor,
             divider: config.splitDividerColor,
-            backgroundOpacity: config.backgroundOpacity)
+            backgroundOpacity: config.backgroundOpacity,
+            recessesFrame: Typography.shared.canvases?.dark.tone.recessesFrame ?? false)
     }
 
     /// Outside `pcodeGhostty(_:)` (tests, previews): system colours.

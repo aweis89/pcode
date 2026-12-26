@@ -99,16 +99,25 @@ private struct SettingsThemedPreview<Content: View>: View {
 
 struct SettingsPreviewChrome<Content: View>: View {
     let theme: TranscriptTheme
+    /// The window's sidebar colour, drawn as a sliver down the leading edge.
+    var frame: Color?
     let content: (TranscriptTheme) -> Content
+
+    private static var frameWidth: CGFloat { 10 }
 
     var body: some View {
         content(theme)
             .foregroundStyle(Color(nsColor: theme.foreground))
             .padding(10)
+            .padding(.leading, frame == nil ? 0 : Self.frameWidth)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(nsColor: theme.background)))
+            .background(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    Color(nsColor: theme.background)
+                    if let frame { frame.frame(width: Self.frameWidth) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
