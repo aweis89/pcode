@@ -11,7 +11,7 @@
 | `tasks` | On | `task_create`, `task_list`, `task_update`, `task_delete` for project [Task Board](app/board.md) items | `/extensions off tasks` |
 | `schedules` | On | `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` for [scheduled prompts](schedules.md) | `/extensions off schedules` |
 | `notify` | On | `ask_user` for questions with answers to pick from, and `notify_user` for blockers and notices, in Pcode.app | `/extensions off notify` |
-| `share_secret` | On | `request_secret` and `secret_request`, to use a password or key [without showing it to the model](#sharing-a-secret-with-the-agent) | `/extensions off share_secret` |
+| `share_secret` | On | `request_secret` and `secret_request`, to use a password or key [without showing it to the model](guide/sharing-secrets.md) | `/extensions off share_secret` |
 | `browser` | On (idle until enabled) | Use a [Chrome you share](app/browser.md) in Pcode.app, or one of your own from the terminal | `/browser` in Pcode.app · [Terminal commands](#browser-per-conversation) |
 | `gui_sandbox` | On (macOS; Pcode.app asks before each session uses it, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
@@ -168,23 +168,7 @@ Every command the model runs becomes a tracked **job** (`j1`, `j2`, ...) that ke
 
 ### Sharing a secret with the agent
 
-When a task needs a password, token or key, the agent asks for it with a masked prompt instead of in chat. It gets back only the name. You can also start it yourself:
-
-```text
-/secret STRIPE_KEY                   For commands the agent runs
-/secret STRIPE_KEY api.stripe.com    Only for HTTP requests to that host
-/secret                              List shared names and what they may be used for
-/secret forget STRIPE_KEY
-```
-
-- **For commands:** a command gets the value as an environment variable only when it names the secret. Other commands don't have it.
-- **For named hosts:** pcode sends the HTTP request itself, only to the hosts shown in the prompt and only over HTTPS (or to localhost). No command can read the value, so prefer this for keys that matter.
-- **Hidden in output:** pcode replaces the value, and common encodings of it such as base64, with `[secret:STRIPE_KEY]` in tool results, live output and everything it sends to the model. Values must be 8 to 8,192 characters: shorter ones can't be hidden reliably.
-- **Kept in memory:** a shared secret lasts until the session's pcode process ends. Tick **Save to this profile** to keep it with your [profile variables](configuration.md#profile-variables-and-secrets); the next session that needs it still asks, and you pick **Use Saved Value**.
-
-This protects against accidents, not against a command that sets out to leak the value. A command you share a secret with can write it to a file, transform it or send it somewhere. Its log holds the raw output while it runs, and is cleaned when it finishes. The log of a command that wasn't given the secret isn't cleaned, so `cat .env` leaves the value in that log on your disk, though the model still sees it hidden.
-
-`antigravity:` and `grok:` models can use shared secrets too. They run ordinary commands with their own terminal tool, and pcode lends them its shell for the ones that need a secret. pcode can't clean what their own tools print, so a value they read some other way (`cat .env`) reaches the model.
+When a task needs a password, token or key, the agent asks for it with a masked prompt instead of in chat, and gets back only the name. You can start it yourself with `/secret NAME`, or `/secret NAME HOST` to allow only HTTP requests to that host. See [Sharing secrets](guide/sharing-secrets.md) for when to use it, what it protects and what it doesn't.
 
 ## Web search
 

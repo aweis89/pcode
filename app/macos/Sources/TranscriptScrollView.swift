@@ -107,13 +107,9 @@ final class TranscriptNavigationButton: NSButton {
     }
 
     func applyTheme(_ theme: TranscriptTheme) {
-        let bg = theme.isDark
-            ? theme.background.blended(withFraction: 0.18, of: .white) ?? .windowBackgroundColor
-            : theme.background.blended(withFraction: 0.04, of: .black) ?? .windowBackgroundColor
-        let border = theme.foreground.withAlphaComponent(theme.isDark ? 0.18 : 0.14)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = bg.cgColor
-            layer?.borderColor = border.cgColor
+            layer?.backgroundColor = theme.floatingFill.cgColor
+            layer?.borderColor = theme.floatingBorder.cgColor
             layer?.shadowColor = NSColor.black.cgColor
         }
         contentTintColor = theme.foreground

@@ -381,6 +381,11 @@ enum TranscriptMarkdown {
         baseWeight: NSFont.Weight? = nil,
         inlineCodeFill: NSColor? = nil
     ) -> NSAttributedString {
+        if let parts = QuotedPrompt.parts(of: text) {
+            return attributedString(
+                forQuotedPrompt: parts, typography: typography, theme: theme,
+                baseWeight: baseWeight, inlineCodeFill: inlineCodeFill)
+        }
         let paragraph = NSMutableParagraphStyle()
         let lineHeight = typography.lineHeight()
         paragraph.minimumLineHeight = lineHeight
