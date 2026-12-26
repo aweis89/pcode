@@ -423,6 +423,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
             MainActor.assumeIsolated {
                 if newValue, !super.isFindBarVisible { transcriptDocumentView.onWillJump?() }
                 super.isFindBarVisible = newValue
+                tile()
                 transcriptDocumentView.isFinding = newValue
                 transcriptDocumentView.find.contentDidChange()
                 onFindBarChange?(newValue)
@@ -430,29 +431,30 @@ final class TranscriptScrollView: VirtualizedScrollView {
         }
     }
 
-    /// The finder's own bar goes in a row with the choice of what it looks through.
-    private var findBarRow: FindBarRow?
-    nonisolated override var findBarView: NSView? {
-        get { MainActor.assumeIsolated { findBarRow?.bar } }
-        set {
-            MainActor.assumeIsolated {
-                findBarRow = newValue.map { bar in
-                    FindBarRow(bar: bar, scope: transcriptDocumentView.findScope) { [weak self] scope in
-                        FindScope.saved = scope
-                        self?.transcriptDocumentView.findScope = scope
-                        // Look again from where the reader is, with the words already typed.
-                        self?.textFinder.cancelFindIndicator()
-                    }
-                }
-                super.findBarView = findBarRow
-            }
-        }
+    /// What Find looks through, at the end of the finder's own bar.
+    private(set) lazy var findScopeControl = FindScopeControl(scope: transcriptDocumentView.findScope) {
+        [weak self] scope in
+        FindScope.saved = scope
+        self?.transcriptDocumentView.findScope = scope
     }
 
-    nonisolated override func findBarViewDidChangeHeight() {
+    /// AppKit gives its bar the whole width, and shows only a bar that is this view's own
+    /// child: narrow it and use the room.
+    override func tile() {
+        super.tile()
         MainActor.assumeIsolated {
-            if let findBarRow { findBarRow.setFrameSize(CGSize(width: findBarRow.frame.width, height: findBarRow.bar.frame.height)) }
-            super.findBarViewDidChangeHeight()
+            guard isFindBarVisible, let bar = findBarView, bar.superview === self else {
+                if findScopeControl.superview != nil { findScopeControl.removeFromSuperview() }
+                return
+            }
+            let size = findScopeControl.fittingSize
+            // The bar needs its field and buttons; in a narrow pane the choice gives way.
+            guard bounds.width > 460 else { return findScopeControl.removeFromSuperview() }
+            if findScopeControl.superview !== self { addSubview(findScopeControl) }
+            bar.frame.size.width = max(0, bounds.width - size.width - 18)
+            findScopeControl.frame = CGRect(
+                x: bounds.width - size.width - 10, y: bar.frame.minY + ((min(bar.frame.height, 32) - size.height) / 2).rounded(),
+                width: size.width, height: size.height)
         }
     }
 

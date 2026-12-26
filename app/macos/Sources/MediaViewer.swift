@@ -18,7 +18,7 @@ final class MediaViewer: NSView {
     private let detail = NSTextField(labelWithString: "")
     private let header = NSStackView()
     private lazy var askButton = MediaIconButton("text.bubble", "Ask About This") { [weak self] in self?.askAbout() }
-    private lazy var areaButton = MediaIconButton("rectangle.dashed", "Ask about part of this (drag a box)") { [weak self] in
+    private(set) lazy var areaButton = MediaIconButton("rectangle.dashed", "Ask about part of this (drag a box)") { [weak self] in
         self?.toggleArea()
     }
     private lazy var trimButton = MediaIconButton("scissors", "Trim and save a copy") { [weak self] in self?.trim() }
@@ -400,7 +400,7 @@ final class MediaViewer: NSView {
 
     // MARK: Asking about an area
 
-    private func toggleArea() {
+    func toggleArea() {
         if area == nil { beginArea() } else { endArea() }
     }
 

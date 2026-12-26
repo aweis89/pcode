@@ -164,6 +164,7 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     var files: [URL] = []
     var ask: ((ComposerQuote) -> Void)?
     private(set) var isMissing = false
+    private var picture: NSImage?
     private let missing = NSImageView()
     private var dragStart: NSPoint?
     private var hasLoaded = false
@@ -172,11 +173,10 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
         self.file = file
         super.init(frame: .zero)
         wantsLayer = true
-        layerContentsRedrawPolicy = .never
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = radius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        layer?.contentsGravity = .resizeAspectFill
         layer?.borderWidth = 1
         missing.image = NSImage(systemSymbolName: "photo.badge.exclamationmark", accessibilityDescription: nil)
         missing.contentTintColor = .tertiaryLabelColor
@@ -220,9 +220,30 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     private func show(_ picture: CGImage?) {
         isMissing = picture == nil
         missing.isHidden = picture != nil
-        layer?.contents = picture
+        self.picture = picture.map { NSImage(cgImage: $0, size: .zero) }
+        needsDisplay = true
         if picture == nil { toolTip = "\(file.lastPathComponent) is no longer there" }
         applyColors()
+    }
+
+    /// Fills the view, cropping what doesn't fit; the top matters more than the bottom. Drawn,
+    /// not set as the layer's contents, which come out upside down inside SwiftUI.
+    override func draw(_ dirtyRect: NSRect) {
+        guard let picture, picture.size.width > 0, picture.size.height > 0 else { return }
+        let scale = max(bounds.width / picture.size.width, bounds.height / picture.size.height)
+        let size = CGSize(width: picture.size.width * scale, height: picture.size.height * scale)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        picture.draw(
+            in: CGRect(
+                x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 4, width: size.width,
+                height: size.height),
+            from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { needsDisplay = true }
     }
 
     private func applyColors() {
@@ -263,7 +284,6 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 4 else { return }
         dragStart = nil
         let item = NSDraggingItem(pasteboardWriter: file as NSURL)
-        let picture = (layer?.contents).map { NSImage(cgImage: $0 as! CGImage, size: .zero) }
         let size = MarkdownImage.enlarged(picture?.size ?? bounds.size, in: CGSize(width: 160, height: 160))
         let point = convert(event.locationInWindow, from: nil)
         item.setDraggingFrame(

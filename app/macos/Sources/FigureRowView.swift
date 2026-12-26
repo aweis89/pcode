@@ -252,8 +252,8 @@ final class ComparisonView: NSView, TranscriptControl {
             let width = min(size.width + 14, bounds.width / 2 - 12)
             label.isHidden = width < 24
             label.frame = CGRect(
-                x: index == 0 ? bounds.minX + 8 : bounds.maxX - width - 8, y: bounds.minY + 8, width: max(0, width),
-                height: size.height + 4)
+                x: index == 0 ? bounds.minX + 8 : bounds.maxX - width - 8, y: bounds.maxY - size.height - 8,
+                width: max(0, width), height: size.height)
         }
     }
 
@@ -352,6 +352,11 @@ final class ComparisonCanvas: NSView {
         grip.shadowOpacity = 0.35
         grip.shadowRadius = 3
         grip.shadowOffset = .zero
+        grip.contentsGravity = .center
+        let arrows = NSImage(systemSymbolName: "arrow.left.and.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .bold).applying(.init(paletteColors: [.darkGray])))
+        grip.contents = arrows?.layerContents(forContentsScale: 3)
+        grip.contentsScale = 3
         for part in [after, before, line, grip] { layer?.addSublayer(part) }
     }
 
@@ -407,6 +412,7 @@ final class ComparisonCanvas: NSView {
         line.frame = CGRect(x: x - thin / 2, y: 0, width: thin, height: bounds.height)
         grip.frame = CGRect(x: x - knob / 2, y: bounds.midY - knob / 2, width: knob, height: knob)
         grip.cornerRadius = knob / 2
+        grip.contentsScale = 3 * magnification
         line.isHidden = split <= 0 || split >= 1
         grip.isHidden = line.isHidden
         CATransaction.commit()

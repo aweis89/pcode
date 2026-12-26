@@ -29,6 +29,7 @@ final class AreaSelector: NSView {
         edge.lineWidth = 1.5
         for layer in [shade, edge] { self.layer?.addSublayer(layer) }
         button.bezelStyle = .push
+        button.bezelColor = .controlAccentColor
         button.controlSize = .large
         button.keyEquivalent = "\r"
         button.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
@@ -46,7 +47,7 @@ final class AreaSelector: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    @objc private func askPressed() { if let area { onAsk(area) } }
+    @objc func askPressed() { if let area { onAsk(area) } }
 
     func clear() {
         start = nil
@@ -80,7 +81,12 @@ final class AreaSelector: NSView {
         CGPoint(x: min(max(point.x, limits.minX), limits.maxX), y: min(max(point.y, limits.minY), limits.maxY))
     }
 
-    override func mouseDown(with event: NSEvent) { begin(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        // A window behind another passes the button's first click on to here.
+        if !button.isHidden, button.frame.contains(point) { return askPressed() }
+        begin(at: point)
+    }
     override func mouseDragged(with event: NSEvent) { extend(to: convert(event.locationInWindow, from: nil)) }
     override func mouseUp(with event: NSEvent) { end() }
     // A box over a picture that moved would mean another part of it.

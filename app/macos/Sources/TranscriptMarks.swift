@@ -198,7 +198,7 @@ private final class MarkLabel: NSView {
         layer?.backgroundColor = theme.floatingFill.cgColor
         layer?.borderColor = theme.foreground.withAlphaComponent(0.12).cgColor
         let natural = text.intrinsicContentSize
-        let width = min(Self.maxWidth, ceil(natural.width))
+        let width = min(Self.maxWidth, ceil(natural.width) + 4)
         text.frame = CGRect(x: 10, y: 5, width: width, height: ceil(natural.height))
         setFrameSize(CGSize(width: width + 20, height: ceil(natural.height) + 10))
     }

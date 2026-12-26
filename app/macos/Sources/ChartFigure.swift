@@ -18,7 +18,7 @@ struct ChartFigure: View {
     private var small: Font { .system(size: isLarge ? 13 : 11) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: liesDown ? 14 : 10) {
             header
             chart
                 .chartLegend(.hidden)

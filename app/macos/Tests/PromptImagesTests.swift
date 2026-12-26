@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -98,5 +99,35 @@ import Testing
         #expect(before > ThumbnailGrid.single.height)
         try FileManager.default.removeItem(at: folder)
         #expect(try height().0 == before)
+    }
+
+    /// The debug snapshots mirror an AppKit view inside SwiftUI, so ask AppKit itself.
+    @Test func aThumbnailIsTheRightWayUp() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let picture = NSImage(size: CGSize(width: 90, height: 60), flipped: true) { rect in
+            NSColor.blue.setFill()
+            rect.fill()
+            NSColor.red.setFill()
+            CGRect(x: 0, y: 0, width: 90, height: 30).fill()
+            return true
+        }
+        let file = folder.appendingPathComponent("flag.tiff")
+        try #require(picture.tiffRepresentation).write(to: file)
+        struct Host: NSViewRepresentable {
+            let view: ThumbnailView
+            func makeNSView(context: Context) -> ThumbnailView { view }
+            func updateNSView(_ view: ThumbnailView, context: Context) {}
+        }
+        let thumbnail = ThumbnailView(file: file)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 90, height: 60), styleMask: .borderless, backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: ScrollView(.horizontal) { Host(view: thumbnail).frame(width: 90, height: 60) })
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(400))
+        let shot = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: shot)
+        let top = try #require(shot.colorAt(x: shot.pixelsWide / 2, y: shot.pixelsHigh / 4)?.usingColorSpace(.sRGB))
+        #expect(top.redComponent > 0.6 && top.blueComponent < 0.4)
     }
 }
