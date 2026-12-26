@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 STEP_SECONDS = 30
+SETTLE_SECONDS = 5  # For a picture of the page as it was asked for.
 # Settings gives up on a quick check after 60 s, which must have cleaned up before then.
 QUICK_SECONDS = 40
 WIDTH, HEIGHT = 800, 600
@@ -126,18 +127,30 @@ async def _draws(session: _Session) -> None:
     frames: asyncio.Queue = asyncio.Queue()
     cdp.on("Page.screencastFrame", frames.put_nowait)
     await cdp.send("Page.startScreencast", {"format": "png", "maxWidth": 8192, "maxHeight": 8192})
-    picture = (await frames.get())["data"]
+    problem = "It draws no pages."
+    # The first frames can be from before the page took its size.
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(SETTLE_SECONDS):
+            while problem:
+                frame = await frames.get()
+                await cdp.send("Page.screencastFrameAck", {"sessionId": frame["sessionId"]})
+                problem = await _misdrawn(page, frame["data"])
     await cdp.send("Page.stopScreencast")
+    if problem:
+        raise Failed(problem)
+
+
+async def _misdrawn(page, picture: str) -> str:
+    """What is wrong with a picture of `_PAGE`, or ""."""
     drawn = struct.unpack(">II", base64.b64decode(picture)[16:24])
     if drawn != (WIDTH * SCALE, HEIGHT * SCALE):
-        raise Failed(f"It draws pages at the wrong size ({drawn[0]}x{drawn[1]}).")
+        return f"It draws pages at the wrong size ({drawn[0]}x{drawn[1]})."
     # Just inside the block's far corner, and just outside it.
     corner = (400 * SCALE, 300 * SCALE)
     points = [[corner[0] - 8, corner[1] - 8], [corner[0] + 8, corner[1] + 8]]
     inside, outside = await page.evaluate(_PIXELS, [picture, points])
     red = [colour[0] > 180 and colour[1] < 90 for colour in (inside, outside)]
-    if red != [True, False]:
-        raise Failed("It draws pages at the wrong size, so clicks would miss.")
+    return "" if red == [True, False] else "It draws pages at the wrong size, so clicks would miss."
 
 
 async def _acts(session: _Session) -> None:
