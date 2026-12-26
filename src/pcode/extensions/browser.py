@@ -117,7 +117,7 @@ async def _start(pcode, *, acting: bool = False) -> None:
     """
     await STATE.arm()
     if note := await STATE.ensure_chrome():
-        pcode.ui.notify(note)
+        pcode.ui.flash(note)
     if (live := STATE.live) is None or not STATE.enabled:  # They may have just quit it.
         return
     introduce = acting and not live.introduced
@@ -481,10 +481,6 @@ def setup(pcode) -> None:
     def turn_on() -> None:
         pcode.ui.request_reload()  # Waits out a running turn; refuses with no live session.
         STATE.enabled = True
-        pcode.ui.notify(
-            "Browser tools on for this conversation. Pages the model reads can act on "
-            "whatever you log in to there."
-        )
 
     def worth_offering() -> tuple[str, ...]:
         return ("off",) if STATE.enabled else ("attach",)
@@ -496,7 +492,7 @@ def setup(pcode) -> None:
         if not argument and STATE.enabled and STATE.window_gone:
             _spawn(_launch())
         elif not argument and STATE.enabled:
-            pcode.ui.notify(f"The browser is {STATE.describe()}. /browser off closes it.")
+            pcode.ui.flash(f"The agent's browser is {STATE.describe()}.")
         elif not argument:
             STATE.open()  # Refuses a setting it can't follow.
             try:
@@ -538,7 +534,7 @@ def setup(pcode) -> None:
             pcode.ui.request_reload()
             # The reload's `setup` closes it: a running turn keeps the tools until then.
             STATE.enabled = False
-            pcode.ui.notify("Browser off; it closes as its tools leave.")
+            pcode.ui.flash("Browser off.")
 
     async def _launch() -> None:
         try:

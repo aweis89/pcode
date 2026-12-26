@@ -146,7 +146,7 @@ class SessionNames:
     def cancel_background_rename(self) -> bool:
         """Ctrl+C with no turn running: a bare /rename's request is what is left to stop."""
         if stopped := self.cancel_rename():
-            self.view.note("Stopped asking the model for a name.")
+            self.view.flash("Stopped asking the model for a name.")
         return stopped
 
     def start_naming(self, prompt: str | None = None) -> None:

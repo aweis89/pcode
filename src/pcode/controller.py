@@ -568,6 +568,7 @@ class SessionController:
         self.skill_queued = False
         self.skill_mcp_requested: tuple[str, tuple[str, ...]] | None = None
         self.reload_requested = False
+        self.reload_typed = False  # By `/reload`, which nothing else confirms.
         self.reload_pending = False  # Asked for mid-turn; `consume` runs it between turns.
         self.logins = Logins(self)
         self.auth_retry = AuthRetry(self)
@@ -1367,7 +1368,7 @@ class SessionController:
             self.view.warning(str(error))
             self.view.session_changed()
             return
-        self.view.note(f"Default sandbox for new sessions set to {'on' if enabled else 'off'}.")
+        self.view.flash(f"Default sandbox for new sessions set to {'on' if enabled else 'off'}.")
         self.view.session_changed()
 
     async def set_live_browser(self, enabled: bool, window: str | None = None) -> dict[str, object]:
@@ -1682,7 +1683,7 @@ class SessionController:
     def _drop_messages(self) -> None:
         continuing = any(message.mode == "continue" for message in self.queue.waiting)
         if count := self.queue.drop_messages():
-            self.view.note(f"Cleared {count} queued message(s).")
+            self.view.flash(f"Cleared {count} queued message(s).")
         if continuing:
             self._finish_continue_row()
 
@@ -1778,11 +1779,11 @@ class SessionController:
         failed = self.turns.current if self.turns.current and self.turns.current.retry else None
         self.turns.to_continue = failed is not None
         if self.compact_task is not None and not self.compact_task.done():
-            self.view.note("Waiting for compaction to finish before moving.")
+            self.view.flash("Moving once compaction finishes.")
             await asyncio.wait({self.compact_task})
         await self.holds.until_free(HoldKind.BRANCH)  # Else it lands in a session that left.
         if self.turns.is_compacting:
-            self.view.note("Waiting for the turn's compaction to finish before moving.")
+            self.view.flash("Moving once compaction finishes.")
             await self.turns.compacted()
         turn = self.turns.current if self.turns.running else None
         if turn is not None:
@@ -2214,8 +2215,7 @@ class SessionController:
             self.view.note(
                 f"This prompt runs on {target.model}"
                 + (f" at {target.effort} effort" if target.effort else "")
-                + f"; the conversation stays on {self.model}. Another model starts "
-                "without the conversation's prompt cache, so it pays for the whole prompt."
+                + f", without the prompt cache. The conversation stays on {self.model}."
             )
         elif target.effort:
             self.view.note(f"This prompt runs at {target.effort} effort.")
@@ -2487,11 +2487,8 @@ class SessionController:
                 self.view.redraw()
                 return False
             reduced = not isinstance(visible, str) or visible != run.tool_result()
-            self.view.note(
-                "The model sees this command and its "
-                + ("reduced output" if reduced else "output")
-                + " with your next message."
-            )
+            seen = "a shortened version of this" if reduced else "this"
+            self.view.flash(f"The model sees {seen} with your next message.")
         self.activity.finish_prompt("done")
         self.view.redraw()
         return True
@@ -2725,7 +2722,7 @@ class SessionController:
             if not job.running:
                 raise ValueError(f"[{job.id}] has finished; nothing to watch.")
             self.watch_job(job.id)
-            self.view.note(f"Watching [{job.id}] {job.label()}; /jobs unwatch hides it.")
+            self.view.flash(f"Watching [{job.id}] {job.label()}.")
             return
         if action != "stop":
             raise ValueError("/jobs takes stop ID, stop all, watch ID, or unwatch.")
@@ -2752,7 +2749,7 @@ class SessionController:
             # the job's Activity row from it, and the idle watcher won't repeat it.
             self.report_finished_jobs(job.id)
         if not stopped:
-            self.view.note("Nothing was running.")
+            self.view.flash("Nothing was running.")
         # Now, not at the watcher's next tick: the rows answer this command.
         self.refresh_jobs()
 
@@ -2794,7 +2791,7 @@ class SessionController:
                 }
             handle.stop_requested = True
             handle.cancel()
-            self.view.note(f"Stopping worker {handle.id}.")
+            self.view.flash(f"Stopping worker {handle.id}.")
             return {"ok": True, "message": f"Stopping worker {handle.id}."}
 
         body = text.strip()
@@ -2811,13 +2808,13 @@ class SessionController:
             question.answer = body
             question.delivered = True
             question.answered.set()
-            self.view.note(f"Answered worker {handle.id}.")
+            self.view.flash(f"Answered worker {handle.id}.")
             return {"ok": True, "message": f"Answered worker {handle.id}."}
 
         if not handle.running:
             return {"ok": False, "message": f"Worker {handle.id} is {handle.status}."}
         handle.inbox.append(body)
-        self.view.note(f"Queued message for worker {handle.id}.")
+        self.view.flash(f"Queued message for worker {handle.id}.")
         return {"ok": True, "message": f"Queued for worker {handle.id}."}
 
     # --- Profile variables and secrets ---
@@ -2871,7 +2868,7 @@ class SessionController:
                     "Saved owner-only in this profile; never shown again or sent to the model.",
                 )
                 if not value:
-                    self.view.note("Nothing saved.")
+                    self.view.flash("Nothing saved.")
                     return
                 profile_secrets.set_variable(
                     profile_id, name, value, shell=True if len(parts) == 3 else None
@@ -2894,7 +2891,7 @@ class SessionController:
         # when it needs a value, so it sees the change now. The shell's
         # environment was fixed when the session started.
         profile_secrets.apply(profile_id)
-        self.view.note(f"{done}. Shell commands see the change from the next session.")
+        self.view.flash(f"{done}. Shell commands see the change from the next session.")
 
     async def secret(self, argument: str) -> None:
         await secret_sharing.run_command(self.view, argument)
@@ -3116,8 +3113,9 @@ class SessionController:
                 raise ValueError(f"Unknown extension '{name}'.{listing}")
             # Refuse before writing, so the preference cannot drift from the session.
             self.reload("")
+            self.reload_typed = False  # Said below, in its own words.
             set_enabled(name, action == "on")
-            self.view.note(f"Extension '{name}' turned {action}; reloading.")
+            self.view.flash(f"Extension '{name}' turned {action}.")
             return
         lines = self.extensions.report(self.workspace) if self.extensions else []
         if not lines:
@@ -3258,7 +3256,7 @@ class SessionController:
                 f"Not in the /model catalog, so check the spelling: {', '.join(unknown)}"
             )
         chosen = ", ".join(names) if names else "none; sub-agents run on the session's model"
-        self.view.note(f"Sub-agent models: {chosen}. Reloading.")
+        self.view.flash(f"Sub-agent models: {chosen}.")
 
     async def set_advisor(self, argument: str) -> None:
         """`/advisor` picks the advisor; `MODEL` or `off` sets it; `--save` makes it the default.
@@ -3328,7 +3326,7 @@ class SessionController:
                         "and wins at launch."
                     )
         chosen = f"{name} (next turn)" if name else "off"
-        self.view.note(f"Advisor: {chosen}.{saved}")
+        self.view.flash(f"Advisor: {chosen}.{saved}")
 
     def advisor_completions(self, argument: str):
         """Complete `/advisor`: a model from the /model catalog or `off`, then `--save`."""
@@ -3357,7 +3355,7 @@ class SessionController:
         self._check_reloadable()
         if self.activity.busy or self.activity.queued_prompts:
             raise ValueError("/reload is unavailable while working. Cancel or wait, then retry.")
-        self.reload_requested = True
+        self.reload_requested = self.reload_typed = True
 
     def _check_reloadable(self) -> None:
         if not self.model or not hasattr(self.runtime, "replace_agent"):
@@ -3375,7 +3373,7 @@ class SessionController:
         if self.activity.busy or self.activity.queued_prompts:
             if not self.reload_pending:
                 self.reload_pending = True
-                self._extension_notice("Extensions reload once the running work finishes.", "info")
+                self._extension_notice("Takes effect when the agent finishes.", "flash")
         else:
             self.reload_requested = True
 
@@ -3394,6 +3392,8 @@ class SessionController:
 
         self.reload_requested = False
         self.reload_pending = False
+        typed, self.reload_typed = self.reload_typed, False
+        known_failures = {e.name for e in self.extensions.failed} if self.extensions else set()
         if not self.advisor.chosen:
             self.advisor.name = saved_advisor()
             self.advisor._native.clear()
@@ -3415,20 +3415,21 @@ class SessionController:
         await self.runtime.refresh_context()
         self.register_extension_commands()
         self.view.session_changed()
-        count = len(loaded.extensions) - len(loaded.failed) - len(loaded.disabled)
-        summary = f"Reloaded {count} extension{'s' if count != 1 else ''}"
-        if loaded.disabled:
-            summary += f", {len(loaded.disabled)} off"
-        if loaded.failed:
-            summary += f", {len(loaded.failed)} failed"
-        # A changed tool list or instruction invalidates the cached prompt prefix.
-        self.view.note(f"{summary}. The next request rebuilds the prompt cache.")
-        for line in loaded.report(self.workspace):
-            self.view.note("Extension " + line)
+        # /extensions lists the rest. Whatever asked for the reload says what it did.
+        for extension in loaded.failed:
+            if typed or extension.name not in known_failures:
+                self.view.warning(f"Extension {extension.name}: {extension.state()}")
+        if typed:
+            count = len(loaded.extensions) - len(loaded.failed) - len(loaded.disabled)
+            self.view.flash(f"Reloaded {count} extension{'s' if count != 1 else ''}.")
 
     def _extension_notice(self, text: str, level: str) -> None:
         """Route an extension's notice to the transcript from any thread."""
-        show = {"warning": self.view.warning, "error": self.view.error}.get(level, self.view.note)
+        show = {
+            "warning": self.view.warning,
+            "error": self.view.error,
+            "flash": self.view.flash,
+        }.get(level, self.view.note)
         loop = self._loop
         if (
             loop is not None
@@ -3829,12 +3830,6 @@ class SessionController:
         self.agents_commands.keep_workers(workers)
         self.view.conversation_reset("New conversation")
         if not self.conductor_mode:
-            self.view.note(
-                "Context reset; MCP servers are off unless marked enabled. Screen cleared; "
-                "input history is unchanged."
-            )
-            if self.model and self.runtime.session:
-                self.view.note(f"Saving session: {self.runtime.session.info.id}")
             self.mcp_servers.defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
@@ -3872,10 +3867,7 @@ class SessionController:
         if error is not None:
             self.view.warning(f"Could not delete session {identity[:8]}: {error}")
         elif not self.conductor_mode:
-            self.view.note(
-                f"Deleted session {identity[:8]}. Context reset; MCP servers are off unless "
-                "marked enabled. Screen cleared; input history is unchanged."
-            )
+            self.view.flash(f"Deleted session {identity[:8]}.")
         if not self.conductor_mode:
             self.mcp_servers.defaults_requested = True
         # The old conversation's name leaves the tab with it.
@@ -3943,7 +3935,7 @@ class SessionController:
             provider = tokens[1]
             new_order = reorder_profiles(provider, tokens[2:])
             self.session_model.refresh(changed_provider=provider, failover_only=True)
-            self.view.note(f"Account rotation order for {provider}: {' -> '.join(new_order)}.")
+            self.view.flash(f"Account rotation order for {provider}: {' -> '.join(new_order)}.")
             return
         if action == "rename":
             if len(tokens) != 4:
@@ -3951,7 +3943,7 @@ class SessionController:
             provider, old_name, new_name = tokens[1], tokens[2], tokens[3]
             rename_profile(provider, old_name, new_name)
             self.session_model.refresh(changed_provider=provider, failover_only=True)
-            self.view.note(
+            self.view.flash(
                 f"Renamed account profile {provider}@{old_name} to {provider}@{new_name}."
             )
             return
@@ -3967,9 +3959,9 @@ class SessionController:
                 self.session_model.refresh(
                     changed_provider=provider, changed_profile=profile, failover_only=True
                 )
-                self.view.note(f"Removed account profile {provider}@{profile}.")
+                self.view.flash(f"Removed account profile {provider}@{profile}.")
             else:
-                self.view.note(f"No stored profile {provider}@{profile} to remove.")
+                self.view.flash(f"No stored profile {provider}@{profile} to remove.")
             return
         raise ValueError(
             "Usage: /accounts [list [PROVIDER] | order PROVIDER P1 P2 ... | "
@@ -4118,7 +4110,7 @@ class SessionController:
 
         current = getattr(self.runtime, "session", None)
         if current is not None and current.info.id == identity:
-            self.view.note("This session is already active.")
+            self.view.flash("This session is already active.")
             return
         saved = SavedSession.open(identity, self.session_dir, fork_if_open=True)
         previous = self.comparison
@@ -4200,7 +4192,7 @@ class SessionController:
         self.runtime = runtime
         self.mcp_servers.clear_status()
         if adopt_advisor(self.advisor, saved.info):
-            self.view.note(f"Advisor: {self.advisor.name or 'off'} (chosen in this session).")
+            self.view.flash(f"Advisor: {self.advisor.name or 'off'} (chosen in this session).")
         self._seen_stopped_host()
         self.side_questions.restore()
         self.effort.forget()  # a task's effort belongs to the conversation left
@@ -4428,10 +4420,7 @@ class SessionController:
         self.activity.turn_outcome = ""
         self.auth_retry.clear()
         self.view.show_branch()
-        self.view.note(
-            "Context switched; previous branches are kept. File changes and tool effects "
-            "are not undone."
-        )
+        self.view.flash("Switched branch. File changes are not undone.")
         return draft
 
     def command_failed(self, name: str, error: Exception) -> None:

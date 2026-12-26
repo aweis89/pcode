@@ -52,6 +52,8 @@ DEFAULT_FLAG = "DEFAULT_ENABLED"
 EXTENSION_GUIDE = Path(__file__).with_name("extension_guide.md")
 Notify = Callable[[str, str], None]
 LEVELS = ("info", "warning", "error")
+# What `ExtensionUI.flash` sends its text as; not a level, as nothing is kept of it.
+FLASH = "flash"
 
 
 def name_list(key: str) -> set[str]:
@@ -152,6 +154,14 @@ class ExtensionUI:
             raise ValueError(f"level must be one of {', '.join(LEVELS)}")
         if self._notify is not None:
             self._notify(str(text), level)
+
+    def flash(self, text: str) -> None:
+        """Confirm what the user just did, where it goes away by itself.
+
+        One short sentence. `notify` is for what they may want to read again.
+        """
+        if self._notify is not None:
+            self._notify(str(text), FLASH)
 
     def request_reload(self) -> None:
         """Ask for `/reload` once the terminal is idle.

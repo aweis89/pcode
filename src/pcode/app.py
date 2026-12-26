@@ -1434,7 +1434,7 @@ class PreviewApp:
             task = TaskStore(self.workspace).create(text)
         except (OSError, TaskError) as error:
             raise ValueError(str(error)) from None
-        self.transcript.note(f"Added to backlog ({task.id}): {task.title}")
+        self.transcript.flash(f"Added to backlog ({task.id}): {task.title}")
 
     # Session hosts: the conversation runs in another process (`pcode.host`)
     # and this terminal only renders it, so it can leave and come back.

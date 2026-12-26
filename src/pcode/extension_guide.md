@@ -220,6 +220,10 @@ for the delegate but never reaches the widget.
 `pcode.ui.notify(text, level="info" | "warning" | "error")` prints a transient
 line in the transcript. Safe to call from tools, hooks, and commands.
 
+`pcode.ui.flash(text)` confirms what a command did ("Plan mode on.") in a brief
+banner instead. Use it for one short sentence nobody needs to read again, and
+`notify` for a list, or anything to act on later.
+
 `pcode.ui.request_reload()` asks for `/reload` once the terminal is idle, for a
 command that changes what `setup` contributes (see the bundled `browser.py`,
 whose `/browser` adds tools). Mid-turn it waits for the turn to end, so

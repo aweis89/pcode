@@ -181,7 +181,7 @@ def setup(pcode) -> None:
     def ponytail(argument: str) -> None:
         wanted = argument.strip().lower()
         if not wanted or wanted == "status":
-            pcode.ui.notify(f"Ponytail is {current} ({source()}).")
+            pcode.ui.flash(f"Ponytail is {current} ({source()}).")
             return
         if wanted not in MODES:
             raise ValueError(f"Use one of {', '.join(MODES)}.")
@@ -196,7 +196,7 @@ def setup(pcode) -> None:
         if wanted != current:
             pcode.ui.request_reload()  # Waits out a running turn; refuses with no live session.
         write_mode(wanted)
-        pcode.ui.notify(
+        pcode.ui.flash(
             f"Ponytail {wanted}." if wanted != current else f"Ponytail is already {wanted}."
         )
 

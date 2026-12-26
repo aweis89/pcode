@@ -1024,17 +1024,17 @@ struct NativeSessionPaneContent: View {
 
     private func toastPill(_ toast: String) -> some View {
         Text(toast)
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(surfaceColors.foreground.opacity(0.88))
+            .font(.system(size: 11.5))
+            .foregroundStyle(surfaceColors.foreground.opacity(0.72))
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 11)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4)
             .background(
-                Capsule(style: .continuous)
+                // Rounds like a capsule on one line, and still fits two.
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(cardSurfaceColor)
-                    .shadow(color: .black.opacity(theme.isDark ? 0.30 : 0.10), radius: 8, y: 2))
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(surfaceColors.foreground.opacity(0.12), lineWidth: 1))
+                    .shadow(color: .black.opacity(theme.isDark ? 0.18 : 0.06), radius: 4, y: 1))
     }
 
     /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.

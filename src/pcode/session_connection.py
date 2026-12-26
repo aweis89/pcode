@@ -500,10 +500,7 @@ class SessionConnection:
         saved = getattr(self.runtime, "session", None)
         if not self.hosted and saved is not None and not self.move_when_idle:
             self.move_when_idle = True
-            self.transcript.note(
-                "This session moves into a background host once it is idle, so "
-                "switching to the other one leaves it running."
-            )
+            self.transcript.flash("This session keeps running in the background once it is idle.")
         self.queue_idle_move()
 
     def queue_idle_move(self) -> None:

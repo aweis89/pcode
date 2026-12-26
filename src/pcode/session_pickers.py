@@ -131,7 +131,7 @@ class SessionPickers:
         from pcode.sessions import session_root
 
         if not any_here:
-            self.transcript.note("No saved sessions for this workspace.")
+            self.transcript.flash("No saved sessions for this workspace.")
             return
         active_id = self.actions.active_session_id()
         async with self.popups.open(title="Sessions") as surface:
@@ -195,7 +195,7 @@ class SessionPickers:
         known = store.list(include_done=True, include_archived=True)
         all_tasks = [task for task in known if not task.archived]
         if not all_tasks:
-            self.transcript.note("No tasks yet. Add one with `/todo <title>`.")
+            self.transcript.flash("No tasks yet. Add one with `/todo <title>`.")
             return
         hosts = {}
         if any(task.session_id and not task.done for task in all_tasks):
@@ -268,13 +268,13 @@ class SessionPickers:
             await self.actions.open_saved_session(task.session_id, self.actions.active_session_id())
         elif action == "done":
             updated = store.update(task.id, done=True)
-            self.transcript.note(f"Marked {updated.id} done: {updated.title}")
+            self.transcript.flash(f"Marked {updated.id} done: {updated.title}")
         elif action == "reopen":
             updated = store.update(task.id, done=False)
-            self.transcript.note(f"Reopened {updated.id}: {updated.title}")
+            self.transcript.flash(f"Reopened {updated.id}: {updated.title}")
         elif action == "delete":
             removed = store.delete(task.id)
-            self.transcript.note(f"Deleted task {removed.id}: {removed.title}")
+            self.transcript.flash(f"Deleted task {removed.id}: {removed.title}")
         elif action == "take":
             claimed = store.claim(task.id)
             try:
@@ -320,4 +320,4 @@ class SessionPickers:
             # `TaskStore.list` skips a file that does not parse: say where it is.
             self.transcript.error(f"{error} Fix it in {path} or `/todo` will not list it.")
             return
-        self.transcript.note(f"Saved {edited.id}: {edited.title}")
+        self.transcript.flash(f"Saved {edited.id}: {edited.title}")

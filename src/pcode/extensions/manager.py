@@ -423,19 +423,15 @@ def setup(pcode) -> None:
             return None
         if word == "off" and not rest:
             if not active():
-                pcode.ui.notify("Manager mode is already off.")
+                pcode.ui.flash("Manager mode is already off.")
                 return None
             stop()
-            pcode.ui.notify("Manager mode off.")
+            pcode.ui.flash("Manager mode off.")
             return None
         request = rest.strip() if word == "on" else argument
         if not active():
             start("turned on by the user")
-        pcode.ui.notify(
-            "Manager mode on: opt-in manager memory (decisions/lessons), forced worktree "
-            "isolation (when worktree is on), and legacy manager fallbacks enabled. "
-            "/manager off to leave, /manager status to check on it."
-        )
+        pcode.ui.flash("Manager mode on. /manager status says what it does.")
         return request or None
 
     pcode.register_command(
