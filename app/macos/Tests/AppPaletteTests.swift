@@ -43,6 +43,16 @@ struct AppPaletteTests {
             let status = [AppPalette.Role.running, .attention, .success, .error].map { palette.pair($0) }
             #expect(Set(status.map(\.dark)).count == 4, "\(palette.id)")
             #expect(Set(status.map(\.light)).count == 4, "\(palette.id)")
+            // Not only unequal: far enough apart to tell at a glance.
+            for (i, a) in status.enumerated() {
+                for b in status[(i + 1)...] {
+                    for (x, y) in [(a.dark, b.dark), (a.light, b.light)] {
+                        let (p, q) = (OKLab(ThemeRGB(hex: x)), OKLab(ThemeRGB(hex: y)))
+                        let distance = hypot(hypot(p.l - q.l, p.a - q.a), p.b - q.b)
+                        #expect(distance > 0.08, "\(palette.id) \(a) \(b)")
+                    }
+                }
+            }
         }
     }
 
@@ -76,6 +86,64 @@ struct AppPaletteTests {
                 let asset = try #require(entry.color.components[name].flatMap(Double.init))
                 #expect(abs(asset - Double(value)) < 0.01, "\(name)")
             }
+        }
+    }
+
+    @Test(arguments: [
+        ("claude:claude-opus-5-6", AppPalette.ember),
+        ("claude@work:opus", .ember),
+        ("grok:claude-sonnet-5-6", .ember),
+        ("openrouter:anthropic/claude-opus-5.6", .ember),
+        ("bedrock:us.anthropic.claude-opus-5-6", .ember),
+        ("openai-codex:gpt-6.2-sol", .jade),
+        ("openai:o3", .jade),
+        ("antigravity:gemini-4-neon", .cobalt),
+        ("grok:grok-4.7", .graphite),
+        ("openrouter:x-ai/grok-4.7", .graphite),
+    ]) func modelsMatchTheirMakersPaletteThroughAnyProvider(model: String, palette: AppPalette) {
+        #expect(AppPalette.matching(model: model) == palette)
+    }
+
+    /// A gateway's name says nothing about whose model it serves.
+    @Test(arguments: ["grok:composer-2.5", "antigravity:mystery", "openai-chat:deepseek-v4", "ollama:qwen3-claude-distill", "auto", ""])
+    func otherModelsKeepThePickedPalette(model: String) {
+        #expect(AppPalette.matching(model: model) == nil)
+    }
+
+    @Test func matchModelIsOffUntilChosenAndLeavesTheCanvasAlone() {
+        let scratch = ScratchDefaults("palette-match")
+        defer { scratch.remove() }
+        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        typography.palette = .rose
+        #expect(typography.palette(forModel: "claude:opus") == .rose)
+        typography.matchesModel = true
+        #expect(typography.palette(forModel: "claude:opus") == .ember)
+        #expect(typography.palette(forModel: "ollama:qwen3") == .rose)
+        #expect(typography.canvases?.dark.palette == .rose)
+        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).matchesModel)
+        typography.reset()
+        #expect(!Typography(defaults: scratch.defaults, codeFamilyAvailable: true).matchesModel)
+    }
+
+    /// Two sessions side by side: each root's views, and the drawing code fed by them, take
+    /// their own palette rather than the app's.
+    @Test(arguments: [true, false]) func roleColorsFollowTheSessionTheyAreDrawnIn(dark: Bool) throws {
+        for palette in [AppPalette.ember, .cobalt] {
+            for (color, role) in [
+                (Color.pcodeRunning, AppPalette.Role.running), (.pcodeAttention, .attention), (.pcodeError, .error),
+            ] {
+                let drawn = ThemeRGB(nsColor: color.resolved(isDark: dark, palette: palette))
+                let pair = palette.pair(role)
+                #expect(drawn?.hexString == ThemeRGB(hex: dark ? pair.dark : pair.light).hexString)
+            }
+            let theme = TranscriptTheme.make(
+                background: dark ? .black : .white, foreground: dark ? .white : .black, palette: palette)
+            #expect(theme.accent == palette.color(.accent))
+            #expect(ThinkingCardView.thinkingTheme(theme).palette == palette)
+            let transcript = TranscriptScrollView(theme: .make(background: .black, foreground: .white))
+            transcript.transcriptDocumentView.updateAppearance(
+                typography: Typography.shared.snapshot, theme: theme)
+            #expect(transcript.transcriptDocumentView.reveals.look.params.tintColor == palette.color(.accent))
         }
     }
 

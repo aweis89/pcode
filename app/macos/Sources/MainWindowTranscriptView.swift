@@ -623,6 +623,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
 
 /// A session pane's live AppKit transcript, above its composer.
 struct MainWindowTranscriptView: View {
+    @Environment(\.pcodePalette) private var pcodePalette
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let sessionID: String?
     var hostID: String? = nil
@@ -698,7 +699,8 @@ struct MainWindowTranscriptView: View {
     private var transcriptTheme: TranscriptTheme {
         TranscriptTheme.make(
             background: baseBackgroundNSColor,
-            foreground: NSColor(surfaceColors.foreground))
+            foreground: NSColor(surfaceColors.foreground),
+            palette: pcodePalette)
     }
 
     private var colorScheme: ColorScheme {

@@ -4336,6 +4336,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard needsRemeasure || themeChanged else { return }
         typography = newTypography
         theme = newTheme
+        if themeChanged { reveals.look.params.tintColor = newTheme.accent }
         appearanceGeneration &+= 1
         clearAttributedCache()
         let nsAppearance = NSAppearance(named: newTheme.isDark ? .darkAqua : .aqua)
@@ -6468,7 +6469,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let out = NSMutableAttributedString()
         let labelAttrs: [NSAttributedString.Key: Any] = [
             .font: typography.proseNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight),
-            .foregroundColor: isSide ? NSColor.pcodeSideThread : theme.accent,
+            .foregroundColor: isSide ? theme.palette.color(.sideThread) : theme.accent,
             .paragraphStyle: labelStyle,
         ]
         // Main prompts carry no label: the card and accent bar already say

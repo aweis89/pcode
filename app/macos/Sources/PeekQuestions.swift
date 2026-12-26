@@ -132,7 +132,7 @@ private struct EarlierQuestionRow: View {
             ResultMarkdown(
                 markdown: answer.fullText, typography: typography.snapshot,
                 background: theme.background, foreground: theme.foreground,
-                isDark: theme.isDark, directory: directory, openFile: openFile)
+                isDark: theme.isDark, directory: directory, openFile: openFile, palette: theme.palette)
                 .equatable()
         case .missing: note("This turn ended without a final answer.")
         case .unreadable: note("Couldn't read this session's transcript.")
