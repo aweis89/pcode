@@ -16,7 +16,7 @@ brew install --cask aweis89/tap/pcode    # upgrade later with: brew upgrade --ca
 Open **Pcode** from Applications or Spotlight for a native workspace window with
 a project sidebar, transcript and composer, embedded shell (`⌘J`, reading your
 Ghostty config), and a right-hand inspector for live diffs, sub-agents,
-commands, and a built-in browser. See [Tour of Pcode.app](app/index.md). Its
+commands, and a browser you share with the agent. See [Tour of Pcode.app](app/index.md). Its
 Files editor also supports [language servers](language-servers.md).
 
 ### Terminal CLI (macOS and Linux)
@@ -47,8 +47,8 @@ You can switch models mid-turn without losing context, send a diff review or
 test sweep to a worker on another provider, or open a `/side` thread on a second
 model while the main turn keeps running.
 
-**In Pcode.app:** open **Settings…** (`⌘,`) → **Profiles** → **AI Logins** to
-sign in or configure API keys per profile, then press `⌘L` in any session to
+**In Pcode.app:** the first launch asks you to connect a provider. Add more in
+**Settings…** (`⌘,`) → **Providers**, then press `⌘L` in any session to
 pick a model. See [Settings, profiles and usage](app/settings.md).
 
 **In the terminal:** run `/login claude`, `/login antigravity` (requires the

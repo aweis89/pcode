@@ -112,10 +112,10 @@ enum SettingsSearch {
         static func quickKeys(_ setting: String) -> String { "shortcuts.quickKeys.\(setting)" }
         static func autoExpand(_ category: AutoExpand) -> String { "transcript.autoExpand.\(category.rawValue)" }
         static func languageServer(_ id: String) -> String { "languageServers.\(id)" }
-        static func login(_ provider: String) -> String { "profiles.login.\(provider)" }
+        static func provider(_ id: String) -> String { "providers.provider.\(id)" }
         /// Prefixes of the anchors above, which pane source spells as interpolations.
         static let dynamicPrefixes = [
-            "shortcuts.", "transcript.autoExpand.", "languageServers.", "profiles.login.",
+            "shortcuts.", "transcript.autoExpand.", "languageServers.", "providers.provider.", "extensions.",
         ]
     }
 
@@ -128,8 +128,6 @@ enum SettingsSearch {
                 Entry(.general, "general.sandbox", "Sandbox new sessions", in: "Sessions",
                       ["sandbox", "seatbelt", "isolation", "isolate", "restrict writes", "credentials", "security",
                        "safe mode", "composer toolbar"]),
-                Entry(.general, "general.taskBoard", "Show the Task Board", in: "Sessions",
-                      ["tasks", "kanban", "backlog", "todo", "board"]),
                 Entry(.general, "general.menuBar", "Show in menu bar", in: "Sessions",
                       ["menu bar", "status item", "menubar", "running", "waiting", "approve"]),
                 Entry(.general, "general.doneAfter", "Move to Done after", in: "Sessions",
@@ -162,7 +160,7 @@ enum SettingsSearch {
                 Entry(.appearance, "appearance.palette", "Colors", in: "Theme",
                       ["colours", "palette", "accent", "purple", "violet", "blue", "highlight", "buttons", "spinner"]),
                 Entry(.appearance, "appearance.windowAppearance", "Appearance", in: "Theme",
-                      ["dark mode", "light mode", "system appearance", "theme", "hard dark", "black", "oled"]),
+                      ["dark mode", "light mode", "system appearance", "theme", "soft dark", "hard dark", "black", "oled", "dim"]),
                 Entry(.appearance, "appearance.proseColor", "Agent prose", in: "Theme",
                       ["prose color", "text color", "answer color", "contrast", "foreground"]),
                 Entry(.appearance, "appearance.usesGhosttyThemes", "Use Ghostty themes", in: "Ghostty Themes",
@@ -262,18 +260,33 @@ enum SettingsSearch {
                 }
             }
             return rows
+        case .providers:
+            let words = ["login", "sign in", "sign out", "account", "auth", "subscription", "plan", "provider"]
+            // The plans by name; API providers are found through the pane's own filter.
+            let plans = [("claude", "Claude"), ("openai-codex", "ChatGPT"), ("antigravity", "Antigravity"),
+                         ("grok", "Grok Build")]
+            return plans.map { id, label in
+                Entry(.providers, Anchor.provider(id), "\(label) login", in: "Plans", words + [id])
+            } + [
+                Entry(.providers, "providers.apiKeys", "API keys", in: "Providers",
+                      ["api key", "token", "anthropic", "openai", "google", "gemini", "openrouter", "xai", "groq",
+                       "deepseek", "azure", "bedrock", "aws", "vertex", "ollama", "vllm", "local", "cloud"]),
+                Entry(.providers, "providers.defaultModel", "Default model for new sessions", in: "Providers",
+                      ["default model", "new sessions", "starting model"]),
+            ]
+        case .extensions:
+            return AppExtension.allCases.map { item in
+                Entry(.extensions, item.settingsAnchor, item.title, in: "Built-in",
+                      ["add", "extension", "plugin"] + item.keywords)
+            }
         case .profiles:
             var rows: [Entry] = [
                 Entry(.profiles, "profiles.profile", "Editing profile", in: "Profile",
                       ["profile", "account", "accounts", "add profile", "delete profile", "rename", "switch profile"]),
                 Entry(.profiles, "profiles.folders", "Profile folders", in: "Folders",
                       ["folder", "directories", "projects", "add folder", "work"]),
-            ]
-            rows += ProfileStore.orderedAuthProviders.map { provider in
-                Entry(.profiles, Anchor.login(provider.id), "\(provider.label) login", in: "AI Logins",
-                      ["login", "sign in", "sign out", "account", "auth", "subscription"])
-            }
-            rows += [
+                Entry(.profiles, "profiles.providers", "AI logins for this profile", in: "AI Providers",
+                      ["logins", "accounts"]),
                 Entry(.profiles, "profiles.fallbacks", "Rate-limit backups", in: "Rate-Limit Backups",
                       ["fallback", "backup model", "model", "rate limit", "quota", "chains"]),
                 Entry(.profiles, "profiles.mcp", "MCP servers", in: "MCP Servers",
@@ -354,9 +367,11 @@ extension SettingsPane {
         case .editor: ["vi", "vim", "emacs", "key bindings", "composer"]
         case .speech: ["dictation", "voice", "microphone", "transcription", "vocabulary"]
         case .shortcuts: ["keyboard", "hotkeys", "key bindings", "rebind"]
-        case .profiles: ["accounts", "logins", "mcp", "environment", "secrets", "folders"]
+        case .providers: ["ai", "models", "accounts", "logins", "api keys", "subscriptions", "setup"]
+        case .profiles: ["accounts", "mcp", "environment", "secrets", "folders"]
         case .agents: ["workers", "sub-agents", "subagents", "delegation", "worker models", "limits", "quota",
                        "usage", "model teams", "advanced", "gui sandbox"]
+        case .extensions: ["plugins", "add-ons", "pages", "sidebar"]
         case .notifications: ["alerts", "banners", "sounds", "badge"]
         case .languageServers: ["lsp", "completions", "go to definition"]
         }

@@ -3,9 +3,10 @@ import SwiftUI
 
 /// Shared visual tokens for Pcode's outer window chrome and inset rounded content panels.
 ///
-/// The sidebar, window title bar, and inter-panel channels share one slightly-lifted
-/// outer frame surface, while the main chat canvas and right Inspector pane sit inside it
-/// as matching inset deeper-dark rounded panels separated by a clean channel.
+/// The sidebar, window title bar, and inter-panel channels share one outer frame surface,
+/// slightly lifted from the panels (or, in Soft Dark, sunk below them), while the main chat
+/// canvas and right Inspector pane sit inside it as matching inset rounded panels separated
+/// by a clean channel.
 enum ChromeStyle {
     /// Corner radius for the inset main chat canvas and right Inspector panels.
     static let panelCornerRadius: CGFloat = 11
@@ -19,16 +20,23 @@ enum ChromeStyle {
 
     /// Unified outer frame color for the title bar, sidebar backdrop, and panel channels.
     ///
-    /// Matches `SurfaceColors.sidebarBackground` so the sidebar, title bar, and panel
-    /// gutters form one seamless surface across both dark and light Ghostty themes.
-    static func frameNSColor(for base: NSColor) -> NSColor {
-        let tint: NSColor = base.isLightColor ? .black : .white
-        let fraction: CGFloat = base.isLightColor ? 0.035 : 0.06
+    /// Views read it as `SurfaceColors.frame`, so the sidebar, title bar, and panel gutters
+    /// form one seamless surface across both dark and light Ghostty themes. `recessed` sinks
+    /// a dark frame below the session (Soft Dark); a light one is already darker than it,
+    /// and a nearly black one (the user's own Ghostty `background`) has no room to sink.
+    static func frameNSColor(for base: NSColor, recessed: Bool = false) -> NSColor {
+        let isLight = base.isLightColor
+        let recessed = recessed && (base.usingColorSpace(.sRGB)?.brightnessComponent ?? 0) > 0.1
+        let tint: NSColor = isLight || recessed ? .black : .white
+        let fraction: CGFloat = isLight ? 0.035 : recessed ? 0.28 : 0.06
         return base.blended(withFraction: fraction, of: tint) ?? base
     }
 
-    static func frameBackground(for base: NSColor) -> Color {
-        Color(nsColor: frameNSColor(for: base))
+    /// Peek's drawer, which lies on the session: always raised off it, whichever way the frame
+    /// goes. A recessed frame already sets the drawer off, so it needs less lift there.
+    static func peekDrawerNSColor(for base: NSColor, recessedFrame: Bool = false) -> NSColor {
+        guard recessedFrame, !base.isLightColor else { return frameNSColor(for: base) }
+        return base.blended(withFraction: 0.04, of: .white) ?? base
     }
 
     /// Subtle low-contrast hairline border framing each inset rounded panel.

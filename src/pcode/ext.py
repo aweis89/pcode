@@ -136,6 +136,7 @@ class ExtensionUI:
         confirm: Callable[[str, str, str, str, str], Awaitable[bool]] | None = None,
         workspace_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
         gui_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
+        share_secret: Callable[[dict], Awaitable[dict | None]] | None = None,
     ) -> None:
         self._notify = notify
         self._request_reload = request_reload
@@ -143,6 +144,7 @@ class ExtensionUI:
         self._confirm = confirm
         self._workspace_action = workspace_action
         self._gui_action = gui_action
+        self._share_secret = share_secret
 
     def notify(self, text: str, level: str = "info") -> None:
         """Print a transient notice in the transcript."""
@@ -212,6 +214,10 @@ class ExtensionUI:
         if self._confirm is None:
             return False
         return bool(await self._confirm(title, message, detail, allow_label, deny_label, code))
+
+    async def share_secret(self, request: dict) -> dict | None:
+        """Ask the user for a secret (`pcode.secret_sharing`); None when nobody can be asked."""
+        return None if self._share_secret is None else await self._share_secret(request)
 
 
 class ExtensionAPI:

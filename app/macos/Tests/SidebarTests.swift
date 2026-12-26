@@ -113,7 +113,8 @@ struct SidebarTests {
     }
 
     @Test func sidebarSwipeStepsOneTabThroughEveryTabInCustomOrder() {
-        let spaces = WorkspaceSurface.available(boardEnabled: true, order: "terminal,sessions,board")
+        let spaces = WorkspaceSurface.available(
+            added: Set(AppExtension.allCases), open: SpaceLayout(), order: "terminal,sessions,board,browser")
         #expect(spaces == [.terminal, .sessions, .board])
         var visited = [spaces[0]]
         while let next = SidebarSwipe.destination(1, from: visited.last!, in: spaces) { visited.append(next) }
@@ -122,8 +123,9 @@ struct SidebarTests {
         #expect(SidebarSwipe.destination(-1, from: .terminal, in: spaces) == nil)
         #expect(SidebarSwipe.destination(0.4, from: .sessions, in: spaces) == nil)
         #expect(SidebarSwipe.destination(1, from: .board,
-                                              in: WorkspaceSurface.available(boardEnabled: false)) == nil)
-        let noBoard = WorkspaceSurface.available(boardEnabled: false, order: "terminal,board,sessions")
+                                              in: [.sessions, .terminal]) == nil)
+        let noBoard = WorkspaceSurface.available(
+            added: [.terminal], open: SpaceLayout(), order: "terminal,board,sessions")
         #expect(noBoard == [.terminal, .sessions])
         #expect(SidebarSwipe.destination(1, from: .terminal, in: noBoard) == .sessions)
     }

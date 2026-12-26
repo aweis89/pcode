@@ -79,7 +79,8 @@ struct SettingsSearchTests {
     @Test func controlsAndSynonymsFindTheirRowsInEveryPane() {
         let cases: [(String, String)] = [
             ("model access", "general.modelAccess"),
-            ("model", "general.conductorModel"),
+            ("model", "providers.defaultModel"),
+            ("conductor model", "general.conductorModel"),
             ("keep awake", "general.keepAwake"),
             ("code font", "appearance.codeFont"),
             ("text size", "appearance.size"),
@@ -92,9 +93,11 @@ struct SettingsSearchTests {
             ("quota spill", "agents.advanced.spill"),
             ("worker effort", "agents.workerModels"),
             ("keyboard terminal", "shortcuts.showTerminal"),
-            ("api key", "profiles.env"),
+            ("api key", "providers.apiKeys"),
             ("mcp servers", "profiles.mcp"),
-            ("claude login", "profiles.login.claude"),
+            ("claude login", "providers.provider.claude"),
+            ("openrouter", "providers.apiKeys"),
+            ("default model", "providers.defaultModel"),
             ("adblock", "browser.contentBlocking"),
             ("search engine", "browser.searchEngine"),
             ("default browser", "browser.openLinks"),

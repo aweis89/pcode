@@ -68,8 +68,8 @@ enum WindowTitleBarMetrics {
 
     /// Where content may start: past the traffic lights, the space switcher when the sidebar
     /// is hidden, and the sidebar, Back and Forward buttons.
-    static func leadingClearance(windowInset: CGFloat, sidebarVisible: Bool, boardEnabled: Bool) -> CGFloat {
-        windowInset + DestinationLayout.compactWidth(sidebarVisible: sidebarVisible, boardEnabled: boardEnabled)
+    static func leadingClearance(windowInset: CGFloat, sidebarVisible: Bool, tabCount: Int) -> CGFloat {
+        windowInset + DestinationLayout.compactWidth(sidebarVisible: sidebarVisible, tabCount: tabCount)
             + 3 * toggleWidth + 2 * toggleSpacing + 8
     }
 
@@ -98,7 +98,7 @@ struct WindowTitleBar: View {
     let titleSpan: SessionTitles.Span?
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
-    @ObservedObject private var taskBoard = TaskBoardVisibility.shared
+    @ObservedObject private var extensions = ExtensionStore.shared
     @ObservedObject private var quickKeys = QuickKeysStore.shared
     @Environment(\.controlActiveState) private var controlActiveState
     @AppStorage(NotificationSettings.badgeKey) private var showBadge = true
@@ -107,7 +107,7 @@ struct WindowTitleBar: View {
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
 
     private var spaces: [WorkspaceSurface] {
-        WorkspaceSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder)
+        workspace.tabs(order: surfaceOrder)
     }
 
     private var windowInset: CGFloat {
@@ -119,7 +119,7 @@ struct WindowTitleBar: View {
     }
 
     private var leadingClearance: CGFloat {
-        windowInset + DestinationLayout.compactWidth(sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled)
+        windowInset + DestinationLayout.compactWidth(sidebarVisible: sidebar.visible, tabCount: spaces.count)
     }
 
     private var titlebarColorScheme: ColorScheme {
@@ -159,14 +159,14 @@ struct WindowTitleBar: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ChromeStyle.frameBackground(for: NSColor(surfaceColors.background))
+            surfaceColors.frame
                 .allowsHitTesting(false)
             // Clicks that no title-bar control claims land here and move the window.
             WindowDragArea()
 
             Group {
                 let leading = WindowTitleBarMetrics.leadingClearance(
-                    windowInset: windowInset, sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled)
+                    windowInset: windowInset, sidebarVisible: sidebar.visible, tabCount: spaces.count)
                 let trailing = trailingClearance
                 if sessionVisible, let pane = workspace.selectedPane {
                     if let titles, let titleSpan {
@@ -199,7 +199,7 @@ struct WindowTitleBar: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 0) {
-                if !sidebar.visible {
+                if !sidebar.visible, spaces.count > 1 {
                     SpaceSwitcher(workspace: workspace, spaces: spaces, compact: true)
                     TitleBarDivider()
                 }
@@ -329,6 +329,7 @@ struct SpaceSwitcher: View {
     let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var swipe: SpaceSwipeProgress
+    @ObservedObject private var extensions = ExtensionStore.shared
     @AppStorage(WorkspaceSurface.orderKey) private var order = ""
     @State private var switcherID = UUID()
 
@@ -435,6 +436,14 @@ struct SpaceSwitcher: View {
         } else {
             Button("Open in Split") { workspace.splitWith(space) }.disabled(layout.focused == space)
         }
+        if let item = AppExtension(space) {
+            Divider()
+            if extensions.isAdded(item) {
+                Button("Remove \(item.title)") { extensions.set(item, added: false) }
+            } else {
+                Button("Keep in Sidebar") { extensions.set(item, added: true) }
+            }
+        }
     }
 }
 
@@ -487,6 +496,7 @@ private struct SpaceLayoutMenu: View {
                     Button(space.rawValue.capitalized) { workspace.splitWith(space) }
                 }
             }
+            .disabled(spaces.allSatisfy { layout.visible.contains($0) })
             Divider()
             Group {
                 Button("Swap Sides") { workspace.swapSpaces() }

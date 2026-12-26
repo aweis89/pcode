@@ -147,6 +147,9 @@ struct ProjectLauncher: View {
                     }
                     .padding(.horizontal, 24)
 
+                    ProviderSetupNotice()
+                        .frame(maxWidth: 520)
+
                     launcherCard(items: items, activeIndex: activeIndex)
                         .frame(maxWidth: 520)
                         .shadow(color: .black.opacity(0.22), radius: 14, y: 6)

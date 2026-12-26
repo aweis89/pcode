@@ -48,6 +48,8 @@ CREDENTIAL_ENV_VARS = (
 )
 
 AUTH_PROVIDERS = ("claude", "openai-codex", "antigravity")
+# Logins kept by a CLI for the whole machine: a profile can start one, not remove it.
+SHARED_LOGIN_PROVIDERS = ("grok", "google-cloud")
 PROFILE_AUTH_COMMAND = "--profile-auth"
 
 
@@ -626,6 +628,18 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
             await antigravity_login(notify, read_code)
             notify("Signed in to Antigravity.")
             return 0
+        if provider == "grok":
+            from pcode.grok_login import grok_login
+
+            await grok_login(notify)
+            notify("Signed in to Grok Build.")
+            return 0
+        if provider == "google-cloud":
+            from pcode.google_cloud_login import google_cloud_login
+
+            await google_cloud_login(notify)
+            notify("Signed in to Google Cloud.")
+            return 0
     except LoginError as error:
         print(str(error), file=sys.stderr, flush=True)
         return 1
@@ -693,8 +707,17 @@ def run_profile_auth_cli(argv: list[str]) -> int:
         }
         print(json.dumps(payload, separators=(",", ":")))
         return 0
-    if action == "login" and len(args) == 2 and args[1] in AUTH_PROVIDERS:
-        return asyncio.run(_run_profile_login(args[1], resolved.profile.is_default))
+    if (
+        action == "login"
+        and len(args) == 2
+        and args[1] in (*AUTH_PROVIDERS, *SHARED_LOGIN_PROVIDERS)
+    ):
+        code = asyncio.run(_run_profile_login(args[1], resolved.profile.is_default))
+        if code == 0:
+            from pcode.provider_setup import ensure_default_model
+
+            ensure_default_model(resolved, args[1])
+        return code
     if action == "logout" and len(args) == 2 and args[1] in AUTH_PROVIDERS:
         return _run_profile_logout(args[1], resolved.profile.is_default)
     from pcode.profile_settings_cli import run
@@ -703,7 +726,8 @@ def run_profile_auth_cli(argv: list[str]) -> int:
         return code
     print(
         f"Usage: pcode {PROFILE_AUTH_COMMAND} "
-        "<status|login <provider>|logout <provider>|mcp-status|mcp-login NAME|"
+        "<status|login <provider>|logout <provider>|providers|provider-connect ID|"
+        "provider-disconnect ID|provider-default MODEL|mcp-status|mcp-login NAME|"
         "mcp-logout NAME|mcp-default NAME on|off|inherit|mcp-add NAME URL [...]|"
         "mcp-remove NAME|env-list|env-set NAME [--shell]|env-unset NAME|"
         "env-shell NAME on|off|fallback-catalog|team-save NAME LEAD WORKER|"

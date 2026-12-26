@@ -232,7 +232,7 @@ extension NativeCommands {
         case .todo(let text):
             guard let workspace else { return }
             guard MainActor.assumeIsolated({ TaskBoardVisibility.shared.enabled }) else {
-                toast("/todo needs the Task Board: turn it on in Settings > General > Task Board.")
+                toast("/todo needs the Board: add it in Settings > Extensions.")
                 return
             }
             let project = pane.map { workspace.projectPath(for: $0) } ?? session.directory

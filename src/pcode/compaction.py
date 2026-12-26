@@ -378,6 +378,7 @@ async def summarize(
     from pcode.antigravity import unwrap
     from pcode.model_metadata import refresh_context
     from pcode.openai_region import track
+    from pcode.secret_redaction import redact_messages
 
     model = track(infer_model(model)) if isinstance(model, str) else model
     native = unwrap(model)
@@ -386,6 +387,8 @@ async def summarize(
         # only a side session can summarize a history handed to it.
         raise CompactionError(f"{native.backend.label} compacts its own context; use /compact.")
     await refresh_context(model)
+    # The summary request is made outside the agent, so past its own redaction.
+    messages = redact_messages(messages)
     window = window or effective_window(model)
     keep = tail_budget(window)
     measured = measure(messages, parameters)

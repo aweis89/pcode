@@ -31,6 +31,50 @@ struct AppCanvasTests {
         }
     }
 
+    /// Peek's drawer always rises off the session, and its status marks still read there.
+    @Test(arguments: canvases) func frameAndPeekDrawerSuitTheCanvas(canvas: AppCanvas) throws {
+        let recessed = canvas.tone.recessesFrame
+        let base = canvas.background.nsColor
+        let frame = try #require(ThemeRGB(nsColor: ChromeStyle.frameNSColor(for: base, recessed: recessed)))
+        let drawer = try #require(ThemeRGB(nsColor: ChromeStyle.peekDrawerNSColor(for: base, recessedFrame: recessed)))
+        let session = canvas.background.luminance
+        if canvas.tone.isLight || recessed {
+            #expect(frame.luminance < session)
+        } else {
+            #expect(frame.luminance > session)
+        }
+        if canvas.tone.isLight {
+            #expect(drawer == frame)
+        } else {
+            #expect(drawer.luminance > session)
+        }
+        #expect(canvas.foreground.contrast(with: drawer) >= 10)
+        for role in AppPalette.Role.allCases where role != .runningTrail {
+            let pair = canvas.palette.pair(role)
+            let color = ThemeRGB(hex: canvas.tone.isLight ? pair.light : pair.dark)
+            #expect(color.contrast(with: drawer) >= 4.2, "\(canvas.fileName) \(role) in Peek")
+        }
+    }
+
+    /// Soft Dark is Dark inside out: its session is about Dark's sidebar, and the reverse.
+    @Test func softDarkInvertsDark() throws {
+        for palette in AppPalette.all {
+            let soft = AppCanvas(palette: palette, tone: .softDark).background
+            let dark = AppCanvas(palette: palette, tone: .dark).background
+            let softFrame = try #require(ThemeRGB(nsColor: ChromeStyle.frameNSColor(for: soft.nsColor, recessed: true)))
+            let darkFrame = try #require(ThemeRGB(nsColor: ChromeStyle.frameNSColor(for: dark.nsColor)))
+            #expect(abs(OKLab(soft).l - OKLab(darkFrame).l) < 0.035, "\(palette.id)")
+            #expect(abs(OKLab(softFrame).l - OKLab(dark).l) < 0.035, "\(palette.id)")
+        }
+    }
+
+    /// A `background` in the user's Ghostty config wins over the canvas, whatever the tone.
+    @Test func frameStaysVisibleAroundABlackSession() throws {
+        let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        let frame = try #require(ThemeRGB(nsColor: ChromeStyle.frameNSColor(for: black, recessed: true)))
+        #expect(frame.luminance > 0)
+    }
+
     @Test func proseKeepsALowContrastThemeReadable() throws {
         let (background, foreground) = (NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
         let prose = try #require(ThemeRGB(nsColor: ProseColor.tinted.color(
@@ -87,7 +131,7 @@ struct AppCanvasTests {
         #expect(typography.canvasMode == .dark)
 
         typography.reset()
-        #expect(!typography.usesGhosttyThemes && !typography.hardDark && typography.proseColor == .soft)
+        #expect(!typography.usesGhosttyThemes && typography.darkCanvas == .dark && typography.proseColor == .soft)
     }
 
     @Test func startsOnTheSideTheGhosttyConfigSuits() {
@@ -98,13 +142,13 @@ struct AppCanvasTests {
         #expect(AppTheme.UserConfig(background: "#101010").defaultAppearance == .dark)
     }
 
-    @Test func ghosttyThemesHaveNoHardDark() {
+    @Test func ghosttyThemesHaveOneDark() {
         let scratch = ScratchDefaults("canvas-ghostty")
         defer { scratch.remove() }
         let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
         typography.canvasMode = .hardDark
         typography.usesGhosttyThemes = true
-        #expect(!typography.canvasModes.contains(.hardDark))
+        #expect(typography.canvasModes == [.system, .light, .dark])
         typography.canvasMode = .dark
         typography.usesGhosttyThemes = false
         #expect(typography.canvasMode == .hardDark, "the canvas choice survives a visit to Ghostty themes")
@@ -140,7 +184,18 @@ struct AppCanvasTests {
         typography.proseColor = .tinted
         let restored = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
         #expect(restored.canvasMode == .system)
-        #expect(restored.hardDark, "System keeps the dark canvas picked last")
+        #expect(restored.darkCanvas == .hardDark, "System keeps the dark canvas picked last")
         #expect(restored.proseColor == .tinted)
+        restored.canvasMode = .softDark
+        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).canvasMode == .softDark)
+    }
+
+    @Test func hardDarkSurvivesTheOldSetting() {
+        let scratch = ScratchDefaults("canvas-legacy")
+        defer { scratch.remove() }
+        scratch.defaults.set(true, forKey: "PcodeHardDark")
+        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).darkCanvas == .hardDark)
+        scratch.defaults.set("light", forKey: "PcodeDarkCanvas")
+        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).darkCanvas == .hardDark)
     }
 }

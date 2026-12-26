@@ -428,7 +428,7 @@ final class ComposerSession: ObservableObject {
     /// don't spawn.
     let existingHostID: String?
     /// The secret prompt open for this pane's host, if any (`HostRequests.readSecret`).
-    var secretAlert: NSAlert?
+    var secretPrompt: OpenSecretPrompt?
     /// The pane's `/btw` drawer (`ComposerSession+Btw.swift`, `NativeBtwDrawer`).
     lazy var btwDrawer = Drawer(onFocusInput: { [weak self] in self?.focus() })
     /// The side chat's own composer: its draft, history and model pick.
@@ -623,9 +623,7 @@ final class ComposerSession: ObservableObject {
         filePicker?.cancel()
         stopped = true
         // A secret prompt for this pane must not outlive it: cancelling answers the host nil.
-        if let alert = secretAlert, let parent = alert.window.sheetParent {
-            parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
-        }
+        secretPrompt?.cancel()
         popoverRefocuses = false
         modelPicker?.cancel()
         modelPicker = nil

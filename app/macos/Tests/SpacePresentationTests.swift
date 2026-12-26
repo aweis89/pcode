@@ -560,6 +560,8 @@ struct SpacePresentationTests {
         footer.scrub(0.8, true)
         #expect(workspace.activeSpaceID == personal)
 
+        // Only Sessions has a tab until another surface is added or open.
+        workspace.spaceLayout.place(.terminal, beside: .sessions)
         let initialSurface = workspace.spaceLayout.focused
         marker.scrub(0.6, false)
         #expect(workspace.spaceSwipe.amount != 0)
@@ -605,6 +607,8 @@ struct SpacePresentationTests {
         #expect(workspace.spaceLayout.focused == .sessions)
 
         // Compact title-bar surface switcher stays on surfaces even with multiple Spaces.
+        workspace.spaceLayout.place(.terminal, beside: .sessions)
+        #expect(workspace.spaceLayout.focused == .sessions)
         let compactSurfaces = SwipeMarker.surfaces(workspace)
         compactSurfaces.scrub(0.8, true)
         #expect(workspace.activeSpaceID == work)

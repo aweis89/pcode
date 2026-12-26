@@ -26,7 +26,7 @@ Install the native macOS app (requires macOS 15 or later) along with the `pcode`
 brew install --cask aweis89/tap/pcode
 ```
 
-Open **Pcode** from Applications or Spotlight, sign in under **Settings** (`⌘,`) → **Profiles** → **AI Logins**, and open a repository (`⇧⌘N`).
+Open **Pcode** from Applications or Spotlight, sign in under **Settings** (`⌘,`) → **Providers**, and open a repository (`⇧⌘N`).
 
 ### Terminal CLI (macOS and Linux)
 
@@ -110,7 +110,7 @@ Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web 
 - [The browser](https://aweis89.github.io/pcode/app/browser/) — share a real Chrome with the agent, take over, and keep a project\'s logins
 - [Conductor](https://aweis89.github.io/pcode/app/conductor/) — per-project and all-project coordination, Summarize Inbox
 - [Task Board](https://aweis89.github.io/pcode/app/board/) — Kanban board and agent-filed Backlog items
-- [Settings, profiles and usage](https://aweis89.github.io/pcode/app/settings/) — General, Profiles, Agents, AI Logins, Plan Usage meters, and Ghostty config
+- [Settings, profiles and usage](https://aweis89.github.io/pcode/app/settings/) — Providers, General, Profiles, Agents, Plan Usage meters, and Ghostty config
 - [Keyboard shortcuts](https://aweis89.github.io/pcode/app/shortcuts/) — complete Pcode.app shortcut reference
 
 ### Guides & reference

@@ -8,7 +8,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | --- | --- |
 | **App** | `/help` (`/commands`), `/config`, `/bind`, `/unbind`, `/quit` (`/exit`) |
 | **Model** | `/model`, `/auto`, `/team`, `/chain`, `/effort`, `/persistent`, `/advisor`, `/login`, `/logout`, `/accounts`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
-| **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
+| **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/secret`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
 | **Extensions** | `/plan`, `/manager`, `/reflect`, `/browser`, `/allow-writes`, `/ponytail`, `/skill:NAME` |
@@ -48,7 +48,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/usage [claude|openai-codex|antigravity|grok|all]`: check 5-hour/weekly/monthly plan limits and spend for subscription providers (no admin key needed; plain API keys aren't covered).
 - `/worktree [status|merge|resolve|finish|remove|list|clean]`: manage this session's git worktree ([details](workspace.md#one-git-worktree-per-session)).
 - `/sandbox [on|off|default on|default off]`: inspect or toggle the filesystem and shell sandbox live for this session, or change the default for new sessions. See [Tool permissions](tools.md#tool-permissions).
-- `/todo [TITLE]`: open **Project Tasks** to browse, start, or take Backlog tasks in this session, or pass a title to file a new task directly. See [Task Board](app/board.md).
+- `/todo [TITLE]`: open **Project Tasks** to browse, start, or take Backlog tasks in this session, or pass a title to file a new task directly. In Pcode.app, add the **Board** extension first. See [Task Board](app/board.md).
 - `/trust [yes|no|reset]`: inspect or update whether this repository's `.pcode/extensions` and `worktree-setup` are trusted. See [Repository trust](configuration.md#trusting-a-repositorys-own-code).
 - `/allow-writes [--project|--global] [PATH]`: grant write access outside the workspace for this session, this repo, or every session; bare shows the current sandbox policy.
 - `/plan [request|status|off]`: discuss a change and maintain a written plan in `.pcode/plans/` before implementing. Approve in chat to start implementing.
@@ -57,6 +57,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/browser`: in Pcode.app, show or hide [the browser you share with the agent](app/browser.md). In the terminal, see [browser commands](tools.md#browser-per-conversation).
 - `/ponytail [lite|full|ultra|off|status]`: opt-in minimal-diff discipline ruleset ([Ponytail](workspace.md#ponytail-opt-in)).
 - `/continue` (alias `/retry`): resume a failed or cancelled turn from its last checkpoint without sending a new message; finished tool calls are not re-run.
+- `/secret [NAME [HOST ...] | forget NAME]`: share a password or key the agent can use but not see; the value is asked for with a masked prompt. See [Sharing a secret](tools.md#sharing-a-secret-with-the-agent).
 - `/jobs [stop ID|stop all|watch ID|unwatch]`: inspect and control background shell jobs; bare opens a popup (**Ctrl+W** watches output in the preview, **Ctrl+K** stops). See [Shell jobs](tools.md#shell-jobs).
 - `/compact [focus]` and `/autocompact [on|off|TOKENS|auto]`: summarize older context or cap automatic compaction (for example `/autocompact 200k`, minimum 50k; works mid-turn). See [Context compaction](context.md#context-compaction).
 - `/new [PROMPT]`: start a fresh saved session. With `PROMPT`, spawns a new [background session](sessions.md#background-sessions) working on it while this terminal stays put, even mid-turn.

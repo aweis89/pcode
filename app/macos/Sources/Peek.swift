@@ -2072,12 +2072,13 @@ struct PeekOverlay: View {
     let onOpen: (PeekTarget) -> Void
     let onOpenAlongside: (PeekTarget) -> Void
 
-    /// The drawer is raised off the conversation's panel, so everything in it is drawn on the
-    /// window frame's lifted color.
+    /// The drawer is raised off the conversation's panel, so everything in it is drawn on a
+    /// lifted color.
     private var surfaceColors: SurfaceColors {
         guard placement.drawerWidth != nil else { return windowColors }
         var colors = windowColors
-        colors.background = ChromeStyle.frameBackground(for: NSColor(windowColors.background))
+        colors.background = Color(nsColor: ChromeStyle.peekDrawerNSColor(
+            for: NSColor(windowColors.background), recessedFrame: windowColors.recessesFrame))
         return colors
     }
 
@@ -2193,7 +2194,7 @@ struct PeekOverlay: View {
                 onEngage: { peek.engage() }
             )
             .id(taskTarget.id)
-            .pcodeGhostty(ghostty)
+            .environment(\.pcodeSurfaceColors, surfaceColors)
         }
         .environment(\.colorScheme, transcriptColorScheme)
     }
@@ -2218,12 +2219,11 @@ struct PeekOverlay: View {
                         color: .black.opacity(drawer ? (isDark ? 0.28 : 0.10) : 0.42),
                         radius: drawer ? 8 : 24, y: drawer ? 2 : 10)
             )
+            // A shadow alone doesn't show on a nearly black session.
             .overlay {
-                if drawer {
-                    shape
-                        .strokeBorder(ChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
+                shape
+                    .strokeBorder(ChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
+                    .allowsHitTesting(false)
             }
             // Part of the hover region, so crossing the gap from the sidebar doesn't leave Peek.
             .padding(.leading, drawer ? PeekPlacement.drawerInset : 0)

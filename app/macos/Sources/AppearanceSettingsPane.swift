@@ -220,7 +220,7 @@ struct AppearanceSettingsPane: View {
             && typography.darkTheme == nil
             && typography.palette == .violet
             && typography.proseColor == .defaultValue
-            && !typography.hardDark
+            && typography.darkCanvas == .dark
             && !typography.usesGhosttyThemes
     }
 }
