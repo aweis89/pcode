@@ -24,8 +24,14 @@ final class MediaViewer: NSView {
     private lazy var previous = MediaIconButton("chevron.left", "Previous") { [weak self] in self?.step(-1) }
     private lazy var next = MediaIconButton("chevron.right", "Next") { [weak self] in self?.step(1) }
     private var stage: NSView?
+    /// What `stage` shows; `file` may already be the next one.
+    private var stageFile: URL?
+    /// One file is read at a time, and one stepped past is not read at all.
+    private static let reader = DispatchQueue(label: "pcode.media-viewer", qos: .userInitiated)
+    private var reading: DispatchWorkItem?
     private var naturalSize: CGSize?
-    private var isTrimming = false
+    /// Where the clip was when the trim began, which rewinds it; nil when not trimming.
+    private var trimmingFrom: CMTime?
     private var keyMonitor: Any?
 
     private var file: URL { files[index] }
@@ -57,6 +63,12 @@ final class MediaViewer: NSView {
         for view in [header, previous, next] { addSubview(view) }
         previous.isHidden = files.count < 2
         next.isHidden = files.count < 2
+        // Tab goes round the buttons here, and VoiceOver stays off the covered conversation.
+        let ring = [self, askButton, trimButton, moreButton, closeButton, previous, next]
+        for (view, following) in zip(ring, ring.dropFirst() + [self]) { view.nextKeyView = following }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityModal(true)
         load()
     }
 
@@ -67,7 +79,8 @@ final class MediaViewer: NSView {
 
     /// Stop whatever is playing or loaded.
     func close() {
-        player?.pause()
+        reading?.cancel()
+        if let player, let stageFile { MarkdownImageButton.stop(player, of: stageFile) }
         (stage as? AVPlayerView)?.player = nil
         (stage as? QLPreviewView)?.close()
         stage?.removeFromSuperview()
@@ -79,9 +92,10 @@ final class MediaViewer: NSView {
     private func load() {
         close()
         title.stringValue = file.lastPathComponent
+        setAccessibilityLabel(file.lastPathComponent)
         toolTip = nil
         trimButton.isHidden = true
-        isTrimming = false
+        trimmingFrom = nil
         naturalSize = nil
         showDetail(nil)
         let kind = MarkdownImage.Kind(file)
@@ -91,36 +105,54 @@ final class MediaViewer: NSView {
             show(zoom)
             loadPicture(into: zoom)
         case .video, .audio:
-            guard let asset = MarkdownImage.player(file) else { return showQuickLook() }
+            // A borrowed one is playing, or paused on the frame the reader stopped at: leave it so.
+            let borrowed = borrowed
+            self.borrowed = nil
+            guard let player = borrowed ?? MarkdownImageButton.makePlayer(file) else { return showQuickLook() }
             let view = AVPlayerView()
             view.controlsStyle = kind == .audio ? .inline : .floating
-            if let borrowed {
-                // Playing, or paused on the frame the reader stopped at: leave it that way.
-                view.player = borrowed
-            } else {
-                MarkdownImageButton.pausePlaying()
-                view.player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-                view.player?.play()
-            }
-            borrowed = nil
+            view.player = player
+            if borrowed == nil { player.play() }
             show(view)
             describe()
             trimButton.isHidden = kind != .video
         case .pdf:
-            guard let document = MarkdownImage.document(file) else { return showQuickLook() }
             let view = PDFView()
-            view.document = document
             view.autoScales = true
             view.backgroundColor = .clear
             show(view)
-            describe()
+            read { MarkdownImage.document($0) } then: { viewer, document in
+                guard let document else { return viewer.showQuickLook() }
+                view.document = document
+                viewer.showDetail(MarkdownImage.detail(document))
+            }
         case .other:
             showQuickLook()
         }
     }
 
+    /// Read from the file away from the main thread. `then` runs only if it is still showing.
+    private func read<Value>(
+        _ body: @escaping (URL) -> Value, then: @escaping (MediaViewer, Value) -> Void
+    ) {
+        reading?.cancel()
+        let file = file, stage = stage
+        let work = DispatchWorkItem { [weak self] in
+            let value = body(file)
+            DispatchQueue.main.async {
+                guard let self, let stage, self.stage === stage else { return }
+                then(self, value)
+            }
+        }
+        reading = work
+        Self.reader.async(execute: work)
+    }
+
     private func show(_ view: NSView) {
+        stage?.removeFromSuperview()
         stage = view
+        stageFile = file
+        view.nextKeyView = askButton
         view.wantsLayer = true
         view.layer?.cornerRadius = 8
         view.layer?.masksToBounds = true
@@ -140,37 +172,33 @@ final class MediaViewer: NSView {
     }
 
     private func loadPicture(into zoom: ZoomView) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, file] in
-            let size = MarkdownImage.naturalSize(file)
-            let picture = MarkdownImage.thumbnail(file, maxPixels: 8192)
-            let ink = picture.flatMap(MarkdownImage.inkLightness)
-            let frames = MarkdownImage.animation(file)
-            DispatchQueue.main.async {
-                guard let self, self.stage === zoom, self.file == file else { return }
-                guard let size, let picture else { return self.showQuickLook() }
-                self.naturalSize = size
-                zoom.show(
-                    picture, size: size, frames: frames,
-                    backing: MarkdownImageButton.backing(inkLightness: ink, isDark: true))
-                let isVector = MarkdownImage.Kind(file) == .vector
-                self.showDetail(isVector ? "SVG" : "\(picture.width) × \(picture.height)")
-                self.needsLayout = true
-            }
+        // A drawing is made as big as it is asked for; a photo is only as big as it is.
+        let isVector = MarkdownImage.Kind(file) == .vector
+        read { file in
+            let picture = MarkdownImage.thumbnail(file, maxPixels: isVector ? 4096 : 8192)
+            return (size: MarkdownImage.naturalSize(file), picture: picture,
+                    ink: picture.flatMap(MarkdownImage.inkLightness), frames: MarkdownImage.animation(file))
+        } then: { viewer, read in
+            guard let size = read.size, let picture = read.picture else { return viewer.showQuickLook() }
+            viewer.naturalSize = size
+            zoom.show(
+                picture, size: size, frames: read.frames,
+                backing: MarkdownImageButton.backing(inkLightness: read.ink, isDark: true))
+            viewer.showDetail(isVector ? "SVG" : "\(picture.width) × \(picture.height)")
+            viewer.needsLayout = true
         }
     }
 
     /// Fill in the size of the video and how long the file is, once read.
     private func describe() {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, file] in
-            let size = MarkdownImage.Kind(file) == .video ? MarkdownImage.naturalSize(file) : nil
-            let detail = MarkdownImage.detail(file)
-            DispatchQueue.main.async {
-                guard let self, self.file == file else { return }
-                self.naturalSize = size
-                let shape = size.map { "\(Int($0.width)) × \(Int($0.height))" }
-                self.showDetail([shape, detail].compactMap { $0 }.joined(separator: " · "))
-                self.needsLayout = true
-            }
+        read { file in
+            (size: MarkdownImage.Kind(file) == .video ? MarkdownImage.naturalSize(file) : nil,
+             detail: MarkdownImage.detail(file))
+        } then: { viewer, read in
+            viewer.naturalSize = read.size
+            let shape = read.size.map { "\(Int($0.width)) × \(Int($0.height))" }
+            viewer.showDetail([shape, read.detail].compactMap { $0 }.joined(separator: " · "))
+            viewer.needsLayout = true
         }
     }
 
@@ -230,9 +258,11 @@ final class MediaViewer: NSView {
 
     /// The keys that work whatever has the keyboard: a document or a player would keep them.
     func handles(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if modifiers.subtracting(.shift).isEmpty, zoom(event.charactersIgnoringModifiers) { return true }
+        guard modifiers.isEmpty else { return false }
         switch event.keyCode {
-        case 53 where isTrimming: cancelTrim()
+        case 53 where trimmingFrom != nil: cancelTrim()
         case 53: onDismiss()
         // In a clip the arrows step through its frames.
         case 123 where !(stage is AVPlayerView): step(-1)
@@ -243,15 +273,32 @@ final class MediaViewer: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let zoom = stage as? ZoomView
         switch event.charactersIgnoringModifiers {
-        case "+", "=": zoom?.zoom(by: 1.4)
-        case "-": zoom?.zoom(by: 1 / 1.4)
-        case "0": zoom?.fit()
         case " ": onDismiss()
+        case "\t": window?.selectNextKeyView(nil)
+        case "\u{19}": window?.selectPreviousKeyView(nil)
         // Nothing under the scrim should hear the rest.
         default: break
         }
+    }
+
+    /// Whether `key` zooms what is showing.
+    private func zoom(_ key: String?) -> Bool {
+        let picture = stage as? ZoomView, document = stage as? PDFView
+        guard picture != nil || document != nil else { return false }
+        switch key {
+        case "+", "=":
+            picture?.zoom(by: 1.4)
+            document?.zoomIn(nil)
+        case "-":
+            picture?.zoom(by: 1 / 1.4)
+            document?.zoomOut(nil)
+        case "0":
+            picture?.fit()
+            document?.autoScales = true
+        default: return false
+        }
+        return true
     }
 
     // MARK: Actions
@@ -280,22 +327,33 @@ final class MediaViewer: NSView {
     /// never written to.
     private func trim() {
         guard let view = stage as? AVPlayerView, view.canBeginTrimming, let item = view.player?.currentItem else { return }
-        isTrimming = true
+        let time = item.currentTime()
+        trimmingFrom = time
         view.beginTrimming { [weak self] result in
-            self?.isTrimming = false
-            guard let self, result == .okButton else { return }
+            // Nil when Escape has already put the clip back.
+            guard let self, trimmingFrom != nil else { return }
+            trimmingFrom = nil
             let start = item.reversePlaybackEndTime.isNumeric ? item.reversePlaybackEndTime : .zero
             let end = item.forwardPlaybackEndTime.isNumeric ? item.forwardPlaybackEndTime : item.duration
+            // Only the copy is cut short, not the clip on screen.
+            restore(item, to: time)
+            guard result == .okButton else { return }
             save(CMTimeRange(start: start, end: end), of: file)
         }
     }
 
     /// AVKit has a Cancel button but no way to press it, and ignores Escape: show the clip afresh.
     private func cancelTrim() {
+        guard let player, let trimmingFrom else { return }
+        player.currentItem.map { restore($0, to: trimmingFrom) }
         borrowed = player
-        borrowed?.currentItem?.reversePlaybackEndTime = .invalid
-        borrowed?.currentItem?.forwardPlaybackEndTime = .invalid
         load()
+    }
+
+    private func restore(_ item: AVPlayerItem, to time: CMTime) {
+        item.reversePlaybackEndTime = .invalid
+        item.forwardPlaybackEndTime = .invalid
+        item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
     }
 
     private func save(_ range: CMTimeRange, of file: URL) {
@@ -303,14 +361,16 @@ final class MediaViewer: NSView {
         let panel = NSSavePanel()
         panel.directoryURL = file.deletingLastPathComponent()
         panel.nameFieldStringValue = file.deletingPathExtension().lastPathComponent + "-trimmed." + file.pathExtension
-        panel.beginSheetModal(for: window) { [weak self] response in
+        // Not weakly: closing the view while it saves must not lose the copy, or the error.
+        panel.beginSheetModal(for: window) { [self] response in
             guard response == .OK, let copy = panel.url else { return }
+            showDetail("Saving…")
             Task { @MainActor in
                 do {
                     try await MediaTrim.save(range, of: file, to: copy)
-                    self?.trimmed(file, to: range, savedAt: copy)
+                    trimmed(file, to: range, savedAt: copy)
                 } catch {
-                    guard let window = self?.window else { return }
+                    if self.file == file, stage != nil { describe() }
                     let alert = NSAlert(error: error)
                     alert.messageText = "Couldn’t save the trimmed clip"
                     await alert.beginSheetModal(for: window)
@@ -335,13 +395,24 @@ final class MediaViewer: NSView {
 
 enum MediaTrim {
     enum Failure: LocalizedError {
-        case unreadable
-        var errorDescription: String? { "The clip can’t be exported without converting it." }
+        case unreadable, original
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadable: "The clip can’t be exported without converting it."
+            case .original: "That is the clip itself. Save the shorter copy under another name."
+            }
+        }
     }
 
     /// Copy `range` of `file` to `destination` without encoding it again. Written beside it
-    /// first: the destination may be a file that exists, even the clip itself.
+    /// first: the destination may be a file that exists, though never the clip itself.
     static func save(_ range: CMTimeRange, of file: URL, to destination: URL) async throws {
+        // By identity, not by path: names differ in case, and a file can have two of them.
+        func identity(_ url: URL) -> NSObjectProtocol? {
+            try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        }
+        if let original = identity(file), original.isEqual(identity(destination)) { throw Failure.original }
         guard let asset = MarkdownImage.player(file),
               let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough)
         else { throw Failure.unreadable }
@@ -460,7 +531,9 @@ private final class PictureView: NSView {
         layer?.contentsGravity = .resize
         layer?.backgroundColor = backing?.cgColor
         guard let frames else { return }
-        let made = AnimatedImageLayer(data: frames, view: self, isAskedFor: true)
+        let made = AnimatedImageLayer(data: frames, view: self, isAskedFor: true) { [weak self] in
+            self?.layer?.contents = nil
+        }
         made.frame = bounds
         layer?.addSublayer(made)
         animated = made

@@ -38,7 +38,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     /// What a click does, for VoiceOver and tooltips.
     var clickName: String {
         let verb = switch kind {
-        case .video, .audio: "Play"
+        case .video, .audio: player.map { $0.rate == 0 } ?? true ? "Play" : "Pause"
         case .image, .vector: "Enlarge"
         case .pdf, .other: "Open"
         }
@@ -66,7 +66,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
             return
         }
         isEnabled = false
-        decode()
+        decode(maxPixels: preview.isExpanded ? 4096 : 1600)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -80,12 +80,13 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         if grew, image != nil { decode(maxPixels: 4096) }
     }
 
-    private func decode(maxPixels: Int = 1600) {
-        Self.decoder.async { [weak self, file, kind, isCard] in
+    private func decode(maxPixels: Int) {
+        let mayMove = kind == .image && image == nil
+        Self.decoder.async { [weak self, file, isCard] in
             guard self != nil else { return }
             let still = isCard ? nil : MarkdownImage.thumbnail(file, maxPixels: maxPixels)
             let detail = MarkdownImage.detail(file)
-            let frames = kind == .image && maxPixels == 1600 ? MarkdownImage.animation(file) : nil
+            let frames = mayMove ? MarkdownImage.animation(file) : nil
             let ink = still.flatMap(MarkdownImage.inkLightness)
             DispatchQueue.main.async { [weak self] in
                 self?.show(still, detail: detail, frames: frames, inkLightness: ink)
@@ -104,7 +105,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         setAccessibilityLabel(clickName)
         if let still {
             image = NSImage(cgImage: still, size: .zero)
-            imagePosition = .imageOnly
+            if animated?.contents == nil { imagePosition = .imageOnly }
         } else {
             showCard(detail)
         }
@@ -119,7 +120,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
             addSubview(playMark)
         }
         if let frames, animated == nil {
-            let made = AnimatedImageLayer(data: frames, view: self)
+            // The still would show through a see-through animation.
+            let made = AnimatedImageLayer(data: frames, view: self) { [weak self] in self?.imagePosition = .noImage }
             layer?.addSublayer(made)
             animated = made
             made.update()
@@ -193,7 +195,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
                 x: 14, y: ((bounds.height - size.height) / 2).rounded(),
                 width: max(0, min(bounds.width - 28, size.width)), height: size.height)
         }
-        playerView?.frame = bounds
+        // A sound's controls fill its card, so leave the buttons a place beside them.
+        playerView?.frame = isCard ? CGRect(x: 0, y: 0, width: max(0, bounds.width - 72), height: bounds.height) : bounds
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         animated?.frame = bounds
@@ -251,51 +254,67 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     @objc private func open() {
         if isShowing {
+            if let player { return player.rate == 0 ? player.play() : player.pause() }
             if kind.plays, play() { return }
             if openLarge() { return }
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(file.path, forType: .string)
-        card?.removeFromSuperview()
+        [card, playMark, badge].forEach { $0?.removeFromSuperview() }
+        animated?.removeFromSuperlayer()
         title = "Path copied: \(file.path)"
         image = nil
         imagePosition = .noImage
     }
 
-    /// Something else is about to make a sound.
-    static func pausePlaying() { playing?.player?.pause() }
-
     /// Play in the answer. Starting one stops any other.
     private func play() -> Bool {
-        guard playerView == nil, let asset = MarkdownImage.player(file) else { return playerView != nil }
-        Self.pausePlaying()
+        guard let player = Self.makePlayer(file) else { return false }
         Self.playing = self
         let view = AnswerPlayerView(frame: bounds)
         view.controlsStyle = .inline
-        view.player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        view.player = player
         // Over the still, which AppKit draws in a subview of its own, and under the buttons.
         addSubview(view)
         if let controls { addSubview(controls) }
         playerView = view
         needsLayout = true
-        if let left = Self.leftAt[file.path] { view.player?.seek(to: left, toleranceBefore: .zero, toleranceAfter: .zero) }
-        view.player?.play()
+        player.play()
         return true
+    }
+
+    /// A player where the reader left the file, with any other in an answer stopped.
+    static func makePlayer(_ file: URL) -> AVPlayer? {
+        guard let asset = MarkdownImage.player(file) else { return nil }
+        playing?.player?.pause()
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        if let left = leftAt[file.path] { player.seek(to: left, toleranceBefore: .zero, toleranceAfter: .zero) }
+        return player
+    }
+
+    /// Stop, and remember where for the next time it plays.
+    static func stop(_ player: AVPlayer, of file: URL) {
+        player.pause()
+        let isAtEnd = player.currentItem.map { player.currentTime() >= $0.duration } ?? true
+        leftAt[file.path] = isAtEnd ? nil : player.currentTime()
+    }
+
+    /// Take the player out of the answer, which goes back to its still.
+    private func detachPlayer() -> AVPlayer? {
+        let player = player
+        playerView?.player = nil
+        playerView?.removeFromSuperview()
+        playerView = nil
+        needsLayout = true
+        return player
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         guard newWindow == nil else { return }
         showControls(false)
-        guard let player else { return }
         // Scrolled away, or its session closed: never keep talking unseen.
-        player.pause()
-        let isAtEnd = player.currentItem.map { player.currentTime() >= $0.duration } ?? true
-        Self.leftAt[file.path] = isAtEnd ? nil : player.currentTime()
-        playerView?.player = nil
-        playerView?.removeFromSuperview()
-        playerView = nil
-        needsLayout = true
+        if let player = detachPlayer() { Self.stop(player, of: file) }
     }
 
     override func viewDidMoveToWindow() {
@@ -303,13 +322,20 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         animated?.update()
     }
 
-    @discardableResult private func openLarge() -> Bool {
+    @discardableResult func openLarge() -> Bool {
         let row = superview as? ProseRowView
         let files = row.flatMap { transcript?.answerMedia(around: $0) } ?? []
         let index = files.firstIndex(of: file)
+        guard WorkspacePreview.localFile(file) != nil else { return false }
+        // Handed over, not shared: this row may scroll away while the large view plays.
         return WorkspacePreview.showMedia(
-            index == nil ? [file] : files, at: index ?? 0, player: player,
+            index == nil ? [file] : files, at: index ?? 0, player: detachPlayer(),
             ask: transcript?.onAskAbout, from: self)
+    }
+
+    func askAbout() {
+        guard let quote = MediaActions.quote(file, at: player?.currentTime()) else { return }
+        transcript?.onAskAbout?(quote)
     }
 
     private var transcript: TranscriptDocumentView? {
@@ -349,10 +375,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         menu.addItem(BlockMenuItem("Open Large View") { [weak self] in self?.openLarge() })
         menu.addItem(.separator())
         let time = player?.currentTime()
-        if let ask = transcript?.onAskAbout {
-            menu.addItem(BlockMenuItem(MediaActions.askTitle(at: time)) { [file] in
-                MediaActions.quote(file, at: time).map(ask)
-            })
+        if transcript?.onAskAbout != nil {
+            menu.addItem(BlockMenuItem(MediaActions.askTitle(at: time)) { [weak self] in self?.askAbout() })
         }
         MediaActions.addItems(for: file, at: time, to: menu, from: self)
         return menu
@@ -360,7 +384,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     // Not NSButton's own tracking loop, which would swallow a drag.
     override func mouseDown(with event: NSEvent) {
-        dragStart = isEnabled ? event.locationInWindow : nil
+        // A player has clicks of its own.
+        dragStart = isEnabled && playerView == nil ? event.locationInWindow : nil
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -410,11 +435,14 @@ final class AnimatedImageLayer: CALayer {
     private var observer: NSObjectProtocol?
     /// The large view was asked for, so it moves there whatever the setting.
     private let isAskedFor: Bool
+    /// The first frame is about to show, so whatever stood in for it can go.
+    private let onStart: () -> Void
 
-    init(data: Data, view: NSView, isAskedFor: Bool = false) {
+    init(data: Data, view: NSView, isAskedFor: Bool = false, onStart: @escaping () -> Void) {
         self.data = data
         self.view = view
         self.isAskedFor = isAskedFor
+        self.onStart = onStart
         super.init()
         contentsGravity = .resizeAspect
         actions = ["contents": NSNull()]
@@ -426,6 +454,7 @@ final class AnimatedImageLayer: CALayer {
     override init(layer: Any) {
         data = Data()
         isAskedFor = false
+        onStart = {}
         super.init(layer: layer)
     }
 
@@ -446,6 +475,7 @@ final class AnimatedImageLayer: CALayer {
                 stop.pointee = true
                 return
             }
+            if contents == nil { onStart() }
             contents = frame
         }
         isRunning = status == noErr
@@ -590,15 +620,16 @@ private final class BlockMenuItem: NSMenuItem {
 
     /// The file, for Finder and chat apps, and the picture itself for editors that take one.
     static func copy(_ file: URL, to board: NSPasteboard = .general) {
-        let item = NSPasteboardItem()
-        item.setString(file.absoluteString, forType: .fileURL)
-        if file.pathExtension.lowercased() == "png", let data = try? Data(contentsOf: file) {
-            item.setData(data, forType: .png)
-        } else if MarkdownImage.Kind(file) == .image, let data = NSImage(contentsOf: file)?.tiffRepresentation {
-            item.setData(data, forType: .tiff)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let png = MarkdownImage.png(file)
+            DispatchQueue.main.async {
+                let item = NSPasteboardItem()
+                item.setString(file.absoluteString, forType: .fileURL)
+                if let png { item.setData(png, forType: .png) }
+                board.clearContents()
+                board.writeObjects([item])
+            }
         }
-        board.clearContents()
-        board.writeObjects([item])
     }
 
     static func copyFrame(of file: URL, at time: CMTime) {

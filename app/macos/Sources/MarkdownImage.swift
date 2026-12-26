@@ -234,7 +234,11 @@ enum MarkdownImage {
         // A video's size is inside its index, which takes AVFoundation longer to reach.
         let isSlow = files.contains { [.video, .audio, .pdf].contains(Kind($0)) }
         _ = group.wait(timeout: .now() + .milliseconds(isSlow ? 200 : 50))
-        return files.enumerated().map { Preview(file: $1, extent: answers[$0] ?? .unknown) }
+        return files.enumerated().map { index, file in
+            // A card is the same size whatever is in the file, so being slow changes nothing.
+            let isCard = [.audio, .other].contains(Kind(file))
+            return Preview(file: file, extent: answers[index] ?? (isCard ? .card : .unknown))
+        }
     }
 
     /// How a file is shown, by its extension; reading it can still find it is no such thing.
@@ -381,6 +385,15 @@ enum MarkdownImage {
 
     private static let maxImageBytes = 32 * 1024 * 1024
 
+    /// A PNG's own bytes, or another picture made into one, for the pasteboard.
+    static func png(_ file: URL) -> Data? {
+        if file.pathExtension.lowercased() == "png" { return data(file, limit: .max, maxBytes: maxImageBytes) }
+        guard [.image, .vector].contains(Kind(file)) else { return nil }
+        return thumbnail(file, maxPixels: 4096).flatMap {
+            NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:])
+        }
+    }
+
     private static func source(_ file: URL, limit: Int) -> CGImageSource? {
         data(file, limit: limit, maxBytes: maxImageBytes).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
     }
@@ -473,12 +486,16 @@ enum MarkdownImage {
         return exact ? clock + String(format: ".%02d", hundredths % 100) : clock
     }
 
+    static func detail(_ document: PDFDocument) -> String {
+        document.pageCount == 1 ? "PDF" : "PDF · \(document.pageCount) pages"
+    }
+
     /// What the still doesn't say: how long a clip runs, how many pages follow the first.
     static func detail(_ file: URL) -> String? {
         switch Kind(file) {
         case .video, .audio: return player(file).map { timestamp($0.duration.seconds) }
         case .pdf:
-            return document(file).map { $0.pageCount == 1 ? "PDF" : "PDF · \($0.pageCount) pages" }
+            return document(file).map(detail)
         case .other:
             guard let (handle, size) = open(file, maxBytes: .max) else { return nil }
             try? handle.close()

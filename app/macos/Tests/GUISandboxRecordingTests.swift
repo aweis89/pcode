@@ -93,6 +93,13 @@ struct GUISandboxRecordingTests {
             start: CMTime(seconds: 0.5, preferredTimescale: 600), duration: CMTime(seconds: 1, preferredTimescale: 600))
         try await MediaTrim.save(range, of: file, to: copy)
         #expect(abs(try await AVURLAsset(url: copy).load(.duration).seconds - 1) < 0.15)
+        // Not even when asked to, under whatever name.
+        let alias = Self.file()
+        defer { try? FileManager.default.removeItem(at: alias) }
+        try FileManager.default.linkItem(at: file, to: alias)
+        for original in [file, alias] {
+            await #expect(throws: MediaTrim.Failure.original) { try await MediaTrim.save(range, of: file, to: original) }
+        }
         #expect(abs(try await AVURLAsset(url: file).load(.duration).seconds - seconds) < 0.1)
         let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
@@ -149,11 +156,19 @@ struct GUISandboxRecordingTests {
         // The large view takes over the same player, still paused where the reader stopped it.
         let player = try #require(button.player)
         player.pause()
-        #expect(WorkspacePreview.showMedia([file], at: 0, player: player, from: button))
+        await player.seek(to: CMTime(seconds: 1, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        #expect(button.openLarge())
         let viewer = try #require(WorkspacePreview.active(in: window)?.subviews.first as? MediaViewer)
         #expect(viewer.player === player && player.rate == 0)
+        // Its row scrolling away must not stop what plays there.
+        #expect(button.player == nil)
         #expect(WorkspacePreview.dismissActive(in: window))
-        #expect(button.player === player)
+        // Back in the answer it goes on from there.
+        button.performClick(nil)
+        let again = try #require(button.player)
+        again.isMuted = true
+        for _ in 0..<200 where again.currentTime().seconds < 0.9 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(again.currentTime().seconds >= 0.9)
         // Off screen it stops.
         button.removeFromSuperview()
         #expect(button.player == nil)

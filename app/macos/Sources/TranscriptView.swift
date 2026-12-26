@@ -1006,6 +1006,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     let name = button.file.lastPathComponent
                     if button.isShowing {
                         actions.append(action(button.clickName) { [weak button] in button?.performClick(nil) })
+                        if button.kind.plays {
+                            actions.append(action("Open large view of \(name)") { [weak button] in button?.openLarge() })
+                        }
+                        if onAskAbout != nil {
+                            actions.append(action("Ask about \(name)") { [weak button] in button?.askAbout() })
+                        }
                     }
                     if button.canExpand {
                         let verb = button.preview.isExpanded ? "Shrink" : "Expand"
@@ -5464,8 +5470,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                   markdown.contains("![") else { return [] }
             let text = cachedProseAttributedString(
                 for: item.id, markdown: markdown, referenceDefinitions: definitions, indent: indent)
-            return MarkdownImage.files(in: text, directory: pathLinkBaseDirectories.first)
-        }.filter { MarkdownImage.isLocalFile($0) }
+            let files = MarkdownImage.files(in: text, directory: pathLinkBaseDirectories.first)
+            return imagePreviews(files, row: item.id).filter { $0.extent != .unavailable }.map(\.file)
+        }
     }
 
     private func toggleNarrationExpansion(id: String) {
