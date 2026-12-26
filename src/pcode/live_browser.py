@@ -325,13 +325,16 @@ class LiveBrowser:
 
     # Closing Chrome while nobody needs it.
 
+    @property
+    def saving_logins(self) -> bool:
+        return self._logins_change is not None and not self._logins_change.done()
+
     def _may_rest(self) -> bool:
         control = self.control
         in_use = control.agent_active or control.user_driving or control.reason
-        saving = self._logins_change is not None and not self._logins_change.done()
         on_screen = bool(self.viewers - self._unseen)
         idle = time.monotonic() - self._used_at >= live_browser_rest.REST_SECONDS
-        return self.running and idle and not (in_use or saving or on_screen)
+        return self.running and idle and not (in_use or self.saving_logins or on_screen)
 
     async def _rest_when_idle(self) -> None:
         while True:
@@ -557,7 +560,7 @@ class LiveBrowser:
 
     def _change_logins(self, action: str, *, update: bool) -> None:
         """Save or forget the project's logins, and tell the app how it went."""
-        if self.logins is None or (self._logins_change and not self._logins_change.done()):
+        if self.logins is None or self.saving_logins:
             return
 
         async def change(logins: ProjectLogins) -> None:

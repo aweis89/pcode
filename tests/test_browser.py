@@ -104,7 +104,14 @@ def test_command_toggles_state_and_requests_a_reload(tmp_path, fresh_state, monk
         command.handler("off")
     command.handler("")
     assert fresh_state.enabled and reloads == [True]
-    session, before = fresh_state.session, len(notices)
+    session = fresh_state.session
+    launched = []
+    monkeypatch.setattr(fresh_state, "arm", lambda: launched.append(True) or nothing())
+    command.handler("")  # Never opened, or closed since: opens it again.
+    assert launched and reloads == [True]
+    fresh_state.process = SimpleNamespace(poll=lambda: None, terminate=lambda: None)
+    fresh_state.process.wait = lambda timeout: None
+    before = len(notices)
     command.handler("")  # Says what is open, and leaves it be.
     assert fresh_state.session is session and reloads == [True] and len(notices) == before + 1
     with pytest.raises(ValueError, match="already open"):

@@ -4,7 +4,12 @@
 or before the session has a model; the agent gets its tools when it can next be reloaded.
 """
 
+import asyncio
+import logging
+
 from pcode.live_browser import LiveBrowser
+
+_log = logging.getLogger(__name__)
 
 
 async def switch(controller, enabled: bool, window: str | None = None) -> dict[str, object]:
@@ -78,10 +83,22 @@ async def _move_to_window(controller, url: str) -> None:
     can't do. Its logins are its own: the live browser's go when that closes."""
     from pcode.browser import STATE, BrowserState
 
-    if STATE.live is None or not STATE.enabled:
-        raise ValueError("The browser isn't open.")
-    if controller.turns.running or controller.turns.starting:
-        raise ValueError("The agent is working. Try again when it's done.")
+    live = STATE.live
+
+    def check() -> None:
+        if STATE.live is None or STATE.live is not live or not STATE.enabled:
+            raise ValueError("The browser isn't open.")
+        # A side question drives the browser too, on tools a reload doesn't change.
+        if (
+            controller.turns.running
+            or controller.turns.starting
+            or controller.side_questions.asides.running
+        ):
+            raise ValueError("The agent is working. Try again when it's done.")
+        if live.saving_logins:
+            raise ValueError("The browser is still saving logins. Try again in a moment.")
+
+    check()
     # Ready before the live one goes, so a window that won't open loses nothing.
     window = BrowserState()
     window.enabled = True
@@ -90,14 +107,25 @@ async def _move_to_window(controller, url: str) -> None:
         await window.arm()
         await window.ensure_chrome()
         page = url if url.startswith(("http://", "https://")) else "about:blank"
-        await window.toolset.navigate(page)
+        said = await window.toolset.navigate(page)
+        if window.session.page is None:  # It says so rather than raise.
+            raise RuntimeError(said)
+        check()  # That took a while: they may have quit it, or Ctrl+C let a message through.
     except BaseException:
         await window.close()
         raise
-    await STATE.close()
+    # All at once, so that one of them always owns each browser.
+    old = BrowserState()
+    vars(old).update(vars(STATE))
     vars(STATE).update(vars(window))
     _reload(controller)
-    await _apply_reload(controller)
+    try:
+        # Finished even if the app that asked goes away meanwhile.
+        await asyncio.shield(asyncio.create_task(old.close()))
+    except Exception as error:  # noqa: BLE001 - the window is open, which is what they asked for.
+        _log.warning("Could not close the live browser cleanly: %s", error)
+    finally:
+        await _apply_reload(controller)
 
 
 async def _apply_reload(controller) -> None:

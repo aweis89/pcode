@@ -353,6 +353,8 @@ def _capability(pcode, toolset):
         Args:
             reason: What they need to do, in a short sentence shown above the page.
         """
+        if STATE.live is None:  # A side question from before the agent moved to a window.
+            return "The agent uses another browser now. Ask the user to do it there."
         since, sent, worker = steering_mark(ctx), notif.messages_sent(), current_worker()
 
         def messaged() -> bool:
@@ -491,7 +493,9 @@ def setup(pcode) -> None:
         argument = argument.strip()
         if STATE.session is not None and not STATE.enabled:
             raise ValueError("The browser closes when this turn ends. Try again then.")
-        if not argument and STATE.enabled:
+        if not argument and STATE.enabled and STATE.window_gone:
+            _spawn(_launch())
+        elif not argument and STATE.enabled:
             pcode.ui.notify(f"The browser is {STATE.describe()}. /browser off closes it.")
         elif not argument:
             STATE.open()  # Refuses a setting it can't follow.
@@ -539,7 +543,9 @@ def setup(pcode) -> None:
     async def _launch() -> None:
         try:
             await _start(pcode)
-            await STATE.toolset.navigate("about:blank")
+            session = STATE.session
+            if session.page is None or await _replace_lost_page(session, session.page):
+                await STATE.toolset.navigate("about:blank")
         except Exception as error:  # noqa: BLE001 - a failed launch is a notice, not a crash.
             pcode.ui.notify(f"Browser launch failed: {error}", "error")
 

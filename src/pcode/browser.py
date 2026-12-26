@@ -1258,6 +1258,12 @@ class BrowserState:
     def launched(self) -> bool:
         return self.session is not None and self.session.page is not None
 
+    @property
+    def window_gone(self) -> bool:
+        """The agent's own window was closed, or never opened."""
+        ours = self.live is None and not self.attached and self.cdp_url is not None
+        return ours and (self.process is None or self.process.poll() is not None)
+
     def describe(self) -> str:
         """What the agent has, for `/browser` when it is on."""
         if not self.enabled:

@@ -1101,6 +1101,7 @@ def controller(monkeypatch, tmp_path):
     made.runtime = SimpleNamespace(replace_agent=None)
     made.session_model = SimpleNamespace(name="m", model="m")
     made.turns = SimpleNamespace(running=False, starting=False)
+    made.side_questions = SimpleNamespace(asides=SimpleNamespace(running=0))
     made.activity = SimpleNamespace(busy=False, queued_prompts=[])
     made.view = SimpleNamespace(
         browser_action=browser_action, session_changed=lambda: None, note=lambda *a: None
@@ -1141,50 +1142,93 @@ async def test_the_button_says_why_it_cannot_open(controller, monkeypatch):
     assert controller.state.live is None and not controller.state.enabled  # Free to try again.
 
 
-async def test_a_window_takes_over_once_it_is_open(controller, monkeypatch):
+@pytest.fixture
+async def window(controller, monkeypatch):
+    """The live browser is open; what a window would do is stubbed, and can be changed."""
     from pcode import browser
 
-    state = controller.state
-    went: list[str] = []
+    made = SimpleNamespace(opened=[], closed=[], connects=True, meanwhile=lambda: None)
 
     async def ready(self):
         return ""
 
-    def toolset():
-        class Toolset:
-            def __init__(self, **_):
-                pass
+    class Toolset:
+        def __init__(self, session, **_):
+            self.session = session
 
-            async def navigate(self, url):
-                assert state.live is not None  # Not closed before there is a window.
-                went.append(url)
+        async def navigate(self, url):
+            assert controller.state.live is not None  # Not closed before there is a window.
+            made.opened.append(url)
+            made.meanwhile()
+            if made.connects:
+                self.session.page = SimpleNamespace(url=url)
+            return "Browser unavailable: connection refused"
 
-        return Toolset
+    close = BrowserState.close
+
+    async def closing(self):
+        made.closed.append("live" if self.live else "window")
+        await close(self)
 
     await controller.set_live_browser(True)
-    live = state.live
     monkeypatch.setattr(browser, "_browser_to_launch", lambda: ("/chrome", Path("/profile")))
-    monkeypatch.setattr(browser, "_toolset_class", toolset)
+    monkeypatch.setattr(browser, "_toolset_class", lambda: Toolset)
     monkeypatch.setattr(BrowserState, "arm", ready)
-
-    async def refuse(self):
-        raise RuntimeError("Another session has it.")
-
-    monkeypatch.setattr(BrowserState, "ensure_chrome", refuse)
-    refused = await controller.set_live_browser(False, "https://a.example/")
-    assert refused == {"ok": False, "error": "Another session has it."}
-    assert state.live is live and state.enabled
-
     monkeypatch.setattr(BrowserState, "ensure_chrome", ready)
-    controller.turns.running = True
-    assert "working" in (await controller.set_live_browser(False, "https://a.example/"))["error"]
-    controller.turns.running = False
+    monkeypatch.setattr(BrowserState, "close", closing)
+    return made
+
+
+async def test_a_window_takes_over_once_it_is_open(controller, window):
+    state = controller.state
     assert await controller.set_live_browser(False, "https://a.example/") == {"ok": True}
-    assert went == ["https://a.example/"]
+    assert window.opened == ["https://a.example/"] and window.closed == ["live"]
     assert state.live is None and state.enabled and "own chrome" in state.describe()
     assert controller.reloads == 2  # The agent's tools drive the window now.
-    refused = await controller.set_live_browser(False, "https://a.example/")
+    refused = await controller.set_live_browser(False, "file:///etc/passwd")
     assert "isn't open" in refused["error"]
+
+
+async def test_a_window_that_does_not_work_loses_nothing(controller, window):
+    live = controller.state.live
+    window.connects = False
+    refused = await controller.set_live_browser(False, "javascript:alert(1)")
+    assert "connection refused" in refused["error"]
+    assert window.opened == ["about:blank"] and window.closed == ["window"]
+    assert controller.state.live is live and controller.state.enabled
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("busy", ["turn", "side", "saving", "quit"])
+async def test_nobody_loses_the_browser_they_are_using(controller, window, monkeypatch, busy, late):
+    def begin():
+        if busy == "turn":
+            controller.turns.running = True
+        elif busy == "side":
+            controller.side_questions.asides.running = 1
+        elif busy == "saving":
+            monkeypatch.setattr(LiveBrowser, "saving_logins", True)
+        else:
+            controller.state.enabled = False
+
+    if late:
+        window.meanwhile = begin
+    else:
+        begin()
+    refused = await controller.set_live_browser(False, "https://a.example/")
+    assert not refused["ok"] and controller.state.live is not None
+    assert window.closed == (["window"] if late else [])
+
+
+async def test_a_live_browser_that_will_not_close_leaves_the_window(
+    controller, window, monkeypatch
+):
+    async def fail(self):
+        raise RuntimeError("stuck")
+
+    monkeypatch.setattr(LiveBrowser, "close", fail)
+    assert await controller.set_live_browser(False, "https://a.example/") == {"ok": True}
+    assert controller.state.session.page is not None and controller.reloads == 2
 
 
 async def test_the_browser_opens_before_the_session_has_a_model(controller):
