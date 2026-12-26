@@ -28,7 +28,7 @@ struct StallMonitorTests {
     @Test(.timeLimit(.minutes(1)))
     func catchesAShortStallWithItsStack() {
         let reports = OSAllocatedUnfairLock(initialState: [String]())
-        let monitor = StallMonitor { text in reports.withLock { $0.append(text()) } }
+        let monitor = StallMonitor { _, text in reports.withLock { $0.append(text()) } }
         monitor.start()
         defer { monitor.stop() }
         RunLoop.main.run(until: Date().addingTimeInterval(1))

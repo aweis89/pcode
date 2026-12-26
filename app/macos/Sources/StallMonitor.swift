@@ -34,10 +34,10 @@ struct StallMeter {
 /// a click feel dropped.
 ///
 /// The run loop reports each step it reaches, so a stall is timed exactly however short, and
-/// while one is under way a second thread copies the main thread's stack. That thread sleeps
-/// whenever the main thread does. Reports go to `stalls.log`, beside `hangs.log`.
+/// while one is under way a second thread copies the main thread's stack. That thread wakes at
+/// most a few times a second, and not at all while the main thread sleeps. Reports go to `stalls.log`, beside `hangs.log`.
 final class StallMonitor: @unchecked Sendable {
-    static let shared = StallMonitor { HangWatchdog.shared.logStall($0) }
+    static let shared = StallMonitor { HangWatchdog.shared.logStall(startedAt: $0, $1) }
 
     /// One stack of the main thread, taken `offset` seconds into a stall.
     struct Snapshot: Equatable {
@@ -54,20 +54,17 @@ final class StallMonitor: @unchecked Sendable {
 
     /// Input that waited this long to be handled is logged even when no single stall explains it.
     private static let slowInput: TimeInterval = 0.2
-    private static let pollInterval: TimeInterval = 0.05
-    /// Polls without work before the watcher sleeps, so animation doesn't wake it every frame.
-    private static let idlePollsBeforeParking = 10
     /// Past these, `HangWatchdog` takes over with full samples.
     private static let maxSnapshots = 6
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let wake = DispatchSemaphore(value: 0)
-    private let report: @Sendable (@escaping @Sendable () -> String) -> Void
+    private let report: @Sendable (Date, @escaping @Sendable () -> String) -> Void
     private var observers: [CFRunLoopObserver] = []
     private var inputMonitor: Any?
 
-    /// `report` gets the text as a closure, so naming the stack's functions stays off the main thread.
-    init(report: @escaping @Sendable (@escaping @Sendable () -> String) -> Void) {
+    /// `report` gets when the wait began, and the text as a closure, so naming the stack's functions stays off the main thread.
+    init(report: @escaping @Sendable (Date, @escaping @Sendable () -> String) -> Void) {
         self.report = report
     }
 
@@ -76,7 +73,8 @@ final class StallMonitor: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(.main))
         guard observers.isEmpty else { return }
         // Work begins before anything else at each step, and rendering ends after everything
-        // else as the run loop goes to sleep.
+        // else as the run loop goes to sleep. A wait in a private run loop mode counts as a stall
+        // (idle in `mach_msg`, almost no CPU): the UI isn't served during it either.
         let steps: CFRunLoopActivity = [.entry, .beforeTimers, .beforeSources, .afterWaiting, .exit]
         observe(steps, order: CFIndex.min, busy: true)
         observe(.beforeWaiting, order: CFIndex.max, busy: false)
@@ -102,7 +100,7 @@ final class StallMonitor: @unchecked Sendable {
                 case .leftMouseUp: "mouseUp"
                 default: "keyDown"
                 }
-                report { "slow input \(name) waited \(Self.milliseconds(delay))" }
+                report(Date(timeIntervalSinceNow: -delay)) { "slow input \(name) waited \(Self.milliseconds(delay))" }
             }
             return event
         }
@@ -138,7 +136,7 @@ final class StallMonitor: @unchecked Sendable {
             return (stall, snapshots, unpark)
         }
         if unpark { wake.signal() }
-        if let stall { report { Self.describe(stall, snapshots: snapshots) } }
+        if let stall { report(Date(timeIntervalSinceNow: -stall.duration)) { Self.describe(stall, snapshots: snapshots) } }
     }
 
     // MARK: The watcher thread
@@ -147,14 +145,18 @@ final class StallMonitor: @unchecked Sendable {
         let capacity = 512
         let buffer = UnsafeMutablePointer<UInt>.allocate(capacity: capacity)
         defer { buffer.deallocate() }
-        var idlePolls = 0
         while true {
             let (since, taken, stopped) = state.withLock { ($0.meter.busySince, $0.snapshots.count, $0.stopped) }
             if stopped { return }
             if let since {
-                idlePolls = 0
                 let offset = ProcessInfo.processInfo.systemUptime - since
-                if taken < Self.maxSnapshots, offset >= StallMeter.threshold * Double(taken + 1) {
+                let due = StallMeter.threshold * Double(taken + 1)
+                if taken >= Self.maxSnapshots {
+                    Thread.sleep(forTimeInterval: StallMeter.threshold)
+                } else if offset < due {
+                    // Usually this work is long over by then, and other work is measured instead.
+                    Thread.sleep(forTimeInterval: due - offset)
+                } else {
                     let count = PcodeCopyThreadStack(thread, stackTop, buffer, capacity)
                     let frames = Array(UnsafeBufferPointer(start: buffer, count: count))
                     state.withLock { state in
@@ -164,18 +166,12 @@ final class StallMonitor: @unchecked Sendable {
                     }
                 }
             } else {
-                idlePolls += 1
-                if idlePolls >= Self.idlePollsBeforeParking {
-                    idlePolls = 0
-                    let parked = state.withLock { state in
-                        state.watcherParked = state.meter.busySince == nil && !state.stopped
-                        return state.watcherParked
-                    }
-                    if parked { wake.wait() }
-                    continue
+                let parked = state.withLock { state in
+                    state.watcherParked = state.meter.busySince == nil && !state.stopped
+                    return state.watcherParked
                 }
+                if parked { wake.wait() }
             }
-            Thread.sleep(forTimeInterval: Self.pollInterval)
         }
     }
 

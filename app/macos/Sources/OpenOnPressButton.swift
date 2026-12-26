@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A list row's click target, which acts as the mouse goes down, like a native source list.
@@ -14,6 +15,8 @@ struct OpenOnPressButton<Label: View>: View {
     private let label: Label
     /// The press already acted, so its release must not. Never read by `body`.
     @State private var actedOnPress = false
+    /// The pointer left the row with the button still down, so coming back is the same press.
+    @State private var slidOff = false
     /// When a release acted because its press hadn't been seen.
     @State private var releaseActedAt: TimeInterval = -1
     /// After a stall, press and release arrive together: the release acts, and only then does
@@ -37,11 +40,19 @@ struct OpenOnPressButton<Label: View>: View {
             }
         } label: { label.contentShape(Rectangle()) }
             .buttonStyle(Style { pressed in
+                let dragging = NSApp.currentEvent?.type == .leftMouseDragged
                 if pressed {
+                    if slidOff, dragging {
+                        slidOff = false
+                        actedOnPress = true
+                        return
+                    }
+                    slidOff = false
                     guard ProcessInfo.processInfo.systemUptime - releaseActedAt > Self.lateReport else { return }
                     actedOnPress = true
                     action()
                 } else {
+                    slidOff = dragging
                     // A press released elsewhere never runs the button's action. After this
                     // event, in case it is about to.
                     DispatchQueue.main.async { actedOnPress = false }

@@ -93,6 +93,50 @@ struct RowClickTests {
         #expect(click(release: NSPoint(x: 100, y: 40)).opened == 1)
     }
 
+    /// Through the app's own queue, so `NSApp.currentEvent` is what a real drag makes it.
+    @Test(.timeLimit(.minutes(1)))
+    func opensOnceWhenThePressSlidesOffAndBack() {
+        let model = Model()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Host(model: model))
+        window.orderBack(nil)
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        func send(_ type: NSEvent.EventType, y: CGFloat) {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: 100, y: y), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            else { return }
+            NSApp.postEvent(event, atStart: true)
+            let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+            guard let next = NSApp.nextEvent(matching: mask, until: Date().addingTimeInterval(1), inMode: .default, dequeue: true)
+            else { return }
+            window.sendEvent(next)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        for clicks in 1...2 {
+            send(.leftMouseDown, y: 183)
+            send(.leftMouseDragged, y: 40)
+            send(.leftMouseDragged, y: 183)
+            send(.leftMouseUp, y: 183)
+            #expect(model.opened == clicks)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        }
+        // Released elsewhere, the press must not swallow the next click.
+        send(.leftMouseDown, y: 183)
+        send(.leftMouseDragged, y: 40)
+        send(.leftMouseUp, y: 40)
+        send(.leftMouseDown, y: 183)
+        send(.leftMouseUp, y: 183)
+        #expect(model.opened == 4)
+    }
+
     /// The checkmark finishes a session, so it waits for the release and never opens the row.
     @Test(.timeLimit(.minutes(1)))
     func doneButtonStillActsOnReleaseAlone() {

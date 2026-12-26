@@ -107,13 +107,13 @@ final class HangWatchdog: @unchecked Sendable {
     }
 
     /// Adds a `StallMonitor` report to `stalls.log`, with the UI activity leading up to it.
-    func logStall(_ text: @escaping @Sendable () -> String) {
+    func logStall(startedAt start: Date, _ text: @escaping @Sendable () -> String) {
         let time = Self.now
         queue.async { [self] in
             // The activity goes on the first line, so one grep lists every stall and its trigger.
             var lines = text().components(separatedBy: "\n")
             lines[0] += " activity: \(activity.summary(at: time))"
-            let stamp = Self.timestamp.string(from: Date())
+            let stamp = Self.timestamp.string(from: start)
             Self.appendLog("\(stamp) \(lines.joined(separator: "\n"))", to: "stalls.log", rotatingAt: 2_000_000)
         }
     }
