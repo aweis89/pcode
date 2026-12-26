@@ -150,10 +150,9 @@ struct MotionTests {
         let session = PeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
                                       turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
         func layout(_ target: PeekTarget?, _ width: CGFloat, reserve: CGFloat = 0, allowed: Bool = true,
-                    covers: Bool = false, shifts: Bool = true) -> PeekPlacement {
+                    covers: Bool = false) -> PeekPlacement {
             PeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: reserve,
-                                       canSplit: allowed, canCover: covers, canShiftWhenCovering: shifts,
-                                       typography: typography)
+                                       canSplit: allowed, canCover: covers, typography: typography)
         }
         #expect(layout(nil, minimum).leadingReserve == 0)
         #expect(layout(session, minimum - 1).drawerWidth == nil)
@@ -174,8 +173,8 @@ struct MotionTests {
         #expect(layout(task, minimum - 1, covers: true).drawerWidth == nil)
         #expect(layout(session, minimum).isBeside)
 
-        // Too narrow to sit beside: the drawer covers part of the conversation, which moves
-        // over only as far as its line breaks allow.
+        // Too narrow to sit beside: the drawer covers part of the conversation, which
+        // stays where it is.
         for width in stride(from: 300 as CGFloat, to: minimum, by: 25) {
             let over = layout(session, width + 300, reserve: 300, covers: true)
             let drawer = over.drawerWidth ?? 0
@@ -186,8 +185,7 @@ struct MotionTests {
             if width >= inset + PeekOverlay.minimumCardWidth + PeekOverlay.cardSideInset {
                 #expect(width - inset - drawer >= PeekOverlay.cardSideInset)
             }
-            #expect(over.leadingReserve == max(0, floor(width - active)))
-            #expect(layout(session, width, covers: true, shifts: false).leadingReserve == 0)
+            #expect(over.leadingReserve == 0)
         }
     }
 
