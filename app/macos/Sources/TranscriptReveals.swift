@@ -28,8 +28,9 @@ final class TranscriptReveals {
         /// Whether curtain reveals (diffs, code, tools, and all blocks in Rows pace) get the
         /// effect too.
         var appliesToBlocks = false
-        /// Prototype: pictures and clips wait their turn, hold a quiet placeholder and fade in.
-        var smoothMedia = false
+        /// Prototype: pictures and clips wait their turn, hold a quiet placeholder and uncover
+        /// this many times faster than a code block. Nil: they show at once.
+        var mediaPace: CGFloat?
 
         /// Effect for curtain edges; rise never applies there (it would nudge a whole block).
         var blockEffect: RevealEffect { appliesToBlocks ? effect : .feather }
@@ -87,6 +88,7 @@ final class TranscriptReveals {
         _ row: TranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, alreadyShown: CGFloat? = nil
     ) -> Bool {
         let style: RevealQueue.Style
+        let mediaPace = row.kind == .prose && MarkdownImage.isOnlyMedia(row.plainText) ? look.mediaPace : nil
         switch paceMode {
         case .off:
             return false
@@ -96,8 +98,7 @@ final class TranscriptReveals {
             // Ghostty Smooth parity: ink-sweep for prose, curtain for code/tables/tools/diffs/prompts.
             // A row that is only a picture has no text to sweep, so it would show at once,
             // ahead of the words above it still typing out.
-            style = row.kind == .prose && !(look.smoothMedia && MarkdownImage.isOnlyMedia(row.plainText))
-                ? .inkSweep : .curtain
+            style = row.kind == .prose && mediaPace == nil ? .inkSweep : .curtain
         }
         queue.enqueue(
             itemID: row.id,
@@ -107,7 +108,8 @@ final class TranscriptReveals {
                 : max(20, estimatedHeight),
             featherMargin: look.settleWidth,
             isOpen: isOpen,
-            progress: alreadyShown.map { $0 + look.settleWidth } ?? 0)
+            progress: alreadyShown.map { $0 + look.settleWidth } ?? 0,
+            pace: mediaPace ?? 1)
         return true
     }
 

@@ -37,16 +37,21 @@ final class RevealPlaygroundModel: ObservableObject {
         switch layout {
         case .compare: RevealEffect.allCases.map { Pane(effect: $0) }
         case .single: [Pane(effect: singleEffect)]
-        case .media: [false, true].map { Pane(effect: .feather, smoothMedia: $0) }
+        case .media: [
+            Pane(effect: .feather, label: "Now"),
+            Pane(effect: .feather, mediaPace: 1, label: "Smoother"),
+            Pane(effect: .feather, mediaPace: 3, label: "Quicker"),
+        ]
         }
     }
 
     /// One transcript on screen: a reveal effect, or the way media arrives.
     struct Pane: Hashable, Identifiable {
         let effect: RevealEffect
-        var smoothMedia: Bool?
+        var mediaPace: CGFloat?
+        var label: String?
         var id: Self { self }
-        var title: String { smoothMedia.map { $0 ? "Smoother" : "Now" } ?? effect.title }
+        var title: String { label ?? effect.title }
     }
 
     /// `media=/a.png,/b.mp4`: what the Media layout shows. Without any, it isn't offered.
@@ -127,7 +132,7 @@ final class RevealPlaygroundModel: ObservableObject {
         doc.reveals.paceMode = .typed
         doc.reveals.look.appliesToBlocks = true
         doc.reveals.look.effect = effect
-        doc.reveals.look.smoothMedia = pane.smoothMedia == true
+        doc.reveals.look.mediaPace = pane.mediaPace
         doc.reveals.look.params = RevealEffectParams.effective(for: effect, tuned: params)
         doc.reveals.speedMultiplier = CGFloat(revealSpeed)
     }
@@ -402,7 +407,7 @@ struct RevealPlaygroundView: View {
     @ViewBuilder
     private var panes: some View {
         let effects = model.shownPanes
-        let columns = effects.count > 1 ? 2 : 1
+        let columns = model.layout == .media ? effects.count : effects.count > 1 ? 2 : 1
         let rows = stride(from: 0, to: effects.count, by: columns).map { Array(effects[$0..<min($0 + columns, effects.count)]) }
         VStack(spacing: 1) {
             ForEach(rows.indices, id: \.self) { r in

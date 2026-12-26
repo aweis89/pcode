@@ -136,7 +136,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     // MARK: Arriving smoothly
 
-    private var isSmooth: Bool { transcript?.reveals.look.smoothMedia == true }
+    private var isSmooth: Bool { transcript?.reveals.look.mediaPace != nil }
 
     private func showPlaceholder() {
         guard isSmooth, placeholder == nil, image == nil, !isCard, preview.extent != .unavailable else { return }
