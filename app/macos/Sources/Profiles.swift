@@ -516,8 +516,6 @@ final class ProfileStore: ObservableObject {
         self.cliRunner = cliRunner
         self.onDelete = onDelete ?? { id in
             ProfileStore.removeProfileCredentials(id, configDirURL: configDirURL)
-            // Its logins in the old browser must not outlive the profile.
-            OldBrowserData.Places.current?.delete(profile: id)
             Conductor.removeProfileData(id)
         }
         self.config = fileURL.flatMap(Self.loadIfReadable(from:)) ?? ProfilesConfig()

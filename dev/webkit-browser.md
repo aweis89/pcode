@@ -61,15 +61,13 @@ The longer that waits, the more it conflicts, mostly in `Workspace.swift`,
 
 ## What is left behind
 
-- **Saved data.** Tabs, history, cookies, downloads and extensions stay where they were, in
+- **Saved data.** Nobody but its author used it, and his is deleted, so the app has no code to
+  clean it up. Elsewhere it would be in
   `~/Library/Application Support/com.pcode.terminal/browser-*`, `~/Library/WebKit`,
-  `~/.local/state/pcode/browser-*` and the `PCodeBrowser*` settings keys
-  (`OldBrowserData.swift` has the full list). Deleting a profile still deletes its share
-  (`OldBrowserData.Places.delete(profile:)`), **Settings > Profiles > Delete Old Browser Data…**
-  deletes all of it (`OldBrowserData`), and the sandbox hides it from agents.
-- **The chosen search engine** in `PCodeBrowserSettings` is still used by the live browser.
-- **Spaces** share a file with the old favourites, bookmarks and archive
-  (`browser-tabs-spaces.json`). `SpaceStore` writes those parts back untouched.
+  `~/.local/state/pcode/browser-*` and the `PCodeBrowser*` settings keys. The sandbox still
+  hides those files from agents.
+- **Spaces** are still in the file the old favourites, bookmarks and archive were in
+  (`browser-tabs-spaces.json`). `SpaceStore` drops those parts when it saves.
 - **`allow_agent`**, a profile's opt-out from agent control, is no longer saved. If the
   browser returns, ask for that choice again instead of assuming yes.
 - **`pcode open-url`** only tells old `open` shims, still on the `PATH` of terminals opened

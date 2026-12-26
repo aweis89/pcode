@@ -10,8 +10,8 @@ struct SpacesTests {
         return url
     }
 
-    /// The file is the one the built-in browser kept its favourites and archive in.
-    @Test func savedSpacesLoadAndTheBrowsersSharedDataIsLeftAlone() throws {
+    /// The old built-in browser kept its favourites and archive in the same file.
+    @Test func savedSpacesLoadAndTheOldBrowsersDataIsDropped() throws {
         let first = UUID(), second = UUID(), profile = UUID()
         let url = try file("""
         {"spaces":[{"id":"\(first)","name":"One"},{"name":"no id"},
@@ -30,8 +30,16 @@ struct SpacesTests {
         let again = SpaceStore(file: url)
         #expect(again.spaces == store.spaces && again.activeSpace.name == "Home")
         let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect((saved["favorites"] as? [[String: String]]) == [["url": "https://example.org"]])
-        #expect((saved["archive"] as? [[String: Int]]) == [["n": 1]])
+        #expect(Set(saved.keys) == ["spaces", "activeSpaceID"])
+    }
+
+    @Test func anUnreadableSpacesFileIsKept() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("spaces-\(UUID().uuidString).json")
+        let copy = file.appendingPathExtension("unreadable")
+        defer { [file, copy].forEach { try? FileManager.default.removeItem(at: $0) } }
+        try Data("{broken".utf8).write(to: file)
+        SpaceStore(file: file).add(name: "New")
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "{broken")
     }
 
     @Test func thereIsAlwaysAnActiveSpace() {

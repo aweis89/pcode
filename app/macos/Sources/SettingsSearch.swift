@@ -280,7 +280,7 @@ enum SettingsSearch {
                       ["add", "extension", "plugin"] + item.keywords)
             }
         case .profiles:
-            var rows: [Entry] = [
+            return [
                 Entry(.profiles, "profiles.profile", "Editing profile", in: "Profile",
                       ["profile", "account", "accounts", "add profile", "delete profile", "rename", "switch profile"]),
                 Entry(.profiles, "profiles.folders", "Profile folders", in: "Folders",
@@ -294,11 +294,6 @@ enum SettingsSearch {
                 Entry(.profiles, "profiles.env", "Environment & secrets", in: "Environment & Secrets",
                       ["environment variables", "env", "api key", "token", "secret", "credentials"]),
             ]
-            if OldBrowserData.exists {
-                rows.append(Entry(.profiles, "profiles.oldBrowser", "Delete old browser data", in: "Old Browser",
-                                  ["browser", "cookies", "history", "bookmarks", "clear"]))
-            }
-            return rows
         case .agents:
             return [
                 Entry(.agents, "agents.usage", "Delegation", in: "Usage", ["usage", "delegate", "sub-agent", "automatic"]),

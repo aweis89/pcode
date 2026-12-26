@@ -87,19 +87,15 @@ final class SpaceStore: ObservableObject {
     var activeSpaceID: UUID { chosenSpaceID ?? spaces[0].id }
     var activeSpace: Space { spaces.first { $0.id == activeSpaceID } ?? spaces[0] }
 
-    /// Named for the built-in browser that once shared it (`dev/webkit-browser.md`). Its
-    /// favourites, bookmarks and archived tabs are still in there, and are written back as read.
+    /// Named for the built-in browser that once shared it (`dev/webkit-browser.md`).
     private let file: URL?
-    private var others: [String: Any] = [:]
-
-    nonisolated static let fileName = "browser-tabs-spaces.json"
 
     private nonisolated static var defaultFile: URL? {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.pcode.terminal")
-            .appendingPathComponent(fileName)
+            .appendingPathComponent("browser-tabs-spaces.json")
     }
 
     init(file: URL? = SpaceStore.defaultFile) {
@@ -110,7 +106,6 @@ final class SpaceStore: ObservableObject {
             if let file { try? FileManager.default.copyItem(at: file, to: file.appendingPathExtension("unreadable")) }
             return
         }
-        others = saved
         // One malformed space never takes the rest with it.
         var seen = Set<UUID>()
         let loaded = (saved["spaces"] as? [Any] ?? []).compactMap { item -> Space? in
@@ -122,31 +117,18 @@ final class SpaceStore: ObservableObject {
         chosenSpaceID = active.flatMap { seen.contains($0) ? $0 : nil }
     }
 
-    @discardableResult
-    private func save() -> Bool {
-        guard let file else { return true }
+    private func save() {
+        guard let file else { return }
         do {
-            others["spaces"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(spaces))
-            others["activeSpaceID"] = activeSpaceID.uuidString
+            let saved: [String: Any] = [
+                "spaces": try JSONSerialization.jsonObject(with: JSONEncoder().encode(spaces)),
+                "activeSpaceID": activeSpaceID.uuidString,
+            ]
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONSerialization.data(withJSONObject: others).write(to: file, options: .atomic)
-            return true
+            try JSONSerialization.data(withJSONObject: saved).write(to: file, options: .atomic)
         } catch {
             NSLog("Could not save spaces: %@", error.localizedDescription)
-            return false
         }
-    }
-
-    var holdsOldBrowser: Bool { !Set(others.keys).isSubset(of: ["spaces", "activeSpaceID"]) }
-
-    /// Drops the old browser's favourites, bookmarks and archived tabs from the file. False
-    /// if it couldn't be saved without them.
-    func forgetOldBrowser() -> Bool {
-        guard holdsOldBrowser else { return true }
-        let before = others
-        others = [:]
-        guard save() else { others = before; return false }
-        return true
     }
 
     func select(_ id: UUID) {
