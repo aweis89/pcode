@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The Inspector's GUI tab button, shown only while this pane's session has apps on the
+/// The Apps segment of the title bar's panel switcher, shown only while this pane's session has apps on the
 /// GUI Sandbox.
 struct GUISandboxTabButton<Content: View>: View {
     @ObservedObject private var sandbox = GUISandbox.shared
@@ -130,7 +130,8 @@ private struct GUISandboxSessionView: View {
             .accessibilityLabel("App options")
         }
         .controlSize(.small)
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .padding(.leading, 10)
+        .panelControlsInset()
     }
 }
 

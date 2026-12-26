@@ -481,7 +481,7 @@ extension Workspace {
         case .expandInspector: toggleInspectorExpanded()
         case .inspectorFiles: selectInspectorTab(.files)
         case .inspectorActivity: selectInspectorTab(.activity)
-        case .toggleLiveBrowser: toggleLiveBrowser()
+        case .toggleLiveBrowser: togglePanel(.live)
         case .conversationTree: showConversationTree()
         case .showSessions: activateSurface(.sessions)
         case .showBoard: activateSurface(.board)

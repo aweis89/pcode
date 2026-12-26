@@ -258,19 +258,22 @@ import Testing
         #expect(LiveBrowserRecents.all(defaults) == ["http://localhost:1", "https://a.example/x"])
     }
 
-    @Test func hidingTheBrowserPutsTheInspectorBackAsItWas() {
+    @Test func theBrowserHasAWidthOfItsOwnAndLeavesNoEmptyTabBehind() {
         let state = InspectorState(windowWidth: 1600)
         state.selectTab(.activity)
         let list = state.splitFraction
-        state.showLive()
-        #expect(state.isOpen && state.activeTab == .live && state.splitFraction > list)
-        state.showLive()  // Asked again, by the agent say: still remembers.
-        state.hideLive()
-        #expect(state.isOpen && state.activeTab == .activity && state.splitFraction == list)
+        state.selectTab(.live)
+        #expect(state.isOpen && state.splitFraction > list)
+        // Put away, it is what the panel comes back to.
         state.close()
-        state.showLive()
-        state.hideLive()
-        #expect(!state.isOpen && state.activeTab == .activity)
+        #expect(state.activeTab == .live)
+        state.reveal()
+        state.leaveLive()
+        #expect(!state.isOpen && state.activeTab == .files && state.splitFraction == list)
+        // Ending while another tab shows leaves that one alone.
+        state.selectTab(.activity)
+        state.leaveLive()
+        #expect(state.isOpen && state.activeTab == .activity)
     }
 
     @Test func aClickOnTheStageLandsWhereItLooks() throws {

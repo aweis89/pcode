@@ -158,6 +158,8 @@ struct NativeSessionPaneContent: View {
         interactive && onInteract == nil && WindowTitleBar.hasSessionControls(pane: pane, workspace: workspace)
     }
 
+    private var sideInTitleBar: Bool { placement.showsSideInTitleBar(hasTitleControls: hasTitleControls) }
+
     private var editorPlaceholder: String {
         workspace?.sendsToEveryone(from: pane) == true ? ComposerSession.gridPlaceholder(ownPlaceholder) : ownPlaceholder
     }
@@ -191,7 +193,7 @@ struct NativeSessionPaneContent: View {
 
     private var showsActivityStrip: Bool {
         let status = session.composerStatus
-        let hasBtw = !session.isConductor
+        let hasBtw = !session.isConductor && !sideInTitleBar
             && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0
                 || session.btwDrawer.isOpen)
         return status.busy
@@ -420,6 +422,7 @@ struct NativeSessionPaneContent: View {
                             NativeActivityStrip(
                                 pane: pane,
                                 hasTitleControls: hasTitleControls,
+                                sideInTitleBar: sideInTitleBar,
                                 status: session.composerStatus,
                                 tasks: session.state.plan,
                                 mcp: session.mcpState,

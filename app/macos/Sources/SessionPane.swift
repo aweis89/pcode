@@ -80,7 +80,7 @@ final class SessionPane: ObservableObject, Identifiable {
         }
         // Not if the user opened it and put it away again before it was ready.
         let putAway = liveBrowserStarting && !(inspectorState.isOpen && inspectorState.activeTab == .live)
-        if params["reveal"] as? Bool == true, !putAway { inspectorState.showLive() }
+        if params["reveal"] as? Bool == true, !putAway { inspectorState.selectTab(.live) }
         return ["ok": true]
     }
 
@@ -95,7 +95,7 @@ final class SessionPane: ObservableObject, Identifiable {
     /// Show the live browser, starting it when there is none.
     @MainActor
     func showLiveBrowser() {
-        inspectorState.showLive()
+        inspectorState.selectTab(.live)
         if let liveBrowser, liveBrowser.status != .closed {
             liveBrowser.takeKeyboard()
         } else {
@@ -127,10 +127,10 @@ final class SessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// Close Chrome and everything in it. Hiding it is `InspectorState.hideLive`.
+    /// Close Chrome and everything in it. Closing the panel only hides it.
     @MainActor
     func quitLiveBrowser() {
-        if inspectorState.activeTab == .live { inspectorState.hideLive() }
+        inspectorState.leaveLive()
         liveBrowser?.close()
         liveBrowser = nil
         composer.setLiveBrowser(false) { [weak self] failure in

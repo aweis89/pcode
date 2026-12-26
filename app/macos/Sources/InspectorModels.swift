@@ -12,7 +12,7 @@ enum InspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable, Send
     case activity
     /// The GUI Sandbox's live preview; its tab shows only while the session has apps there.
     case gui
-    /// The live browser (`LiveBrowser`); its tab shows only while the session has one.
+    /// The live browser (`LiveBrowser`); opening its tab starts one.
     case live
 
     var id: String { rawValue }
@@ -1062,24 +1062,11 @@ final class InspectorState: ObservableObject {
         set { if activeTab.isStage { stageFraction = newValue } else { listFraction = newValue } }
     }
 
-    // MARK: Live browser
-
-    /// What the browser button takes the inspector back to.
-    private var beforeLive: (tab: InspectorTab, open: Bool)?
-
-    func showLive() {
-        if !(isOpen && activeTab == .live) {
-            beforeLive = (activeTab == .live ? .files : activeTab, isOpen && activeTab != .live)
-        }
-        selectTab(.live)
-    }
-
-    func hideLive() {
-        let before = beforeLive ?? (.files, false)
-        beforeLive = nil
-        isExpanded = false
-        if !before.open { close() }
-        activeTab = before.tab
+    /// The live browser ended: leave the tab, so the panel doesn't reopen on nothing.
+    func leaveLive() {
+        guard activeTab == .live else { return }
+        close()
+        activeTab = .files
     }
     @Published var focusedFilePath: String?
     /// Bumped to scroll the diff to `focusedFilePath` again when it hasn't changed.

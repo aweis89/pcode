@@ -1047,7 +1047,7 @@ struct InspectorActivityView: View {
         return GeometryReader { geometry in
             VStack(spacing: 0) {
                 toolbar(entries: entries, outline: outline)
-                    .frame(height: InspectorFilesTabView.toolbarHeight)
+                    .panelControlsInset()
                 Divider().opacity(0.6)
                 if let composer {
                     // Above the list whatever the filter: the filter is about sub-agents and tools.

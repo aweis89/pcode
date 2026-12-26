@@ -23,8 +23,8 @@ struct InspectorFilesTabView: View {
     let foregroundColor: NSColor
     let dividerColor: Color
 
-    /// The list header and the viewer toolbar share it, so they read as one row.
-    static let toolbarHeight: CGFloat = 30
+    /// The file list's own header, under the panel's row.
+    static let listHeaderHeight: CGFloat = 30
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -185,30 +185,30 @@ struct InspectorFilesTabView: View {
             ZStack(alignment: .topLeading) {
                 // The list goes on the outer edge, so the code sits beside the conversation and
                 // stays put as the list comes and goes.
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        toolbar(
-                            collapses: collapses,
-                            showsColumn: showsColumn,
-                            hasOpenFile: hasOpenFile,
-                            viewerWidth: viewerWidth
-                        )
-                        .frame(height: Self.toolbarHeight)
-                        Rectangle()
-                            .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
-                            .frame(height: 1)
+                VStack(spacing: 0) {
+                    toolbar(
+                        collapses: collapses,
+                        showsColumn: showsColumn,
+                        hasOpenFile: hasOpenFile,
+                        viewerWidth: viewerWidth
+                    )
+                    .panelControlsInset()
+                    Rectangle()
+                        .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
+                        .frame(height: 1)
+                    HStack(spacing: 0) {
                         viewer
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
 
-                    if showsColumn {
-                        Rectangle()
-                            .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
-                            .frame(width: 1)
-                        fileList
-                            .frame(width: listWidth)
-                            .background(Color.primary.opacity(isDark ? 0.018 : 0.015))
-                            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                        if showsColumn {
+                            Rectangle()
+                                .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
+                                .frame(width: 1)
+                            fileList
+                                .frame(width: listWidth)
+                                .background(Color.primary.opacity(isDark ? 0.018 : 0.015))
+                                .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                        }
                     }
                 }
                 .animation(Motion.panel(reduceMotion: reduceMotion), value: showsColumn)
@@ -314,7 +314,7 @@ struct InspectorFilesTabView: View {
             .frame(height: min(440, max(200, tabSize.height * 0.72)))
             .pcodeCardSurface(.appOrDefault)
             .padding(.trailing, 8)
-            .padding(.top, Self.toolbarHeight + FloatingCard.gap)
+            .padding(.top, PanelControls.rowHeight + FloatingCard.gap)
     }
 
     // MARK: - Toolbar

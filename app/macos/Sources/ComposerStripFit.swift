@@ -28,7 +28,8 @@ enum ComposerStripDensity: Int, CaseIterable, Comparable {
     var showsThinking: Bool { !hasOverflow }
 
     func showsMCP(needsAttention: Bool) -> Bool { !hasOverflow || needsAttention }
-    func showsSide(active: Bool) -> Bool { !hasOverflow || active }
+    /// This row is where Side lives, so it goes only when nothing else can.
+    func showsSide(active: Bool) -> Bool { self < .minimal || active }
     func showsJobs(failed: Bool) -> Bool { self < .minimal || failed }
 
     /// A window filling up is worth its room; a quiet one is a detail.

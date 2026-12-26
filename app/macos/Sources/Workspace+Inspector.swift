@@ -29,23 +29,35 @@ extension Workspace {
         }
     }
 
-    /// Show the session's live browser, opening it if needed, or put it away. It keeps running.
-    func toggleLiveBrowser() {
+    /// Whether `tab` is what the reader sees beside `pane`: nothing else stands in its place.
+    func isShowingPanel(_ tab: InspectorTab, of pane: SessionPane) -> Bool {
+        MainActor.assumeIsolated {
+            spaceLayout.visible.contains(.sessions) && runningGrid == nil && !conductor.isDockedVisible
+                && !pane.composer.btwDrawer.isOpen
+                && pane.inspectorState.isOpen && pane.inspectorState.activeTab == tab
+        }
+    }
+
+    /// Show a tab of the selected session's panel, or close the panel if it is the one showing.
+    /// The browser starts if there is none, and keeps running once put away.
+    func togglePanel(_ tab: InspectorTab) {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             let state = pane.inspectorState
-            // It sits beside the conversation, so from the Board or Terminal go there first.
-            let away = !spaceLayout.visible.contains(.sessions)
-            let covered = away || runningGrid != nil || conductor.isDockedVisible || pane.composer.btwDrawer.isOpen
-            if state.isOpen, state.activeTab == .live, !covered {
-                state.hideLive()
-                pane.focusInput()
+            if isShowingPanel(tab, of: pane) {
+                // Where new sessions start is about the lists, not a page or an app put away.
+                if tab.isStage { state.close() } else { state.setOpenByUser(false) }
+                // A page or app had the keyboard.
+                if tab.isStage { pane.focusInput() }
                 return
             }
-            if away { spaceLayout.activate(.sessions) }
+            // It sits beside the conversation, so from the Board or Terminal go there first.
+            if !spaceLayout.visible.contains(.sessions) { spaceLayout.activate(.sessions) }
             openFromRunningGrid(pane)
             dismissDockedConductorIfNeeded()
-            pane.showLiveBrowser()
+            if tab == .live { return pane.showLiveBrowser() }
+            state.activeTab = tab
+            if state.isOpen || tab.isStage { state.reveal() } else { state.setOpenByUser(true) }
         }
     }
 

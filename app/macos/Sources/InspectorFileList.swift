@@ -541,7 +541,7 @@ struct InspectorFileListView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-                .frame(height: InspectorFilesTabView.toolbarHeight)
+                .frame(height: InspectorFilesTabView.listHeaderHeight)
             Divider().opacity(0.6)
             switch state.fileListFilter {
             case .changed: changedList

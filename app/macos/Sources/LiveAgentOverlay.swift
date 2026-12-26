@@ -316,31 +316,6 @@ struct LiveAgentCaption: View {
     }
 }
 
-/// On the title bar's browser button, while the browser itself is out of sight.
-struct LiveBrowserMark: View {
-    @ObservedObject var pane: SessionPane
-
-    var body: some View {
-        if let browser = pane.liveBrowser { Dot(browser: browser) }
-    }
-
-    private struct Dot: View {
-        @ObservedObject var browser: LiveBrowser
-
-        var body: some View {
-            if browser.isAsking || browser.action != nil {
-                Circle()
-                    .fill(browser.isAsking ? Color.pcodeAttention : .accentColor)
-                    .frame(width: 7, height: 7)
-                    .overlay(Circle().strokeBorder(.background, lineWidth: 1))
-                    .allowsHitTesting(false)
-                    .accessibilityLabel(browser.isAsking ? "The agent needs you in the browser" : "The agent is using the browser")
-                    .transition(.scale.combined(with: .opacity))
-            }
-        }
-    }
-}
-
 /// Over a conversation whose agent waits in a browser that isn't on screen.
 struct LiveHandoverBanner: View {
     @ObservedObject var inspector: InspectorState

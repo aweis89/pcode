@@ -257,7 +257,7 @@ extension NativeCommands {
             guard let workspace, let pane, pane.composer === session, !session.isConductor else {
                 return toast("Open a session first: the browser is shared with its agent.")
             }
-            workspace.toggleLiveBrowser()
+            workspace.togglePanel(.live)
         }
     }
 

@@ -644,7 +644,7 @@ struct InspectorSplit<MainContent: View>: View {
                     }
 
                     if panelShown {
-                        inspectorPanel(totalWidth: panelWidth, isOverlay: isOverlay)
+                        inspectorPanel(isOverlay: isOverlay)
                             .frame(width: panelWidth)
                             .frame(maxHeight: .infinity)
                             .pcodeInsetPanel(
@@ -835,194 +835,14 @@ struct InspectorSplit<MainContent: View>: View {
         ))
     }
 
-    private func inspectorPanel(totalWidth: CGFloat, isOverlay: Bool) -> some View {
-        VStack(spacing: 0) {
-            inspectorHeader(totalWidth: totalWidth, isOverlay: isOverlay)
-
-            Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.08))
-                .frame(height: 1)
-
-            inspectorBody(isOverlay: isOverlay)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+    private func inspectorPanel(isOverlay: Bool) -> some View {
+        inspectorBody(isOverlay: isOverlay)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topTrailing) {
+                PanelControls(state: inspectorState, isOverlay: isOverlay)
+            }
         .background(inspectorBackground)
         .environment(\.colorScheme, colorScheme)
-    }
-
-    private func inspectorHeader(totalWidth: CGFloat, isOverlay: Bool) -> some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 2) {
-                tabButton(.files, count: filesTabCount, running: filesTabIsLive)
-                tabButton(
-                    .activity,
-                    count: activityRunningCount > 0 ? activityRunningCount : activitySettledCount,
-                    running: activityRunningCount > 0,
-                    waitingCount: waitingAgentCount,
-                    hasFailure: activityRunningCount == 0 && activityHasLatestTurnFailure
-                )
-                GUISandboxTabButton(paneKey: pane.guiSandboxKey) { count in
-                    tabButton(.gui, count: count, running: count > 0)
-                }
-                if let browser = pane.liveBrowser {
-                    LiveBrowserTabButton(browser: browser) { active in
-                        tabButton(.live, count: 0, running: active)
-                    }
-                } else if inspectorState.activeTab == .live {
-                    tabButton(.live, count: 0, running: false)
-                }
-            }
-
-            Spacer(minLength: 2)
-
-            InspectorIconButton(
-                systemImage: inspectorState.isExpanded
-                    ? "arrow.down.right.and.arrow.up.left"
-                    : "arrow.up.left.and.arrow.down.right",
-                label: inspectorState.isExpanded ? "Restore split" : "Expand to full width",
-                help: ShortcutAction.expandInspector.help(inspectorState.isExpanded ? "Restore split" : "Expand full width")
-            ) {
-                inspectorState.toggleExpanded()
-            }
-
-            InspectorIconButton(
-                systemImage: "xmark",
-                label: "Close inspector",
-                help: isOverlay
-                    ? "Close inspector (" + (["Esc"] + [ShortcutAction.toggleInspector.hint].compactMap { $0 }).joined(separator: " / ") + ")"
-                    : ShortcutAction.toggleInspector.help("Close inspector")
-            ) {
-                inspectorState.setOpenByUser(false)
-            }
-        }
-        .padding(.leading, 8)
-        .padding(.trailing, 8)
-        .frame(height: 34)
-    }
-
-    /// Changed files in the scope being looked at.
-    private var filesTabCount: Int {
-        let branchState = BranchViewState.resolve(
-            hasLoadedGit: changesStore.hasLoadedGit,
-            isLoadingGit: changesStore.isLoadingGit,
-            hasGitRepo: changesStore.hasGitRepo,
-            baseBranchName: changesStore.baseBranchName,
-            gitError: changesStore.gitError,
-            requestedUncommittedOnly: inspectorState.uncommittedOnly
-        )
-        return changesStore.files(
-            for: inspectorState.diffScope,
-            uncommittedOnly: branchState.effectiveUncommittedOnly
-        ).count
-    }
-
-    /// An edit is streaming in, or a file in the editor has unsaved changes.
-    private var filesTabIsLive: Bool {
-        changesStore.sessionFiles.contains(where: \.isStreaming) || filesStore.dirtyBufferCount > 0
-    }
-
-    private var activityRunningCount: Int {
-        ActivityEntry.activeCount(agents: agentsStore.agents, commands: commandsStore.commands)
-    }
-
-    private var waitingAgentCount: Int {
-        agentsStore.agents.reduce(0) { $0 + ($1.status == .waiting ? 1 : 0) }
-    }
-
-    private var activitySettledCount: Int {
-        agentsStore.agents.count + commandsStore.mainSessionCommands.count
-    }
-
-    private var activityHasLatestTurnFailure: Bool {
-        let maxAgentTurn = agentsStore.agents.compactMap(\.turnIndex).max()
-        let maxCommandTurn = commandsStore.mainSessionCommands.compactMap(\.turnIndex).max()
-        let latestTurn = [maxAgentTurn, maxCommandTurn].compactMap { $0 }.max()
-        let agentFailed = agentsStore.agents.contains { agent in
-            (latestTurn == nil || agent.turnIndex == latestTurn) && agent.status == .failed
-        }
-        if agentFailed { return true }
-        return commandsStore.mainSessionCommands.contains { command in
-            (latestTurn == nil || command.turnIndex == latestTurn)
-                && (command.status == .failed || command.status == .exitedNonZero)
-        }
-    }
-
-    /// A tab: its title, a live dot while something in it is happening, and a count (changed
-    /// files; running or settled agents and commands).
-    private func tabButton(
-        _ tab: InspectorTab,
-        count: Int,
-        running: Bool,
-        waitingCount: Int = 0,
-        hasFailure: Bool = false
-    ) -> some View {
-        let selected = inspectorState.activeTab == tab
-        let isDark = colorScheme == .dark
-        return Button {
-            withAnimation(Motion.micro(reduceMotion: reduceMotion)) {
-                inspectorState.activeTab = tab
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Text(tab.title)
-                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                if waitingCount > 0 {
-                    Image(systemName: "questionmark.circle.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.pcodeAttention)
-                } else if running {
-                    InspectorPulseDot(pulsing: true)
-                } else if hasFailure {
-                    Circle()
-                        .fill(Color.pcodeAttention.opacity(0.85))
-                        .frame(width: 5, height: 5)
-                }
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 9.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(selected ? .secondary : .tertiary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .foregroundStyle(selected ? Color.primary : Color.secondary.opacity(0.85))
-            .padding(.horizontal, 8)
-            .frame(height: 23)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(selected ? (isDark ? 0.09 : 0.07) : 0))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Self.tabAccessibilityLabel(tab, count: count, running: running, waitingCount: waitingCount))
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    static func tabAccessibilityLabel(
-        _ tab: InspectorTab,
-        count: Int,
-        running: Bool,
-        waitingCount: Int = 0
-    ) -> String {
-        switch tab {
-        case .files:
-            return count > 0 ? "Files, \(count) changed" : "Files"
-        case .activity:
-            if waitingCount > 0 {
-                return "Activity, \(waitingCount) waiting"
-            }
-            if running {
-                return "Activity, \(count) running"
-            }
-            return count > 0 ? "Activity, \(count) items" : "Activity"
-        case .gui:
-            return count > 0 ? "GUI Sandbox, \(count) apps" : "GUI Sandbox"
-        case .live:
-            return running ? "Browser, agent working" : "Browser"
-        }
     }
 
     @ViewBuilder

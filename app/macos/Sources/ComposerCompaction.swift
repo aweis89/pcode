@@ -7,6 +7,9 @@ enum ModelPlacement: String {
     func showsAboveEditor(hasTitleControls: Bool) -> Bool {
         self == .aboveEditor || !hasTitleControls
     }
+
+    /// Side goes with the model: above the editor, unless that row only comes and goes.
+    func showsSideInTitleBar(hasTitleControls: Bool) -> Bool { !showsAboveEditor(hasTitleControls: hasTitleControls) }
 }
 
 enum ComposerCompaction {

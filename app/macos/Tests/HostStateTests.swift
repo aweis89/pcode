@@ -1110,7 +1110,7 @@ struct HostStateTests {
         #expect(fits(864, title: 2000))
         // Nothing reported yet, or the controls are in the overflow menu.
         #expect(!fits(5000, labels: 0))
-        #expect(TitleBarPillLabel.labelWidth("Full access") > TitleBarPillLabel.labelWidth("MCP"))
+        #expect(PanelSegmentLabel.labelWidth(.files, count: 12) > PanelSegmentLabel.labelWidth(.files, count: 0))
     }
 
     /// The names come and go as the window resizes, settle rather than flap at the edge,
@@ -1125,10 +1125,10 @@ struct HostStateTests {
             let probe: Probe
             @Environment(\.pcodeTitleBarShowsLabels) private var showsLabels
             var body: some View {
-                HStack(spacing: TitleBarPillLabel.rowSpacing(showsLabels: showsLabels)) {
-                    TitleBarPillLabel(symbol: "shield.slash", title: "Full access")
-                    TitleBarPillLabel(symbol: "eye", title: "Thinking")
-                    TitleBarPillLabel(symbol: "server.rack", title: "MCP")
+                HStack(spacing: 0) {
+                    PanelSegmentLabel(tab: .files, status: .init(count: 12, running: true))
+                    PanelSegmentLabel(tab: .activity, status: .init(count: 3))
+                    PanelSegmentLabel(tab: .live)
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probe.trailing = $0 }
                 .onChange(of: showsLabels, initial: true) {
@@ -1157,9 +1157,10 @@ struct HostStateTests {
         }
         settle(800)
         #expect(probe.showsLabels)
-        let icons = 3 * ChromeStyle.titleBarIconWidth
+        let icons = 3 * PanelSegmentLabel.compactWidth
         #expect(probe.trailing > icons)
-        let labels = ["Full access", "Thinking", "MCP"].map(TitleBarPillLabel.labelWidth).reduce(0, +)
+        let labels = PanelSegmentLabel.labelWidth(.files, count: 12) + PanelSegmentLabel.labelWidth(.activity, count: 3)
+            + PanelSegmentLabel.labelWidth(.live, count: 0)
         #expect(probe.trailing <= icons + labels)
 
         var shown = true

@@ -7,6 +7,8 @@ struct NativeActivityStrip: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let pane: SessionPane
     let hasTitleControls: Bool
+    /// The title bar has the Side button, so this row doesn't.
+    var sideInTitleBar = false
     let status: ComposerStatus
     var tasks: [PlanItem] = []
     var mcp: MCPState = MCPState()
@@ -52,8 +54,8 @@ struct NativeActivityStrip: View {
     /// Always offered in interactive panes so `/btw` is discoverable; a static picture
     /// shows it only when there is side activity to report.
     private var showsBtwPill: Bool {
-        !session.isConductor
-            && ((!hasTitleControls && interactive) || status.btwRunning > 0 || status.btwReady > 0
+        !session.isConductor && !sideInTitleBar
+            && (interactive || status.btwRunning > 0 || status.btwReady > 0
                 || session.btwThreadCount > 0 || btwDrawer.isOpen)
     }
 

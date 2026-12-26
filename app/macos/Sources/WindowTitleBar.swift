@@ -62,7 +62,7 @@ enum WindowTitleBarMetrics {
         restoresSplit: Bool = false,
         hasQuickKeys: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 3 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
+        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 1 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
         return trailingInset + toggles
     }
 
@@ -73,22 +73,22 @@ enum WindowTitleBarMetrics {
             + 3 * toggleWidth + 2 * toggleSpacing + 8
     }
 
-    /// The least the focused session's controls need: four icons, two gaps and the compact
-    /// model and effort pair.
+    /// The least the focused session's controls need: four icons, the panel switcher's, two
+    /// gaps and the compact model and effort pair, which brings Side with it.
     static func minControlsWidth(modelInTitleBar: Bool) -> CGFloat {
-        4 * toggleWidth + 6 + (modelInTitleBar ? 116 : 0)
+        4 * toggleWidth + PanelSwitcher.compactWidth + 12 + (modelInTitleBar ? 116 + toggleWidth + 6 : 0)
     }
 
     /// The same with the icons folded into one button beside the usage gauge.
     static func foldedControlsWidth(modelInTitleBar: Bool) -> CGFloat {
-        2 * toggleWidth + 6 + (modelInTitleBar ? 116 + 6 : 0)
+        2 * toggleWidth + PanelSwitcher.compactWidth + 12 + (modelInTitleBar ? 116 + 6 : 0)
     }
 }
 
 /// Custom opaque top title bar that sits in the window's traffic-light strip
 /// (`.fullSizeContentView` + hidden system title, no NSToolbar / no glass).
 /// Uses a three-zone layout: project/worktree pill on the left, centered active
-/// session title + activity indicator, and model + telemetry pills on the right.
+/// session title + activity indicator, and session controls and the panel switcher on the right.
 struct WindowTitleBar: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: Workspace
@@ -217,19 +217,12 @@ struct WindowTitleBar: View {
                 }
 
                 Spacer(minLength: 0)
-                // Session-only toggles sit leftmost so the layout menu and bell stay put
-                // when leaving Sessions removes them.
+                // Leftmost, so the layout menu and bell stay put when leaving Sessions removes it.
                 if sessionVisible {
-                    if let pane = workspace.selectedPane {
-                        PaneToggles(
-                            inspector: pane.inspectorState,
-                            drawer: pane.composer.btwDrawer,
-                            shellOpen: workspace.isTerminalDrawerMounted,
-                            content: trailingToggles
-                        )
-                    } else {
-                        trailingToggles(workspace.isTerminalDrawerMounted, false, false)
-                    }
+                    titleBarToggle(
+                        "terminal", active: workspace.isTerminalDrawerMounted,
+                        help: ShortcutAction.toggleShell.help("Toggle terminal drawer")
+                    ) { workspace.toggleShell() }
                 }
                 if restoresSplit {
                     titleBarToggle(
@@ -259,41 +252,6 @@ struct WindowTitleBar: View {
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
-    }
-
-    // These changes are published by the pane's panels, not by the workspace.
-    private struct PaneToggles<Content: View>: View {
-        @ObservedObject var inspector: InspectorState
-        @ObservedObject var drawer: Drawer
-        let shellOpen: Bool
-        let content: (Bool, Bool, Bool) -> Content
-
-        var body: some View {
-            let open = inspector.isOpen && !drawer.isOpen
-            content(shellOpen, open, open && inspector.activeTab == .live)
-        }
-    }
-
-    /// Shell toggles the Space's shared terminal drawer; Inspector acts on the selected session.
-    @ViewBuilder
-    private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool, _ liveOpen: Bool) -> some View {
-        let conductorDocked = workspace.conductor.isDockedVisible
-        titleBarToggle(LiveBrowser.icon, active: liveOpen && !conductorDocked,
-                       help: ShortcutAction.toggleLiveBrowser.help("Browser")) {
-            workspace.toggleLiveBrowser()
-        }
-        .overlay(alignment: .topTrailing) {
-            if !liveOpen, let pane = workspace.selectedPane { LiveBrowserMark(pane: pane).padding(3) }
-        }
-        .disabled(workspace.selectedPane == nil)
-        titleBarToggle("terminal", active: shellOpen, help: ShortcutAction.toggleShell.help("Toggle terminal drawer")) {
-            workspace.toggleShell()
-        }
-        titleBarToggle("sidebar.right", active: inspectorOpen && !conductorDocked,
-                       help: ShortcutAction.toggleInspector.help("Toggle Session Inspector")) {
-            workspace.toggleInspector()
-        }
-        .disabled(workspace.selectedPane == nil)
     }
 
     private func titleBarToggle(
@@ -614,23 +572,17 @@ enum TitleBarGeometry {
     }
 }
 
-/// A title-bar control's glyph, with its name beside it when the bar has room.
+/// A title-bar control's glyph, with its name beside it in the row under the folded button.
 struct TitleBarPillLabel: View {
     let symbol: String
     let title: String
-    @Environment(\.pcodeTitleBarShowsLabels) private var showsLabel
+    var showsLabel = false
 
     private static let glyphWidth: CGFloat = 15
     private static let spacing: CGFloat = 4
     private static let padding: CGFloat = 7
     /// Between neighbouring pills; bare icons sit flush.
-    private static let gap: CGFloat = 3
-
-    /// What the name adds to the bare icon. Rounded up, so labels that just fit stay put.
-    static func labelWidth(_ title: String) -> CGFloat {
-        let text = ComposerToolbarLayout.textWidth(title, size: ChromeStyle.titleBarPillFontSize)
-        return glyphWidth + spacing + text + 1 + 2 * padding + gap - ChromeStyle.titleBarIconWidth
-    }
+    static let gap: CGFloat = 3
 
     var body: some View {
         HStack(spacing: Self.spacing) {
@@ -648,14 +600,11 @@ struct TitleBarPillLabel: View {
                 .fill(Color.primary.opacity(showsLabel ? 0.05 : 0))
         }
         .contentShape(Rectangle())
-        .preference(key: TitleBarLabelWidthKey.self, value: Self.labelWidth(title))
     }
-
-    static func rowSpacing(showsLabels: Bool) -> CGFloat { showsLabels ? gap : 0 }
 }
 
-/// What the trailing controls' names add up to, reported whether or not they are showing.
-private struct TitleBarLabelWidthKey: PreferenceKey {
+/// What the panel switcher's names add up to, reported whether or not they are showing.
+struct TitleBarLabelWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
 }
@@ -753,7 +702,7 @@ private struct TitleBarLayout: Layout {
     }
 }
 
-/// The three zones, with the trailing controls named (`TitleBarPillLabel`) while there
+/// The three zones, with the panel switcher's tabs named (`PanelSegmentLabel`) while there
 /// is room. The controls are drawn once and keep their identity when the names come and go,
 /// so a card open on one stays open.
 struct LabellingTitleBar<Zones: View>: View {
@@ -994,7 +943,6 @@ private struct EmptyTitleContent: View {
                 activeModel: "",
                 clock: usageClock,
                 isPopoverPresented: $workspace.usagePopoverShown)
-                .environment(\.pcodeTitleBarShowsLabels, true)
         }
         .padding(.leading, leadingClearance)
         .padding(.trailing, trailingClearance)
@@ -1024,6 +972,8 @@ private struct SessionTitleControls: View {
     @ObservedObject var pane: SessionPane
     @ObservedObject var session: ComposerSession
     @ObservedObject var drawer: Drawer
+    /// Side is above the editor, except where the model is up here and that row comes and goes.
+    let showsSide: Bool
     @State private var sandboxShown = false
     @State private var mcpShown = false
     /// The row under the folded button.
@@ -1032,7 +982,6 @@ private struct SessionTitleControls: View {
     @State private var hoverOpen: Task<Void, Never>?
     /// When the row, or a card hanging from the same button, last closed.
     @State private var rowClosedAt = Date.distantPast
-    @Environment(\.pcodeTitleBarShowsLabels) private var showsLabels
 
     private var access: String { session.sandboxState.label }
     private var shield: String {
@@ -1043,9 +992,9 @@ private struct SessionTitleControls: View {
     private var side: String { drawer.isOpen ? "Hide side thread" : "Open side thread" }
     private var mcp: MCPState { session.mcpState }
 
-    private var accessButton: some View {
+    private func accessButton(named: Bool = false) -> some View {
         Button { sandboxShown.toggle() } label: {
-            TitleBarPillLabel(symbol: shield, title: access)
+            TitleBarPillLabel(symbol: shield, title: access, showsLabel: named)
         }
             .buttonStyle(TitleBarButtonStyle(accented: session.sandboxState.enabled, tint: .green))
             .help("\(access) — change session access (/sandbox)")
@@ -1053,16 +1002,16 @@ private struct SessionTitleControls: View {
             .accessibilityValue(access)
     }
 
-    private var thinkingButton: some View {
+    private func thinkingButton(named: Bool = false) -> some View {
         Button { session.toggleThinking() } label: {
-            TitleBarPillLabel(symbol: pane.showsThinking ? "eye" : "eye.slash", title: "Thinking")
+            TitleBarPillLabel(symbol: pane.showsThinking ? "eye" : "eye.slash", title: "Thinking", showsLabel: named)
         }
             .buttonStyle(TitleBarButtonStyle(active: pane.showsThinking))
             .help("\(thinking) (/show-thinking)")
             .accessibilityLabel(thinking)
     }
 
-    private var sideButton: some View {
+    private func sideButton(named: Bool = false) -> some View {
         let status = session.composerStatus
         let sideStatus = BtwStripPill.label(
             running: status.btwRunning, ready: status.btwReady, threadCount: session.btwThreadCount)
@@ -1070,7 +1019,7 @@ private struct SessionTitleControls: View {
             row = .closed
             session.toggleBtw()
         } label: {
-            TitleBarPillLabel(symbol: "arrow.turn.down.right", title: "Side")
+            TitleBarPillLabel(symbol: "arrow.turn.down.right", title: "Side", showsLabel: named)
         }
             .buttonStyle(TitleBarButtonStyle(active: drawer.isOpen, accented: sideNeedsNotice, tint: .pcodeSideThread))
             .help("\(side) (⌃Q) · \(sideStatus)")
@@ -1078,9 +1027,9 @@ private struct SessionTitleControls: View {
             .accessibilityValue(sideStatus)
     }
 
-    private var mcpButton: some View {
+    private func mcpButton(named: Bool = false) -> some View {
         Button { mcpShown.toggle() } label: {
-            TitleBarPillLabel(symbol: "server.rack", title: mcp.pillLabel)
+            TitleBarPillLabel(symbol: "server.rack", title: mcp.pillLabel, showsLabel: named)
         }
             .buttonStyle(TitleBarButtonStyle(
                 active: mcpShown, accented: mcpAlert != nil, tint: mcpAlert ?? .accentColor))
@@ -1089,7 +1038,7 @@ private struct SessionTitleControls: View {
     }
 
     private var sideNeedsNotice: Bool {
-        session.composerStatus.btwRunning > 0 || session.composerStatus.btwReady > 0
+        showsSide && (session.composerStatus.btwRunning > 0 || session.composerStatus.btwReady > 0)
     }
 
     private var mcpAlert: Color? {
@@ -1102,15 +1051,15 @@ private struct SessionTitleControls: View {
     }
 
     private var buttons: some View {
-        HStack(spacing: TitleBarPillLabel.rowSpacing(showsLabels: showsLabels)) {
-            accessButton
+        HStack(spacing: 0) {
+            accessButton()
                 .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
                     SandboxPopover(session: session)
                 }
-            thinkingButton
-            sideButton
+            thinkingButton()
+            if showsSide { sideButton() }
             if mcp.shouldShowIndicator {
-                mcpButton
+                mcpButton()
                     .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
                         MCPPopover(session: session)
                     }
@@ -1131,7 +1080,7 @@ private struct SessionTitleControls: View {
         .buttonStyle(TitleBarButtonStyle(
             active: row != .closed, accented: alert != nil, tint: alert ?? .accentColor))
         .accessibilityLabel("Session controls")
-        .accessibilityHint("Shows access, thinking, side thread and MCP")
+        .accessibilityHint("Shows access, thinking and MCP")
         .onHover { hovering in
             hoverOpen?.cancel()
             // A closing card uncovers the button, which reads as the pointer arriving on it.
@@ -1151,13 +1100,12 @@ private struct SessionTitleControls: View {
             isPresented: Binding(get: { row != .closed }, set: { if !$0 { row = .closed } }),
             edge: .below, alignment: .trailing, hover: row == .hovering, onPin: { row = .pinned }
         ) {
-            HStack(spacing: TitleBarPillLabel.rowSpacing(showsLabels: true)) {
-                accessButton
-                thinkingButton
-                sideButton
-                if mcp.shouldShowIndicator { mcpButton }
+            HStack(spacing: TitleBarPillLabel.gap) {
+                accessButton(named: true)
+                thinkingButton(named: true)
+                if showsSide { sideButton(named: true) }
+                if mcp.shouldShowIndicator { mcpButton(named: true) }
             }
-            .environment(\.pcodeTitleBarShowsLabels, true)
             .padding(FloatingCard.listPadding + 1)
         }
         .onChange(of: sandboxShown || mcpShown) { _, shown in
@@ -1291,8 +1239,12 @@ private struct ActiveSessionTitleContent: View {
         .allowsHitTesting(false)
     }
 
+    /// For a session with no controls of its own up here.
     private var trailingCluster: some View {
-        usageButton
+        HStack(spacing: 6) {
+            usageButton
+            PanelSwitcher(workspace: workspace, pane: pane)
+        }
     }
 
     private var usageButton: some View {
@@ -1310,7 +1262,7 @@ private struct ActiveSessionTitleContent: View {
                 ModelEffortControls(pane: pane, session: session)
                     .layoutPriority(1)
             }
-            SessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer)
+            SessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer, showsSide: placement.showsSideInTitleBar(hasTitleControls: true))
                 .layoutPriority(1)
             ViewThatFits(in: .horizontal) {
                 usageButton
@@ -1318,6 +1270,8 @@ private struct ActiveSessionTitleContent: View {
             }
             // The icons can fold, so they give way before the gauge disappears.
             .layoutPriority(2)
+            PanelSwitcher(workspace: workspace, pane: pane)
+                .layoutPriority(3)
         }
     }
 
