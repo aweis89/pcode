@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import Testing
@@ -835,6 +836,17 @@ struct SessionResultsTests {
         elsewhere.changes = .init(fileCount: 1, added: 1, removed: 0, mergeState: .unmerged(base: "dev"))
         #expect(WorkGlance(work: elsewhere)?.status?.text == "Not merged")
         #expect(elsewhere.pullRequest == nil)
+    }
+
+    /// A missing one would draw nothing, without an error.
+    @Test func gitHubIconsAreInTheAppAsSymbols() throws {
+        for name in [GitHubSymbol.pullRequest, GitHubSymbol.merge] {
+            let image = try #require(NSImage(named: name))
+            func height(_ size: CGFloat) -> CGFloat? {
+                image.withSymbolConfiguration(.init(pointSize: size, weight: .medium))?.size.height
+            }
+            #expect(try #require(height(40)) > #require(height(10)))
+        }
     }
 
     @Test func createdPullRequestsAreReadFromTheSession() throws {
