@@ -586,7 +586,9 @@ final class HistoryStore: ObservableObject {
     }
 
     /// Follow what a check of each session's change found: whether a mark's session already
-    /// needed the user, and, if the user chose so, changes verified as delivered.
+    /// needed the user, and changes verified as delivered. Those mark their session done if
+    /// the user chose so, and are otherwise only noted, so that turning the setting on later
+    /// doesn't act on an old delivery in a session that has moved on.
     func reviewed(_ items: some Sequence<ReviewItem>) {
         var marks = doneMarks
         for item in items {
@@ -595,9 +597,15 @@ final class HistoryStore: ObservableObject {
             }
         }
         let marksDelivered = UserDefaults.standard.bool(forKey: Self.doneWhenDeliveredKey)
-        for item in items where marksDelivered && item.snapshot.status == .done && item.snapshot.source != .session {
+        for item in items where item.snapshot.status == .done && item.snapshot.source != .session {
             // Not loaded yet: the next check tries again.
             guard historyByID[item.id] != nil, marks[item.id]?.delivery != item.changeKey else { continue }
+            guard marksDelivered else {
+                // Not done, and dated so that it does not count as recent use.
+                marks[item.id, default: DoneMark(done: false, at: .distantPast, turns: 0, automatic: true)]
+                    .delivery = item.changeKey
+                continue
+            }
             let date = item.snapshot.changedAt.map(Date.init(timeIntervalSince1970:)) ?? item.checkedAt
             if let mark = SessionDone.delivered(
                 item.changeKey, at: date, turns: savedTurns(item.id), current: marks[item.id]) {

@@ -249,6 +249,7 @@ struct SidebarStoreTests {
             pane.readThisVisit = read
             #expect(history.doneMarks[id] == nil)
             workspace.selected = other.id
+            workspace.settleReadSessions()
             #expect(!pane.readThisVisit)
         }
         UserDefaults.standard.removeObject(forKey: key)
@@ -264,6 +265,29 @@ struct SidebarStoreTests {
         history.setStarred(false, sessionID: id)
         visit()
         #expect(history.doneMarks[id]?.done == true && history.doneMarks[id]?.automatic == true)
+
+        // A choice made by hand stands when the reader leaves.
+        workspace.selected = pane.id
+        pane.readThisVisit = true
+        workspace.setDone(false, row: .pane(pane))
+        workspace.selected = other.id
+        workspace.settleReadSessions()
+        #expect(history.doneMarks[id]?.done == false)
+
+        // Still on screen beside the other one, it isn't left until its column closes.
+        workspace.selected = pane.id
+        pane.readThisVisit = true
+        var split = workspace.sessionSplit
+        split.open(other.id)
+        workspace.sessionSplit = split
+        workspace.selected = other.id
+        workspace.settleReadSessions()
+        #expect(pane.readThisVisit && history.doneMarks[id]?.done == false)
+        split = workspace.sessionSplit
+        _ = split.remove(pane.id)
+        workspace.sessionSplit = split
+        workspace.settleReadSessions()
+        #expect(history.doneMarks[id]?.done == true)
     }
 
     @Test func windowChangesTheListDoesNotDrawLeaveItAlone() async throws {

@@ -266,15 +266,20 @@ struct SessionDoneTests {
         }
         store.allHistory = [try SessionSearchTests.info(id, name: "Merged", workspace: "/tmp/delivered")]
         store.publish()
-        let item = ReviewItem(
-            project: "/tmp/delivered", title: "",
-            snapshot: .init(sessionID: id, status: .done, reason: "", source: .pullRequest), checkedAt: Date())
+        func deliver(_ number: Int) {
+            store.reviewed([ReviewItem(
+                project: "/tmp/delivered", title: "",
+                snapshot: .init(sessionID: id, status: .done, reason: "", source: .pullRequest, changeID: "\(number)"),
+                checkedAt: Date())])
+        }
         UserDefaults.standard.removeObject(forKey: key)
-        store.reviewed([item])
-        #expect(store.doneMarks[id] == nil)
-        // Turning it on catches up with what was delivered before.
+        deliver(1)
+        #expect(store.doneMarks[id]?.done != true)
+        // Turning it on leaves alone what was delivered before, and acts on what comes next.
         UserDefaults.standard.set(true, forKey: key)
-        store.reviewed([item])
+        deliver(1)
+        #expect(store.doneMarks[id]?.done != true)
+        deliver(2)
         #expect(store.doneMarks[id]?.done == true && store.doneMarks[id]?.automatic == true)
     }
 

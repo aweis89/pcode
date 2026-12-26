@@ -58,10 +58,6 @@ struct GeneralSettingsPane: View {
                             + "a merged pull request, even if you haven't read the reply.")
                 }
                 .settingsAnchor("general.doneWhenDelivered")
-                .onChange(of: doneWhenDelivered) { _, on in
-                    guard on, let resources = WorkspaceController.existing?.workspace.resources else { return }
-                    resources.sessionHistory.reviewed(resources.reviewItems.values)
-                }
                 Toggle(isOn: $doneAfterReading) {
                     SettingLabel(
                         "Mark done after reading",

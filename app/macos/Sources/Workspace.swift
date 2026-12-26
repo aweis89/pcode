@@ -53,7 +53,7 @@ final class Workspace: ObservableObject {
             if selected != oldValue {
                 pendingSplit = []
                 sessionSplit.select(selected)
-                settleReadSessions()
+                settleReadSessionsSoon()
             }
         }
     }
@@ -61,11 +61,14 @@ final class Workspace: ObservableObject {
     @Published var sessionSplit = SessionSplit() {
         didSet {
             guard oldValue.isSplit || sessionSplit.isSplit else { return }
+            settleReadSessionsSoon()
             MainActor.assumeIsolated { fitInspectorsToSplit(from: oldValue) }
         }
     }
     /// Every running session at once, over the split, while it is open (`RunningGrid`).
-    @Published var runningGrid: RunningGrid?
+    @Published var runningGrid: RunningGrid? {
+        didSet { if runningGrid?.heldPaneIDs != oldValue?.heldPaneIDs { settleReadSessionsSoon() } }
+    }
     @MainActor lazy var everyoneMessage = EveryoneMessage()
     @MainActor lazy var failedOffer = FailedSessionsOffer()
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
@@ -1460,6 +1463,8 @@ final class Workspace: ObservableObject {
     /// Mark a session done, which also answers its unread reply, failure or question, or put it back in To Do.
     func setDone(_ done: Bool, row: SidebarRow) {
         guard let id = row.sessionID, !id.isEmpty else { return }
+        // Decided by hand, so leaving it must not decide again.
+        for pane in panes where pane.sessionID == id { pane.readThisVisit = false }
         // The row moves between sections, so SwiftUI may never send it hover(false).
         peek.clearHover(sessionID: id)
         if done {
@@ -3546,6 +3551,8 @@ final class Workspace: ObservableObject {
         }
     }
 
+    private var settlingReadSessions = false
+
     private func cancelDwell() {
         dwellWork?.cancel()
         dwellWork = nil
@@ -3588,12 +3595,27 @@ final class Workspace: ObservableObject {
         if pane.unseen, isViewed(pane) { markSeen(pane) }
     }
 
-    /// Mark sessions done whose unread reply was read and which are now off screen, if the user
+    /// `settleReadSessions` once the change under way is over: closing the running grid, for
+    /// one, moves the selection before it puts the split back.
+    private func settleReadSessionsSoon() {
+        guard !settlingReadSessions, panes.contains(where: \.readThisVisit) else { return }
+        settlingReadSessions = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.settlingReadSessions = false
+            self.settleReadSessions()
+        }
+    }
+
+    /// Mark sessions done whose unread reply was read and which no window shows any more, if the user
     /// chose so in Settings. Never while one is open, so a row doesn't leave under its reader,
     /// and never one still in use.
-    private func settleReadSessions() {
-        let left = panes.filter {
-            $0.readThisVisit && $0.id != selected && !sessionSplit.paneIDs.contains($0.id)
+    func settleReadSessions() {
+        // Closing the window or leaving its Space isn't switching to another session.
+        guard selected != nil else { return }
+        let left = panes.filter { pane in
+            pane.readThisVisit && !holdsSession(pane.id) && selected != pane.id
+                && !presentations.contains { $0.selected == pane.id || $0.holdsSession(pane.id) }
         }
         guard !left.isEmpty else { return }
         let marksRead = UserDefaults.standard.bool(forKey: HistoryStore.doneAfterReadingKey)
