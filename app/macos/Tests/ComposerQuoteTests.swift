@@ -33,6 +33,40 @@ struct ComposerQuoteTests {
         #expect(ComposerQuote(text: " \n ", origin: .reply) == nil)
     }
 
+    @Test func aSentPromptComesApartIntoItsQuotes() throws {
+        let origins: [ComposerQuote.Origin] = [.reply, .prompt, .activity, .mixed]
+        for turn in ["", "say “hi”: now", String(repeating: "long ", count: 40)] {
+            let quotes = try origins.map {
+                try #require(ComposerQuote(text: "one\n\n  > two\nthree", origin: $0, turnPrompt: turn))
+            }
+            let parts = try #require(QuotedPrompt.parts(of: ComposerQuote.prompt("why?\n\n> mine", about: quotes)))
+            guard case .text("why?\n\n> mine") = parts[0] else { Issue.record("\(parts[0])"); return }
+            let read = parts.dropFirst().compactMap { part -> ComposerQuote? in
+                if case .quote(let quote) = part { quote } else { nil }
+            }
+            #expect(read.map(\.label) == quotes.map(\.label))
+            #expect(read.map(\.text) == quotes.map(\.text))
+        }
+        // What the user typed is left as it is.
+        for typed in ["why?", "> From your reply", "> From me:\n>\n> hi", "a\n> From your earlier reply:\n>\n> b"] {
+            #expect(QuotedPrompt.parts(of: typed) == nil, "\(typed)")
+        }
+    }
+
+    @Test @MainActor func aSentQuoteIsDrawnBesideABarWithoutItsMarks() throws {
+        let quote = try #require(ComposerQuote(text: "some text\nand more", origin: .reply, turnPrompt: "do it all"))
+        let drawn = TranscriptMarkdown.attributedString(
+            forHumanPrompt: ComposerQuote.prompt("why?", about: [quote]),
+            typography: TypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false),
+            theme: .make(background: .black, foreground: .white))
+        #expect(drawn.string == "why?\n\nFrom the reply to: do it all\nsome text\nand more")
+        func barred(_ text: String) -> Bool {
+            let at = (drawn.string as NSString).range(of: text).location
+            return drawn.attribute(.pcodeBlockquoteDepth, at: at, effectiveRange: nil) != nil
+        }
+        #expect(!barred("why?") && barred("From the reply") && barred("some text") && barred("and more"))
+    }
+
     @Test func onlyWordsForAModelCarryQuotes() {
         let catalog = CommandCatalog()
         for text in ["why?", "/btw why?", "/tmp/shot.png why?"] {

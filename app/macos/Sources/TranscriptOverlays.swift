@@ -160,12 +160,7 @@ private struct PendingPromptBubble: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 4) {
             label
-            Text(prompt.text)
-                .font(bodyFont)
-                .foregroundStyle(foreground.opacity(0.92))
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
+            PendingPromptText(text: prompt.text, font: bodyFont, foreground: foreground, accent: accentColor)
         }
     }
 

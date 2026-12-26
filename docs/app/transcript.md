@@ -87,7 +87,7 @@ For formatted copies, use the answer copy button (raw Markdown), **Copy** on blo
 
 ### Ask about a passage
 
-Select text with the mouse and click **Ask About This**, or right-click the selection. The passage appears above the editor, and your next message takes it along with a note of where it came from ("your reply to …"). Quote as many passages as you like, and click **×** to drop one. Quotes are part of your message, so the agent still knows which passage you meant after the conversation is compacted. Up to 4,000 characters of quotes go with a message; longer ones are shortened in the middle.
+Select text with the mouse and click **Ask About This**, or right-click the selection. The passage appears above the editor, and your next message takes it along with a note of where it came from ("your reply to …"). In the conversation it shows as a quote under your question. Quote as many passages as you like, and click **×** to drop one. Quotes are part of your message, so the agent still knows which passage you meant after the conversation is compacted. Up to 4,000 characters of quotes go with a message; longer ones are shortened in the middle.
 
 Quotes go with messages and `/btw` questions. Other commands and `!` shell lines leave them above the editor for the next message.
 

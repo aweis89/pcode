@@ -4,8 +4,18 @@ import SwiftUI
 /// takes it along.
 struct ComposerQuote: Identifiable, Equatable {
     /// What the text was selected from.
-    enum Origin: Equatable {
+    enum Origin: Equatable, CaseIterable {
         case reply, prompt, activity, mixed
+
+        /// How the model is told of it, without and with the prompt whose turn it is in.
+        fileprivate var words: (alone: String, beforeTurn: String) {
+            switch self {
+            case .reply: return ("your earlier reply", "your reply to")
+            case .prompt: return ("my earlier message", "my earlier message")
+            case .activity: return ("your earlier work", "your work on")
+            case .mixed: return ("earlier in this conversation", "the conversation from")
+            }
+        }
     }
 
     /// Most quoted text one message takes, shared by its quotes. A compaction keeps 6,000
@@ -51,16 +61,36 @@ struct ComposerQuote: Identifiable, Equatable {
         }
     }
 
+    /// The text on one line, for a preview.
+    var singleLine: String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// The rule beside a quote.
+    static func bar(_ accent: Color) -> some View {
+        RoundedRectangle(cornerRadius: 1.5).fill(accent.opacity(0.8)).frame(width: 3)
+    }
+
     /// Where it came from, as the model reads it. In words, so it still says which text is
     /// meant once a compaction has replaced the text itself.
     private var source: String {
-        let turn = turnPrompt.isEmpty ? "" : " “\(turnPrompt)”"
-        switch origin {
-        case .reply: return turn.isEmpty ? "your earlier reply" : "your reply to\(turn)"
-        case .prompt: return "my earlier message\(turn)"
-        case .activity: return turn.isEmpty ? "your earlier work" : "your work on\(turn)"
-        case .mixed: return turn.isEmpty ? "earlier in this conversation" : "the conversation from\(turn)"
+        let words = origin.words
+        return turnPrompt.isEmpty ? words.alone : "\(words.beforeTurn) “\(turnPrompt)”"
+    }
+
+    /// What the header line `prompt(_:about:)` puts over a quote says, or nil for any other line.
+    static func source(fromHeader line: Substring) -> (origin: Origin, turnPrompt: String)? {
+        guard line.hasPrefix("> From "), line.hasSuffix(":") else { return nil }
+        let source = line.dropFirst("> From ".count).dropLast()
+        for origin in Origin.allCases {
+            let words = origin.words
+            if source == words.alone { return (origin, "") }
+            let opening = words.beforeTurn + " “"
+            if source.hasPrefix(opening), source.hasSuffix("”") {
+                return (origin, String(source.dropFirst(opening.count).dropLast()))
+            }
         }
+        return nil
     }
 
     /// `question` followed by what it is about. The question leads, so titles, the
@@ -133,16 +163,16 @@ struct ComposerQuoteList: View {
 
     private func row(_ quote: ComposerQuote) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            RoundedRectangle(cornerRadius: 1.5).fill(accent.opacity(0.8)).frame(width: 3)
+            ComposerQuote.bar(accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text(quote.text.split(whereSeparator: \.isNewline).joined(separator: " "))
-                    .font(.system(size: 12))
-                    .foregroundStyle(surfaceColors.foreground.opacity(0.85))
-                    .lineLimit(2)
                 Text(quote.label)
                     .font(.system(size: 10.5))
                     .foregroundStyle(surfaceColors.foreground.opacity(0.5))
                     .lineLimit(1)
+                Text(quote.singleLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(surfaceColors.foreground.opacity(0.85))
+                    .lineLimit(2)
             }
             .help(quote.text)
             Spacer(minLength: 4)
