@@ -68,6 +68,13 @@ struct AppCanvasTests {
         }
     }
 
+    /// A `background` in the user's Ghostty config wins over the canvas, whatever the tone.
+    @Test func frameStaysVisibleAroundABlackSession() throws {
+        let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        let frame = try #require(ThemeRGB(nsColor: ChromeStyle.frameNSColor(for: black, recessed: true)))
+        #expect(frame.luminance > 0)
+    }
+
     @Test func proseKeepsALowContrastThemeReadable() throws {
         let (background, foreground) = (NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
         let prose = try #require(ThemeRGB(nsColor: ProseColor.tinted.color(

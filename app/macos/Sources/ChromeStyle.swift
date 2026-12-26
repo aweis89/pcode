@@ -22,9 +22,11 @@ enum ChromeStyle {
     ///
     /// Views read it as `SurfaceColors.frame`, so the sidebar, title bar, and panel gutters
     /// form one seamless surface across both dark and light Ghostty themes. `recessed` sinks
-    /// a dark frame below the session (Soft Dark); a light one is already darker than it.
+    /// a dark frame below the session (Soft Dark); a light one is already darker than it,
+    /// and a nearly black one (the user's own Ghostty `background`) has no room to sink.
     static func frameNSColor(for base: NSColor, recessed: Bool = false) -> NSColor {
         let isLight = base.isLightColor
+        let recessed = recessed && (base.usingColorSpace(.sRGB)?.brightnessComponent ?? 0) > 0.1
         let tint: NSColor = isLight || recessed ? .black : .white
         let fraction: CGFloat = isLight ? 0.035 : recessed ? 0.28 : 0.06
         return base.blended(withFraction: fraction, of: tint) ?? base
