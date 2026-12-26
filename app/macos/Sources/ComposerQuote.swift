@@ -47,7 +47,12 @@ struct ComposerQuote: Identifiable, Equatable {
         guard quoted.count > limit else { return quoted }
         let half = limit / 2
         let left = quoted.count - 2 * half
-        return "\(quoted.prefix(half))\n> [… \(left) characters left out …]\n> \(quoted.suffix(half))"
+        // Cut between two lines, neither a blank line nor a second `>` may be left at the join.
+        var head = quoted.prefix(half)
+        while head.last?.isNewline == true { head.removeLast() }
+        var tail = quoted.suffix(half)
+        if tail.hasPrefix("> ") { tail.removeFirst(2) }
+        return "\(head)\n> [… \(left) characters left out …]\n> \(tail)"
     }
 
     /// Where it came from, for the row above the editor.

@@ -67,6 +67,17 @@ struct ComposerQuoteTests {
         #expect(!barred("why?") && barred("From the reply") && barred("some text") && barred("and more"))
     }
 
+    @Test func aShortenedQuoteStaysOneQuoteWhereverItIsCut() throws {
+        for width in 90...110 {
+            let line = String(repeating: "x", count: width)
+            let quote = try #require(ComposerQuote(
+                text: Array(repeating: line, count: 80).joined(separator: "\n"), origin: .reply))
+            let parts = try #require(QuotedPrompt.parts(of: ComposerQuote.prompt("why?", about: [quote])))
+            #expect(parts.count == 2, "\(width)")
+            if case .quote(let read) = parts[1] { #expect(!read.text.contains(">"), "\(width)") }
+        }
+    }
+
     @Test func onlyWordsForAModelCarryQuotes() {
         let catalog = CommandCatalog()
         for text in ["why?", "/btw why?", "/tmp/shot.png why?"] {

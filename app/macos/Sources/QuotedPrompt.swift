@@ -114,15 +114,22 @@ struct PendingPromptText: View {
     let font: Font
     let foreground: Color
     let accent: Color
+    /// Parts shown; the rest are counted, so a waiting prompt stays small.
+    private static let maxParts = 3
 
     var body: some View {
         if let parts = QuotedPrompt.parts(of: text) {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                ForEach(Array(parts.prefix(Self.maxParts).enumerated()), id: \.offset) { _, part in
                     switch part {
                     case .text(let typed): prose(typed)
                     case .quote(let quote): self.quote(quote)
                     }
+                }
+                if parts.count > Self.maxParts {
+                    Text("+\(parts.count - Self.maxParts) more")
+                        .font(.system(size: 11))
+                        .foregroundStyle(foreground.opacity(0.5))
                 }
             }
         } else {
@@ -146,6 +153,5 @@ struct PendingPromptText: View {
             .lineLimit(1)
             .padding(.leading, 11)
             .overlay(alignment: .leading) { ComposerQuote.bar(accent) }
-            .help("\(quote.label)\n\n\(quote.text)")
     }
 }

@@ -195,6 +195,11 @@ final class TextLayoutFragment: NSTextLayoutFragment {
         context.saveGState()
         defer { context.restoreGState() }
 
+        // 0. Blockquote vertical left bars (continuous across line spacing), beside a rule too
+        if !suppressesBlockquoteBars {
+            drawBlockquoteBars(at: origin, height: layoutFragmentFrame.height, in: context)
+        }
+
         // 1. Thematic break (horizontal rule spanning full column width)
         if let ruleColor = paragraph.attribute(.pcodeThematicBreak, at: 0, effectiveRange: nil) as? NSColor {
             let y = origin.y + layoutFragmentFrame.height * 0.5
@@ -217,11 +222,6 @@ final class TextLayoutFragment: NSTextLayoutFragment {
         if let rule = tableHeaderRuleRect() {
             context.setFillColor(rule.color.cgColor)
             context.fill(rule.rect.offsetBy(dx: origin.x, dy: origin.y))
-        }
-
-        // 3. Blockquote vertical left bars (continuous across line spacing)
-        if !suppressesBlockquoteBars {
-            drawBlockquoteBars(at: origin, height: layoutFragmentFrame.height, in: context)
         }
 
         // 3b. Tree connector (continuous across line spacing)
