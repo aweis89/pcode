@@ -351,11 +351,15 @@ struct AskedQuestionTests {
         let draft = watcher.draft(for: watcher.panelQuestions[0])
         draft.pick(0)
         await settle(draft)
-        watcher.dismissToast(id: "a")
+        for _ in 0..<400 where watcher.panelDepartures == 0 { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(watcher.panelQuestion?.id == "b")
         #expect(watcher.lastDepartureAnswered)
-        // Put away, which is not a wish to see the next one.
+        // Put away, even while it says "Sent", which is not a wish to see the next one.
+        let second = watcher.draft(for: watcher.panelQuestions[0])
+        second.pick(0)
+        await settle(second)
         watcher.closeCard(id: "b")
+        #expect(watcher.panelQuestion?.id == "c")
         #expect(!watcher.lastDepartureAnswered)
     }
 

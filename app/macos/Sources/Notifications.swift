@@ -477,11 +477,11 @@ final class NotificationWatcher: ObservableObject {
     }
 
     @MainActor
-    func dismissToast(id: String) {
+    func dismissToast(id: String, answered: Bool = false) {
         dismissTimers.removeValue(forKey: id)?.cancel()
         hoveredToastIDs.remove(id)
         activeToasts.removeAll { $0.id == id }
-        dropPanelQuestions { $0.id == id }
+        dropPanelQuestions(answered: answered) { $0.id == id }
     }
 
     var panelQuestion: SessionAttention? {
@@ -532,14 +532,14 @@ final class NotificationWatcher: ObservableObject {
     }
 
     @MainActor
-    private func dropPanelQuestions(where gone: (SessionAttention) -> Bool) {
+    private func dropPanelQuestions(answered: Bool = false, where gone: (SessionAttention) -> Bool) {
         guard panelQuestions.contains(where: gone) else { return }
         // Whatever slides into the current one's place is next.
         let index = panelQuestions.firstIndex { $0.id == panelQuestion?.id } ?? 0
         let before = panelQuestions[..<index].filter { !gone($0) }.count
         let left = panelQuestions.filter { !gone($0) }
         if let current = panelQuestion, gone(current) {
-            lastDepartureAnswered = drafts[current.id]?.phase == .sent
+            lastDepartureAnswered = answered
             panelDepartures += 1
         }
         panelQuestionID = left.isEmpty ? nil : left[min(before, left.count - 1)].id
@@ -718,7 +718,9 @@ final class NotificationWatcher: ObservableObject {
         if (activeToasts + panelQuestions).contains(where: { $0.id == event.id }) {
             // Long enough to see "Sent", and shorter when another question is next.
             let linger = panelQuestions.count > 1 ? 0.6 : 1.2
-            DispatchQueue.main.asyncAfter(deadline: .now() + linger) { [weak self] in self?.dismissToast(id: event.id) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + linger) { [weak self] in
+                self?.dismissToast(id: event.id, answered: true)
+            }
         }
         return true
     }

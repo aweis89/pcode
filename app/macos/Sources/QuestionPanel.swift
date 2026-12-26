@@ -201,6 +201,8 @@ final class QuestionPanel {
             let editor = firstResponder as? NSTextView
             if editor?.hasMarkedText() == true { return false }
             if event.keyCode == 53 {
+                // Nor may Esc put away a question that only just opened.
+                guard !event.isARepeat, disclosure.isArmed else { return true }
                 watcher.closeCard(id: question.id)
                 return true
             }
@@ -396,7 +398,7 @@ struct QuestionPanelView: View {
                     .offset(y: shownID == event.id || reduceMotion || open ? 0 : -Self.lineHeight - 8)
                     .opacity(shownID == event.id ? 1 : 0)
                     .allowsHitTesting(armedID == event.id)
-                if open { others }
+                if open { others.allowsHitTesting(armedID == event.id) }
             }
         }
         // Not the card's own `task` or `onDisappear`: handing the keyboard back orders the panel
