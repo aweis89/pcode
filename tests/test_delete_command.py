@@ -55,7 +55,7 @@ def _run_interactive(app: PreviewApp, body):
     asyncio.run(runner())
 
 
-def test_delete_removes_saved_session_and_resets(tmp_path):
+def test_delete_removes_saved_session_and_resets(banners, tmp_path):
     root = tmp_path / "sessions"
     output = StringIO()
 
@@ -81,7 +81,7 @@ def test_delete_removes_saved_session_and_resets(tmp_path):
             assert (root / first_id).is_dir()
 
             pipe.send_text("/delete\r")
-            await _wait_for(lambda: f"Deleted session {first_id[:8]}" in output.getvalue())
+            await _wait_for(lambda: f"Deleted session {first_id[:8]}." in banners)
             assert not (root / first_id).exists()
             assert list_sessions(root) == []
             await _wait_for(lambda: app.runtime.session is None)
@@ -210,7 +210,7 @@ def test_delete_refused_while_working(tmp_path):
         _run_interactive(app, scenario)
 
 
-def test_delete_forgets_git_diff_ref(tmp_path):
+def test_delete_forgets_git_diff_ref(banners, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
@@ -256,7 +256,7 @@ def test_delete_forgets_git_diff_ref(tmp_path):
             assert session_id in refs.stdout
 
             pipe.send_text("/delete\r")
-            await _wait_for(lambda: f"Deleted session {session_id[:8]}" in output.getvalue())
+            await _wait_for(lambda: f"Deleted session {session_id[:8]}." in banners)
             assert not (root / session_id).exists()
             refs_after = subprocess.run(
                 ["git", "for-each-ref", "refs/pcode"],

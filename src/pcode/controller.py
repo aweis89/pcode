@@ -315,6 +315,8 @@ class SessionView(Protocol):
     def user(self, text: str, *, source: str = "") -> None: ...
     def note(self, text: str) -> None: ...
     def retained_note(self, text: str) -> None: ...
+    # Confirms what the user just did in a banner that goes away: one short sentence.
+    # `note` is for what they asked to read, or need later to follow the conversation.
     def flash(self, text: str) -> None: ...
     def warning(self, text: str) -> None: ...
     def error(self, text: str, *, title: str = "Error") -> None: ...
@@ -1683,7 +1685,7 @@ class SessionController:
     def _drop_messages(self) -> None:
         continuing = any(message.mode == "continue" for message in self.queue.waiting)
         if count := self.queue.drop_messages():
-            self.view.flash(f"Cleared {count} queued message(s).")
+            self.view.note(f"Cleared {count} queued message(s).")
         if continuing:
             self._finish_continue_row()
 
@@ -3112,8 +3114,7 @@ class SessionController:
                 listing = f" Known: {', '.join(sorted(known))}" if known else ""
                 raise ValueError(f"Unknown extension '{name}'.{listing}")
             # Refuse before writing, so the preference cannot drift from the session.
-            self.reload("")
-            self.reload_typed = False  # Said below, in its own words.
+            self._request_reload()
             set_enabled(name, action == "on")
             self.view.flash(f"Extension '{name}' turned {action}.")
             return
@@ -3241,7 +3242,7 @@ class SessionController:
             if problems:
                 raise ValueError("\n".join(problems))
         # Refuse before writing, so the preference cannot drift from the session.
-        self.reload("")
+        self._request_reload()
         try:
             save_preferences(subagent_models=",".join(names))
         except (OSError, ValueError) as error:
@@ -3352,10 +3353,14 @@ class SessionController:
     def reload(self, argument: str) -> None:
         if argument:
             raise ValueError("/reload takes no arguments.")
+        self._request_reload()
+        self.reload_typed = True
+
+    def _request_reload(self) -> None:
         self._check_reloadable()
         if self.activity.busy or self.activity.queued_prompts:
             raise ValueError("/reload is unavailable while working. Cancel or wait, then retry.")
-        self.reload_requested = self.reload_typed = True
+        self.reload_requested = True
 
     def _check_reloadable(self) -> None:
         if not self.model or not hasattr(self.runtime, "replace_agent"):

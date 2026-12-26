@@ -193,7 +193,7 @@ def test_failed_first_request_does_not_queue_the_exchange_twice():
     assert attempts == 2
 
 
-def test_app_runs_command_shows_output_and_queues_it_for_the_model(tmp_path):
+def test_app_runs_command_shows_output_and_queues_it_for_the_model(banners, tmp_path):
     from io import StringIO
 
     from prompt_toolkit.input import create_pipe_input
@@ -231,7 +231,7 @@ def test_app_runs_command_shows_output_and_queues_it_for_the_model(tmp_path):
     asyncio.run(run())
     text = output.getvalue()
     assert "shell mode output" in text
-    assert "with your next message" in text
+    assert "The model sees this with your next message." in banners
     assert app.runtime.turns == 1
     calls = parts(seen[0], ToolCallPart)
     assert calls[0].args["command"] == "printf 'shell mode output'; exit 2"

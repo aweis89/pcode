@@ -112,8 +112,9 @@ def setup(pcode) -> None:
             return
         slug = topic_slug(argument) if argument else (current or latest() or "plan")
         start(slug)
+        verb = "Resuming" if (plans / f"{slug}.md").exists() else "Planning in"
         ask = "Say" if argument else "Describe the change, then say"
-        pcode.ui.flash(f"Plan mode on. {ask} 'go ahead' when the plan looks right.")
+        pcode.ui.flash(f"{verb} {relative(slug)}. {ask} 'go ahead' when it looks right.")
         # The text is the request itself, so it goes to the model now rather
         # than making the user send it again.
         return argument or None

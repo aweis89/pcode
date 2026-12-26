@@ -429,3 +429,19 @@ def isolated_context_catalog(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.delenv("PCODE_CONTEXT_WINDOW", raising=False)
     monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
+
+
+@pytest.fixture
+def banners(monkeypatch) -> list[str]:
+    """What was confirmed in a brief banner (`flash`), which is never printed."""
+    from pcode.activity import ActivityState
+
+    shown: list[str] = []
+    flash = ActivityState.flash
+
+    def record(self, text, *args, **kwargs):
+        shown.append(text)
+        flash(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(ActivityState, "flash", record)
+    return shown

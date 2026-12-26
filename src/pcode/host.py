@@ -2539,7 +2539,7 @@ class SessionHost:
         if self.carried is None:
             return
         if count := len(self.carried.get("messages") or ()):
-            self.view.flash(f"Cleared {count} queued message(s).")
+            self.view.note(f"Cleared {count} queued message(s).")
         # Never run either way, and still to be named.
         self.carried = {"commands": self.carried.get("commands")}
 

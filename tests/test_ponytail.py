@@ -91,7 +91,7 @@ def test_setting_a_level_saves_it_and_asks_for_a_reload(tmp_path):
     saved = json.loads(ponytail.config_path().read_text())
     assert saved == {"defaultMode": "ultra", "quietStartup": True}  # Shared file, kept intact.
     assert reloads == [True]
-    assert notices == [("Ponytail ultra.", "info")]
+    assert notices == [("Ponytail ultra.", "flash")]
 
 
 def test_the_environment_wins_over_a_saved_level_and_no_reload_is_asked(tmp_path, monkeypatch):
@@ -108,6 +108,6 @@ def test_status_reports_the_level_and_an_unknown_one_is_refused(tmp_path):
     notices, _, ui = recorder()
     extension = load(tmp_path, on={"ponytail"}, ui=ui)
     run(extension, "")
-    assert notices == [("Ponytail is lite (saved).", "info")]
+    assert notices == [("Ponytail is lite (saved).", "flash")]
     with pytest.raises(ValueError):
         run(extension, "medium")
