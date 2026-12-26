@@ -57,7 +57,11 @@ final class SystemURLHandler: NSObject {
         guard let app = apps.first(where: {
             Bundle(url: $0)?.bundleIdentifier?.hasPrefix("com.pcode.terminal") != true
         }) else { return NSSound.beep() }
-        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            guard let error else { return }
+            NSLog("pcode: could not pass a link to %@: %@", app.lastPathComponent, error.localizedDescription)
+            Task { @MainActor in NSSound.beep() }
+        }
     }
 
     func flushPending() {

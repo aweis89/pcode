@@ -615,7 +615,13 @@ def _private_metadata_paths(base: Sequence[Path]) -> tuple[list[str], list[str]]
             f"{conductor}/profiles/*/coordination.sqlite3*",
         )
         # The live browser's saved logins, and the signed-in profiles running on copies.
-        browsers = [str(state / "live-browser"), str(state / "live-browser-logins")]
+        # Then what the old built-in browser left: assistant conversations and saved steps.
+        browsers = [
+            str(state / "live-browser"),
+            str(state / "live-browser-logins"),
+            str(state / "browser-assistant"),
+            f"{state}/browser-workflows.*",
+        ]
         read_deny.extend([resources_db, f"{state}/jobs/*/registry*", *browsers])
         write_deny.extend([resources_db, str(state / "jobs"), *browsers])
         if conductor_workspace:

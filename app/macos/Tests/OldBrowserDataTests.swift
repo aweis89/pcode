@@ -32,22 +32,81 @@ struct OldBrowserDataTests {
         #expect(saved.bool(forKey: "PCodeOther"))
     }
 
-    @Test @MainActor func onlyTheOldBrowsersFilesAreFoundAndSpacesSurvive() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("old-browser-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        for name in ["browser-tabs.json", "browser-history", "bitwarden-trials", "composer-catalog"] {
-            try Data().write(to: folder.appendingPathComponent(name))
+    @Test @MainActor func deletingTakesEveryLeftoverAndNothingElse() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("old-browser-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let places = OldBrowserData.Places(
+            library: root.appendingPathComponent("Library"), state: root.appendingPathComponent("state"), bundleID: "app.test")
+        func write(_ path: String, _ text: String = "x") throws -> URL {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+            return url
         }
-        let file = folder.appendingPathComponent(SpaceStore.fileName)
-        let id = UUID()
-        try Data(#"{"spaces":[{"id":"\#(id.uuidString)","name":"Work"}],"bookmarks":["https://private.test"]}"#.utf8)
-            .write(to: file)
-        #expect(Set(OldBrowserData.files(in: folder).map(\.lastPathComponent))
-            == ["browser-tabs.json", "browser-history", "bitwarden-trials"])
+        let work = UUID(), home = UUID(), space = UUID()
+        let old = try [
+            "Library/Application Support/app.test/browser-tabs.json",
+            "Library/Application Support/app.test/browser-history/\(work.uuidString).json",
+            "Library/Application Support/app.test/bitwarden-trials/a/b",
+            "Library/WebKit/app.test/WebsiteDataStore/\(work.uuidString.lowercased())/Cookies/c",
+            "Library/WebKit/app.test/WebsiteDataStore/\(home.uuidString.lowercased())/Cookies/c",
+            "Library/WebKit/app.test/WebExtensions/\(work.uuidString)/s",
+            "Library/Caches/app.test/WebKit/NetworkCache/n",
+            "Library/HTTPStorages/app.test.binarycookies",
+            "Library/Logs/app.test/browser-extensions.log.1",
+            "state/browser-assistant/conversations/c.json",
+            "state/browser-workflows.key",
+        ].map { try write($0) }
+        let kept = try [
+            "Library/Application Support/app.test/composer-catalog",
+            "Library/WebKit/app.test.other/WebsiteData/w",
+            "Library/Caches/app.test/session-index.json",
+            "Library/HTTPStorages/app.test.other.binarycookies",
+            "Library/Logs/app.test/hangs/h",
+            "state/live-browser-logins/p",
+            "state/sessions/s",
+        ].map { try write($0) }
+        let spaces = try write(
+            "Library/Application Support/app.test/\(SpaceStore.fileName)",
+            #"{"spaces":[{"id":"\#(space.uuidString)","name":"Work"}],"bookmarks":["https://private.test"]}"#)
+        func here(_ urls: [URL]) -> [String] {
+            urls.filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
+        }
 
-        SpaceStore(file: file).forgetOldBrowser()
-        #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("private.test"))
-        #expect(SpaceStore(file: file).spaces.map(\.id) == [id])
+        places.delete(profile: work)
+        #expect(here(old).allSatisfy { !$0.lowercased().contains(work.uuidString.lowercased()) })
+        #expect(here(old).count == old.count - 3)
+
+        #expect(places.delete().isEmpty)
+        #expect(here(old).isEmpty)
+        #expect(here(kept).count == kept.count)
+
+        let store = SpaceStore(file: spaces)
+        #expect(store.holdsOldBrowser && store.forgetOldBrowser() && !store.holdsOldBrowser)
+        #expect(!String(decoding: try Data(contentsOf: spaces), as: UTF8.self).contains("private.test"))
+        #expect(SpaceStore(file: spaces).spaces.map(\.id) == [space])
+    }
+
+    @Test @MainActor func whatCannotBeDeletedIsReported() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("old-browser-\(UUID().uuidString)")
+        let state = root.appendingPathComponent("state")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        try Data().write(to: state.appendingPathComponent("browser-workflows.key"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: state.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let places = OldBrowserData.Places(library: root, state: state, bundleID: "app.test")
+        #expect(places.delete().map(\.lastPathComponent) == ["browser-workflows.key"])
+    }
+
+    @Test @MainActor func anUnreadableSpacesFileIsKept() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("spaces-\(UUID().uuidString).json")
+        let copy = file.appendingPathExtension("unreadable")
+        defer { [file, copy].forEach { try? FileManager.default.removeItem(at: $0) } }
+        try Data("{broken".utf8).write(to: file)
+        SpaceStore(file: file).add(name: "New")
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "{broken")
     }
 }

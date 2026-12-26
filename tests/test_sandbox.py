@@ -648,7 +648,7 @@ def test_live_browser_logins_are_out_of_reach_wherever_state_lives(repo, monkeyp
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "elsewhere"))
     policy = sandbox.Policy.build([repo], config={})
     for state in (tmp_path / "elsewhere", Path.home() / ".local" / "state"):
-        for name in ("live-browser", "live-browser-logins"):
+        for name in ("live-browser", "live-browser-logins", "browser-assistant"):
             assert not policy.can_read(state / "pcode" / name / "x" / "Default" / "Cookies")
 
 

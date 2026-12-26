@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import Darwin
 import Foundation
-import WebKit
 
 // Unified named profiles: folders, AI provider logins, and browser identity.
 // Shared with the Python CLI at `<config_dir>/profiles.json` (see `src/pcode/profiles.py`).
@@ -517,20 +516,11 @@ final class ProfileStore: ObservableObject {
         self.cliRunner = cliRunner
         self.onDelete = onDelete ?? { id in
             ProfileStore.removeProfileCredentials(id, configDirURL: configDirURL)
-            ProfileStore.removeOldBrowserData(id)
+            // Its logins in the old browser must not outlive the profile.
+            OldBrowserData.Places.current?.delete(profile: id)
             Conductor.removeProfileData(id)
         }
         self.config = fileURL.flatMap(Self.loadIfReadable(from:)) ?? ProfilesConfig()
-    }
-
-    /// Cookies, site data and history the built-in browser kept for a profile before it was
-    /// removed (`dev/webkit-browser.md`). They must not outlive the profile.
-    static func removeOldBrowserData(_ id: UUID) {
-        WKWebsiteDataStore.remove(forIdentifier: id) { _ in }
-        guard let history = OldBrowserData.folder?.appendingPathComponent("browser-history") else { return }
-        for folder in [history, history.appendingPathComponent("agent")] {
-            try? FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString + ".json"))
-        }
     }
 
     nonisolated static func defaultConfigDirURL(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {

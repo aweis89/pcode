@@ -105,7 +105,11 @@ final class SpaceStore: ObservableObject {
     init(file: URL? = SpaceStore.defaultFile) {
         self.file = file
         guard let file, let data = try? Data(contentsOf: file),
-              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            // The next change would replace it, so keep a file that can't be read. Fails if there is none.
+            if let file { try? FileManager.default.copyItem(at: file, to: file.appendingPathExtension("unreadable")) }
+            return
+        }
         others = saved
         // One malformed space never takes the rest with it.
         var seen = Set<UUID>()
@@ -118,23 +122,31 @@ final class SpaceStore: ObservableObject {
         chosenSpaceID = active.flatMap { seen.contains($0) ? $0 : nil }
     }
 
-    private func save() {
-        guard let file else { return }
+    @discardableResult
+    private func save() -> Bool {
+        guard let file else { return true }
         do {
             others["spaces"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(spaces))
             others["activeSpaceID"] = activeSpaceID.uuidString
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONSerialization.data(withJSONObject: others).write(to: file, options: .atomic)
+            return true
         } catch {
             NSLog("Could not save spaces: %@", error.localizedDescription)
+            return false
         }
     }
 
-    /// Drops the old browser's favourites, bookmarks and archived tabs from the file.
-    func forgetOldBrowser() {
-        guard !others.isEmpty else { return }
+    var holdsOldBrowser: Bool { !Set(others.keys).isSubset(of: ["spaces", "activeSpaceID"]) }
+
+    /// Drops the old browser's favourites, bookmarks and archived tabs from the file. False
+    /// if it couldn't be saved without them.
+    func forgetOldBrowser() -> Bool {
+        guard holdsOldBrowser else { return true }
+        let before = others
         others = [:]
-        save()
+        guard save() else { others = before; return false }
+        return true
     }
 
     func select(_ id: UUID) {

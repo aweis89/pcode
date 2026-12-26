@@ -260,7 +260,7 @@ private struct OldBrowserDataSection: View {
         Task { @MainActor in
             let left = await OldBrowserData.deleteAll()
             deleting = false
-            problem = left.isEmpty ? nil : "Couldn't delete \(left.map(\.lastPathComponent).joined(separator: ", "))."
+            problem = left.isEmpty ? nil : "Couldn't delete \(left.joined(separator: ", "))."
             exists = OldBrowserData.exists
         }
     }
