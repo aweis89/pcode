@@ -750,7 +750,10 @@ final class SessionPane: ObservableObject, Identifiable {
                 sandbox.askInComposer(composer)
                 if self.guiSandboxUseObserver == nil {
                     self.guiSandboxUseObserver = GUISandbox.shared.use(by: self.guiSandboxKey)
-                        .sink { [weak self] in self?.guiSandboxUse = $0 }
+                        .sink { [weak self] use in
+                            guard let self, self.guiSandboxUse != use else { return }
+                            self.guiSandboxUse = use
+                        }
                 }
                 let reply = await GUISandbox.shared.perform(action, params: params, session: sandbox)
                 if action == "launch", reply["ok"] as? Bool == true { self.introduceApps(sandbox.introduce) }

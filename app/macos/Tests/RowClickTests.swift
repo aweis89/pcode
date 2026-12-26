@@ -158,11 +158,13 @@ struct RowClickTests {
     @Test(.timeLimit(.minutes(1)))
     func sandboxIconActsOnReleaseAlone() {
         let use = GUISandboxUse(apps: ["Timer"], isUsers: false)
-        // Center of the display icon (and its 4pt padded edge) in the top flat row.
+        // Center of the display icon and its 4pt padded edges in the top flat row.
+        for point in [NSPoint(x: 24, y: 179), NSPoint(x: 28, y: 179), NSPoint(x: 32, y: 179)] {
+            let clicked = click(press: point, sandboxUse: use)
+            #expect(clicked.sandbox == 1)
+            #expect(clicked.opened == 0)
+        }
         let icon = NSPoint(x: 28, y: 179)
-        let clicked = click(press: icon, sandboxUse: use)
-        #expect(clicked.sandbox == 1)
-        #expect(clicked.opened == 0)
         let abandoned = click(press: icon, release: NSPoint(x: 100, y: 40), sandboxUse: use)
         #expect(abandoned.sandbox == 0)
         #expect(abandoned.opened == 0)

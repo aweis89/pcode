@@ -554,6 +554,9 @@ struct SessionRow<Actions: View>: View {
         if let reviewButton {
             Button(reviewButton.badge.isWarning ? "Dismiss Warning" : "Open Review", action: reviewButton.action)
         }
+        if sandboxUse != nil, let onOpenSandbox {
+            Button("Open Apps", action: onOpenSandbox)
+        }
         if let attention, activity == .waiting, let onDismissAttention {
             Button("Dismiss \(attention.label)", action: onDismissAttention)
         }
