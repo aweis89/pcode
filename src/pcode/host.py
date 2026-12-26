@@ -38,7 +38,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from pcode import remote_profile
+from pcode import remote_profile, stale_retry
 from pcode.activity import NOTICE_SECONDS
 from pcode.activity import ActivityState as Activity
 from pcode.controller import INTENTS, SESSION_FIELDS, SessionController
@@ -899,6 +899,9 @@ class HostView:
             kwargs["source"] = source
         self._host.emit("turn_started", (text,), kwargs)
 
+    def restart_to_retry(self) -> bool:
+        return stale_retry.restart(self._host)
+
     async def after_turn(self) -> None:
         self._host.turn_finished()
         self._host.emit("after_turn", (), {})
@@ -1326,6 +1329,8 @@ class SessionHost:
         self.carry: dict | None = None
         self.carried: dict | None = None
         self._handing_over: asyncio.Task | None = None
+        # Started by `stale_retry.restart`, and no turn has worked since.
+        self.retrying = False
         # Open connections, counted from hello on: a terminal mid-handshake is not
         # a client yet, and must not find the host gone.
         self.connections = 0
@@ -2405,6 +2410,8 @@ class SessionHost:
                 session is not None and session.info.status == "interrupted"
             ):
                 outcome = "interrupted"
+        if outcome == "done":
+            self.retrying = False
         self.active_at = time.monotonic()
         self.push_state()
         # The turn may have switched branches, or been the first to load instructions.
@@ -2520,6 +2527,8 @@ class SessionHost:
             commands = [text for text, mode in typed if mode == COMMAND_MODE]
             messages = [(text, mode) for text, mode in typed if mode != COMMAND_MODE]
             self.carry = {"continue": interrupted, "messages": messages, "commands": commands}
+            if self.retrying:
+                self.carry["retrying"] = True
         finally:
             self.stop()
 
@@ -2542,6 +2551,7 @@ class SessionHost:
     def take_over(self, carry: dict) -> None:
         """Carry on from the host this one replaced mid-turn: its turn first, then its queue."""
         controller = self.controller
+        self.retrying = bool(carry.get("retrying"))
         messages = [tuple(message) for message in carry.get("messages") or ()]
         if commands := carry.get("commands"):
             controller.view.warning(
@@ -2560,7 +2570,7 @@ class SessionHost:
             controller.queue.put(text, mode, first=True)
         controller.refresh_busy()
         if carry.get("continue"):
-            controller.continue_interrupted()
+            controller.continue_interrupted(failed=self.retrying)
 
     async def stop_when_idle(
         self, minutes: float, *, every: float = 2.0, grace: float = IDLE_GRACE_SECONDS

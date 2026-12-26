@@ -24,6 +24,10 @@ from enum import Enum, auto
 
 from pcode.message_queue import Message
 
+# Queue modes of a message the user typed for the model: one a move stopped
+# before its turn was journaled goes back in the queue rather than being lost.
+RESENT_MODES = frozenset({"queue", "steering", "interrupt"})
+
 
 class Stop(Enum):
     """Why a turn was asked to stop. The first reason stands, except that a Ctrl+C
@@ -48,6 +52,8 @@ class RunningTurn:
         self.node: str | None = None
         self.task: asyncio.Task | None = None
         self.stop: Stop | None = None
+        # It failed on code a restart replaces: the next process tries it again.
+        self.retry = False
         self.ended = False
 
 
@@ -113,6 +119,8 @@ class Turns:
 
         `cancel` stops its task, once what an interrupted wait does is settled.
         """
+        if reason is Stop.CTRL_C and self.current is not None:
+            self.current.retry = False  # However far its hand-over has come.
         if not (self.running or self.starting):
             return False
         turn = self.current
@@ -139,3 +147,17 @@ class Turns:
 
     async def compacted(self) -> None:
         await self._compacted.wait()
+
+
+def interrupted_turn(runtime, *, failed: bool = False) -> bool:
+    """Whether the conversation's last turn stopped short of completing (cancelled, or cut off).
+
+    `failed` counts one that failed too.
+    """
+    tree = getattr(runtime, "tree", None)
+    nodes = getattr(tree, "nodes", None)
+    if not isinstance(nodes, dict) or not tree.active:
+        return False
+    node = nodes.get(tree.active)
+    statuses = ("cancelled", "interrupted", *(["failed"] if failed else []))
+    return node is not None and node.kind == "turn" and node.status in statuses
