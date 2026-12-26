@@ -261,6 +261,8 @@ struct WorkspaceView: View {
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
     @State private var titleSpan: SessionTitles.Span?
+    /// Where the content card starts, for the title bar above it.
+    @State private var cardMinX: CGFloat = 0
 
     /// Room for the focused session's controls beside the names, folded.
     private var titleControlsAllowance: CGFloat {
@@ -287,7 +289,7 @@ struct WorkspaceView: View {
     var body: some View {
         let titles = titleSpan.flatMap { workspace.sessionTitles(in: $0, controls: titleControlsAllowance) }
         VStack(spacing: 0) {
-            WindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan)
+            WindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan, cardMinX: cardMinX)
                 .background {
                     // Its own anchor: one view can't present two `.sheet(item:)`s.
                     Color.clear.sheet(
@@ -328,6 +330,7 @@ struct WorkspaceView: View {
                         detailPane(titlesInTitleBar: titles != nil)
                             .onChange(of: titleSpan(windowWidth: totalWidth, detailMinX: detailLeadingInset),
                                       initial: true) { _, span in titleSpan = span }
+                            .onChange(of: detailLeadingInset, initial: true) { _, inset in cardMinX = inset }
                             .environment(\.pcodeDetailCovered, searchFloats)
                             .modifier(SwipeNavigationTransition(workspace: workspace))
                             .padding(.trailing, ChromeStyle.panelOuterInset)

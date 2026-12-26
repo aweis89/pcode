@@ -145,6 +145,64 @@ import Testing
         #expect(WorkspacePreview.active(in: window) == nil)
     }
 
+    /// A picture arriving holds a quiet panel until it is decoded, and nothing below it moves.
+    /// One already in the answer, as after scrolling back, has no panel to fade.
+    @Test func onlyAnArrivingPictureHoldsAPlaceholder() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func placeholders(_ doc: TranscriptDocumentView, _ id: String) throws -> (MarkdownImageButton, Int) {
+            let row = try #require(doc.mountedRow(forItemID: id) as? ProseRowView)
+            let button = try #require(row.imageButtons.first)
+            return (button, button.subviews.filter { $0 is MediaPlaceholder }.count)
+        }
+        _ = try png("shot.png", width: 400, height: 240)
+        let (scroll, doc) = transcript(["Earlier", "![Shot](shot.png)"])
+        let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        scroll.paneActivityProvider = { .init(isActive: true, isOnScreen: true, isCovered: false) }
+        window.contentView = scroll
+        defer { window.contentView = nil }
+        scroll.refreshPaneActiveState()
+        doc.reveals.paceMode = .typed
+        doc.layoutSubtreeIfNeeded()
+        #expect(try placeholders(doc, "p1").1 == 0)
+
+        doc.beginStreamingTurn(prompt: "Show me")
+        doc.appendCompleteMessage(id: "m", markdown: "Here it is:\n\n![Shot](shot.png)\n\nDone.")
+        doc.layoutSubtreeIfNeeded()
+        let index = try #require(doc.items.lastIndex { $0.plainText.hasPrefix("![") })
+        let (button, held) = try placeholders(doc, doc.items[index].id)
+        #expect(held == 1)
+        let below = doc.layoutEngine.entries[index + 1].yOffset
+        for _ in 0..<300 where button.image == nil || button.subviews.contains(where: { $0 is MediaPlaceholder }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(button.image != nil)
+        #expect(!button.subviews.contains { $0 is MediaPlaceholder })
+        #expect(doc.layoutEngine.entries[index + 1].yOffset == below)
+    }
+
+    @Test func aPictureStaysPutWhenAnotherIsWrittenAfterIt() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try png("one.png", width: 40, height: 40)
+        _ = try png("two.png", width: 60, height: 40)
+        let (scroll, doc) = transcript(["- ![One](one.png)"])
+        defer { withExtendedLifetime(scroll) {} }
+        func update(_ markdown: String) {
+            doc.upsertItem(TranscriptItem(
+                id: "p0", payload: .prose(markdown: markdown, referenceDefinitions: "", copyMarkdown: nil)), reveal: false)
+            doc.layoutSubtreeIfNeeded()
+        }
+        let row = try #require(doc.mountedRow(forItemID: "p0") as? ProseRowView)
+        let first = try #require(row.imageButtons.first)
+        update("- ![One](one.png)\n- ![Two](two.png)")
+        #expect(row.imageButtons.map(\.file.lastPathComponent) == ["one.png", "two.png"])
+        #expect(row.imageButtons.first === first)
+        update("- ![Two](two.png)")
+        #expect(row.imageButtons.map(\.file.lastPathComponent) == ["two.png"])
+        #expect(first.superview == nil)
+        #expect(row.subviews.filter { $0 is MarkdownImageButton }.count == 1)
+    }
+
     @Test func askingNamesTheFileAndTheMoment() throws {
         let clip = URL(fileURLWithPath: "/tmp/cut.mp4")
         let time = CMTime(seconds: 72.4, preferredTimescale: 600)

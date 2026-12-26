@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// The GitHub pull request a session worktree's branch is in, for its result card. Display
+/// The GitHub pull request a checkout's branch is in, for the title bar and result card. Display
 /// only: whether work may be completed or merged is the Board's review check, not this.
 struct BranchPR: Decodable, Equatable, Sendable {
     enum State: String, Decodable, Sendable { case open = "OPEN", merged = "MERGED", closed = "CLOSED" }
@@ -49,6 +49,13 @@ struct BranchPRError: LocalizedError {
         /// When GitHub last answered. Nil until it has.
         var checkedAt: Date?
         var attemptedAt: Date
+        /// GitHub was asked about this very branch and commit and has none.
+        var hasNone = false
+
+        /// Whether this is about `branch`, not one that was checked out before it.
+        func isAbout(_ branch: String?) -> Bool {
+            branch.map { checkout.hasPrefix("refs/heads/\($0) ") } ?? false
+        }
 
         /// `prompted` when something suggests the answer changed: the user came back to the
         /// app, or the work was merged.
@@ -99,8 +106,15 @@ struct BranchPRError: LocalizedError {
         entry.attemptedAt = Date()
         if result.status == 0 {
             let decoder = JSONDecoder()
-            entry.pr = result.output.split(separator: "\n").lazy
-                .compactMap { try? decoder.decode(BranchPR.self, from: Data($0.utf8)) }.first
+            let lines = result.output.split(separator: "\n").map { Data($0.utf8) }
+            let pr = lines.lazy.compactMap { try? decoder.decode(BranchPR.self, from: $0) }.first
+            let none = lines.lazy.compactMap { try? decoder.decode([String: String].self, from: $0)["none"] }.first
+            // The branch can change between asking and pcode reading it.
+            if let pr, let branch = checkout.split(separator: " ").first, branch.hasPrefix("refs/heads/"),
+               pr.branch != branch.dropFirst("refs/heads/".count) { return }
+            if let none, none != checkout { return }
+            entry.pr = pr
+            entry.hasNone = none == checkout
             entry.checkedAt = entry.attemptedAt
         }
         // A failure keeps the last answer, and its age shows on the card.

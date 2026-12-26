@@ -55,9 +55,10 @@ final class GUISandboxSurface: NSView, LiveSurface {
     /// Weak: the session owns this view.
     private weak var session: GUISandboxSession?
     private let picture = CALayer()
-    /// Around the picture: a hairline, or orange while the user holds the apps.
+    /// Around the picture: a hairline, orange while the user holds the apps, or red while the
+    /// agent records them.
     private let outline = CALayer()
-    private var held: AnyCancellable?
+    private var control: AnyCancellable?
     private let pointer = LiveAgentOverlay()
     private let stream = GUISandboxStream()
     private var watching: Task<Void, Never>?
@@ -86,7 +87,10 @@ final class GUISandboxSurface: NSView, LiveSurface {
         setAccessibilityRole(.group)
         setAccessibilityLabel("GUI Sandbox apps")
         stream.onFrame = { [weak self] surface in self?.show(surface) }
-        held = session.$paused.removeDuplicates().sink { [weak self] in self?.outline(held: $0) }
+        let recording = session.$recorder
+            .map { $0?.$isRecording.eraseToAnyPublisher() ?? Just(false).eraseToAnyPublisher() }.switchToLatest()
+        control = session.$paused.removeDuplicates().combineLatest(recording.removeDuplicates())
+            .sink { [weak self] in self?.outline(held: $0, recording: $1) }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -115,10 +119,10 @@ final class GUISandboxSurface: NSView, LiveSurface {
         outline.cornerRadius = picture.cornerRadius + gap
     }
 
-    private func outline(held: Bool) {
+    private func outline(held: Bool, recording: Bool) {
         if held { pointer.hide() }
-        outline.borderWidth = held ? 2 : 1
-        outline.borderColor = (held ? NSColor.systemOrange : NSColor.gray.withAlphaComponent(0.35)).cgColor
+        outline.borderWidth = held || recording ? 2 : 1
+        outline.borderColor = (held ? NSColor.systemOrange : recording ? .systemRed : .gray.withAlphaComponent(0.35)).cgColor
         place()
     }
 
@@ -230,7 +234,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
 
     private func press(_ event: NSEvent, _ button: GUIInput.Button) {
         window?.makeFirstResponder(self)
-        guard let point = global(event), let pid = owner(at: point) else { return }
+        guard let point = global(event), let pid = owner(at: point), session?.blocksUser() != true else { return }
         session?.userActed()
         pointer.hide()
         if session?.inputLimited == true {
@@ -279,15 +283,20 @@ final class GUISandboxSurface: NSView, LiveSurface {
         guard session?.inputLimited != true, let stage, let point = global(event), let pid = owner(at: point) else { return }
         let unit = (event.hasPreciseScrollingDeltas ? 1 : 40) / stage.scale
         let dx = Int((-event.scrollingDeltaX * unit).rounded()), dy = Int((-event.scrollingDeltaY * unit).rounded())
-        guard dx != 0 || dy != 0 else { return }
+        guard dx != 0 || dy != 0, session?.blocksUser() != true else { return }
         session?.userActed()
         pointer.hide()
-        GUIInput.scroll(at: point, pid: pid, dx: dx, dy: dy)
+        GUIInput.scroll(at: point, pid: pid, dx: dx, dy: dy, flags: event.cgFlags)
     }
 
     private func pass(_ event: NSEvent) {
         // macOS would drop it: don't hold the agent off for nothing.
         guard session?.inputLimited != true, let pid = [target, session?.lastPID].compactMap({ $0 }).first(where: mayDrive) else { return }
+        // Only a key going down is someone trying; the rest is what is left of one.
+        if session?.isRecording == true {
+            if event.type == .keyDown { _ = session?.blocksUser() }
+            return
+        }
         session?.userActed()
         GUIInput.forward(event, to: pid)
     }

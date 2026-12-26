@@ -48,6 +48,7 @@ def github(monkeypatch):
         asked.append(dict(a.split("=", 1) for a in args if "=" in a and not a.startswith("query=")))
         found = {
             "nameWithOwner": answer["name"],
+            "isFork": answer.get("fork", False),
             "pullRequests": {"nodes": answer["prs"]},
             "object": {
                 "associatedPullRequests": {"nodes": [{"number": n} for n in answer["holding"]]}
@@ -93,19 +94,29 @@ def test_open_pull_request_for_the_checked_out_branch(repo, tree, github, monkey
 def test_a_finished_pull_request_must_hold_the_checked_out_commit(repo, tree, github, capsys):
     answer, _ = github
     answer["prs"] = [pr(9, "MERGED")]
-    assert status(repo, tree.path, capsys) == (0, None)  # Moved on, or an old namesake.
+    none = {"none": f"refs/heads/topic {git(tree.path, 'rev-parse', 'HEAD')}"}
+    assert status(repo, tree.path, capsys) == (0, none)  # Moved on, or an old namesake.
     answer["holding"] = [9]  # Also when GitHub added commits to the branch.
     assert status(repo, tree.path, capsys)[1]["state"] == "MERGED"
     answer["holding"] = []
     answer["prs"] = [pr(9, "CLOSED", headRefOid=git(tree.path, "rev-parse", "HEAD"))]
     assert status(repo, tree.path, capsys)[1]["state"] == "CLOSED"
     answer["prs"] = [pr(9, isCrossRepository=True)]
+    assert status(repo, tree.path, capsys) == (0, none)
+    answer["fork"] = True
     assert status(repo, tree.path, capsys) == (0, None)
+
+
+def test_the_projects_own_checkout(repo, tree, github, capsys):
+    answer, asked = github
+    answer["prs"] = [pr(7)]
+    git(repo, "checkout", "-q", "-b", "side")
+    assert status(repo, repo, capsys)[1]["number"] == 7
+    assert asked[0]["branch"] == "side"
 
 
 def test_nothing_to_ask_about(repo, tree, github, capsys):
     _, asked = github
-    assert status(repo, repo, capsys) == (0, None)  # A shared checkout.
     git(tree.path, "checkout", "-q", "--detach")
     assert status(repo, tree.path, capsys) == (0, None)
     git(repo, "remote", "set-url", "origin", "https://gitlab.com/example/project.git")

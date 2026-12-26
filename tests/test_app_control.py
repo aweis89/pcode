@@ -9,7 +9,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from pcode import app_control, gui_sandbox
 from pcode.app import PreviewApp
-from pcode.app_control import HANDBACK_SOURCE, RETURNED, TAKEN, USED, AppControl
+from pcode.app_control import HANDBACK_SOURCE, RECORDING_ENDED, RETURNED, TAKEN, USED, AppControl
 from pcode.app_control_notes import AppControlNotes
 from pcode.ext import ExtensionUI
 from pcode.gui_sandbox import gui_sandbox_capability
@@ -46,7 +46,9 @@ class App:
 def call(app, name, *args, pending=lambda: False, **kwargs):
     pcode = SimpleNamespace(id="ext.gui_sandbox", ui=ExtensionUI(gui_action=app))
     tool = gui_sandbox_capability(pcode).get_toolset().tools[name]
-    ctx = SimpleNamespace(tool_call_id="c", capabilities={"s": Steering(lambda: [], pending)})
+    ctx = SimpleNamespace(
+        tool_call_id="c", run_id="r", capabilities={"s": Steering(lambda: [], pending)}
+    )
     return asyncio.run(asyncio.wait_for(tool.function(ctx, *args, **kwargs), timeout=10))
 
 
@@ -119,6 +121,26 @@ def test_a_click_is_not_a_look(control):
     control.report("used")
     call(App(polls=0), "gui_click", ref="@g1")
     assert control.take_note() == USED
+
+
+def test_taking_over_says_that_the_recording_ended_until_it_is_collected(control):
+    call(App(polls=0), "gui_record", "start")
+    control.report("taken")
+    assert control.take_note() == TAKEN + RECORDING_ENDED
+    control.report("released")
+    assert control.take_note() == USED  # Said once.
+    control.report("taken")
+    assert control.take_note() is None  # Nor again for the same recording.
+
+    call(App(polls=0), "gui_record", "start")
+    control.report("taken")
+    call(App(polls=0), "gui_tree")  # Having looked says nothing about the video.
+    assert control.take_note() == "[pcode]" + RECORDING_ENDED
+
+    call(App(polls=0), "gui_record", "start")
+    control.report("taken")
+    call(App(polls=0), "gui_record", "stop")
+    assert RECORDING_ENDED not in control.take_note()
 
 
 def test_the_apps_closing_is_not_a_hand_back(control):

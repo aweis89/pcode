@@ -29,7 +29,7 @@ struct PaneStateTests {
         let parsed = HostStatus.parse(Self.entry(["state": "working", "unseen": true, "waiting_for_user": true]))
         #expect(parsed == HostStatus(
             hostID: "h1", pid: 4242, sessionID: "s1", state: "working", title: "Fix the bug",
-            outcome: "done", turns: 3, unseen: true, updated: 2, waitingForUser: true))
+            outcome: "done", turns: 3, unseen: true, updated: 2, waitingForUser: true, workspace: "/w"))
         #expect(parsed?.isWorking == true)
         #expect(parsed?.waitingForUser == true)
         // Older hosts don't write it, and 0 means updates are arriving.
