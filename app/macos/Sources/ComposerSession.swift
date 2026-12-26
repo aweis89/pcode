@@ -860,7 +860,7 @@ final class ComposerSession: ObservableObject {
     private(set) var projectMissing = false
     /// The host is alive but wouldn't take this app (another version, say). Reopening
     /// stops it, and any turn it is running, so only the Reopen button does that.
-    private var hostRefused = false
+    private(set) var hostRefused = false
 
     /// Whether the user sent something the host hasn't taken yet.
     private var hasUnsentInput: Bool { outbox.contains(where: \.marksSent) }

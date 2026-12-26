@@ -76,7 +76,7 @@ It goes to every session at work, in every project and Space, including those wi
 
 When your internet drops, every running session can fail at once. As soon as two or more have failed, a button appears under the title bar: click **Continue All** and each one picks up from its last checkpoint, as if you had sent `/continue` in it. That covers every project and Space, including sessions that aren't open.
 
-Sessions that need you to sign in again, that you dismissed or marked done, or that you haven't used for a few days are left alone. If some couldn't be reached, such as `pcode` open in a plain terminal, the message says how many. Click `×` to put the button away; it returns when more sessions fail.
+Sessions that you dismissed or marked done, or that you haven't used for a few days, are left alone. So are open sessions that need you to sign in again. If some couldn't be reached, such as `pcode` open in a plain terminal, the message says how many. Click `×` to put the button away; it returns when more sessions fail.
 
 ## Compare models on the same question
 

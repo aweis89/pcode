@@ -116,11 +116,16 @@ extension Workspace {
     /// Nil for a session another process holds, such as `pcode` in a plain terminal: opening
     /// that would continue a copy of it.
     @MainActor private func paneToContinue(_ row: SidebarRow) -> SessionPane? {
-        if case .pane(let pane) = row { return pane }
         guard let id = row.sessionID else { return nil }
-        if resources.allHostStatuses[id] != nil { return attachInBackground(row) }
-        guard resources.releasing[id] == nil, let info = resources.sessionHistory.historyByID[id],
-              !SessionInfo.isOpen(id) else { return nil }
+        let hosted = resources.allHostStatuses[id] != nil
+        if case .pane(let pane) = row {
+            // Its host is running but can't be used: `/continue` would only sit unsent.
+            guard !pane.composer.hostRefused else { return nil }
+            if case .failed = pane.composer.connection, !hosted, SessionInfo.isOpen(id) { return nil }
+            return pane
+        }
+        if hosted { return attachInBackground(row) }
+        guard let info = resources.sessionHistory.historyByID[id], !SessionInfo.isOpen(id) else { return nil }
         return open(info, select: false)
     }
 }
