@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 
 /// The GUI Sandbox: agents launch dev apps onto Pcode's virtual display and drive them
 /// there, without touching the user's screens. Protocol: `dev/gui-sandbox.md`.
@@ -126,6 +127,20 @@ final class GUISandbox: ObservableObject {
         made.recorder = uncollected.removeValue(forKey: id)
         sessions[id] = made
         return made
+    }
+
+    /// Who has apps open for coding session `id`, now and as it changes; nil while none are.
+    func use(by id: String) -> AnyPublisher<GUISandboxUse?, Never> {
+        $sessions.map { $0[id] }
+            .removeDuplicates { $0 === $1 }
+            .map { session -> AnyPublisher<GUISandboxUse?, Never> in
+                guard let session else { return Just(nil).eraseToAnyPublisher() }
+                return session.$apps.combineLatest(session.$paused)
+                    .map { GUISandboxUse(apps: $0.map(\.name), isUsers: $1) }.eraseToAnyPublisher()
+            }
+            .switchToLatest()
+            .removeDuplicates()
+            .eraseToAnyPublisher()
     }
 
     var activeSessions: [GUISandboxSession] {

@@ -584,6 +584,13 @@ struct SidebarRowPropsTests {
         #expect(value == "Unread, Running, Sent message to worker")
     }
 
+    @Test func stateDescriptionIncludesSandboxHelp() {
+        let use = GUISandboxUse(apps: ["Timer", "Timer", "Notes"], isUsers: true)
+        let value = SessionRow<EmptyView>.stateDescription(
+            unread: false, activity: .running, sandboxHelp: use?.help)
+        #expect(value == "Running, Using the GUI Sandbox: Timer and Notes (you have control)")
+    }
+
     /// A silent turn redraws its row and says so, whether or not the session is open here.
     @Test func quietTurnIsStillRunningButSaysSo() throws {
         func resolve(state: String = "working", quiet: Date?, pane: SessionPane.Activity? = nil, waiting: Bool = false)

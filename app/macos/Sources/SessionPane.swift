@@ -51,6 +51,9 @@ final class SessionPane: ObservableObject, Identifiable {
     /// This pane's slice of the GUI Sandbox (`GUISandbox`); one per pane, so a
     /// relaunched pane starts with a clean allowlist.
     var guiSandboxKey: String { id.uuidString }
+    /// The apps its agent has open there, for the sidebar row.
+    @Published private(set) var guiSandboxUse: GUISandboxUse?
+    private var guiSandboxUseObserver: AnyCancellable?
 
     /// The hidden Chrome this session shares with its agent (`/browser`).
     @Published private(set) var liveBrowser: LiveBrowser?
@@ -745,6 +748,10 @@ final class SessionPane: ObservableObject, Identifiable {
                 }
                 let sandbox = GUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
                 sandbox.askInComposer(composer)
+                if self.guiSandboxUseObserver == nil {
+                    self.guiSandboxUseObserver = GUISandbox.shared.use(by: self.guiSandboxKey)
+                        .sink { [weak self] in self?.guiSandboxUse = $0 }
+                }
                 let reply = await GUISandbox.shared.perform(action, params: params, session: sandbox)
                 if action == "launch", reply["ok"] as? Bool == true { self.introduceApps(sandbox.introduce) }
                 completion(reply)

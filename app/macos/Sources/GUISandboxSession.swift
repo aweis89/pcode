@@ -1,5 +1,24 @@
 import AppKit
 
+/// A session's apps on the GUI Sandbox display, as its sidebar row marks them.
+struct GUISandboxUse: Equatable {
+    let apps: [String]
+    /// The user took them over, so the agent waits.
+    let isUsers: Bool
+
+    init?(apps: [String], isUsers: Bool) {
+        guard !apps.isEmpty else { return nil }
+        self.apps = apps
+        self.isUsers = isUsers
+    }
+
+    var help: String {
+        var seen = Set<String>()
+        let names = apps.filter { seen.insert($0).inserted }.formatted(.list(type: .and))
+        return "Using the GUI Sandbox: \(names)" + (isUsers ? " (you have control)" : "")
+    }
+}
+
 /// One coding session's slice of the GUI Sandbox: what it launched, what it may drive,
 /// and whether the user has paused it or taken its apps back.
 @MainActor

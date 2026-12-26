@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Testing
 @testable import Pcode
 
@@ -429,6 +430,29 @@ struct GUISandboxLifecycleTests {
         _ = sandbox.status(session)
         #expect(display.holders.isEmpty)
         #expect(display.isLingering)
+    }
+
+    @Test @MainActor func aSessionsUseFollowsItsAppsAndWhoHasThem() {
+        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()))
+        var seen: [GUISandboxUse?] = []
+        let watch = sandbox.use(by: "s").sink { seen.append($0) }
+        defer { watch.cancel() }
+        let session = sandbox.session("s", directory: "/tmp")
+        sandbox.session("other", directory: "/tmp").admit(.max, name: "Theirs")
+        #expect(seen == [nil])  // Asked for, but nothing is open.
+        session.admit(.max, name: "Timer")
+        session.paused = true
+        #expect(seen == [nil, .init(apps: ["Timer"], isUsers: false), .init(apps: ["Timer"], isUsers: true)])
+        #expect(seen.last??.help == "Using the GUI Sandbox: Timer (you have control)")
+        session.forget(.max)
+        #expect(seen.last == .some(nil))
+        // A session that ends takes its mark along, and one that starts over gets its own.
+        session.admit(.max, name: "Timer")
+        sandbox.endSession("s")
+        #expect(seen.last == .some(nil))
+        sandbox.session("s", directory: "/tmp").admit(.max, name: "Notes")
+        #expect(seen.last??.apps == ["Notes"])
+        sandbox.closeAll()
     }
 
     @Test @MainActor func theHostHearsWhoHasTheApps() {

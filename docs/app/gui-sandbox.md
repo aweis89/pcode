@@ -72,6 +72,10 @@ Pcode from the list and add it again.
 while the agent is working in one. It opens by itself the first time, so you can watch and click in
 the app yourself. Click **Apps** to put it away, and again to bring it back.
 
+In the sidebar, a display icon marks every session with apps open there, so you can see who is using it.
+Point at the icon for the apps' names, or click it to open that session's **Apps** tab. It changes
+colour while you have taken the apps over.
+
 ## What the agent can touch
 
 - **Only apps it launched in this session** (and their child processes, so
