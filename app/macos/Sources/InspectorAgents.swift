@@ -727,7 +727,8 @@ final class InspectorAgentsStore: ObservableObject {
             for historical in events {
                 applyInternal(historical, now: now, replayingHistory: true)
             }
-            _ = settleActiveAgents(for: .complete, now: now, replayingHistory: true)
+            // No turn end was recorded for these, so nothing says they succeeded.
+            _ = settleActiveAgents(as: .incomplete, stream: .interrupted, now: now, replayingHistory: true)
             rebuildAgents()
             streamSubject.send(("", .reload))
 
@@ -1243,12 +1244,23 @@ final class InspectorAgentsStore: ObservableObject {
             targetStatus = .completed
             childFailed = false
         }
+        return settleActiveAgents(
+            as: targetStatus, stream: turnStatus == .running ? .complete : turnStatus,
+            childFailed: childFailed, now: now, replayingHistory: replayingHistory)
+    }
 
+    private func settleActiveAgents(
+        as targetStatus: InspectorAgentItem.Status,
+        stream streamStatus: PeekTurn.Status,
+        childFailed: Bool = false,
+        now: Date,
+        replayingHistory: Bool
+    ) -> Bool {
         var changed = false
         for (id, var record) in recordsByID {
             var recordChanged = false
             if record.status == .running || record.status == .waiting {
-                appendStream(id, replayingHistory: replayingHistory) { $0.finish(turnStatus == .running ? .complete : turnStatus) }
+                appendStream(id, replayingHistory: replayingHistory) { $0.finish(streamStatus) }
                 record.status = targetStatus
                 record.pendingQuestion = nil
                 record.fallback = nil
@@ -1923,6 +1935,7 @@ extension InspectorActivityView {
         case .completed: return "Done"
         case .failed: return "Failed"
         case .cancelled: return "Cancelled"
+        case .incomplete: return "Did not complete"
         }
     }
 
@@ -1948,7 +1961,7 @@ extension InspectorActivityView {
                 .font(.system(size: 12.5))
                 .foregroundStyle(.pcodeError)
                 .frame(width: 14, height: 14)
-        case .cancelled:
+        case .cancelled, .incomplete:
             Image(systemName: "slash.circle")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
@@ -1963,7 +1976,7 @@ extension InspectorActivityView {
         case .waiting: color = .pcodeAttention
         case .completed: color = .pcodeSuccess
         case .failed: color = .pcodeError
-        case .cancelled: color = .secondary
+        case .cancelled, .incomplete: color = .secondary
         }
         return Text(Self.statusLabel(for: status))
             .font(.system(size: 10, weight: .semibold))
