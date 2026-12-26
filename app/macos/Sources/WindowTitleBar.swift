@@ -60,9 +60,10 @@ enum WindowTitleBarMetrics {
     static func trailingClearance(
         sessionVisible: Bool,
         restoresSplit: Bool = false,
-        hasQuickKeys: Bool = false
+        hasQuickKeys: Bool = false,
+        hasMemoryRequests: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(1 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 1 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
+        let toggles = CGFloat(1 + (hasQuickKeys ? 1 : 0) + (hasMemoryRequests ? 1 : 0) + (sessionVisible ? 1 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
         return trailingInset + toggles
     }
 
@@ -100,6 +101,7 @@ struct WindowTitleBar: View {
     @ObservedObject private var shortcuts = ShortcutStore.shared
     @ObservedObject private var extensions = ExtensionStore.shared
     @ObservedObject private var quickKeys = QuickKeysStore.shared
+    @ObservedObject private var memory = MemoryCenter.shared
     @Environment(\.controlActiveState) private var controlActiveState
     @AppStorage(NotificationSettings.badgeKey) private var showBadge = true
     @AppStorage(WorkspaceSurface.orderKey) private var surfaceOrder = ""
@@ -147,7 +149,8 @@ struct WindowTitleBar: View {
         WindowTitleBarMetrics.trailingClearance(
             sessionVisible: sessionVisible,
             restoresSplit: restoresSplit,
-            hasQuickKeys: quickKeys.showsHints
+            hasQuickKeys: quickKeys.showsHints,
+            hasMemoryRequests: memory.showsButton(in: workspace)
         )
     }
 
@@ -230,6 +233,7 @@ struct WindowTitleBar: View {
                     ) { workspace.toggleMaximize(workspace.focusedPane) }
                 }
                 if quickKeys.showsHints { QuickKeysButton(workspace: workspace) }
+                if memory.showsButton(in: workspace) { MemoryButton(workspace: workspace) }
                 // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
                 NotificationBell(watcher: workspace.resources.attention.notificationWatcher, workspace: workspace)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }

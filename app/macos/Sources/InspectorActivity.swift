@@ -236,7 +236,7 @@ struct AgentOutline {
             case .waiting: self = .waiting
             case .failed: self = .failed
             case .running: self = .running
-            case .completed, .cancelled: self = .settled
+            case .completed, .cancelled, .incomplete: self = .settled
             }
         }
 
@@ -595,7 +595,7 @@ enum ActivityRowProminence: Equatable, Sendable {
         switch status {
         case .running, .waiting: return .running
         case .failed: return .failed
-        case .completed, .cancelled: return .normal
+        case .completed, .cancelled, .incomplete: return .normal
         }
     }
 

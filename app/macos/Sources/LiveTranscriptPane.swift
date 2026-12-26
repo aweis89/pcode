@@ -570,6 +570,12 @@ final class LiveTranscriptController: ObservableObject {
         localPrompts.removeAll()
     }
 
+    /// Drop the newest stand-in for `text`, which was taken back before a model had it.
+    func dropLocalPrompt(_ text: String) {
+        guard let index = localPrompts.lastIndex(where: { $0.text == text }) else { return }
+        documentView?.removeItem(id: localPrompts.remove(at: index).id)
+    }
+
     /// Drop sent prompts the host never echoed (it refused or rewrote them) once it is idle.
     func dropSentLocalPrompts() {
         for entry in localPrompts where entry.sent { documentView?.removeItem(id: entry.id) }

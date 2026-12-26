@@ -10,7 +10,8 @@ struct TurnRowActions {
     let promptText: String
     let isActiveHead: Bool
     let isBusy: Bool
-    let onEditAndFork: (() -> Void)?
+    /// Loads the prompt into the composer. Works mid-turn: nothing changes until it is sent.
+    let onEdit: (() -> Void)?
     let onBranchFromHere: (() -> Void)?
     var onForkSession: (() -> Void)?
     let onBuildMoreMenu: (() -> NSMenu?)?
@@ -26,7 +27,7 @@ struct PromptSiblingActions {
 enum TurnActionTooltips {
     static let busyBranch = "Wait for or cancel the current turn before branching"
     static let busySwitch = "Wait for or cancel the current turn before switching branches"
-    static let editAndFork = "Edit prompt (go back to before it)"
+    static let edit = "Edit prompt"
     static let copyPrompt = "Copy prompt"
     static let copyAnswer = "Copy answer as Markdown"
     static let branchFromHere = "Branch from here (continue after this answer)"
@@ -154,7 +155,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         actionBarView.isHidden = true
         actionBarView.alphaValue = 0
 
-        editButton.toolTip = TurnActionTooltips.editAndFork
+        editButton.toolTip = TurnActionTooltips.edit
         editButton.target = self
         editButton.action = #selector(editPressed)
         editButton.layer?.cornerRadius = 4
@@ -358,7 +359,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         let style: PromptStyle = event == nil ? style : .bar
         toggleEvent = onToggleEvent
         openEvent = onOpenEvent
-        eventTint = event.flatMap { $0.neutral ? nil : $0.tint ?? theme.accent }
+        eventTint = event.flatMap { $0.neutral ? nil : $0.role.map(theme.palette.color) ?? theme.accent }
         eventDisclosure.isHidden = event == nil
         eventAction.isHidden = true
         textView.isHidden = false
@@ -529,14 +530,12 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         contentMinX: CGFloat,
         contentMaxX: CGFloat
     ) -> CGFloat {
-        let canEdit = turnActions?.onEditAndFork != nil && !promptPayload.isEmpty
+        let canEdit = turnActions?.onEdit != nil && !promptPayload.isEmpty
         let canCopy = !promptPayload.isEmpty
         let canMore = turnActions?.onBuildMoreMenu != nil
-        let isBusy = turnActions?.isBusy ?? false
 
         editButton.isHidden = !canEdit
-        editButton.isEnabled = canEdit && !isBusy
-        editButton.toolTip = isBusy ? TurnActionTooltips.busyBranch : TurnActionTooltips.editAndFork
+        editButton.isEnabled = canEdit
 
         copyButton.isHidden = !canCopy
         copyButton.isEnabled = canCopy
@@ -731,7 +730,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
     @objc private func editPressed() {
         guard editButton.isEnabled else { return }
-        turnActions?.onEditAndFork?()
+        turnActions?.onEdit?()
     }
 
     @objc private func copyPromptPressed() {
@@ -783,7 +782,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     private func applyLayerColors() {
         guard let theme = lastTheme else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let accent = lastIsSide ? NSColor.pcodeSideThread : theme.accent
+            let accent = lastIsSide ? theme.palette.color(.sideThread) : theme.accent
             accentBar.layer?.backgroundColor = accent.cgColor
 
             CATransaction.begin()

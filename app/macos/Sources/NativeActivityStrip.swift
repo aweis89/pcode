@@ -451,6 +451,7 @@ struct StripStopButton: View {
     var startedAt: Date?
     let action: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.pcodePalette) private var palette
     @Environment(\.pcodeStripDensity) private var density
 
     var body: some View {
@@ -464,7 +465,7 @@ struct StripStopButton: View {
                     if let startedAt {
                         LiveClockLabel(
                             startedAt: startedAt, fontSize: 10.5, weight: .medium,
-                            color: .pcodeError.withAlphaComponent(0.78)
+                            color: (palette ?? .current).color(.error).withAlphaComponent(0.78)
                         ) { ComposerStatus.liveClock($0) }
                     }
                 }

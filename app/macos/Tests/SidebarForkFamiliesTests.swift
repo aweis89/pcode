@@ -118,7 +118,7 @@ struct SidebarForkFamiliesTests {
         let group = ProjectGroup(path: "/tmp/proj", openPanes: [], recentSessions: infos)
         let now = try #require(infos.first?.updatedDate)
         for sections in [
-            SidebarRowList.todoSections([group], facts: Self.facts(), sticky: nil, heldKey: nil, now: now),
+            SidebarRowList.todoSections([group], facts: Self.facts(), now: now),
             SidebarRowList.flatSections([group], facts: Self.facts(), sticky: nil),
         ] {
             let section = try #require(sections.first { !$0.entries.isEmpty })

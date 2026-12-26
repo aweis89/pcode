@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+@testable import Pcode
+
+/// The app reads the memory files `src/pcode/memory.py` writes, and never treats one it
+/// does not understand as active.
+@Suite
+struct MemoryStoreTests {
+    private static func entry(
+        _ id: String, _ title: String, status: String = "active", scope: MemoryEntry.Scope = .shared
+    ) -> MemoryEntry? {
+        MemoryEntry(text: "---\nid: \(id)\ntitle: \(title)\nstatus: \(status)\n---\n", id: id, scope: scope)
+    }
+
+    @Test func readsAFileAsPythonWritesIt() throws {
+        let text = """
+        ---
+        id: abcd1234
+        title: pgrep: skips ancestors
+        status: pending
+        action: update
+        target: ffff0000
+        updated_at: 2026-12-26T10:00:00Z
+        source_session: s1
+        source_project: /work/repo
+        ---
+
+        Pass `-a`.
+
+        """
+        let entry = try #require(MemoryEntry(text: text, id: "abcd1234", scope: .shared))
+        #expect(entry.title == "pgrep: skips ancestors")
+        #expect(entry.body == "Pass `-a`.")
+        #expect(entry.status == .pending)
+        #expect(entry.action == .update)
+        #expect(entry.target == "ffff0000")
+        #expect(entry.sourceSession == "s1")
+    }
+
+    @Test func refusesWhatItDoesNotKnow() {
+        #expect(Self.entry("a1", "Trap", status: "quarantined") == nil)
+        #expect(Self.entry("a1", "") == nil)
+        #expect(MemoryEntry(text: "no frontmatter", id: "a1", scope: .shared) == nil)
+    }
+
+    @Test func foldersSayWhereAnEntryApplies() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["global", "profile-abc", "project-repo-123", "other"] {
+            try FileManager.default.createDirectory(
+                at: root.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        let project = root.appendingPathComponent("project-repo-123")
+        try "/work/repo\n".write(to: project.appendingPathComponent(".project"), atomically: true, encoding: .utf8)
+        try "---\ntitle: One\nupdated_at: 2026-01-01\n---\n"
+            .write(to: project.appendingPathComponent("a1.md"), atomically: true, encoding: .utf8)
+        try "---\ntitle: Two\nupdated_at: 2026-01-02\n---\n"
+            .write(to: project.appendingPathComponent("b2.md"), atomically: true, encoding: .utf8)
+        #expect(MemoryFiles.folders(in: root).count == 3)
+        #expect(MemoryFiles.scope(of: root.appendingPathComponent("global")) == .shared)
+        #expect(MemoryFiles.scope(of: root.appendingPathComponent("profile-abc")) == .profile("abc"))
+        let found = MemoryFiles.list(in: project)
+        #expect(found.map(\.title) == ["Two", "One"])
+        #expect(found.first?.scope == .project("/work/repo"))
+    }
+
+    @Test @MainActor func requestsAlreadyWaitingAtLaunchShowAtOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("global")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "---\ntitle: Trap\nstatus: pending\n---\n"
+            .write(to: folder.appendingPathComponent("a1.md"), atomically: true, encoding: .utf8)
+        let center = MemoryCenter(root: root)
+        // The watcher's own poll is 20 seconds.
+        for _ in 0..<100 where center.pending.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(center.pending.map(\.title) == ["Trap"])
+    }
+
+    @Test func sheetGroupsByScopeAndTellsSameNamedProjectsApart() {
+        let entries = [
+            Self.entry("a1", "Zeta", scope: .project("/one/repo")),
+            Self.entry("a2", "Beta", scope: .project("/two/repo")),
+            Self.entry("a3", "Alpha"),
+            Self.entry("a4", "Waiting", status: "pending"),
+        ].compactMap { $0 }
+        let groups = MemorySheet.groups(entries, query: "") { _ in nil }
+        #expect(groups.map { $0.entries.map(\.title) } == [["Alpha"], ["Zeta"], ["Beta"]])
+        #expect(Set(groups.map(\.title)).count == 3)
+        #expect(MemorySheet.groups(entries, query: "zet") { _ in nil }.count == 1)
+    }
+
+    @Test func buttonSaysWhetherThisSessionIsAsking() {
+        #expect(MemoryButton.help(count: 1, here: 0) == "1 memory request")
+        #expect(MemoryButton.help(count: 2, here: 2) == "2 memory requests from this session")
+        #expect(MemoryButton.help(count: 3, here: 1) == "3 memory requests, 1 from this session")
+    }
+
+    @Test func titleBarMakesRoomForTheButtonOnlyWhenItShows() {
+        let without = WindowTitleBarMetrics.trailingClearance(sessionVisible: true)
+        let with = WindowTitleBarMetrics.trailingClearance(sessionVisible: true, hasMemoryRequests: true)
+        #expect(with - without == WindowTitleBarMetrics.toggleWidth)
+    }
+
+    @Test func profileKeepsItsMemorySettings() throws {
+        let id = UUID()
+        var profile = Profile(id: id, name: "Client")
+        profile.ownMemory = true
+        profile.memorySaving = .auto
+        let data = try JSONEncoder().encode(profile)
+        #expect(try JSONDecoder().decode(Profile.self, from: data) == profile)
+        let newer = Data(#"{"id":"\#(id)","name":"Client","memory_saving":"telepathy"}"#.utf8)
+        #expect(try JSONDecoder().decode(Profile.self, from: newer).memorySaving == .alwaysAsk)
+        let plain = Data(#"{"id":"\#(id)","name":"Client"}"#.utf8)
+        #expect(try JSONDecoder().decode(Profile.self, from: plain).memorySaving == .askGlobal)
+    }
+
+    @Test func undoKnowsWhichChangeItTakesBack() {
+        let output = "motd\n{\"id\": \"ab12\", \"title\": \"T\", \"revision\": 3}\n"
+        #expect(MemoryCenter.outcome(output) == .init(id: "ab12", revision: 3))
+        #expect(MemoryCenter.outcome("nothing") == nil)
+    }
+
+    @Test @MainActor func aLateDismissalLeavesTheOtherWindowsPopoverAlone() {
+        let center = MemoryCenter(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let first = NSObject(), second = NSObject()
+        center.setPresented(true, by: first)
+        center.setPresented(true, by: second)
+        center.setPresented(false, by: first)
+        #expect(center.showsButton(in: second) && !center.showsButton(in: first))
+        center.setPresented(false, by: second)
+        #expect(!center.showsButton(in: second))
+    }
+
+    @Test func failureShowsOnlyTheReason() {
+        #expect(MemoryCenter.reason("noise\npcode memory: No memory 'x'.\n") == "No memory 'x'.")
+    }
+}

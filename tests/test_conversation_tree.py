@@ -321,6 +321,32 @@ def test_tree_browser_conversation_pane_highlights_the_selected_row():
         assert content.cursor_position.y == row
 
 
+def test_a_saved_turn_can_be_found_before_the_model_answers(tmp_path):
+    """Pcode.app offers to edit a prompt as soon as its turn's id is in the journal."""
+
+    async def run():
+        seen = []
+
+        async def reply(_messages, _info):
+            seen.append("model")
+            yield "done"
+
+        saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+        runtime = AgentRuntime(Agent(FunctionModel(stream_function=reply)), saved)
+
+        def journaled():
+            journal = (saved.directory / "transcript.jsonl").read_text()
+            seen.append(journal.count('"turn_started"'))
+
+        runtime.turn_journaled = journaled
+        await turn(runtime, "one")
+        await turn(runtime, "two")
+        assert seen == [1, "model", 2, "model"]
+        runtime.close()
+
+    asyncio.run(run())
+
+
 def test_app_navigation_and_busy_guard():
     async def run():
         runtime = AgentRuntime(Agent("test"))

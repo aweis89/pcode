@@ -693,6 +693,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     static func thinkingTheme(_ theme: TranscriptTheme) -> TranscriptTheme {
         let ink = theme.foreground.withAlphaComponent(foregroundAlpha)
         return TranscriptTheme(
+            palette: theme.palette,
             isDark: theme.isDark,
             background: theme.background,
             foreground: ink,
@@ -711,6 +712,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     /// `NarrationRowView`).
     static func mutedTheme(_ theme: TranscriptTheme) -> TranscriptTheme {
         TranscriptTheme(
+            palette: theme.palette,
             isDark: theme.isDark,
             background: theme.background,
             foreground: theme.secondaryForeground,

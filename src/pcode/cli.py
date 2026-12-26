@@ -137,6 +137,11 @@ def main() -> None:
         from pcode.tasks import main as task_main
 
         sys.exit(task_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["memory"]:
+        # Memory shared by sessions: the store's CLI, which Pcode.app also runs.
+        from pcode.memory import main as memory_main
+
+        sys.exit(memory_main(sys.argv[2:]))
     if sys.argv[1:2] in (["schedules"], ["schedule"]):
         # Scheduled prompts: the store's CLI, and what a ticker runs.
         from pcode.schedules import main as schedules_main

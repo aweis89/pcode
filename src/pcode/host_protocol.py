@@ -462,3 +462,38 @@ def find_host(selector: str, directory: Path | None = None) -> HostEntry:
             else f"{selector!r} matches {len(matches)} session hosts; use more characters."
         )
     return matches[0]
+
+
+def confirm_args(
+    title: str,
+    message: str,
+    detail: str,
+    allow_label: str,
+    deny_label: str,
+    code: str,
+    *,
+    takes_code: bool,
+) -> tuple[str, ...]:
+    """`confirm` arguments in the shape this client reads.
+
+    A client that predates `code` shows only `message` verbatim, so the command must
+    travel there: never ask an older client to approve a command it cannot show.
+    """
+    if takes_code:
+        return title, message, detail, allow_label, deny_label, code
+    if not code:
+        return title, message, detail, allow_label, deny_label
+    note = "\n".join(part for part in (detail, f"Reason: {message}" if message else "") if part)
+    return title, code, note, allow_label, deny_label
+
+
+def client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> dict:
+    """Strip observer-only kwargs so older PROTOCOL=2 terminals keep working."""
+    drop: set[str] = set()
+    if method == "turn_started":
+        drop.update(("continuation", "continue_kind"))
+    if not prompt_source and method in ("turn_started", "user"):
+        drop.add("source")
+    if drop and any(key in kwargs for key in drop):
+        return {k: v for k, v in kwargs.items() if k not in drop}
+    return kwargs

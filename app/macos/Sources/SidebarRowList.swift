@@ -65,20 +65,18 @@ enum SidebarRowList {
         return sections(SidebarGrouping.flatSections(candidates, sticky: sticky), of: entries, facts: facts)
     }
 
-    /// The To Do view's sections. `heldKey` is the selected row while it stays in To Do,
-    /// although it has become done since it was selected.
+    /// The To Do view's sections. The selected row moves like any other.
     static func todoSections(
-        _ groups: [ProjectGroup], facts: SidebarRowFacts, sticky: SidebarStickyRow?,
-        heldKey: String?, now: Date = Date()
+        _ groups: [ProjectGroup], facts: SidebarRowFacts, now: Date = Date()
     ) -> [FlatSection] {
         var (entries, candidates) = candidates(groups, facts: facts)
         for index in candidates.indices {
             let candidate = candidates[index], row = entries[index].row
-            guard !candidate.isDraft, candidate.key != heldKey,
+            guard !candidate.isDraft,
                   facts.isDone(row, activity: candidate.activity, isPinned: candidate.isStarred, now: now) else { continue }
             candidates[index].doneDate = facts.doneDate(for: row)
         }
-        return sections(SidebarGrouping.todoSections(candidates, sticky: sticky), of: entries, facts: facts)
+        return sections(SidebarGrouping.todoSections(candidates), of: entries, facts: facts)
     }
 
     /// The sections' rows, with forks under their parent where both are in the same one.

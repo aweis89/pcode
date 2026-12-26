@@ -202,7 +202,7 @@ struct AgentOverviewCard: View {
         case .waiting: Image(systemName: "questionmark.circle.fill").font(.system(size: 11)).foregroundStyle(.pcodeAttention)
         case .completed: Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(.pcodeSuccess)
         case .failed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11)).foregroundStyle(.pcodeError)
-        case .cancelled: Image(systemName: "slash.circle").font(.system(size: 11)).foregroundStyle(.secondary)
+        case .cancelled, .incomplete: Image(systemName: "slash.circle").font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
 
@@ -256,6 +256,7 @@ struct AgentOverviewCard: View {
             return agent.activityPhase.isEmpty ? "Waiting for first activity…" : agent.activityPhase
         case .waiting: return "Waiting for an answer…"
         case .cancelled: return "Worker stopped."
+        case .incomplete: return "Worker did not complete."
         case .failed: return agent.detail.isEmpty ? "Worker failed before returning a report." : agent.detail
         case .completed: return "Worker finished without a report."
         }

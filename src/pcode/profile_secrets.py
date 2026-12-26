@@ -243,6 +243,10 @@ def denied_names(env: Mapping[str, str] | None = None) -> list[str]:
     return [*hidden_names(env), APPLIED_ENV, HIDDEN_ENV]
 
 
+# Set for every command an agent runs, for the few pcode commands that are the user's to give.
+AGENT_SHELL_ENV = "PCODE_AGENT_SHELL"
+
+
 def command_env(
     env: Mapping[str, str] | None = None, *, extra_denied: Iterable[str] = ()
 ) -> dict[str, str]:
@@ -258,12 +262,13 @@ def command_env(
     source = os.environ if env is None else env
     hidden = set(denied_names(source))
     patterns = [*LLM_API_KEY_ENV_PATTERNS, *VAULT_ENV_PATTERNS, *extra_denied]
-    return {
+    allowed = {
         name: value
         for name, value in source.items()
         if name not in hidden
         and not any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
     }
+    return {**allowed, AGENT_SHELL_ENV: "1"}
 
 
 def describe(profile_id: str, env: Mapping[str, str] | None = None) -> list[dict]:

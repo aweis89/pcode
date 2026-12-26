@@ -405,6 +405,7 @@ final class Typography: ObservableObject {
         static let lightTheme = "PCodeThemeLight"
         static let darkTheme = "PCodeThemeDark"
         static let palette = "PcodeColorPalette"
+        static let matchesModel = "PcodePaletteMatchesModel"
         static let proseColor = "PcodeProseColor"
         static let darkCanvas = "PcodeDarkCanvas"
         /// Before Soft Dark, a Bool: whether the dark canvas was Hard Dark.
@@ -528,6 +529,12 @@ final class Typography: ObservableObject {
         }
     }
 
+    /// Each session takes the palette that suits its model (`AppPalette.matching(model:)`).
+    /// The canvas and everything outside a session keep `palette`.
+    @Published var matchesModel: Bool {
+        didSet { defaults.set(matchesModel, forKey: Keys.matchesModel) }
+    }
+
     /// The colour of the agent's prose.
     @Published var proseColor: ProseColor {
         willSet { if self === Self.shared { AppPalette.currentProse = newValue } }
@@ -647,6 +654,7 @@ final class Typography: ObservableObject {
         self.lightTheme = AppTheme.normalized(defaults.string(forKey: Keys.lightTheme))
         self.darkTheme = AppTheme.normalized(defaults.string(forKey: Keys.darkTheme))
         self.palette = AppPalette.named(defaults.string(forKey: Keys.palette))
+        self.matchesModel = defaults.bool(forKey: Keys.matchesModel)
         self.proseColor = defaults.string(forKey: Keys.proseColor).flatMap(ProseColor.init) ?? .defaultValue
         let storedCanvas = defaults.string(forKey: Keys.darkCanvas).flatMap(AppCanvas.Tone.init(rawValue:))
         self.darkCanvas = storedCanvas.flatMap { $0.isLight ? nil : $0 }
@@ -689,6 +697,7 @@ final class Typography: ObservableObject {
         lightTheme = nil
         darkTheme = nil
         palette = .violet
+        matchesModel = false
         proseColor = .defaultValue
         darkCanvas = .dark
         usesGhosttyThemes = false

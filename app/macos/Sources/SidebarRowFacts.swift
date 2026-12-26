@@ -245,6 +245,13 @@ struct SidebarRowFacts {
             lastActivity: recentActivityDate(for: row), now: now, quietDays: doneAfterDays)
     }
 
+    /// Whether `row` counts as done, or will once it is read: marked, or unused for the quiet period.
+    func isMarkedDoneOrQuiet(_ id: String, row: SidebarRow, now: Date = Date()) -> Bool {
+        let mark = doneMarks[id]
+        return mark?.done == true || !SessionDone.isRecent(
+            mark: mark, lastActivity: recentActivityDate(for: row), now: now, quietDays: doneAfterDays)
+    }
+
     /// When a done `row` was marked so, or else last used.
     func doneDate(for row: SidebarRow) -> Date {
         if let id = row.sessionID, let mark = doneMarks[id], mark.done,

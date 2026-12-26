@@ -75,6 +75,7 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
         "conductor (bundled): tools",
         f"gui_sandbox (bundled): {'tools' if sys.platform == 'darwin' else 'no contributions'}",
         "manager (bundled): tools, hooks, /manager",
+        "memory (bundled): tools, /memory",
         "notify (bundled): tools",
         "plan_mode (bundled): tools, hooks, /plan",
         "ponytail (bundled): off by default (/extensions on ponytail)",

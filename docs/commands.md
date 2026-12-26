@@ -11,7 +11,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/secret`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
-| **Extensions** | `/plan`, `/manager`, `/reflect`, `/browser`, `/allow-writes`, `/ponytail`, `/skill:NAME` |
+| **Extensions** | `/plan`, `/manager`, `/memory`, `/reflect`, `/browser`, `/allow-writes`, `/ponytail`, `/skill:NAME` |
 
 ## Slash commands
 
@@ -53,6 +53,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/allow-writes [--project|--global] [PATH]`: grant write access outside the workspace for this session, this repo, or every session; bare shows the current sandbox policy.
 - `/plan [request|status|off]`: discuss a change and maintain a written plan in `.pcode/plans/` before implementing. Approve in chat to start implementing.
 - `/manager [on [request]|off|status]`: legacy coordinator mode that adds `.pcode/manager/` memory (`decisions.md`, `lessons.md`). Automatic review gates for linked plan steps and delegation policy now work without `/manager` via [Sub-agents](subagents.md) (`/extensions off manager` disables the extension). See [Manager mode (legacy)](manager.md).
+- `/memory [approve|decline|undo|delete ID]`: see and manage what sessions remember. See [Memory shared between sessions](workspace.md#memory-shared-between-sessions-memory).
 - `/reflect [--project|--all] [focus]`: turn session friction into concrete diffs for instructions, skills, or extensions. See [Learning from a session](workspace.md#learning-from-a-session-reflect).
 - `/browser`: in Pcode.app, show or hide [the browser you share with the agent](app/browser.md). In the terminal, see [browser commands](tools.md#browser-per-conversation).
 - `/ponytail [lite|full|ultra|off|status]`: opt-in minimal-diff discipline ruleset ([Ponytail](workspace.md#ponytail-opt-in)).
