@@ -70,12 +70,18 @@ final class QuestionDraft: ObservableObject {
     struct Answer: Equatable {
         var picked: Set<Int> = []
         var typed = ""
+        /// Left for the agent to decide.
+        var skipped = false
 
         var trimmed: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var isEmpty: Bool { picked.isEmpty && trimmed.isEmpty }
+        /// Whether it says something, rather than leaving it to the agent.
+        var hasWords: Bool { !picked.isEmpty || !trimmed.isEmpty }
+        var isEmpty: Bool { !hasWords && !skipped }
     }
 
-    enum Key: Equatable { case digit(Int), up, down, left, right, enter }
+    enum Key: Equatable { case digit(Int), up, down, left, right, enter, skip }
+
+    static let skipped = "No preference, use your judgment"
 
     let questions: [AskedQuestion]
     @Published private(set) var step = 0
@@ -99,11 +105,14 @@ final class QuestionDraft: ObservableObject {
     var isComplete: Bool { !answers.contains { $0.isEmpty } }
     var isStarted: Bool { answers.contains { !$0.isEmpty } }
     var isBusy: Bool { phase == .sending || phase == .sent }
-    /// A lone pick-one question sends on the click that answers it. Anything else can be
-    /// looked over first, so it waits for the button.
-    var sendsOnPick: Bool { questions.count == 1 && !current.multiSelect }
-    /// Whether the button moves on to another question rather than sending.
-    var continues: Bool { !isComplete || nextOpen != nil }
+    /// What the one button does. A pick needs none: it moves on, and the last one sends. Only
+    /// the reader knows when they are done typing, or ticking answers off.
+    var buttonTitle: String {
+        if phase == .failed { return "Try Again" }
+        if !answer.hasWords { return "Skip" }
+        return nextOpen == nil ? "Done" : "Next"
+    }
+    var canSkip: Bool { !answer.hasWords && !isBusy && phase != .failed }
     var canAdvance: Bool { !answer.isEmpty && !isBusy }
 
     private var nextOpen: Int? {
@@ -124,6 +133,7 @@ final class QuestionDraft: ObservableObject {
     func type(_ text: String) {
         guard !isBusy, text != answer.typed else { return }
         answers[step].typed = text
+        answers[step].skipped = false
         // Their own words replace a pick, and add to a pick-any answer.
         if !current.multiSelect, !answer.trimmed.isEmpty { answers[step].picked = [] }
         if phase == .failed { phase = .answering }
@@ -135,17 +145,25 @@ final class QuestionDraft: ObservableObject {
         if phase == .failed { phase = .answering }
         if current.multiSelect {
             answers[step].picked.formSymmetricDifference([index])
+            answers[step].skipped = false
             return
         }
         answers[step] = Answer(picked: [index])
-        if sendsOnPick {
-            send()
-        } else if let nextOpen {
-            step = nextOpen
-        }
+        advance()
     }
 
-    /// The button under the answers, and Return.
+    /// Leave this one to the agent.
+    func skip() {
+        guard canSkip else { return }
+        answers[step] = Answer(skipped: true)
+        advance()
+    }
+
+    func pressButton() {
+        if canSkip { skip() } else { advance() }
+    }
+
+    /// On to the next question without an answer, or send them all.
     func advance() {
         guard canAdvance else { return }
         if let nextOpen { show(nextOpen) } else { send() }
@@ -162,6 +180,9 @@ final class QuestionDraft: ObservableObject {
             guard count > 0 else { return false }
             let from = highlighted ?? (key == .down ? -1 : count)
             highlighted = min(max(from + (key == .down ? 1 : -1), 0), count - 1)
+        case .skip:
+            guard canSkip else { return false }
+            skip()
         case .left: show(step - 1)
         case .right: show(step + 1)
         case .enter:
@@ -173,6 +194,7 @@ final class QuestionDraft: ObservableObject {
     /// What the agent reads: the bare answer to one question, or each question with its own.
     var text: String {
         let written = zip(questions, answers).map { question, answer in
+            if answer.skipped { return Self.skipped }
             let picks = answer.picked.sorted().map { question.options[$0].label }
             return (picks + (answer.trimmed.isEmpty ? [] : [answer.trimmed])).joined(separator: ", ")
         }
@@ -267,9 +289,10 @@ struct QuestionForm: View {
             ForEach(draft.questions.indices, id: \.self) { index in
                 let current = index == draft.step
                 let answered = !draft.answers[index].isEmpty
+                let skipped = draft.answers[index].skipped
                 Button { draft.show(index) } label: {
                     HStack(spacing: 4) {
-                        if answered { Image(systemName: "checkmark").font(.system(size: 8.5, weight: .bold)) }
+                        if answered { Image(systemName: skipped ? "minus" : "checkmark").font(.system(size: 8.5, weight: .bold)) }
                         Text(verbatim: draft.title(of: index))
                     }
                     .font(.system(size: 11, weight: current ? .semibold : .medium))
@@ -282,7 +305,7 @@ struct QuestionForm: View {
                 .buttonStyle(.plain)
                 .help(draft.questions[index].question)
                 .accessibilityLabel("Question \(index + 1): \(draft.questions[index].question)")
-                .accessibilityValue(answered ? "Answered" : "Not answered")
+                .accessibilityValue(skipped ? "Skipped" : answered ? "Answered" : "Not answered")
                 .accessibilityAddTraits(current ? .isSelected : [])
             }
         }
@@ -334,11 +357,15 @@ struct QuestionForm: View {
             Spacer(minLength: 0)
             if draft.phase == .sending { ProgressView().controlSize(.small) }
             if draft.phase != .sent {
-                Button(draft.continues ? "Continue" : draft.questions.count > 1 ? "Send Answers" : "Send") {
-                    draft.advance()
+                Button { if !Self.isSecondClick { draft.pressButton() } } label: {
+                    HStack(spacing: 6) {
+                        Text(draft.buttonTitle)
+                        if keysLive && draft.canSkip { QuickKeycap(key: "s", size: .small, highlighted: true) }
+                    }
                 }
-                .buttonStyle(QuestionSendButtonStyle())
-                .disabled(!draft.canAdvance)
+                .buttonStyle(QuestionButtonStyle(prominent: !draft.canSkip))
+                .disabled(draft.isBusy)
+                .help(draft.canSkip ? "Let the agent decide" : "")
             }
         }
         .frame(minHeight: 24)
@@ -347,16 +374,17 @@ struct QuestionForm: View {
 
 /// Prominent even in a window that isn't active, as the floating panel usually isn't;
 /// `.borderedProminent` goes grey there.
-private struct QuestionSendButtonStyle: ButtonStyle {
+private struct QuestionButtonStyle: ButtonStyle {
+    let prominent: Bool
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(isEnabled ? Color.pcodeOnAccent : .secondary)
+            .foregroundStyle(isEnabled && prominent ? Color.pcodeOnAccent : .secondary)
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(
-                isEnabled ? Color.accentColor : Color.primary.opacity(0.08),
+                isEnabled && prominent ? Color.accentColor : Color.primary.opacity(0.08),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .opacity(configuration.isPressed ? 0.8 : 1)
             .contentShape(Rectangle())

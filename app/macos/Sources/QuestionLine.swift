@@ -37,6 +37,8 @@ final class QuestionShortcut: ObservableObject {
 extension QuestionDraft.Key {
     @MainActor
     init?(_ event: NSEvent) {
+        // A key held down must not answer the questions after this one.
+        if event.isARepeat, !(123...126).contains(event.keyCode) { return nil }
         switch event.keyCode {
         case 126: self = .up
         case 125: self = .down
@@ -44,6 +46,10 @@ extension QuestionDraft.Key {
         case 124: self = .right
         case 36, 76: self = .enter
         default:
+            if event.charactersIgnoringModifiers?.lowercased() == "s" {
+                self = .skip
+                return
+            }
             guard let digit = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return nil }
             self = .digit(digit)
         }
@@ -110,7 +116,7 @@ struct QuestionKeyHints: View {
         if hidden { return [("↩", "Show"), later] }
         // Return picks the highlighted answer, or moves on once there is one.
         let next = draft.highlighted != nil && !typing
-            ? [("↩", "Choose")] : draft.canAdvance ? [("↩", draft.continues ? "Continue" : "Send")] : []
+            ? [("↩", "Choose")] : draft.canAdvance ? [("↩", draft.buttonTitle)] : []
         if typing { return next + [later] }
         let count = min(draft.current.options.count, 9)
         var hints: [(String, String)] = []
