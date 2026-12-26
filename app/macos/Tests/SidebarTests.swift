@@ -1675,6 +1675,11 @@ struct SidebarTests {
         #expect(!SidebarRowLayout.showsMarkReadButton(unread: false, hasAction: false))
     }
 
+    @Test func secondLineLeavesRoomForItsButtons() {
+        #expect(SidebarRowLayout.metadataButtonsWidth(showsReview: false) == 21)
+        #expect(SidebarRowLayout.metadataButtonsWidth(showsReview: true) == 40)
+    }
+
     @Test func estimatedHoverControlsWidthScalesWithVisibleButtons() {
         let menuOnly = SidebarRowLayout.estimatedHoverControlsWidth(
             compact: false, showsMarkRead: false, showsPin: false, showsArchive: false)

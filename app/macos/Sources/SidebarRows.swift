@@ -211,7 +211,7 @@ struct SidebarReviewButton: View {
             Image(systemName: hovered && badge.isWarning ? "xmark.circle.fill" : Self.symbol(for: badge.status))
                 .font(.system(size: compact ? 9.5 : 11, weight: .medium))
                 .foregroundStyle(badge.status.tint)
-                .frame(width: compact ? 13 : 15, height: compact ? 14 : 16)
+                .frame(width: compact ? 13 : SidebarRowLayout.reviewButtonWidth, height: compact ? 14 : 16)
                 // A wider hit area than the glyph, without widening the row layout.
                 .padding(.horizontal, 4)
                 .contentShape(Rectangle())
@@ -415,7 +415,8 @@ struct HoverOverlayWidthKey: PreferenceKey {
 /// unread row's title is full contrast; a read row is slightly dimmed. At rest the title
 /// reaches as far right as possible next to compact trailing metadata (age, and the pin
 /// while activity has the leading slot). On hover, action buttons overlay the trailing edge while the title smoothly fades
-/// underneath them without reflowing.
+/// underneath them without reflowing. In To Do they stay on the second line, beside the
+/// Done button, and leave the title alone.
 struct SessionRow<Actions: View>: View {
     var title: String
     var subtitle: String?
@@ -512,12 +513,19 @@ struct SessionRow<Actions: View>: View {
     /// title's fade under them is right on the first hovered frame.
     private func effectiveHoverControlsWidth(compact: Bool) -> CGFloat {
         if hoverControlsWidth > 0 { return hoverControlsWidth }
-        return SidebarRowLayout.estimatedHoverControlsWidth(
+        return (compact ? 0 : metadataButtonsWidth) + SidebarRowLayout.estimatedHoverControlsWidth(
             compact: compact,
             showsMarkRead: SidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
             showsPin: onTogglePin != nil,
             showsArchive: onArchive != nil
         )
+    }
+
+    /// What the Done button takes from the content's trailing edge on a two-line row, with
+    /// the review button beside it.
+    private var metadataButtonsWidth: CGFloat {
+        guard doneAction != nil, onDone != nil else { return 0 }
+        return SidebarRowLayout.metadataButtonsWidth(showsReview: reviewButton != nil)
     }
 
     private var pinLeads: Bool {
@@ -661,6 +669,8 @@ struct SessionRow<Actions: View>: View {
         let isNested = forkEntry?.isNested == true
         // A fork under its parent takes one line in every view: the parent names the project.
         let isFlat = !isNested && (flatSection != nil || folderName != nil)
+        // Two-line rows in To Do keep every control on the second line; the title has the first.
+        let stacksControls = isFlat && doneAction != nil && onDone != nil
         let pillLeadingX = isFlat ? 0 : SidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
         let showsUnreadDot = SidebarRowLayout.showsUnreadDot(
             activity: activity, unread: unread, runningCommands: runningCommands)
@@ -687,7 +697,7 @@ struct SessionRow<Actions: View>: View {
             if !isNested || hasNestedStatus {
                 statusMark(showsUnreadDot: showsUnreadDot, compact: isNested)
             }
-            ZStack(alignment: .trailing) {
+            ZStack(alignment: stacksControls ? .bottomTrailing : .trailing) {
                 HStack(spacing: isNested ? 3.5 : 6) {
                     // Keep the status slot and trailing attention controls independent.
                     if let traffic {
@@ -734,7 +744,8 @@ struct SessionRow<Actions: View>: View {
                                             .accessibilityHidden(true)
                                     }
                                 }
-                                .frame(minHeight: 15)
+                                .padding(.trailing, metadataButtonsWidth)
+                                .frame(minHeight: SidebarRowLayout.metadataLineHeight)
                             }
                         } else {
                             HStack(spacing: 4) {
@@ -767,11 +778,12 @@ struct SessionRow<Actions: View>: View {
                 }
                 // Keep the title subtree mounted. Only the hovered row needs a fade;
                 // isolate its eraser from the row background and sibling controls.
-                .overlay {
+                .overlay(alignment: .bottom) {
                     if hovering {
                         GeometryReader { proxy in
                             hoverFadeEraser(contentWidth: proxy.size.width, compact: isNested)
                         }
+                        .frame(height: stacksControls ? SidebarRowLayout.metadataLineHeight : nil)
                         .blendMode(.destinationOut)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -781,6 +793,8 @@ struct SessionRow<Actions: View>: View {
 
                 if hoverControlsMounted {
                     hoverTrailingControls(compact: isNested)
+                        .frame(height: stacksControls ? SidebarRowLayout.metadataLineHeight : nil)
+                        .padding(.trailing, stacksControls ? metadataButtonsWidth : 0)
                         .background(
                             GeometryReader { proxy in
                                 Color.clear.preference(key: HoverOverlayWidthKey.self, value: proxy.size.width)
@@ -794,19 +808,26 @@ struct SessionRow<Actions: View>: View {
                         .opacity(hovering ? 1 : 0)
                         .allowsHitTesting(hovering)
                 }
+                if stacksControls, let doneAction, let onDone {
+                    HStack(spacing: SidebarRowLayout.metadataButtonSpacing) {
+                        if let reviewButton { reviewButton }
+                        doneButton(doneAction, action: onDone)
+                    }
+                    .frame(height: SidebarRowLayout.metadataLineHeight)
+                }
             }
             // Same height for every single-line row, whichever controls it shows.
             .frame(minHeight: isNested ? 15 : 18)
-            if let reviewButton {
+            if !stacksControls, let reviewButton {
                 reviewButton.padding(.leading, isNested && !hasNestedStatus ? 3.5 : 0)
             }
-            if let doneAction, let onDone {
-                doneButton(doneAction, compact: isNested, action: onDone)
+            if !stacksControls, let doneAction, let onDone {
+                doneButton(doneAction, action: onDone)
                     // Make up for the nested row's tighter spacing, so ages line up with the parent's.
                     .padding(.leading, isNested ? (hasNestedStatus ? 1.5 : SidebarLayout.rowStatusGap) : 0)
             }
         }
-        .padding(.leading, isFlat ? 8 : (isNested ? SidebarForkTree.nestedPillLeadingPadding : SidebarLayout.rowPadding))
+        .padding(.leading, isFlat ? 5 : (isNested ? SidebarForkTree.nestedPillLeadingPadding : SidebarLayout.rowPadding))
         .padding(.trailing, isFlat || flatSection != nil ? 8 : SidebarLayout.rowPadding)
         .padding(.vertical, isNested ? 2.5 : (isFlat ? 5.5 : 5))
         .background {
@@ -911,8 +932,9 @@ struct SessionRow<Actions: View>: View {
         }
     }
 
-    /// The To Do view's main control: always shown, and tall enough to hit without aiming.
-    private func doneButton(_ doneAction: DoneAction, compact: Bool, action: @escaping () -> Void) -> some View {
+    /// The To Do view's main control: always shown, small enough for the metadata line, with a
+    /// hit area that reaches past it.
+    private func doneButton(_ doneAction: DoneAction, action: @escaping () -> Void) -> some View {
         let isGreenCheck = (doneAction == .reopen && !doneHovered) || (doneAction == .markDone && doneHovered)
         let glyphColor: Color = {
             if doneAction == .reopen {
@@ -925,23 +947,23 @@ struct SessionRow<Actions: View>: View {
         }()
         return Button(action: action) {
             Image(systemName: doneAction.symbol(hovered: doneHovered))
-                .font(.system(size: compact ? 15 : 19, weight: .regular))
+                .font(.system(size: 14, weight: .regular))
                 .symbolRenderingMode(isGreenCheck ? .hierarchical : .monochrome)
                 .foregroundStyle(glyphColor)
-                .frame(width: 24, height: compact ? 21 : 32)
+                .frame(width: SidebarRowLayout.doneButtonWidth, height: SidebarRowLayout.metadataLineHeight)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Color.primary.opacity(doneHovered ? 0.1 : 0))
                 )
-                // A wider hit area than the glyph, without taking width from the title.
-                .padding(.horizontal, 3)
+                // A larger hit area than the glyph, without taking room from the row.
+                .padding(4)
                 .contentShape(Rectangle())
-                .padding(.horizontal, -3)
+                .padding(-4)
         }
         .buttonStyle(.plain)
         .focusable(false)
-        // Uses the row's trailing padding, so the title gives up less room.
-        .padding(.trailing, -7)
+        // The glyph, not its frame, lines up with the row's trailing edge.
+        .padding(.trailing, -SidebarRowLayout.doneButtonOutset)
         .onHover { doneHovered = $0 }
         .help(doneAction.title)
         .accessibilityLabel(doneAction.title)

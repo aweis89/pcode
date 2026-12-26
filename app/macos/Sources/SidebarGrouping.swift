@@ -342,6 +342,20 @@ enum SidebarRowLayout {
         return menu + CGFloat(buttons) * (button + spacing)
     }
 
+    /// The second line of a two-line row: project, age, and To Do's Done button.
+    static let metadataLineHeight: CGFloat = 16
+    static let doneButtonWidth: CGFloat = 20
+    /// How far the Done button's frame reaches into the row's trailing padding.
+    static let doneButtonOutset: CGFloat = 3
+    static let metadataButtonSpacing: CGFloat = 4
+    static let reviewButtonWidth: CGFloat = 15
+
+    /// Room the second line leaves at its end for the Done and review buttons.
+    static func metadataButtonsWidth(showsReview: Bool) -> CGFloat {
+        doneButtonWidth - doneButtonOutset + metadataButtonSpacing
+            + (showsReview ? reviewButtonWidth + metadataButtonSpacing : 0)
+    }
+
     /// SF Symbol for the unread row's quick Mark as Read hover button.
     static let markReadSymbol = "envelope.open"
 
