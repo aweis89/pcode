@@ -3340,7 +3340,7 @@ final class Workspace: ObservableObject {
     /// The session area's size, measured by the view.
     var detailSize: CGSize = .zero
 
-    private func adopt(_ pane: SessionPane) {
+    func adopt(_ pane: SessionPane) {
         // The creating presentation may disappear before the first turn. Bind
         // callbacks to the long-lived owner and resolve UI targets at delivery.
         if let sharedOwner { return sharedOwner.adopt(pane) }
@@ -3423,7 +3423,7 @@ final class Workspace: ObservableObject {
             // Work resumes here, even if this turn is stopped before it counts. Commands such
             // as `/rename` aren't work. Peek may be what sent it, so leave Peek open.
             if isPrompt {
-                if let id = pane.sessionID, self.resources.sessionHistory.doneMarks[id]?.done == true {
+                if let id = pane.sessionID, self.rowFacts.isMarkedDoneOrQuiet(id, row: .pane(pane)) {
                     self.resources.sessionHistory.setDone(false, sessionID: id)
                 }
                 // Typed under the question, this is its answer, even when it joins a running turn.

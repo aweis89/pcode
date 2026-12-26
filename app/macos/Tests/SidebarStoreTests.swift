@@ -181,6 +181,28 @@ struct SidebarStoreTests {
         #expect(workspace.selected == pane.id)
     }
 
+    /// Long unused is done without a mark; a prompt brings it back before its turn starts.
+    @Test func aPromptBringsAQuietSessionBackToToDo() throws {
+        let fixture = try Fixture(mode: .todo)
+        defer { fixture.tearDown() }
+        let pane = fixture.panes[0]
+        let id = try #require(pane.sessionID)
+        let history = fixture.workspace.resources.sessionHistory
+        defer { history.forgetDone([id]) }
+        history.allHistory.append(try SessionSearchTests.info(id, name: "Quiet", workspace: fixture.one))
+        history.publish()
+        func section() -> SidebarFlatSectionKind? {
+            fixture.list.flatSections().first { $0.entries.contains { $0.row.sessionID == id } }?.kind
+        }
+        fixture.workspace.selected = pane.id
+        #expect(section() == .done)
+        fixture.workspace.adopt(pane)
+        pane.composer.noteUserSubmit(isPrompt: false)
+        #expect(section() == .done)
+        pane.composer.noteUserSubmit()
+        #expect(section() == .todo)
+    }
+
     @Test func windowChangesTheListDoesNotDrawLeaveItAlone() async throws {
         let fixture = try Fixture(mode: .status)
         let workspace = fixture.workspace
