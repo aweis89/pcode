@@ -261,11 +261,12 @@ def _scratch():
     try:
         yield folder
     finally:
-        for _ in range(20):
+        deadline = time.monotonic() + 10
+        gone = 0  # Looks in a row: a helper can put back a folder already removed.
+        while gone < 3 and time.monotonic() < deadline:
             shutil.rmtree(folder, ignore_errors=True)
-            if not os.path.exists(folder):
-                break
             time.sleep(0.1)
+            gone = 0 if os.path.exists(folder) else gone + 1
 
 
 async def _check_or_stop(app: str, quick: bool, report: Report) -> str:
