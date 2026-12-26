@@ -415,8 +415,8 @@ struct HoverOverlayWidthKey: PreferenceKey {
 /// unread row's title is full contrast; a read row is slightly dimmed. At rest the title
 /// reaches as far right as possible next to compact trailing metadata (age, and the pin
 /// while activity has the leading slot). On hover, action buttons overlay the trailing edge while the title smoothly fades
-/// underneath them without reflowing. In To Do they stay on the second line, beside the
-/// Done button, and leave the title alone.
+/// underneath them without reflowing. In two-line rows they stay on the second line, beside
+/// To Do's Done button, and leave the title alone.
 struct SessionRow<Actions: View>: View {
     var title: String
     var subtitle: String?
@@ -513,7 +513,7 @@ struct SessionRow<Actions: View>: View {
     /// title's fade under them is right on the first hovered frame.
     private func effectiveHoverControlsWidth(compact: Bool) -> CGFloat {
         if hoverControlsWidth > 0 { return hoverControlsWidth }
-        return (compact ? 0 : metadataButtonsWidth) + SidebarRowLayout.estimatedHoverControlsWidth(
+        return (isFlat ? metadataButtonsWidth : 0) + SidebarRowLayout.estimatedHoverControlsWidth(
             compact: compact,
             showsMarkRead: SidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
             showsPin: onTogglePin != nil,
@@ -521,11 +521,16 @@ struct SessionRow<Actions: View>: View {
         )
     }
 
-    /// What the Done button takes from the content's trailing edge on a two-line row, with
-    /// the review button beside it.
+    /// A two-line row, with the project under the title and every control on that second line.
+    /// A fork under its parent takes one line in every view: the parent names the project.
+    private var isFlat: Bool {
+        forkEntry?.isNested != true && (flatSection != nil || folderName != nil)
+    }
+
+    /// What the Done and review buttons take from the end of a two-line row's second line.
     private var metadataButtonsWidth: CGFloat {
-        guard doneAction != nil, onDone != nil else { return 0 }
-        return SidebarRowLayout.metadataButtonsWidth(showsReview: reviewButton != nil)
+        SidebarRowLayout.metadataButtonsWidth(
+            showsDone: doneAction != nil && onDone != nil, showsReview: reviewButton != nil)
     }
 
     private var pinLeads: Bool {
@@ -667,10 +672,6 @@ struct SessionRow<Actions: View>: View {
     var body: some View {
         let subtitleText = subtitle ?? ""
         let isNested = forkEntry?.isNested == true
-        // A fork under its parent takes one line in every view: the parent names the project.
-        let isFlat = !isNested && (flatSection != nil || folderName != nil)
-        // Two-line rows in To Do keep every control on the second line; the title has the first.
-        let stacksControls = isFlat && doneAction != nil && onDone != nil
         let pillLeadingX = isFlat ? 0 : SidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
         let showsUnreadDot = SidebarRowLayout.showsUnreadDot(
             activity: activity, unread: unread, runningCommands: runningCommands)
@@ -697,7 +698,7 @@ struct SessionRow<Actions: View>: View {
             if !isNested || hasNestedStatus {
                 statusMark(showsUnreadDot: showsUnreadDot, compact: isNested)
             }
-            ZStack(alignment: stacksControls ? .bottomTrailing : .trailing) {
+            ZStack(alignment: isFlat ? .bottomTrailing : .trailing) {
                 HStack(spacing: isNested ? 3.5 : 6) {
                     // Keep the status slot and trailing attention controls independent.
                     if let traffic {
@@ -723,7 +724,7 @@ struct SessionRow<Actions: View>: View {
                                     // Fits a few more letters before giving up the end.
                                     .allowsTightening(true)
                                 HStack(spacing: 5) {
-                                    // Fits the row's 15pt metadata line, so no taller row.
+                                    // Fits the row's metadata line, so no taller row.
                                     HStack(spacing: 4) {
                                         Text(folderName ?? "")
                                             .lineLimit(1)
@@ -783,7 +784,7 @@ struct SessionRow<Actions: View>: View {
                         GeometryReader { proxy in
                             hoverFadeEraser(contentWidth: proxy.size.width, compact: isNested)
                         }
-                        .frame(height: stacksControls ? SidebarRowLayout.metadataLineHeight : nil)
+                        .frame(height: isFlat ? SidebarRowLayout.metadataLineHeight : nil)
                         .blendMode(.destinationOut)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -793,8 +794,8 @@ struct SessionRow<Actions: View>: View {
 
                 if hoverControlsMounted {
                     hoverTrailingControls(compact: isNested)
-                        .frame(height: stacksControls ? SidebarRowLayout.metadataLineHeight : nil)
-                        .padding(.trailing, stacksControls ? metadataButtonsWidth : 0)
+                        .frame(height: isFlat ? SidebarRowLayout.metadataLineHeight : nil)
+                        .padding(.trailing, isFlat ? metadataButtonsWidth : 0)
                         .background(
                             GeometryReader { proxy in
                                 Color.clear.preference(key: HoverOverlayWidthKey.self, value: proxy.size.width)
@@ -808,21 +809,23 @@ struct SessionRow<Actions: View>: View {
                         .opacity(hovering ? 1 : 0)
                         .allowsHitTesting(hovering)
                 }
-                if stacksControls, let doneAction, let onDone {
+                if isFlat {
                     HStack(spacing: SidebarRowLayout.metadataButtonSpacing) {
                         if let reviewButton { reviewButton }
-                        doneButton(doneAction, action: onDone)
+                        if let doneAction, let onDone {
+                            doneButton(doneAction, compact: false, action: onDone)
+                        }
                     }
                     .frame(height: SidebarRowLayout.metadataLineHeight)
                 }
             }
             // Same height for every single-line row, whichever controls it shows.
             .frame(minHeight: isNested ? 15 : 18)
-            if !stacksControls, let reviewButton {
+            if !isFlat, let reviewButton {
                 reviewButton.padding(.leading, isNested && !hasNestedStatus ? 3.5 : 0)
             }
-            if !stacksControls, let doneAction, let onDone {
-                doneButton(doneAction, action: onDone)
+            if !isFlat, let doneAction, let onDone {
+                doneButton(doneAction, compact: true, action: onDone)
                     // Make up for the nested row's tighter spacing, so ages line up with the parent's.
                     .padding(.leading, isNested ? (hasNestedStatus ? 1.5 : SidebarLayout.rowStatusGap) : 0)
             }
@@ -934,7 +937,7 @@ struct SessionRow<Actions: View>: View {
 
     /// The To Do view's main control: always shown, small enough for the metadata line, with a
     /// hit area that reaches past it.
-    private func doneButton(_ doneAction: DoneAction, action: @escaping () -> Void) -> some View {
+    private func doneButton(_ doneAction: DoneAction, compact: Bool, action: @escaping () -> Void) -> some View {
         let isGreenCheck = (doneAction == .reopen && !doneHovered) || (doneAction == .markDone && doneHovered)
         let glyphColor: Color = {
             if doneAction == .reopen {
@@ -956,9 +959,12 @@ struct SessionRow<Actions: View>: View {
                         .fill(Color.primary.opacity(doneHovered ? 0.1 : 0))
                 )
                 // A larger hit area than the glyph, without taking room from the row.
-                .padding(4)
+                // Nested rows are close together: reaching further would overlap the next one's.
+                .padding(.horizontal, 4)
+                .padding(.vertical, compact ? 2 : 4)
                 .contentShape(Rectangle())
-                .padding(-4)
+                .padding(.vertical, compact ? -2 : -4)
+                .padding(.horizontal, -4)
         }
         .buttonStyle(.plain)
         .focusable(false)

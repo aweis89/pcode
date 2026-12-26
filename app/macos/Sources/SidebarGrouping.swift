@@ -351,8 +351,8 @@ enum SidebarRowLayout {
     static let reviewButtonWidth: CGFloat = 15
 
     /// Room the second line leaves at its end for the Done and review buttons.
-    static func metadataButtonsWidth(showsReview: Bool) -> CGFloat {
-        doneButtonWidth - doneButtonOutset + metadataButtonSpacing
+    static func metadataButtonsWidth(showsDone: Bool, showsReview: Bool) -> CGFloat {
+        (showsDone ? doneButtonWidth - doneButtonOutset + metadataButtonSpacing : 0)
             + (showsReview ? reviewButtonWidth + metadataButtonSpacing : 0)
     }
 

@@ -1676,8 +1676,9 @@ struct SidebarTests {
     }
 
     @Test func secondLineLeavesRoomForItsButtons() {
-        #expect(SidebarRowLayout.metadataButtonsWidth(showsReview: false) == 21)
-        #expect(SidebarRowLayout.metadataButtonsWidth(showsReview: true) == 40)
+        #expect(SidebarRowLayout.metadataButtonsWidth(showsDone: false, showsReview: false) == 0)
+        #expect(SidebarRowLayout.metadataButtonsWidth(showsDone: true, showsReview: false) == 21)
+        #expect(SidebarRowLayout.metadataButtonsWidth(showsDone: true, showsReview: true) == 40)
     }
 
     @Test func estimatedHoverControlsWidthScalesWithVisibleButtons() {
