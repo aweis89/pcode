@@ -293,6 +293,7 @@ struct PaneRow<Actions: View>: View {
     var onOpenFork: ((String) -> Void)? = nil
     var forkSpotlight: ForkSpotlight? = nil
     var onSelect: () -> Void
+    var onOpenSandbox: (() -> Void)? = nil
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
     var onMarkRead: (() -> Void)? = nil
@@ -342,6 +343,11 @@ struct PaneRow<Actions: View>: View {
                 isPeeked: isPeeked,
                 isPinned: isPinned,
                 scheduleTitle: scheduleTitle,
+                sandboxUse: pane.guiSandboxUse,
+                onOpenSandbox: onOpenSandbox ?? {
+                    onSelect()
+                    pane.inspectorState.selectTab(.gui)
+                },
                 forkEntry: forkEntry,
                 flatSection: flatSection,
                 titleDetail: titleDetail,
@@ -439,6 +445,9 @@ struct SessionRow<Actions: View>: View {
     var isPinned = false
     /// The schedule this session is a run of: a small clock at rest.
     var scheduleTitle: String? = nil
+    /// Its agent has apps open in the GUI Sandbox.
+    var sandboxUse: GUISandboxUse? = nil
+    var onOpenSandbox: (() -> Void)? = nil
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
     var forkEntry: SidebarForkTree.Entry? = nil
@@ -545,6 +554,9 @@ struct SessionRow<Actions: View>: View {
         if let reviewButton {
             Button(reviewButton.badge.isWarning ? "Dismiss Warning" : "Open Review", action: reviewButton.action)
         }
+        if sandboxUse != nil, let onOpenSandbox {
+            Button("Open Apps", action: onOpenSandbox)
+        }
         if let attention, activity == .waiting, let onDismissAttention {
             Button("Dismiss \(attention.label)", action: onDismissAttention)
         }
@@ -635,7 +647,7 @@ struct SessionRow<Actions: View>: View {
     static func stateDescription(
         unread: Bool, activity: SessionPane.Activity?, attention: SessionAttention? = nil,
         trafficHelp: String? = nil, reviewHelp: String? = nil, runningCommands: Int = 0,
-        quiet: Bool = false
+        quiet: Bool = false, sandboxHelp: String? = nil
     ) -> String {
         var parts: [String] = []
         if unread { parts.append("Unread") }
@@ -648,6 +660,7 @@ struct SessionRow<Actions: View>: View {
         }
         if let trafficHelp, !trafficHelp.isEmpty { parts.append(trafficHelp) }
         if let reviewHelp { parts.append(reviewHelp) }
+        if let sandboxHelp { parts.append(sandboxHelp) }
         return parts.joined(separator: ", ")
     }
 
@@ -688,6 +701,23 @@ struct SessionRow<Actions: View>: View {
                             .font(.system(size: isNested ? 11 : 13, weight: .medium))
                             .foregroundStyle(Color.accentColor)
                             .help(traffic.help)
+                    }
+                    // Before the title, not in the trailing controls: those give way to the
+                    // hover buttons, and this one is for pointing at and clicking.
+                    if let sandboxUse {
+                        Button { onOpenSandbox?() } label: {
+                            Image(systemName: "display")
+                                .font(.system(size: isNested ? 9.5 : 10.5, weight: .medium))
+                                .foregroundStyle(sandboxUse.isUsers ? Color.pcodeAttention : Color.accentColor)
+                                // A wider hit area than the glyph, without widening the row layout.
+                                .padding(4)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .help(sandboxUse.help)
+                        .accessibilityLabel(sandboxUse.help)
+                        .padding(-4)
                     }
                     if hasOrphanForkBadge {
                         Image(systemName: "arrow.triangle.branch")
@@ -863,7 +893,7 @@ struct SessionRow<Actions: View>: View {
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,
                 trafficHelp: traffic?.help, reviewHelp: reviewButton?.badge.help,
-                runningCommands: runningCommands, quiet: quiet))
+                runningCommands: runningCommands, quiet: quiet, sandboxHelp: sandboxUse?.help))
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityActions { accessibilityRowActions }
         .onHover { inside in

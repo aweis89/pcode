@@ -90,6 +90,38 @@ extension Workspace {
         }
     }
 
+    /// Select `pane` and show `tab` of its panel, clearing anything in its way.
+    func showPanel(_ tab: InspectorTab, of pane: SessionPane) {
+        MainActor.assumeIsolated {
+            if let owner = otherOwner(of: pane) {
+                pendingSelection.settle()
+                WorkspaceController.focus(owner)
+                return owner.showPanel(tab, of: pane)
+            }
+            if !includesProject(projectPath(for: pane)) {
+                let target = revealProject(projectPath(for: pane))
+                if target !== self {
+                    pendingSelection.settle()
+                    return target.showPanel(tab, of: pane)
+                }
+            }
+            if showingDirectoryPicker { showingDirectoryPicker = false }
+            if !spaceLayout.visible.contains(.sessions) { spaceLayout.activate(.sessions) }
+            if runningGrid != nil { openFromRunningGrid(pane) } else { select(pane) }
+            dismissDockedConductorIfNeeded()
+            makeRoomForPanel()
+            if sessionSplit.isSplit, !sessionSplit.zoomed, detailSize.width > 0,
+               InspectorState.shouldUseOverlay(
+                   containerWidth: sessionColumnWidth(of: pane.id, in: detailSize.width))
+            {
+                sessionSplit.toggleZoom()
+                sessionColumnsChanged()
+            }
+            if pane.composer.btwDrawer.isOpen { pane.composer.closeBtw() }
+            pane.inspectorState.selectTab(tab)
+        }
+    }
+
     func toggleInspectorExpanded() {
         guard !showingDirectoryPicker else { return }
         guard let pane = selectedPane else { return }

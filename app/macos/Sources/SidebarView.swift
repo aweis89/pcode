@@ -1352,6 +1352,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             onOpenFork: workspace.openForkRelative,
             forkSpotlight: workspace.forkSpotlight,
             onSelect: clicked,
+            onOpenSandbox: { workspace.showPanel(.gui, of: pane) },
             // Read the id on click: closures aren't compared by the row's `==`.
             onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
             onToggleForkCollapse: onToggleForkCollapse,

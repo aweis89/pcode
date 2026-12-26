@@ -267,7 +267,11 @@ final class WorkspacePreview: NSView {
     ) -> Bool {
         guard let root = source.window?.contentView?.superview, files.indices.contains(index),
               localFile(files[index]) != nil else { return false }
-        let viewer = MediaViewer(files: files, index: index, player: player, ask: ask)
+        show(MediaViewer(files: files, index: index, player: player, ask: ask), in: root)
+        return true
+    }
+
+    private static func show(_ viewer: MediaViewer, in root: NSView) {
         let overlay = WorkspacePreview(frame: .zero)
         viewer.onDismiss = { [weak overlay] in overlay?.dismiss() }
         overlay.closeContent = { [weak viewer] in viewer?.close() }
@@ -280,11 +284,30 @@ final class WorkspacePreview: NSView {
             viewer.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
         overlay.place(in: root, background: .black.withAlphaComponent(0.92), focus: viewer.focusTarget)
+    }
+
+    /// A chart large, on the transcript's own background.
+    static func showChart(_ spec: ChartSpec, theme: TranscriptTheme, from source: NSView) {
+        let chart = NSHostingView(rootView: ChartFigure(spec: spec, theme: theme, isLarge: true)
+            .padding(.horizontal, 48).padding(.vertical, 32)
+            .frame(maxWidth: 1200, maxHeight: 760)
+            .frame(maxWidth: .infinity, maxHeight: .infinity))
+        chart.sizingOptions = []
+        present(chart, from: source, focus: chart, background: theme.background)
+    }
+
+    /// Two pictures large, zoomed and panned as one.
+    static func showComparison(
+        _ spec: ComparisonSpec, sizes: [CGSize?], ask: ((ComposerQuote) -> Void)?, from source: NSView
+    ) -> Bool {
+        guard let root = source.window?.contentView?.superview else { return false }
+        show(MediaViewer(comparison: spec, sizes: sizes, ask: ask), in: root)
         return true
     }
 
     private static func present(
-        _ content: NSView, from source: NSView, focus: NSView, onClose: @escaping () -> Void = {}
+        _ content: NSView, from source: NSView, focus: NSView, background: NSColor = .windowBackgroundColor,
+        onClose: @escaping () -> Void = {}
     ) {
         guard let root = source.window?.contentView?.superview else { return }
         let overlay = WorkspacePreview(frame: .zero)
@@ -303,7 +326,7 @@ final class WorkspacePreview: NSView {
             content.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
-        overlay.place(in: root, background: .windowBackgroundColor, focus: focus)
+        overlay.place(in: root, background: background, focus: focus)
     }
 
     /// Cover `root`, the window's frame view. Above the content view, never inside it:
@@ -398,12 +421,43 @@ final class TranscriptScrollView: VirtualizedScrollView {
         get { MainActor.assumeIsolated { super.isFindBarVisible } }
         set {
             MainActor.assumeIsolated {
+                if newValue, !super.isFindBarVisible { transcriptDocumentView.onWillJump?() }
                 super.isFindBarVisible = newValue
+                tile()
                 transcriptDocumentView.isFinding = newValue
                 onFindBarChange?(newValue)
             }
         }
     }
+
+    /// What Find looks through, at the end of the finder's own bar.
+    private(set) lazy var findScopeControl = FindScopeControl(scope: transcriptDocumentView.findScope) {
+        [weak self] scope in
+        FindScope.saved = scope
+        self?.transcriptDocumentView.findScope = scope
+    }
+
+    /// AppKit gives its bar the whole width, and shows only a bar that is this view's own
+    /// child: narrow it and use the room.
+    override func tile() {
+        super.tile()
+        MainActor.assumeIsolated {
+            guard isFindBarVisible, let bar = findBarView, bar.superview === self else {
+                if findScopeControl.superview != nil { findScopeControl.removeFromSuperview() }
+                return
+            }
+            // The bar needs its field and buttons; in a narrow pane symbols stand for the words.
+            findScopeControl.showsWords = bounds.width > 460
+            let size = findScopeControl.fittingSize
+            if findScopeControl.superview !== self { addSubview(findScopeControl) }
+            bar.frame.size.width = max(0, bounds.width - size.width - 18)
+            findScopeControl.frame = CGRect(
+                x: bounds.width - size.width - 10, y: bar.frame.minY + ((min(bar.frame.height, 32) - size.height) / 2).rounded(),
+                width: size.width, height: size.height)
+        }
+    }
+
+    let marks = TranscriptMarksView()
     private var promptStyleCancellable: AnyCancellable?
     private var revealEffectCancellable: AnyCancellable?
     /// Whether Settings' Text Reveal toggles drive this transcript (the playground pins its own).
@@ -698,6 +752,10 @@ final class TranscriptScrollView: VirtualizedScrollView {
         streamingThumb.isHidden = true
         addSubview(streamingThumb)
 
+        marks.theme = theme
+        marks.ticks = { [weak self] in self?.transcriptDocumentView.markTicks(height: $0) ?? [] }
+        marks.onPick = { [weak self] in self?.transcriptDocumentView.jump(to: $0) }
+        addSubview(marks)
         jumpToBottomButton.configure(symbol: "chevron.down", label: "Jump to bottom")
         jumpToBottomButton.isHidden = true
         jumpToBottomButton.target = self
@@ -964,6 +1022,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     func applyTheme(_ theme: TranscriptTheme) {
+        marks.theme = theme
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)
@@ -974,6 +1033,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     @objc func jumpToBottomPressed() {
+        transcriptDocumentView.onWillJump?()
         transcriptDocumentView.scrollToBottomAndPin(byReader: true)
         transcriptDocumentView.onUserScrolledToEnd?()
     }
@@ -1107,6 +1167,14 @@ final class TranscriptScrollView: VirtualizedScrollView {
         bottomDissolveView.frame = CGRect(x: 0, y: dissolveY, width: bounds.width, height: dissolveH)
 
         let viewport = contentView.frame
+        // Beside the scrollbar, which keeps its own edge.
+        let bar = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)
+        marks.frame = CGRect(
+            x: viewport.maxX - bar - TranscriptMarksView.width,
+            y: isFlipped ? viewport.minY + topContentInsetValue : viewport.minY + bottomContentInsetValue,
+            width: TranscriptMarksView.width,
+            height: max(0, viewport.height - topContentInsetValue - bottomContentInsetValue))
+        marks.refresh()
         let side = TranscriptNavigationButton.side
         let x = userInterfaceLayoutDirection == .rightToLeft ? viewport.minX + 20 : viewport.maxX - side - 20
         let top = topContentInsetValue + 12

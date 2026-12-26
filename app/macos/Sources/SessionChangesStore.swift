@@ -10,11 +10,11 @@ final class SessionChangesStore: ObservableObject {
     @Published private(set) var sessionFiles: [FileDiff] = [] {
         didSet { sessionScopeFiles = nil }
     }
-    /// What pcode recorded from Git of the session's own worktree, as the title counts it.
+    /// What pcode recorded from Git of the session's worktrees, as the title counts it.
     @Published private(set) var recorded: RecordedChanges? {
         didSet { sessionScopeFiles = nil }
     }
-    /// The patches of `recorded`'s files by path there, read while the Files tab shows them.
+    /// The patches of `recorded`'s files by absolute path, read while the Files tab shows them.
     @Published private var recordedPatches: [String: FileDiff] = [:] {
         didSet { sessionScopeFiles = nil }
     }
@@ -382,7 +382,7 @@ final class SessionChangesStore: ObservableObject {
             resetSessionState()
             rebuildSessionFiles()
 
-        case .toolSummary(let callID, let parentCallID, let name, let detail, _, let failed, _, _, let result, _, _, _, _, _, _, _, _):
+        case .toolSummary(let callID, let parentCallID, let name, let detail, _, let failed, _, _, let result, _, _, _, _, _, _, _, _, _):
             if !callID.isEmpty,
                let pending = pendingToolEditsByCallID.removeValue(forKey: callID),
                !failed,
@@ -463,24 +463,28 @@ final class SessionChangesStore: ObservableObject {
         guard let recorded, let directory = sessionDirectory else { return sessionFiles }
         let edits = Dictionary(
             sessionFiles.map { ($0.resolvedPath(in: directory), $0) }, uniquingKeysWith: { _, last in last })
-        let root = recorded.hasWorktree ? recorded.root : recorded.main
         let countedUntil = max(recorded.savedAt, replayedAt)
-        let files = recorded.files.map { file in
-            let absolutePath = root + "/" + file.path
-            let edit = edits[absolutePath]
-            let patch = recordedPatches[file.path]
+        let others = recorded.unrecorded(sessionFiles, in: directory, isRunning: isTurnRunning)
+        // Edited in the main checkout too, besides what a worktree that is gone did to it.
+        let separate = Set(others.map { $0.resolvedPath(in: directory) })
+        let files = recorded.rows.map { file in
+            let absolutePath = file.absolutePath
+            let isSeparate = separate.contains(absolutePath)
+            let edit = isSeparate ? nil : edits[absolutePath]
+            let patch = recordedPatches[absolutePath]
             if let edit, patch == nil || (isTurnRunning && (edit.isStreaming || edit.lastModifiedAt > countedUntil)) {
                 return edit
             }
             return FileDiff(
+                id: isSeparate ? RecordedChanges.idPrefix + absolutePath : nil,
                 path: normalizedPath(for: absolutePath).displayPath, absolutePath: absolutePath,
-                kind: FileChangeKind(rawValue: file.kind) ?? .modified,
+                kind: file.kind,
                 added: patch?.added ?? file.added, removed: patch?.removed ?? file.removed,
                 hunks: patch?.hunks ?? [], rawPatch: patch?.rawPatch ?? "",
                 lastModifiedAt: edit?.lastModifiedAt ?? patch?.lastModifiedAt ?? .distantPast,
                 editCount: edit?.editCount ?? 1, callIDs: edit?.callIDs ?? [])
         }
-        return files + recorded.unrecorded(sessionFiles, in: directory, isRunning: isTurnRunning)
+        return files + others
     }
 
     /// Follow the record the title reads, so the two count the same files.
@@ -502,7 +506,7 @@ final class SessionChangesStore: ObservableObject {
             }
         }
         guard latest != recorded else { return }
-        if latest?.root != recorded?.root { recordedPatches = [:] }
+        if latest?.worktrees.map(\.root) != recorded?.worktrees.map(\.root) { recordedPatches = [:] }
         recorded = latest
     }
 

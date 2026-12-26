@@ -256,6 +256,12 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         if let table = click.table {
             menu.addItem(makeItem("Copy Table as Markdown", #selector(copyTextFromMenu(_:)), table.markdown))
             menu.addItem(makeItem("Copy Table as CSV", #selector(copyTextFromMenu(_:)), table.csv))
+            if let chart = ChartSpec(table: table), let document = textResponder as? TranscriptDocumentView {
+                menu.addItem(BlockMenuItem("View as Chart") { [weak document] in
+                    guard let document else { return }
+                    WorkspacePreview.showChart(chart, theme: document.theme, from: document)
+                })
+            }
         }
         if let markdown = click.answerMarkdown {
             menu.addItem(makeItem("Copy Answer as Markdown", #selector(copyTextFromMenu(_:)), markdown))

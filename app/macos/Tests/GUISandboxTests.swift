@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Testing
 @testable import Pcode
 
@@ -431,6 +432,29 @@ struct GUISandboxLifecycleTests {
         #expect(display.isLingering)
     }
 
+    @Test @MainActor func aSessionsUseFollowsItsAppsAndWhoHasThem() {
+        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()))
+        var seen: [GUISandboxUse?] = []
+        let watch = sandbox.use(by: "s").sink { seen.append($0) }
+        defer { watch.cancel() }
+        let session = sandbox.session("s", directory: "/tmp")
+        sandbox.session("other", directory: "/tmp").admit(.max, name: "Theirs")
+        #expect(seen == [nil])  // Asked for, but nothing is open.
+        session.admit(.max, name: "Timer")
+        session.paused = true
+        #expect(seen == [nil, .init(apps: ["Timer"], isUsers: false), .init(apps: ["Timer"], isUsers: true)])
+        #expect(seen.last??.help == "Using the GUI Sandbox: Timer (you have control)")
+        session.forget(.max)
+        #expect(seen.last == .some(nil))
+        // A session that ends takes its mark along, and one that starts over gets its own.
+        session.admit(.max, name: "Timer")
+        sandbox.endSession("s")
+        #expect(seen.last == .some(nil))
+        sandbox.session("s", directory: "/tmp").admit(.max, name: "Notes")
+        #expect(seen.last??.apps == ["Notes"])
+        sandbox.closeAll()
+    }
+
     @Test @MainActor func theHostHearsWhoHasTheApps() {
         let session = GUISandboxSession(id: "s", directory: "/tmp")
         var heard: [GUISandboxSession.UserControl] = []
@@ -448,6 +472,29 @@ struct GUISandboxLifecycleTests {
         session.paused = true
         session.paused = false
         #expect(heard.suffix(2) == [.taken, .released])
+    }
+
+    @Test @MainActor func whatTheUserDidMustBeLookedAtBeforeActing() async throws {
+        let sandbox = sandboxMissing(.accessibility)
+        sandbox.isGranted = { _ in true }
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
+        try #require(try? sandbox.display.acquire("test").get())
+        // They are done, but the agent's next click was decided before they started.
+        session.paused = true
+        session.paused = false
+        let refused = await sandbox.perform("press", params: ["key": "nope"], session: session)
+        #expect(refused["code"] as? String == "paused")
+        let tree = await sandbox.perform("tree", params: [:], session: session)
+        #expect(tree["ok"] as? Bool == true && !session.needsLook)
+        // Let through now: only the key itself is refused.
+        let next = await sandbox.perform("press", params: ["key": "nope"], session: session)
+        #expect(next["code"] as? String == "bad_args")
+    }
+
+    @Test func theAgentsClicksIgnoreTheKeysTheUserHolds() throws {
+        let event = try #require(GUIInput.mouse(.leftMouseDown, at: .zero, button: .left, pid: .max))
+        #expect(event.flags.rawValue == 0)
     }
 
     @Test @MainActor func disabledSandboxRefusesEverythingButStatus() async {

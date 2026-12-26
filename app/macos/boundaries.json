@@ -5,6 +5,7 @@
       "GUISandboxInspectorView",
       "GUISandboxSettingsSection",
       "GUISandboxTabButton",
+      "GUISandboxUse",
       "VirtualDisplayProvider"
     ],
     "Core -> LSP": [

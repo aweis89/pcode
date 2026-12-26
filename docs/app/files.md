@@ -21,7 +21,7 @@ Providers that report completed tool calls without streaming previews show each 
 
 ## Session or Branch
 
-- **Session** is what this session changed. In its own worktree, that includes files changed by shell commands (formatters, codegen, `git apply`) and work that has since been merged, so the list matches the counts in the title bar. In a shared checkout, only the file-editing tools' changes can be told apart from everyone else's; use **Branch** for the rest.
+- **Session** is what this session changed. In its own worktree, that includes files changed by shell commands (formatters, codegen, `git apply`) and work that has since been merged, so the list matches the counts in the title bar. The same goes for worktrees the session makes itself with `git worktree add`, even after it removes them. In a shared checkout, only the file-editing tools' changes can be told apart from everyone else's; use **Branch** for the rest.
 - **Branch** is what differs from the branch's base: its commits, plus uncommitted and new files. The bar above the list names that base (`vs master`). Once the work is merged, nothing is left here and Session still has it.
 
 ## Views and layout

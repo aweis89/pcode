@@ -1,5 +1,7 @@
 """A prompt that names an image file by path sends the picture with it."""
 
+from pathlib import Path
+
 import pytest
 from pydantic_ai.messages import BinaryContent
 
@@ -520,3 +522,28 @@ def test_an_unreadable_screenshot_thumbnail_says_why(work, monkeypatch):
 def test_a_directory_named_like_an_image_is_not_read(work):
     (work / "odd.png").mkdir()
     assert attach("./odd.png", work).content == "./odd.png"
+
+
+def test_a_tools_picture_is_kept_as_the_model_saw_it(tmp_path, monkeypatch):
+    from pydantic_ai.messages import BinaryContent, FunctionToolResultEvent, ToolReturnPart
+
+    from pcode import tool_pictures
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    png = BinaryContent(data=b"\x89PNG-one", media_type="image/png")
+    read = FunctionToolResultEvent(ToolReturnPart("read_file", ["[a.png]", png], tool_call_id="1"))
+    shot = FunctionToolResultEvent(
+        ToolReturnPart("screenshot", "Captured", tool_call_id="2"),
+        content=[BinaryContent(data=b"jpeg", media_type="image/jpeg")],
+    )
+    plain = FunctionToolResultEvent(ToolReturnPart("shell", "ok", tool_call_id="3"))
+
+    kept = Path(tool_pictures.keep(read))
+    assert kept.read_bytes() == b"\x89PNG-one"
+    assert kept.parent == tmp_path / "pcode" / "seen"
+    assert kept.stat().st_mode & 0o777 == 0o600
+    assert tool_pictures.keep(read) == str(kept)
+    assert tool_pictures.keep(shot).endswith(".jpg")
+    assert tool_pictures.keep(plain) == ""
+    bare = FunctionToolResultEvent(ToolReturnPart("shot", png, tool_call_id="4"))
+    assert tool_pictures.keep(bare) == str(kept)

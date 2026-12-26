@@ -28,6 +28,8 @@ struct ComposerQuote: Identifiable, Equatable {
     let origin: Origin
     /// The prompt whose turn the text is in, shortened; empty when there is none.
     let turnPrompt: String
+    /// A picture that goes with it, named in the draft like a pasted one.
+    var picture: URL?
 
     /// Nil when `text` is blank.
     init?(text: String, origin: Origin, turnPrompt: String = "") {
@@ -116,6 +118,10 @@ extension ComposerSession {
     /// Put `quote` above the editor and the caret in it, ready for the question.
     func addQuote(_ quote: ComposerQuote) {
         if !quotes.contains(where: { $0.text == quote.text }) { quotes.append(quote) }
+        if let picture = quote.picture, let textView, !textView.images.contains(where: { $0.file == picture }) {
+            _ = insertPasted(
+                [.init(reference: PastedImage.reference(picture), savedPath: picture, unsendable: nil)], into: textView)
+        }
         // The docked sub-agents tray hides the composer, quote and all.
         if let overview = mountedOverview {
             MainActor.assumeIsolated {

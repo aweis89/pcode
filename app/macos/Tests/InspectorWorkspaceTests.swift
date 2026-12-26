@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Pcode
@@ -132,5 +133,37 @@ struct InspectorWorkspaceTests {
         #expect(store.treeEntries.map(\.name) == ["a.txt", "b.txt"])
         store.updateSessionDirectory(checkouts.main.path)
         #expect(store.treeEntries.map(\.name) == ["a.txt"])
+    }
+
+    @Test func showPanelZoomsNarrowSplitAndClearsBtwAndPicker() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = Workspace(ghostty: ghostty)
+        func makePane(_ id: String) -> SessionPane {
+            let composer = ComposerSession(
+                directory: "/tmp", resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+            return SessionPane(composer: composer, directory: "/tmp", projectPath: "/tmp", sessionID: id)
+        }
+        let first = makePane("first"), second = makePane("second")
+        defer { first.composer.stop(); second.composer.stop() }
+        workspace.resources.panes = [first, second]
+        workspace.detailSize = CGSize(width: 1100, height: 800)
+        workspace.select(first)
+        workspace.addSessionColumn(second)
+        #expect(workspace.sessionSplit.isSplit && !workspace.sessionSplit.zoomed)
+
+        second.composer.openBtw(thread: "t1", focusInput: false)
+        workspace.showingDirectoryPicker = true
+        workspace.spaceLayout.activate(.board)
+
+        workspace.showPanel(.gui, of: second)
+        // `SessionColumns` runs this on appear/change; the zoom must keep the panel open.
+        workspace.closeInspectorsWithoutRoom()
+
+        #expect(workspace.selected == second.id)
+        #expect(workspace.spaceLayout.visible.contains(.sessions))
+        #expect(!workspace.showingDirectoryPicker)
+        #expect(workspace.sessionSplit.zoomed)
+        #expect(!second.composer.btwDrawer.isOpen)
+        #expect(second.inspectorState.isOpen && second.inspectorState.activeTab == .gui)
     }
 }

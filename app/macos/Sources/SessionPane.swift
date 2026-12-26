@@ -51,6 +51,9 @@ final class SessionPane: ObservableObject, Identifiable {
     /// This pane's slice of the GUI Sandbox (`GUISandbox`); one per pane, so a
     /// relaunched pane starts with a clean allowlist.
     var guiSandboxKey: String { id.uuidString }
+    /// The apps its agent has open there, for the sidebar row.
+    @Published private(set) var guiSandboxUse: GUISandboxUse?
+    private var guiSandboxUseObserver: AnyCancellable?
 
     /// The hidden Chrome this session shares with its agent (`/browser`).
     @Published private(set) var liveBrowser: LiveBrowser?
@@ -560,7 +563,7 @@ final class SessionPane: ObservableObject, Identifiable {
                     activeWorkerAfterTurnEnd.removeAll()
                 }
             case .toolStarted(_, _, let name, _, _, _, _, _, _, _, _, _, _, _),
-                 .toolSummary(_, _, let name, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                 .toolSummary(_, _, let name, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
                 if mainOpen && !sideOpen && ToolGrouper.isDelegateTool(name) {
                     mainHasSubAgents = true
                 }
@@ -593,7 +596,7 @@ final class SessionPane: ObservableObject, Identifiable {
             detail: _, command: _, failed: let failed, elapsedSeconds: _, error: _,
             result: let result, isBackgroundJob: let isBackgroundJob, exitCode: _,
             isJobFinished: let isJobFinished, toolKind: _, mcpServer: _, mcpTool: _,
-            outcome: _, purpose: _
+            outcome: _, purpose: _, picture: _
         ):
             if isBackgroundJob
                 || isJobFinished
@@ -745,6 +748,13 @@ final class SessionPane: ObservableObject, Identifiable {
                 }
                 let sandbox = GUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
                 sandbox.askInComposer(composer)
+                if self.guiSandboxUseObserver == nil {
+                    self.guiSandboxUseObserver = GUISandbox.shared.use(by: self.guiSandboxKey)
+                        .sink { [weak self] use in
+                            guard let self, self.guiSandboxUse != use else { return }
+                            self.guiSandboxUse = use
+                        }
+                }
                 let reply = await GUISandbox.shared.perform(action, params: params, session: sandbox)
                 if action == "launch", reply["ok"] as? Bool == true { self.introduceApps(sandbox.introduce) }
                 completion(reply)

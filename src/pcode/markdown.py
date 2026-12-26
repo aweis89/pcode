@@ -12,6 +12,7 @@ from rich.rule import Rule
 from rich.style import Style
 from rich.text import Text
 
+from pcode import chart_block
 from pcode.block import RULE
 from pcode.row_marks import row_mark
 from pcode.smooth_scroll import MARK_BLOCK
@@ -84,6 +85,18 @@ class _BlockCodeBlock(CodeBlock):
         yield from super().__rich_console__(console, options)
 
 
+class _Fence(_BlockCodeBlock):
+    """A fenced block; a `chart` one is drawn as its numbers in a table."""
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        chart = chart_block.parse(str(self.text)) if self.lexer_name == "chart" else None
+        if chart is None:
+            yield from super().__rich_console__(console, options)
+            return
+        yield from row_mark(MARK_BLOCK)
+        yield chart_block.render(chart)
+
+
 class _SolidHorizontalRule(HorizontalRule):
     """A ``---`` rule drawn with pcode's box-drawing `RULE`, not Rich's ASCII ``-``.
 
@@ -102,7 +115,7 @@ class Markdown(RichMarkdown):
 
     elements = {
         **RichMarkdown.elements,
-        "fence": _BlockCodeBlock,
+        "fence": _Fence,
         "code_block": _BlockCodeBlock,
         "hr": _SolidHorizontalRule,
     }
