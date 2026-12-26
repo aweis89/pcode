@@ -568,6 +568,7 @@ extension TranscriptTests {
         defer { monitor.setStateForTesting(nil); window.close() }
         monitor.setStateForTesting(.inactiveVisible)
         window.contentView = view
+        doc.findScope = .everything
         doc.showThinking = true
         let reducer = TranscriptEventReducer(documentView: doc)
         reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "run"), reveal: true)
