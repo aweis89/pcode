@@ -489,7 +489,6 @@ private struct BranchCard: View {
 
     @ViewBuilder private var switcher: some View {
         let matches = matches
-        let inWorktrees = (branches ?? []).contains { $0.worktree != nil && $0.name != name }
         PaletteSearchField(
             query: $query, placeholder: "Switch branch",
             move: { focused = min(max(focused + $0, 0), max(matches.count - 1, 0)) },
@@ -506,10 +505,6 @@ private struct BranchCard: View {
                 note(
                     "\(others) other session\(others == 1 ? " shares" : "s share") this checkout and will switch too.",
                     symbol: "rectangle.stack")
-            }
-            if inWorktrees {
-                note(
-                    "Worktrees merge into whichever branch is out here.", symbol: "arrow.triangle.merge")
             }
         }
         if branches != nil, matches.isEmpty {
