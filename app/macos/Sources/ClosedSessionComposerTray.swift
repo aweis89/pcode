@@ -16,6 +16,7 @@ enum PeekWakeAction: Equatable {
 /// Matches `NativeSessionPaneContent`'s layout and pills without spawning a `pcode` host;
 /// clicking the editor or any toolbar pill wakes the session in place and forwards the action.
 struct ClosedSessionComposerTray: View {
+    @Environment(\.pcodePalette) private var pcodePalette
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let seed: SessionSeed
     var sessionID: String? = nil
@@ -36,7 +37,8 @@ struct ClosedSessionComposerTray: View {
     private var theme: TranscriptTheme {
         TranscriptTheme.make(
             background: NSColor(surfaceColors.background),
-            foreground: NSColor(surfaceColors.foreground))
+            foreground: NSColor(surfaceColors.foreground),
+            palette: pcodePalette)
     }
 
     private var colorScheme: ColorScheme {

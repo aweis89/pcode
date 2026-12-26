@@ -12,7 +12,7 @@ struct TranscriptEventCard {
     var quiet = false
     /// Drawn without a tint, bar or background: it reports, and asks for nothing.
     var neutral = false
-    var tint: NSColor?
+    var role: AppPalette.Role?
     var jobCount = 0
     var nonZeroExits = 0
 
@@ -81,7 +81,7 @@ struct TranscriptEventCard {
         case "side":
             title = "From side thread"
             symbol = "arrow.turn.down.right"
-            tint = .pcodeAttention
+            role = .attention
             action = "Side thread"
         case "worker", "worker_message", "worker_question":
             target = first
@@ -91,7 +91,7 @@ struct TranscriptEventCard {
             expanded = !quiet
             title = question ? "Agent question" : quiet ? "Agent report" : "Message to agent"
             symbol = question ? "questionmark.circle.fill" : quiet ? "doc.text" : "bubble.left"
-            if question { tint = .pcodeAttention }
+            if question { role = .attention }
             action = question ? "Answer" : quiet ? "View report" : "View agent"
         case "event_group":
             title = text

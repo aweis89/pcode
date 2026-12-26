@@ -469,14 +469,15 @@ struct MorphSpinner: View {
     let isLight: Bool
     var phaseStabilized: Bool = false
 
+    @Environment(\.pcodePalette) private var palette
     @Environment(\.pcodeWindowOnScreen) private var onScreen
 
     var body: some View {
         MorphSpinnerRepresentable(
             rawTarget: ActivityState.classify(phase),
             attention: ActivityState.isAttention(phase),
-            baseC1: GyroSpinner.RGB(primary, isLight: isLight),
-            baseC2: GyroSpinner.RGB(secondary, isLight: isLight),
+            baseC1: GyroSpinner.RGB(primary, isLight: isLight, palette: palette),
+            baseC2: GyroSpinner.RGB(secondary, isLight: isLight, palette: palette),
             isLight: isLight,
             phaseStabilized: phaseStabilized,
             environmentOnScreen: onScreen

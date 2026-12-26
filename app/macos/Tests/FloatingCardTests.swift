@@ -162,8 +162,8 @@ struct FloatingCardTests {
             #expect(styled.selection == styled.surface.mixed(with: graphite, styled.isLight ? 0.16 : 0.24))
         }
         // The resolved accent is a real colour in both appearances.
-        #expect(CardPalette.systemAccent(isLight: true) != nil)
-        #expect(CardPalette.systemAccent(isLight: false) != nil)
+        #expect(CardPalette.systemAccent(isLight: true, in: .violet) != nil)
+        #expect(CardPalette.systemAccent(isLight: false, in: .violet) != nil)
     }
 
     @Test func cardRowsReadTheirDescriptionToVoiceOver() {

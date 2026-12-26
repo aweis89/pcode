@@ -359,7 +359,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         let style: PromptStyle = event == nil ? style : .bar
         toggleEvent = onToggleEvent
         openEvent = onOpenEvent
-        eventTint = event.flatMap { $0.neutral ? nil : $0.tint ?? theme.accent }
+        eventTint = event.flatMap { $0.neutral ? nil : $0.role.map(theme.palette.color) ?? theme.accent }
         eventDisclosure.isHidden = event == nil
         eventAction.isHidden = true
         textView.isHidden = false
@@ -782,7 +782,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     private func applyLayerColors() {
         guard let theme = lastTheme else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let accent = lastIsSide ? NSColor.pcodeSideThread : theme.accent
+            let accent = lastIsSide ? theme.palette.color(.sideThread) : theme.accent
             accentBar.layer?.backgroundColor = accent.cgColor
 
             CATransaction.begin()

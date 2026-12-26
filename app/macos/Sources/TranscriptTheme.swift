@@ -6,6 +6,8 @@ import SwiftUI
 
 /// Visual palette for `TranscriptView`, derived from the terminal/app theme.
 struct TranscriptTheme: Equatable {
+    /// The palette the other colours came from; views take its status colours from here.
+    let palette: AppPalette
     let isDark: Bool
     let background: NSColor
     let foreground: NSColor
@@ -52,7 +54,10 @@ struct TranscriptTheme: Equatable {
 
     var floatingBorder: NSColor { foreground.withAlphaComponent(isDark ? 0.18 : 0.14) }
 
-    static func make(background: NSColor, foreground: NSColor) -> TranscriptTheme {
+    static func make(
+        background: NSColor, foreground: NSColor, palette: AppPalette? = nil
+    ) -> TranscriptTheme {
+        let palette = palette ?? .current
         let isLight = background.isLightColor
         // Soften dark-mode body text slightly toward the canvas so prose reads as calm
         // off-white rather than harsh pure white; keep light-mode contrast crisp.
@@ -66,7 +71,7 @@ struct TranscriptTheme: Equatable {
             withFraction: isLight ? 0.06 : 0.28,
             of: .black) ?? .textBackgroundColor
         // Only just there: the font already says it is code, and an answer can have a dozen.
-        let accent = NSColor.pcodeAccent
+        let accent = palette.color(.accent)
         var accentHere = accent
         NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
             accentHere = accent.usingColorSpace(.sRGB) ?? accent
@@ -80,7 +85,7 @@ struct TranscriptTheme: Equatable {
             var resolvedRed = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.22, alpha: 1)
             var resolvedFg: NSColor = isLight ? .black : .white
             NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
-                if let rgb = NSColor.pcodeError.usingColorSpace(.sRGB) {
+                if let rgb = palette.color(.error).usingColorSpace(.sRGB) {
                     resolvedRed = rgb
                 }
                 if let fgRGB = foreground.usingColorSpace(.sRGB) {
@@ -94,12 +99,13 @@ struct TranscriptTheme: Equatable {
         }()
 
         return TranscriptTheme(
+            palette: palette,
             isDark: !isLight,
             background: background,
             foreground: primaryForeground,
             secondaryForeground: primaryForeground.withAlphaComponent(0.68),
             accent: accent,
-            linkColor: .pcodeLink,
+            linkColor: palette.color(.link),
             promptBackground: promptBg,
             codeBackground: codeBg,
             inlineCodeFill: inlineFill,

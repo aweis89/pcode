@@ -38,6 +38,7 @@ enum ComposerDraftMode: Equatable {
 /// tray with an elevated card, integrated toolbar (model, context, files, send mode,
 /// send/stop), and a quiet activity row that appears only while work or a plan is active.
 struct NativeSessionPaneContent: View {
+    @Environment(\.pcodePalette) private var pcodePalette
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
@@ -139,7 +140,8 @@ struct NativeSessionPaneContent: View {
     private var theme: TranscriptTheme {
         TranscriptTheme.make(
             background: baseBackgroundNSColor,
-            foreground: NSColor(surfaceColors.foreground))
+            foreground: NSColor(surfaceColors.foreground),
+            palette: pcodePalette)
     }
 
     private var colorScheme: ColorScheme {
@@ -1273,6 +1275,7 @@ struct ComposerCompletionLayer: View {
     }
 
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodePalette) private var palette
     @ObservedObject var completion: ComposerCompletion
     let maxWidth: CGFloat
     var maxHeight: CGFloat? = nil
@@ -1288,7 +1291,7 @@ struct ComposerCompletionLayer: View {
                 if completion.isOpen {
                     // Read so a typography change redraws; fonts and colors are cached.
                     let _ = typography.snapshot
-                    let style = CardStyle.current(ghostty.config)
+                    let style = CardStyle.current(ghostty.config, in: palette)
                     let layout = Self.layout(
                         completion.rows,
                         fonts: style.fonts,

@@ -524,6 +524,8 @@ struct InspectorAgentItem: Identifiable, Equatable, Sendable {
         case completed
         case failed
         case cancelled
+        /// A saved history ended with it still open, so nothing says how it went.
+        case incomplete
     }
 
     let id: String

@@ -93,19 +93,23 @@ struct AppPalette: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// A colour that looks up the current palette each time it resolves. SwiftUI resolves it
-    /// again when the root's environment changes (see `pcodePalette()`).
-    fileprivate static func live(_ role: Role) -> Color {
-        Color(nsColor: NSColor(name: "pcode.live.\(role)") { appearance in
-            let pair = current.pair(role)
-            return NSColor(hex: appearance.isDark ? pair.dark : pair.light)
-        })
+    /// A colour that takes the palette of the views it is drawn in (see `pcodePalette()`).
+    fileprivate static func live(_ role: Role) -> Color { Color(LiveRole(role: role)) }
+
+    private struct LiveRole: ShapeStyle, Hashable {
+        let role: Role
+
+        func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+            let pair = (environment.pcodePalette ?? .current).pair(role)
+            let rgb = ThemeRGB(hex: environment.colorScheme == .dark ? pair.dark : pair.light)
+            return Color.Resolved(red: Float(rgb.red), green: Float(rgb.green), blue: Float(rgb.blue))
+        }
     }
 
     // MARK: - Choices
 
     static let all = [
-        violet, dusk, aurora, midnight, lagoon, velvet, ember, forest, rose, graphite, classic,
+        violet, aurora, midnight, lagoon, velvet, ember, jade, cobalt, forest, rose, graphite, classic,
     ]
 
     static func named(_ id: String?) -> AppPalette { all.first { $0.id == id } ?? violet }
@@ -117,12 +121,6 @@ struct AppPalette: Equatable, Identifiable, Sendable {
         .success: Pair(0x5BCB7B, 0x1F7A3D), .error: Pair(0xFF7B7B, 0xC62F35),
         .link: Pair(0xB7ACFB, 0x5A43C8), .sideThread: Pair(0x998AF7, 0x6B54D9),
     ])
-    static let dusk = AppPalette("dusk", "Dusk", "Violet for you, rose for running work, sky for side threads.", [
-        .accent: Pair(0xA48BFA, 0x6D4FD8), .running: Pair(0xF58FC0, 0xB83280),
-        .runningTrail: Pair(0xA48BFA, 0x6D4FD8), .attention: Pair(0xF9BC4D, 0x9A5B00),
-        .success: Pair(0x4FD1A1, 0x0B7A55), .error: Pair(0xFF7A70, 0xC2362B),
-        .link: Pair(0xC0AEFF, 0x5B3FC4), .sideThread: Pair(0x74C7F5, 0x0A6C9E),
-    ])
     static let aurora = AppPalette("aurora", "Aurora", "Violet for you, cyan for running work, orchid for side threads.", [
         .accent: Pair(0x998AF7, 0x6B54D9), .running: Pair(0x5BD6E1, 0x006D78),
         .runningTrail: Pair(0x5BD6E1, 0x006D78), .attention: Pair(0xF9BC61, 0x915000),
@@ -130,12 +128,12 @@ struct AppPalette: Equatable, Identifiable, Sendable {
         .link: Pair(0xC5BBFF, 0x5238B6), .sideThread: Pair(0xF2A7DF, 0x92317B),
     ])
     static let midnight = AppPalette(
-        "midnight", "Midnight", "Lamplight gold on deep navy, with sky blue for running work.",
-        paperHue: 255, ink: Ink(hue: 264, richness: 2.4), [
-            .accent: Pair(0xF2C46D, 0x8A5A00), .running: Pair(0x7CC4FF, 0x1666B0),
-            .runningTrail: Pair(0xF2C46D, 0x8A5A00), .attention: Pair(0xFF9E6B, 0xB0480F),
-            .success: Pair(0x6FD6A0, 0x14744A), .error: Pair(0xFF7F8C, 0xC22A3E),
-            .link: Pair(0x9CCBFF, 0x1B5FAE), .sideThread: Pair(0xC3A6FF, 0x7443C4),
+        "midnight", "Midnight", "Lamplight gold on deep navy, or navy ink on cool paper, with blue for running work.",
+        paperHue: 248, ink: Ink(hue: 264, richness: 2.4), [
+            .accent: Pair(0xF2C46D, 0x1E4D8C), .running: Pair(0x7CC4FF, 0x0A7088),
+            .runningTrail: Pair(0xF2C46D, 0x8A6000), .attention: Pair(0xF288CA, 0xA65300),
+            .success: Pair(0x6FD6A0, 0x14744A), .error: Pair(0xFF6E72, 0xC4243A),
+            .link: Pair(0x9CCBFF, 0x1A5AA8), .sideThread: Pair(0xC3A6FF, 0x7443C4),
         ])
     static let lagoon = AppPalette(
         "lagoon", "Lagoon", "Seafoam on deep teal, with blue for running work and lilac for side threads.",
@@ -146,25 +144,45 @@ struct AppPalette: Equatable, Identifiable, Sendable {
             .link: Pair(0x8CE6D8, 0x00655F), .sideThread: Pair(0xC9A9FF, 0x7A45C0),
         ])
     static let velvet = AppPalette(
-        "velvet", "Velvet", "Orchid on dark plum, with peach for running work.",
+        "velvet", "Velvet", "Orchid on dark plum, with periwinkle for running work.",
         ink: Ink(hue: 338, richness: 2.2), [
-            .accent: Pair(0xE59BE8, 0x9A379F), .running: Pair(0xFFB48F, 0xAD4A17),
-            .runningTrail: Pair(0xE59BE8, 0x9A379F), .attention: Pair(0xF7D060, 0x7D5C00),
-            .success: Pair(0x86D69B, 0x24743D), .error: Pair(0xFF828B, 0xC02B3C),
-            .link: Pair(0xF0BCF2, 0x87308C), .sideThread: Pair(0x8FBFFF, 0x2A63B5),
+            .accent: Pair(0xE59BE8, 0x9A379F), .running: Pair(0x86BDFF, 0x1F5EB0),
+            .runningTrail: Pair(0xE59BE8, 0x9A379F), .attention: Pair(0xF7CA57, 0x8F5A00),
+            .success: Pair(0x86D69B, 0x24743D), .error: Pair(0xFF7C86, 0xC2273B),
+            .link: Pair(0xF0BCF2, 0x87308C), .sideThread: Pair(0x67D6C5, 0x0B6E66),
         ])
-    static let ember = AppPalette("ember", "Ember", "Warm copper for you, gold for running work.", paperHue: 75, [
-        .accent: Pair(0xF0916B, 0xB4491F), .running: Pair(0xF2C55C, 0x8A6200),
-        .runningTrail: Pair(0xF0916B, 0xB4491F), .attention: Pair(0xF587B5, 0xB02A6B),
-        .success: Pair(0x93CF8A, 0x3A7536), .error: Pair(0xFF6B6B, 0xBE2830),
-        .link: Pair(0xF7B094, 0xA03C15), .sideThread: Pair(0xBDA2F7, 0x7046C2),
-    ])
-    static let forest = AppPalette("forest", "Forest", "Soft green for you, teal for running work.", paperHue: 130, [
-        .accent: Pair(0x86C893, 0x2C7A45), .running: Pair(0x5CCBC0, 0x0A716A),
-        .runningTrail: Pair(0x86C893, 0x2C7A45), .attention: Pair(0xF0B45C, 0x935A00),
-        .success: Pair(0xB9D66B, 0x5A6E0C), .error: Pair(0xF28482, 0xB93A3A),
-        .link: Pair(0xA3D9AD, 0x21693A), .sideThread: Pair(0xC5A5F2, 0x7B45B8),
-    ])
+    static let ember = AppPalette(
+        "ember", "Ember", "Warm copper for you, gold for running work.",
+        paperHue: 75, [
+            .accent: Pair(0xF29A63, 0xB05012), .running: Pair(0xF2D055, 0x806600),
+            .runningTrail: Pair(0xF29A63, 0xB05012), .attention: Pair(0xF288CA, 0x9B2682),
+            .success: Pair(0x8ED08B, 0x267844), .error: Pair(0xFF686B, 0xC81E3E),
+            .link: Pair(0xF8B68C, 0x9A420E), .sideThread: Pair(0xB8A0F8, 0x6B45C4),
+        ])
+    static let jade = AppPalette(
+        "jade", "Jade", "Jade green on a near-neutral background, with blue for running work.",
+        paperHue: 195, ink: Ink(hue: 195, richness: 0.45), [
+            .accent: Pair(0x48D4B4, 0x007568), .running: Pair(0x7FB2FF, 0x1F5DC4),
+            .runningTrail: Pair(0x48D4B4, 0x007568), .attention: Pair(0xF5BC4E, 0x945B00),
+            .success: Pair(0xA6DC68, 0x4F6F06), .error: Pair(0xFF7A7A, 0xC42936),
+            .link: Pair(0x7CE3CC, 0x00665A), .sideThread: Pair(0xBCA0FA, 0x6F46C4),
+        ])
+    static let cobalt = AppPalette(
+        "cobalt", "Cobalt", "Bright blue for you and running work, with a violet trail.",
+        paperHue: 252, ink: Ink(hue: 258, richness: 1.3), [
+            .accent: Pair(0x6EA8FF, 0x235DD1), .running: Pair(0x6EA8FF, 0x235DD1),
+            .runningTrail: Pair(0xB589FF, 0x8854E0), .attention: Pair(0xF7BA4F, 0x945B00),
+            .success: Pair(0x68D489, 0x1E7840), .error: Pair(0xFF7A75, 0xC42B2D),
+            .link: Pair(0x94C0FF, 0x1B52BF), .sideThread: Pair(0x5DD4E3, 0x006F7E),
+        ])
+    static let forest = AppPalette(
+        "forest", "Forest", "Moss green for you, sky blue for running work.",
+        paperHue: 95, ink: Ink(hue: 145, richness: 1.5), [
+            .accent: Pair(0xB2D268, 0x516F08), .running: Pair(0x76BAFA, 0x1B63B5),
+            .runningTrail: Pair(0xB2D268, 0x516F08), .attention: Pair(0xF5AB56, 0xA44E00),
+            .success: Pair(0x4AD6AE, 0x007764), .error: Pair(0xF77A7C, 0xC42538),
+            .link: Pair(0xC8E08C, 0x425E05), .sideThread: Pair(0xC2A4F5, 0x7646BD),
+        ])
     static let rose = AppPalette("rose", "Rose", "Pink for you, lilac for running work.", [
         .accent: Pair(0xF285B4, 0xB92D70), .running: Pair(0xC39BFF, 0x7D45CC),
         .runningTrail: Pair(0xF285B4, 0xB92D70), .attention: Pair(0xF6B95F, 0x965700),
@@ -248,13 +266,28 @@ extension AppPalette {
 // MARK: - SwiftUI root
 
 private struct PaletteKey: EnvironmentKey {
-    static let defaultValue = ""
+    static let defaultValue: AppPalette? = nil
 }
 
-private extension EnvironmentValues {
-    var pcodePaletteID: String {
+extension EnvironmentValues {
+    /// The palette these views draw in: the app's, or their session's under "Match model".
+    /// Nil outside `pcodePalette()`, which means the app's.
+    var pcodePalette: AppPalette? {
         get { self[PaletteKey.self] }
         set { self[PaletteKey.self] = newValue }
+    }
+}
+
+extension Color {
+    /// This colour as it draws in `palette`, for AppKit and drawing code. `NSColor(_: Color)`
+    /// has no environment, so it would always take the app's palette.
+    func resolved(isDark: Bool, palette: AppPalette?) -> NSColor {
+        var environment = EnvironmentValues()
+        environment.colorScheme = isDark ? .dark : .light
+        environment.pcodePalette = palette
+        let rgb = resolve(in: environment)
+        return NSColor(
+            srgbRed: CGFloat(rgb.red), green: CGFloat(rgb.green), blue: CGFloat(rgb.blue), alpha: CGFloat(rgb.opacity))
     }
 }
 
@@ -262,19 +295,33 @@ extension View {
     /// Draws a hosted SwiftUI root in the current palette and follows a switch live.
     /// `pcodeGhostty(_:)` includes it; a root without either shows the default accent.
     func pcodePalette() -> some View { modifier(PaletteEnvironment()) }
+
+    /// Draws one session's views in the palette that suits its model, when Settings says to.
+    func pcodePalette(forModel model: String) -> some View { modifier(ModelPaletteEnvironment(model: model)) }
+
+    /// Draws in `palette`: for a root hosted inside a session, which inherits no environment.
+    func pcodePalette(_ palette: AppPalette) -> some View {
+        environment(\.pcodePalette, palette)
+            // Deprecated for styling one view, but the only way to set `Color.accentColor`. It
+            // needs this palette's own colour: SwiftUI skips a value equal to the last one.
+            // Not `.tint`, which also colours the labels of borderless buttons.
+            .accentColor(Color(nsColor: palette.color(.accent)))
+    }
 }
 
 private struct PaletteEnvironment: ViewModifier {
     @ObservedObject private var typography = Typography.shared
 
     func body(content: Content) -> some View {
-        content
-            // Nothing reads it: any environment change makes SwiftUI resolve the live colours
-            // again, including in views whose bodies don't run.
-            .environment(\.pcodePaletteID, typography.palette.id)
-            // Deprecated for styling one view, but the only way to set `Color.accentColor`. It
-            // needs this palette's own colour: SwiftUI skips a value equal to the last one.
-            // Not `.tint`, which also colours the labels of borderless buttons.
-            .accentColor(Color(nsColor: typography.palette.color(.accent)))
+        content.pcodePalette(typography.palette)
+    }
+}
+
+private struct ModelPaletteEnvironment: ViewModifier {
+    let model: String
+    @ObservedObject private var typography = Typography.shared
+
+    func body(content: Content) -> some View {
+        content.pcodePalette(typography.palette(forModel: model))
     }
 }
