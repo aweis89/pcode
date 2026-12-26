@@ -1,0 +1,648 @@
+import AppKit
+import AVKit
+import ImageIO
+import SwiftUI
+
+/// A picture, clip, sound or document in an answer. Clicking plays what plays, right here, and
+/// opens anything else in the large view. The row sizes it before it is decoded, so the text
+/// below never moves. A reused row drops its buttons, so a late decode can never paint a
+/// different answer.
+final class MarkdownImageButton: NSButton, NSDraggingSource {
+    private static let decoder = DispatchQueue(label: "pcode.markdown-images", qos: .userInitiated)
+    /// Where a clip was when its row scrolled away, by path.
+    private static var leftAt: [String: CMTime] = [:]
+    private static weak var playing: MarkdownImageButton?
+
+    private(set) var preview: MarkdownImage.Preview
+    let kind: MarkdownImage.Kind
+    var file: URL { preview.file }
+    /// The width its row gives it, which its own frame may not fill.
+    var columnWidth: CGFloat = 0
+    /// Grows or shrinks it in place; whoever laid it out decides how.
+    var onToggleExpanded: (() -> Void)?
+
+    private let badge = MediaBadge()
+    private let playMark = NSImageView()
+    private var card: NSStackView?
+    private var controls: MediaControls?
+    private var animated: AnimatedImageLayer?
+    private var playerView: AnswerPlayerView?
+    private var inkLightness: CGFloat?
+    private var dragStart: NSPoint?
+
+    var player: AVPlayer? { playerView?.player }
+    private var isCard: Bool { preview.extent == .card }
+    /// Whether there is something to look at, not just a path to copy.
+    var isShowing: Bool { image != nil || isCard }
+
+    /// What a click does, for VoiceOver and tooltips.
+    var clickName: String {
+        let verb = switch kind {
+        case .video, .audio: "Play"
+        case .image, .vector: "Enlarge"
+        case .pdf, .other: "Open"
+        }
+        return "\(verb) \(file.lastPathComponent)"
+    }
+
+    init(preview: MarkdownImage.Preview) {
+        self.preview = preview
+        kind = MarkdownImage.Kind(preview.file)
+        super.init(frame: .zero)
+        isBordered = false
+        // A slot held before the size was known must not blow an icon up to fill it.
+        imageScaling = preview.extent == .unknown ? .scaleProportionallyDown : .scaleProportionallyUpOrDown
+        alignment = .left
+        lineBreakMode = .byTruncatingMiddle
+        title = ""
+        toolTip = file.path
+        target = self
+        action = #selector(open)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.masksToBounds = true
+        guard preview.extent != .unavailable else {
+            showUnavailable()
+            return
+        }
+        isEnabled = false
+        decode()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The same file laid out again, perhaps bigger.
+    func update(_ preview: MarkdownImage.Preview) {
+        let grew = preview.isExpanded && !self.preview.isExpanded
+        self.preview = preview
+        controls?.showExpanded(preview.isExpanded)
+        // The first decode is enough for the size in the text, not for a page at full height.
+        if grew, image != nil { decode(maxPixels: 4096) }
+    }
+
+    private func decode(maxPixels: Int = 1600) {
+        Self.decoder.async { [weak self, file, kind, isCard] in
+            guard self != nil else { return }
+            let still = isCard ? nil : MarkdownImage.thumbnail(file, maxPixels: maxPixels)
+            let detail = MarkdownImage.detail(file)
+            let frames = kind == .image && maxPixels == 1600 ? MarkdownImage.animation(file) : nil
+            let ink = still.flatMap(MarkdownImage.inkLightness)
+            DispatchQueue.main.async { [weak self] in
+                self?.show(still, detail: detail, frames: frames, inkLightness: ink)
+            }
+        }
+    }
+
+    private func show(_ still: CGImage?, detail: String?, frames: Data?, inkLightness: CGFloat?) {
+        isEnabled = true
+        guard still != nil || isCard else {
+            // A bigger copy that failed leaves the first one showing.
+            if image == nil { showUnavailable() }
+            return
+        }
+        self.inkLightness = inkLightness
+        setAccessibilityLabel(clickName)
+        if let still {
+            image = NSImage(cgImage: still, size: .zero)
+            imagePosition = .imageOnly
+        } else {
+            showCard(detail)
+        }
+        if let detail, !isCard, badge.superview == nil {
+            badge.stringValue = detail
+            addSubview(badge)
+        }
+        if kind == .video, playMark.superview == nil {
+            playMark.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: nil)
+            playMark.symbolConfiguration = .init(pointSize: 44, weight: .regular)
+                .applying(.init(paletteColors: [.white, .black.withAlphaComponent(0.55)]))
+            addSubview(playMark)
+        }
+        if let frames, animated == nil {
+            let made = AnimatedImageLayer(data: frames, view: self)
+            layer?.addSublayer(made)
+            animated = made
+            made.update()
+        }
+        applyBacking()
+        needsLayout = true
+    }
+
+    // MARK: Appearance
+
+    /// A sound has no picture and some files have no preview: name them instead.
+    private func showCard(_ detail: String?) {
+        guard card == nil else { return }
+        let symbol = NSImageView()
+        symbol.image = NSImage(systemSymbolName: kind == .audio ? "play.circle.fill" : "doc", accessibilityDescription: nil)
+        symbol.symbolConfiguration = .init(pointSize: kind == .audio ? 24 : 18, weight: .regular)
+        symbol.contentTintColor = .secondaryLabelColor
+        let name = NSTextField(labelWithString: file.lastPathComponent)
+        name.font = .systemFont(ofSize: 13, weight: .medium)
+        name.lineBreakMode = .byTruncatingMiddle
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let size = NSTextField(labelWithString: detail ?? "")
+        size.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        size.textColor = .secondaryLabelColor
+        let made = CardLabel(views: [symbol, name, size])
+        made.spacing = 10
+        addSubview(made, positioned: .below, relativeTo: controls)
+        card = made
+    }
+
+    private func showUnavailable() {
+        title = "Preview unavailable. Copy path: \(file.path)"
+        contentTintColor = .linkColor
+    }
+
+    /// Put paper behind a see-through drawing whose lines would vanish into the transcript.
+    private func applyBacking() {
+        let color: NSColor? = if isCard {
+            .quaternarySystemFill
+        } else {
+            Self.backing(inkLightness: inkLightness, isDark: isDark)
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = color?.cgColor }
+    }
+
+    private var isDark: Bool { effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+
+    static func backing(inkLightness: CGFloat?, isDark: Bool) -> NSColor? {
+        guard let inkLightness else { return nil }
+        if isDark, inkLightness < 0.35 { return .white }
+        if !isDark, inkLightness > 0.75 { return NSColor(white: 0.12, alpha: 1) }
+        return nil
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if isShowing { applyBacking() }
+    }
+
+    override func layout() {
+        super.layout()
+        playMark.frame = CGRect(x: bounds.midX - 28, y: bounds.midY - 28, width: 56, height: 56)
+        badge.sizeToFit()
+        badge.frame.origin = CGPoint(x: 8, y: isFlipped ? bounds.height - badge.frame.height - 8 : 8)
+        badge.isHidden = playerView != nil || bounds.width < 120 || bounds.height < 60
+        playMark.isHidden = playerView != nil
+        card?.isHidden = playerView != nil
+        if let card {
+            let size = card.fittingSize
+            card.frame = CGRect(
+                x: 14, y: ((bounds.height - size.height) / 2).rounded(),
+                width: max(0, min(bounds.width - 28, size.width)), height: size.height)
+        }
+        playerView?.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        animated?.frame = bounds
+        CATransaction.commit()
+        if let controls {
+            controls.setFrameSize(controls.fittingSize)
+            let top: CGFloat = isCard ? (bounds.height - controls.frame.height) / 2 : 8
+            controls.frame.origin = CGPoint(
+                x: bounds.width - controls.frame.width - 8,
+                y: isFlipped ? top : bounds.height - controls.frame.height - top)
+        }
+    }
+
+    // MARK: Hover
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { showControls(true) }
+    override func mouseExited(with event: NSEvent) { showControls(false) }
+
+    func showControls(_ shown: Bool) {
+        guard shown else {
+            controls?.removeFromSuperview()
+            controls = nil
+            return
+        }
+        // An icon-sized picture has no room for them; its menu has the same actions.
+        guard controls == nil, isShowing, isEnabled, bounds.width >= 160, bounds.height >= 44 else { return }
+        let made = MediaControls()
+        if canExpand {
+            made.add(.expand) { [weak self] in self?.onToggleExpanded?() }
+            made.showExpanded(preview.isExpanded)
+        }
+        made.add(.large) { [weak self] in self?.openLarge() }
+        made.add(.more) { [weak self, weak made] in
+            guard let self, let made else { return }
+            mediaMenu().popUp(positioning: nil, at: CGPoint(x: 0, y: made.bounds.maxY + 4), in: made)
+        }
+        addSubview(made)
+        controls = made
+        needsLayout = true
+    }
+
+    var canExpand: Bool {
+        guard onToggleExpanded != nil, isShowing, !isCard else { return false }
+        return preview.isExpanded || preview.canExpand(fitting: columnWidth)
+    }
+
+    // MARK: Opening and playing
+
+    @objc private func open() {
+        if isShowing {
+            if kind.plays, play() { return }
+            if openLarge() { return }
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(file.path, forType: .string)
+        card?.removeFromSuperview()
+        title = "Path copied: \(file.path)"
+        image = nil
+        imagePosition = .noImage
+    }
+
+    /// Something else is about to make a sound.
+    static func pausePlaying() { playing?.player?.pause() }
+
+    /// Play in the answer. Starting one stops any other.
+    private func play() -> Bool {
+        guard playerView == nil, let asset = MarkdownImage.player(file) else { return playerView != nil }
+        Self.pausePlaying()
+        Self.playing = self
+        let view = AnswerPlayerView(frame: bounds)
+        view.controlsStyle = .inline
+        view.player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        // Over the still, which AppKit draws in a subview of its own, and under the buttons.
+        addSubview(view)
+        if let controls { addSubview(controls) }
+        playerView = view
+        needsLayout = true
+        if let left = Self.leftAt[file.path] { view.player?.seek(to: left, toleranceBefore: .zero, toleranceAfter: .zero) }
+        view.player?.play()
+        return true
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        guard newWindow == nil else { return }
+        showControls(false)
+        guard let player else { return }
+        // Scrolled away, or its session closed: never keep talking unseen.
+        player.pause()
+        let isAtEnd = player.currentItem.map { player.currentTime() >= $0.duration } ?? true
+        Self.leftAt[file.path] = isAtEnd ? nil : player.currentTime()
+        playerView?.player = nil
+        playerView?.removeFromSuperview()
+        playerView = nil
+        needsLayout = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        animated?.update()
+    }
+
+    @discardableResult private func openLarge() -> Bool {
+        let row = superview as? ProseRowView
+        let files = row.flatMap { transcript?.answerMedia(around: $0) } ?? []
+        let index = files.firstIndex(of: file)
+        return WorkspacePreview.showMedia(
+            index == nil ? [file] : files, at: index ?? 0, player: player,
+            ask: transcript?.onAskAbout, from: self)
+    }
+
+    private var transcript: TranscriptDocumentView? {
+        var view = superview
+        while let current = view {
+            if let found = current as? TranscriptDocumentView { return found }
+            view = current.superview
+        }
+        return nil
+    }
+
+    // MARK: Menu, dragging
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let rest = transcript?.menu(for: event)
+        guard isShowing else { return rest }
+        let menu = mediaMenu()
+        // The answer's own items still apply to a picture in it.
+        if let rest, !rest.items.isEmpty {
+            menu.addItem(.separator())
+            for item in rest.items {
+                rest.removeItem(item)
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+
+    private func mediaMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if canExpand {
+            menu.addItem(BlockMenuItem(preview.isExpanded ? "Shrink in Answer" : "Expand in Answer") { [weak self] in
+                self?.onToggleExpanded?()
+            })
+        }
+        menu.addItem(BlockMenuItem("Open Large View") { [weak self] in self?.openLarge() })
+        menu.addItem(.separator())
+        let time = player?.currentTime()
+        if let ask = transcript?.onAskAbout {
+            menu.addItem(BlockMenuItem(MediaActions.askTitle(at: time)) { [file] in
+                MediaActions.quote(file, at: time).map(ask)
+            })
+        }
+        MediaActions.addItems(for: file, at: time, to: menu, from: self)
+        return menu
+    }
+
+    // Not NSButton's own tracking loop, which would swallow a drag.
+    override func mouseDown(with event: NSEvent) {
+        dragStart = isEnabled ? event.locationInWindow : nil
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStart, isShowing,
+              hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 4 else { return }
+        dragStart = nil
+        let item = NSDraggingItem(pasteboardWriter: file as NSURL)
+        let icon = isCard ? NSWorkspace.shared.icon(forFile: file.path) : image
+        let size = isCard ? CGSize(width: 48, height: 48) : MarkdownImage.enlarged(
+            bounds.size, in: CGSize(width: 200, height: 200))
+        let point = convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(
+            CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height),
+            contents: icon)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragStart != nil else { return }
+        dragStart = nil
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        sendAction(action, to: target)
+    }
+
+    func draggingSession(
+        _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation { .copy }
+}
+
+/// The player inside an answer. Scrolling over it moves the transcript, not the playhead.
+final class AnswerPlayerView: AVPlayerView {
+    // The views AVKit puts inside keep a scroll to themselves.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return NSApp.currentEvent?.type == .scrollWheel && hit != nil ? self : hit
+    }
+
+    override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+}
+
+/// Frames of a GIF, APNG or animated WebP, drawn only while someone can see them. With Reduce
+/// Motion on, the still under it shows instead.
+final class AnimatedImageLayer: CALayer {
+    private let data: Data
+    private weak var view: NSView?
+    private var isRunning = false
+    private var observer: NSObjectProtocol?
+    /// The large view was asked for, so it moves there whatever the setting.
+    private let isAskedFor: Bool
+
+    init(data: Data, view: NSView, isAskedFor: Bool = false) {
+        self.data = data
+        self.view = view
+        self.isAskedFor = isAskedFor
+        super.init()
+        contentsGravity = .resizeAspect
+        actions = ["contents": NSNull()]
+        observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.update() }
+    }
+
+    override init(layer: Any) {
+        data = Data()
+        isAskedFor = false
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { observer.map(NotificationCenter.default.removeObserver) }
+
+    private var isWanted: Bool {
+        view?.window?.occlusionState.contains(.visible) == true
+            && (isAskedFor || !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
+    func update() {
+        guard !isRunning, isWanted else { return }
+        let status = CGAnimateImageDataWithBlock(data as CFData, nil) { [weak self] _, frame, stop in
+            guard let self, isWanted else {
+                self?.isRunning = false
+                stop.pointee = true
+                return
+            }
+            contents = frame
+        }
+        isRunning = status == noErr
+    }
+}
+
+/// The name on a card. The button under it takes the clicks.
+private final class CardLabel: NSStackView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// How long a clip runs or a document is, over its corner.
+private final class MediaBadge: NSTextField {
+    init() {
+        super.init(frame: .zero)
+        isEditable = false
+        isSelectable = false
+        isBezeled = false
+        drawsBackground = false
+        font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        textColor = .white
+        alignment = .center
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        layer?.cornerRadius = 4
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func sizeToFit() {
+        super.sizeToFit()
+        frame.size.width += 8
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// The buttons over a picture while the pointer is on it.
+final class MediaControls: NSStackView {
+    enum Role {
+        case expand, large, more
+    }
+
+    private var expandButton: MediaIconButton?
+
+    init() {
+        super.init(frame: .zero)
+        orientation = .horizontal
+        spacing = 2
+        edgeInsets = NSEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
+        layer?.cornerRadius = 7
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func add(_ role: Role, _ perform: @escaping () -> Void) {
+        let button = switch role {
+        case .expand: MediaIconButton("arrow.up.left.and.arrow.down.right", "Expand in answer", perform)
+        case .large: MediaIconButton("rectangle.center.inset.filled", "Open large view", perform)
+        case .more: MediaIconButton("ellipsis", "More", perform)
+        }
+        if role == .expand { expandButton = button }
+        addArrangedSubview(button)
+    }
+
+    func showExpanded(_ expanded: Bool) {
+        expandButton?.show(
+            expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+            expanded ? "Shrink in answer" : "Expand in answer")
+    }
+}
+
+/// A white symbol over a picture or the large view's scrim.
+final class MediaIconButton: NSButton {
+    private let perform: () -> Void
+
+    init(_ symbol: String, _ label: String, _ perform: @escaping () -> Void) {
+        self.perform = perform
+        super.init(frame: .zero)
+        isBordered = false
+        imagePosition = .imageOnly
+        contentTintColor = .white
+        target = self
+        action = #selector(pressed)
+        show(symbol, label)
+        widthAnchor.constraint(equalToConstant: 24).isActive = true
+        heightAnchor.constraint(equalToConstant: 22).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func show(_ symbol: String, _ label: String) {
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
+
+    @objc private func pressed() { perform() }
+}
+
+private final class BlockMenuItem: NSMenuItem {
+    private let perform: () -> Void
+
+    init(_ title: String, _ perform: @escaping () -> Void) {
+        self.perform = perform
+        super.init(title: title, action: #selector(chosen), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func chosen() { perform() }
+}
+
+/// What can be done with a file an answer shows, in its menu and in the large view.
+@MainActor enum MediaActions {
+    static func askTitle(at time: CMTime?) -> String {
+        time.map { "Ask About \(MarkdownImage.timestamp($0.seconds))" } ?? "Ask About This"
+    }
+
+    /// The file as the composer's quote: the agent opens it by path, at the moment picked.
+    static func quote(_ file: URL, at time: CMTime? = nil) -> ComposerQuote? {
+        let moment = time.map { " at \(MarkdownImage.timestamp($0.seconds, exact: true))" } ?? ""
+        return ComposerQuote(text: "\(file.lastPathComponent)\(moment) (\(file.path))", origin: .reply)
+    }
+
+    static func addItems(for file: URL, at time: CMTime?, to menu: NSMenu, from view: NSView) {
+        menu.addItem(BlockMenuItem("Copy") { copy(file) })
+        if let time, MarkdownImage.Kind(file) == .video {
+            menu.addItem(BlockMenuItem("Copy This Frame") { copyFrame(of: file, at: time) })
+        }
+        menu.addItem(BlockMenuItem("Copy Path") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(file.path, forType: .string)
+        })
+        menu.addItem(BlockMenuItem("Share…") { [weak view] in view.map { share(file, from: $0) } })
+        menu.addItem(BlockMenuItem("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) })
+    }
+
+    /// The file, for Finder and chat apps, and the picture itself for editors that take one.
+    static func copy(_ file: URL, to board: NSPasteboard = .general) {
+        let item = NSPasteboardItem()
+        item.setString(file.absoluteString, forType: .fileURL)
+        if file.pathExtension.lowercased() == "png", let data = try? Data(contentsOf: file) {
+            item.setData(data, forType: .png)
+        } else if MarkdownImage.Kind(file) == .image, let data = NSImage(contentsOf: file)?.tiffRepresentation {
+            item.setData(data, forType: .tiff)
+        }
+        board.clearContents()
+        board.writeObjects([item])
+    }
+
+    static func copyFrame(of file: URL, at time: CMTime) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let frame = MarkdownImage.frame(of: file, at: time, maxPixels: 8192),
+                  let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:])
+            else { return }
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setData(png, forType: .png)
+            }
+        }
+    }
+
+    static func share(_ file: URL, from view: NSView) {
+        NSSharingServicePicker(items: [file]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+    }
+}
+
+struct AnswerImage: View {
+    @State private var preview: MarkdownImage.Preview
+
+    init(preview: MarkdownImage.Preview) { _preview = State(initialValue: preview) }
+
+    var body: some View {
+        AnswerImageView(preview: preview) { preview.isExpanded.toggle() }
+    }
+}
+
+private struct AnswerImageView: NSViewRepresentable {
+    let preview: MarkdownImage.Preview
+    let onToggleExpanded: () -> Void
+
+    func makeNSView(context: Context) -> MarkdownImageButton { MarkdownImageButton(preview: preview) }
+
+    func updateNSView(_ view: MarkdownImageButton, context: Context) {
+        view.onToggleExpanded = onToggleExpanded
+        view.update(preview)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarkdownImageButton, context: Context) -> CGSize? {
+        // Never the button's own size, which is the decoded image's, up to 1600 points wide.
+        let width = proposal.width.flatMap { $0.isFinite ? max(1, $0) : nil }
+        nsView.columnWidth = width ?? 480
+        return preview.size(fitting: width ?? 480)
+    }
+}

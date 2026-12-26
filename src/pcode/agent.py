@@ -116,6 +116,11 @@ _FORMAT_INSTRUCTIONS = (
     "[PR #12: fix totals](https://github.com/org/repo/pull/12), rather than a bare "
     "URL or an unlinked number. Name code as `path/to/file.py:42`, with the line when "
     "you mean a specific place, and commits by their hash in backticks. "
+    # The app shows these inline (`app/macos/Sources/MarkdownImage.swift`); the
+    # terminal prints the text and path.
+    "To show the user a local image, SVG, PDF, video or sound, put "
+    "`![what it shows](</absolute/path>)` on a line of its own; use MP4 for video, not "
+    "WebM. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
     "Open the final reply with the outcome in a sentence or two that make sense "

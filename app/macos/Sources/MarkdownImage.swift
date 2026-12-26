@@ -2,7 +2,7 @@ import AppKit
 import AVFoundation
 import ImageIO
 import Markdown
-import SwiftUI
+import PDFKit
 
 /// Keep the cached prose independent of the session directory. Only answer views turn
 /// these annotations into previews; parsing Markdown never reads a file.
@@ -44,6 +44,8 @@ enum MarkdownImage {
     static let gap: CGFloat = 6
     /// Tall images shrink to this, so a phone screenshot doesn't fill the window.
     static let maxHeight: CGFloat = 420
+    /// One grown in place may be this tall, enough for a phone screenshot or a page.
+    static let maxExpandedHeight: CGFloat = 1200
     /// What a row not laid out yet allows for each image.
     static let estimatedHeight: CGFloat = 288 + gap
 
@@ -111,11 +113,28 @@ enum MarkdownImage {
         }.count
     }
 
+    /// The shape of a card standing in for a file with no picture: a sound, or a document
+    /// only Quick Look can show.
+    static let cardSize = CGSize(width: 420, height: 56)
+
+    /// `natural` as large as fits `bounds`. Screenshots hold two pixels to the point and a
+    /// diagram's text is often small, so anything but an icon may grow to twice its size.
+    static func enlarged(_ natural: CGSize, in bounds: CGSize) -> CGSize {
+        let most: CGFloat = max(natural.width, natural.height) >= 200 ? 2 : 1
+        return scaled(natural, by: min(most, bounds.width / natural.width, bounds.height / natural.height))
+    }
+
+    private static func scaled(_ size: CGSize, by scale: CGFloat) -> CGSize {
+        CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+    }
+
     /// One image as laid out: how big it is, or that it can't be shown.
     struct Preview: Hashable {
         enum Extent: Hashable {
             /// Points at natural size.
             case size(CGSize)
+            /// No picture of its own; see `cardSize`.
+            case card
             /// Slow to answer (an asleep disk, a permission prompt): hold a standard slot.
             case unknown
             /// Missing, not an image, or not on a local disk.
@@ -124,18 +143,33 @@ enum MarkdownImage {
 
         let file: URL
         let extent: Extent
+        /// The reader grew it in place.
+        var isExpanded = false
 
         func size(fitting width: CGFloat) -> CGSize {
             switch extent {
             case .size(let natural):
-                let scale = min(1, width / natural.width, MarkdownImage.maxHeight / natural.height)
-                return CGSize(
-                    width: max(1, (natural.width * scale).rounded()),
-                    height: max(1, (natural.height * scale).rounded()))
+                if isExpanded {
+                    return MarkdownImage.enlarged(
+                        natural, in: CGSize(width: width, height: MarkdownImage.maxExpandedHeight))
+                }
+                return MarkdownImage.scaled(
+                    natural, by: min(1, width / natural.width, MarkdownImage.maxHeight / natural.height))
+            case .card: return CGSize(width: min(width, MarkdownImage.cardSize.width), height: MarkdownImage.cardSize.height)
             case .unknown: return CGSize(width: width, height: 288)
             case .unavailable: return CGSize(width: width, height: 20)
             }
         }
+
+        /// Whether growing it in place would show it noticeably bigger.
+        func canExpand(fitting width: CGFloat) -> Bool {
+            var small = self, large = self
+            small.isExpanded = false
+            large.isExpanded = true
+            return large.size(fitting: width).width > small.size(fitting: width).width * 1.1
+        }
+
+        func isSameMedia(as other: Preview) -> Bool { file == other.file && extent == other.extent }
     }
 
     /// The sizes each row's images were first laid out with. A file can appear, change shape or
@@ -150,6 +184,11 @@ enum MarkdownImage {
             let measured = MarkdownImage.measure(files)
             rows[row] = measured
             return measured
+        }
+
+        func toggleExpanded(_ index: Int, row: String) {
+            guard rows[row]?.indices.contains(index) == true else { return }
+            rows[row]?[index].isExpanded.toggle()
         }
     }
 
@@ -189,16 +228,54 @@ enum MarkdownImage {
         let group = DispatchGroup()
         for (index, file) in files.enumerated() {
             DispatchQueue.global(qos: .userInteractive).async(group: group) {
-                answers[index] = naturalSize(file).map { .size($0) } ?? .unavailable
+                answers[index] = extent(file)
             }
         }
         // A video's size is inside its index, which takes AVFoundation longer to reach.
-        _ = group.wait(timeout: .now() + .milliseconds(files.contains(where: isVideo) ? 200 : 50))
+        let isSlow = files.contains { [.video, .audio, .pdf].contains(Kind($0)) }
+        _ = group.wait(timeout: .now() + .milliseconds(isSlow ? 200 : 50))
         return files.enumerated().map { Preview(file: $1, extent: answers[$0] ?? .unknown) }
     }
 
+    /// How a file is shown, by its extension; reading it can still find it is no such thing.
+    enum Kind {
+        case image, vector, video, audio, pdf
+        /// Nothing we draw: named on a card, and opened with Quick Look.
+        case other
+
+        init(_ file: URL) {
+            switch file.pathExtension.lowercased() {
+            case "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tiff", "tif", "bmp": self = .image
+            case "svg": self = .vector
+            case "mp4", "m4v", "mov": self = .video
+            case "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf": self = .audio
+            case "pdf": self = .pdf
+            default: self = .other
+            }
+        }
+
+        var plays: Bool { self == .video || self == .audio }
+    }
+
+    private static func extent(_ file: URL) -> Preview.Extent {
+        switch Kind(file) {
+        case .image, .vector, .video, .pdf: return naturalSize(file).map { .size($0) } ?? .unavailable
+        case .audio: return player(file)?.tracks(withMediaType: .audio).isEmpty == false ? .card : .unavailable
+        case .other: return isLocalFile(file) ? .card : .unavailable
+        }
+    }
+
     static func naturalSize(_ file: URL) -> CGSize? {
-        if isVideo(file) { return videoSize(file) }
+        switch Kind(file) {
+        case .image: return imageSize(file)
+        case .vector: return vector(file)?.size
+        case .video: return videoSize(file)
+        case .pdf: return document(file)?.page(at: 0).flatMap(pageSize)
+        case .audio, .other: return nil
+        }
+    }
+
+    private static func imageSize(_ file: URL) -> CGSize? {
         // Nearly every format has its size near the start; the rest need the whole file.
         for limit in [256 * 1024, Int.max] {
             guard let source = source(file, limit: limit) else { return nil }
@@ -214,16 +291,84 @@ enum MarkdownImage {
         return nil
     }
 
-    /// Decode a bounded first frame. Call it off the UI thread.
-    static func thumbnail(_ file: URL) -> CGImage? {
-        if isVideo(file) { return poster(file) }
-        guard let source = source(file, limit: .max), pixelSize(source) != nil else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1600,
-        ] as CFDictionary)
+    /// Decode a bounded still: the image, a video's first frame, a PDF's first page. Call it
+    /// off the UI thread.
+    static func thumbnail(_ file: URL, maxPixels: Int = 1600) -> CGImage? {
+        switch Kind(file) {
+        case .image:
+            guard let source = source(file, limit: .max), pixelSize(source) != nil else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+            ] as CFDictionary)
+        case .vector:
+            guard let image = vector(file) else { return nil }
+            return draw(image.size, maxPixels: maxPixels) { image.draw(in: CGRect(origin: .zero, size: image.size)) }
+        case .video:
+            return frame(of: file, at: .zero, maxPixels: maxPixels)
+        case .pdf:
+            guard let document = document(file), let page = document.page(at: 0), let size = pageSize(page)
+            else { return nil }
+            // A page can't be drawn once its document is gone, and it doesn't keep it.
+            return withExtendedLifetime(document) {
+                draw(size, maxPixels: maxPixels) {
+                    guard let context = NSGraphicsContext.current?.cgContext else { return }
+                    context.setFillColor(.white)
+                    context.fill(CGRect(origin: .zero, size: size))
+                    page.draw(with: .cropBox, to: context)
+                }
+            }
+        case .audio, .other: return nil
+        }
+    }
+
+    /// Run `body`, which draws at `size` points, into a bitmap `maxPixels` on its longer side.
+    private static func draw(_ size: CGSize, maxPixels: Int, _ body: () -> Void) -> CGImage? {
+        let scale = CGFloat(maxPixels) / max(size.width, size.height)
+        guard let context = CGContext(
+            data: nil, width: max(1, Int(size.width * scale)), height: max(1, Int(size.height * scale)),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        body()
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()
+    }
+
+    /// The bytes of an image that moves, or nil for a still one.
+    static func animation(_ file: URL) -> Data? {
+        guard Kind(file) == .image, let data = data(file, limit: .max, maxBytes: maxImageBytes),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 1, pixelSize(source) != nil,
+              // The pages of a TIFF and the sizes in a HEIC are not frames.
+              let type = CGImageSourceGetType(source) as String?,
+              ["com.compuserve.gif", "public.png", "org.webmproject.webp"].contains(type) else { return nil }
+        return data
+    }
+
+    /// How light the drawn part of a see-through image is (0 to 1), or nil for one that covers
+    /// its whole frame. Black lines on nothing disappear in a dark transcript.
+    static func inkLightness(_ image: CGImage) -> CGFloat? {
+        guard ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) else { return nil }
+        let side = 48
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var ink = 0.0, light = 0.0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            ink += Double(pixels[index + 3])
+            light += 0.2126 * Double(pixels[index]) + 0.7152 * Double(pixels[index + 1])
+                + 0.0722 * Double(pixels[index + 2])
+        }
+        guard ink > 0, ink < Double(side * side * 255) * 0.9 else { return nil }
+        return light / ink
     }
 
     private static func pixelSize(_ source: CGImageSource) -> CGSize? {
@@ -234,14 +379,42 @@ enum MarkdownImage {
         return CGSize(width: width, height: height)
     }
 
-    /// The first `limit` bytes of a regular image file on a local disk.
+    private static let maxImageBytes = 32 * 1024 * 1024
+
     private static func source(_ file: URL, limit: Int) -> CGImageSource? {
-        guard ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tiff", "tif", "bmp"]
-                .contains(file.pathExtension.lowercased()),
-              let (handle, size) = open(file, maxBytes: 32 * 1024 * 1024) else { return nil }
+        data(file, limit: limit, maxBytes: maxImageBytes).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
+    }
+
+    /// An SVG, which AppKit draws itself: it runs no scripts and loads nothing the file names.
+    static func vector(_ file: URL) -> NSImage? {
+        guard let data = data(file, limit: .max, maxBytes: 8 * 1024 * 1024), let image = NSImage(data: data),
+              image.size.width > 0, image.size.height > 0 else { return nil }
+        return image
+    }
+
+    static func document(_ file: URL) -> PDFDocument? {
+        guard isLocalFile(file, maxBytes: 256 * 1024 * 1024), let document = PDFDocument(url: file),
+              !document.isLocked, document.pageCount > 0 else { return nil }
+        return document
+    }
+
+    private static func pageSize(_ page: PDFPage) -> CGSize? {
+        let box = page.bounds(for: .cropBox).size
+        guard box.width > 0, box.height > 0 else { return nil }
+        return page.rotation % 180 == 0 ? box : CGSize(width: box.height, height: box.width)
+    }
+
+    /// The first `limit` bytes of a regular file on a local disk.
+    private static func data(_ file: URL, limit: Int, maxBytes: Int) -> Data? {
+        guard let (handle, size) = open(file, maxBytes: maxBytes) else { return nil }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: min(limit, size)) else { return nil }
-        return CGImageSourceCreateWithData(data as CFData, nil)
+        return try? handle.read(upToCount: min(limit, size))
+    }
+
+    static func isLocalFile(_ file: URL, maxBytes: Int = .max) -> Bool {
+        guard let (handle, _) = open(file, maxBytes: maxBytes) else { return false }
+        try? handle.close()
+        return true
     }
 
     /// A regular file on a local disk, opened with its size. Don't feed a URL to ImageIO or
@@ -261,16 +434,11 @@ enum MarkdownImage {
         return (handle, Int(info.st_size))
     }
 
-    // MARK: Videos
+    // MARK: Video and sound
 
-    /// A GUI Sandbox recording, or any other clip an answer shows. `WorkspacePreview` plays it.
-    static func isVideo(_ file: URL) -> Bool {
-        ["mp4", "m4v", "mov"].contains(file.pathExtension.lowercased())
-    }
-
-    static func video(_ file: URL) -> AVURLAsset? {
-        guard let (handle, _) = open(file, maxBytes: 1024 * 1024 * 1024) else { return nil }
-        try? handle.close()
+    /// A clip or a sound, ready to play.
+    static func player(_ file: URL) -> AVURLAsset? {
+        guard isLocalFile(file, maxBytes: 4 * 1024 * 1024 * 1024) else { return nil }
         // A movie can point at other files or the network; read only this one.
         return AVURLAsset(url: file, options: [
             AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
@@ -278,106 +446,44 @@ enum MarkdownImage {
     }
 
     private static func videoSize(_ file: URL) -> CGSize? {
-        guard let track = video(file)?.tracks(withMediaType: .video).first else { return nil }
+        guard let track = player(file)?.tracks(withMediaType: .video).first else { return nil }
         let size = CGRect(origin: .zero, size: track.naturalSize).applying(track.preferredTransform).size
         return size.width > 0 && size.height > 0 ? size : nil
     }
 
-    /// The first frame with a play button on it.
-    private static func poster(_ file: URL) -> CGImage? {
-        guard let asset = video(file) else { return nil }
+    static func frame(of file: URL, at time: CMTime, maxPixels: Int) -> CGImage? {
+        guard let asset = player(file) else { return nil }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 1600, height: 1600)
-        guard let frame = try? generator.copyCGImage(at: .zero, actualTime: nil),
-              let context = CGContext(
-                data: nil, width: frame.width, height: frame.height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        let bounds = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
-        context.draw(frame, in: bounds)
-        let radius = min(bounds.width, bounds.height) * 0.09
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        context.setFillColor(CGColor(gray: 0, alpha: 0.6))
-        context.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.move(to: CGPoint(x: center.x - radius * 0.32, y: center.y + radius * 0.48))
-        context.addLine(to: CGPoint(x: center.x - radius * 0.32, y: center.y - radius * 0.48))
-        context.addLine(to: CGPoint(x: center.x + radius * 0.52, y: center.y))
-        context.fillPath()
-        return context.makeImage()
+        generator.maximumSize = CGSize(width: maxPixels, height: maxPixels)
+        // The frame on screen, not the nearest one that is quick to reach.
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return try? generator.copyCGImage(at: time, actualTime: nil)
     }
-}
 
-/// An image in an answer; clicking enlarges it. The row sizes it before it is decoded, so the
-/// text below never moves. A reused row drops its buttons, so a late decode can never paint a
-/// different answer.
-final class MarkdownImageButton: NSButton {
-    private static let decoder = DispatchQueue(label: "pcode.markdown-images", qos: .userInitiated)
-    let preview: MarkdownImage.Preview
-    var file: URL { preview.file }
+    /// `0:07`, or `0:07.42` where a moment in a clip has to be exact.
+    static func timestamp(_ seconds: Double, exact: Bool = false) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let hundredths = Int((seconds * 100).rounded())
+        let whole = exact ? hundredths / 100 : Int(seconds.rounded())
+        let (hours, minutes, rest) = (whole / 3600, whole / 60 % 60, whole % 60)
+        let clock = hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%d:%02d", minutes, rest)
+        return exact ? clock + String(format: ".%02d", hundredths % 100) : clock
+    }
 
-    init(preview: MarkdownImage.Preview) {
-        self.preview = preview
-        super.init(frame: .zero)
-        isBordered = false
-        // A slot held before the size was known must not blow an icon up to fill it.
-        imageScaling = preview.extent == .unknown ? .scaleProportionallyDown : .scaleProportionallyUpOrDown
-        alignment = .left
-        lineBreakMode = .byTruncatingMiddle
-        title = ""
-        toolTip = file.path
-        target = self
-        action = #selector(openImage)
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.masksToBounds = true
-        guard preview.extent != .unavailable else {
-            showUnavailable()
-            return
+    /// What the still doesn't say: how long a clip runs, how many pages follow the first.
+    static func detail(_ file: URL) -> String? {
+        switch Kind(file) {
+        case .video, .audio: return player(file).map { timestamp($0.duration.seconds) }
+        case .pdf:
+            return document(file).map { $0.pageCount == 1 ? "PDF" : "PDF · \($0.pageCount) pages" }
+        case .other:
+            guard let (handle, size) = open(file, maxBytes: .max) else { return nil }
+            try? handle.close()
+            return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+        case .image, .vector: return nil
         }
-        isEnabled = false
-        Self.decoder.async { [weak self, file = preview.file] in
-            guard self != nil else { return }
-            let thumbnail = MarkdownImage.thumbnail(file)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.isEnabled = true
-                guard let thumbnail else { return self.showUnavailable() }
-                self.image = NSImage(cgImage: thumbnail, size: .zero)
-                self.imagePosition = .imageOnly
-                let verb = MarkdownImage.isVideo(file) ? "Play" : "Enlarge"
-                self.setAccessibilityLabel("\(verb) \(file.lastPathComponent)")
-            }
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private func showUnavailable() {
-        title = "Preview unavailable. Copy path: \(file.path)"
-        contentTintColor = .linkColor
-    }
-
-    @objc private func openImage() {
-        if image != nil, WorkspacePreview.quickLook(file, from: self) { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(file.path, forType: .string)
-        title = "Path copied: \(file.path)"
-        image = nil
-        imagePosition = .noImage
-    }
-}
-
-struct AnswerImage: NSViewRepresentable {
-    let preview: MarkdownImage.Preview
-
-    func makeNSView(context: Context) -> MarkdownImageButton { MarkdownImageButton(preview: preview) }
-    func updateNSView(_ view: MarkdownImageButton, context: Context) {}
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarkdownImageButton, context: Context) -> CGSize? {
-        // Never the button's own size, which is the decoded image's, up to 1600 points wide.
-        let width = proposal.width.flatMap { $0.isFinite ? max(1, $0) : nil }
-        return preview.size(fitting: width ?? 480)
     }
 }

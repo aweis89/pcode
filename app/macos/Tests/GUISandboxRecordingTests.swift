@@ -82,6 +82,18 @@ struct GUISandboxRecordingTests {
         #expect(abs(try await asset.load(.duration).seconds - seconds) < 0.1)
         #expect(MarkdownImage.naturalSize(file) == VirtualDisplayGeometry.agentSize)
         #expect(MarkdownImage.thumbnail(file) != nil)
+
+        try await Self.expectPlaysOverItsStill(file)
+
+        // Trimming saves the picked part, over an existing file too, and leaves the clip alone.
+        let copy = Self.file()
+        defer { try? FileManager.default.removeItem(at: copy) }
+        try Data("old".utf8).write(to: copy)
+        let range = CMTimeRange(
+            start: CMTime(seconds: 0.5, preferredTimescale: 600), duration: CMTime(seconds: 1, preferredTimescale: 600))
+        try await MediaTrim.save(range, of: file, to: copy)
+        #expect(abs(try await AVURLAsset(url: copy).load(.duration).seconds - 1) < 0.15)
+        #expect(abs(try await AVURLAsset(url: file).load(.duration).seconds - seconds) < 0.1)
         let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
 
@@ -118,6 +130,33 @@ struct GUISandboxRecordingTests {
         #expect(FileManager.default.fileExists(atPath: first.path))
         #expect(!FileManager.default.fileExists(atPath: old.path))
         #expect(FileManager.default.fileExists(atPath: other.path))
+    }
+
+    /// The player went under the still at first: sound, and a picture that never moved.
+    @MainActor private static func expectPlaysOverItsStill(_ file: URL) async throws {
+        let button = MarkdownImageButton(preview: .init(
+            file: file, extent: .size(VirtualDisplayGeometry.agentSize)))
+        button.frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+        let window = NSWindow(contentRect: button.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView?.addSubview(button)
+        for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        button.performClick(nil)
+        button.player?.isMuted = true
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(button.subviews.last is AnswerPlayerView)
+        button.showControls(true)
+        #expect(button.subviews.last is MediaControls)
+        // The large view takes over the same player, still paused where the reader stopped it.
+        let player = try #require(button.player)
+        player.pause()
+        #expect(WorkspacePreview.showMedia([file], at: 0, player: player, from: button))
+        let viewer = try #require(WorkspacePreview.active(in: window)?.subviews.first as? MediaViewer)
+        #expect(viewer.player === player && player.rate == 0)
+        #expect(WorkspacePreview.dismissActive(in: window))
+        #expect(button.player === player)
+        // Off screen it stops.
+        button.removeFromSuperview()
+        #expect(button.player == nil)
     }
 
     @Test func aFakeVideoIsUnavailable() throws {

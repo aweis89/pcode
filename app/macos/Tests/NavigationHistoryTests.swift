@@ -135,7 +135,8 @@ struct NavigationHistoryTests {
         let preview = try #require(WorkspacePreview.active(in: window))
         let frame = try #require(source.superview)
         #expect(preview.superview === frame)
-        #expect(preview.subviews.contains { $0 is AVPlayerView })
+        let viewer = try #require(preview.subviews.first as? MediaViewer)
+        #expect(viewer.shown.view is AVPlayerView)
         let order = frame.subviews
         #expect(try #require(order.firstIndex(of: preview)) > #require(order.firstIndex(of: source)))
         #expect(WorkspacePreview.dismissActive(in: window))

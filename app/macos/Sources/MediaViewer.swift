@@ -1,0 +1,485 @@
+import AppKit
+import AVKit
+import PDFKit
+import QuickLookUI
+
+/// The large view: one file from an answer over the dimmed conversation, with the answer's
+/// others an arrow key away. A click outside it, or Escape, goes back to the text.
+final class MediaViewer: NSView {
+    private let files: [URL]
+    private var index: Int
+    /// Borrowed from a clip already playing in the answer, so it carries on where it was.
+    private var borrowed: AVPlayer?
+    private let ask: ((ComposerQuote) -> Void)?
+    /// Set by whoever put it on screen.
+    var onDismiss: () -> Void = {}
+
+    private let title = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+    private let header = NSStackView()
+    private lazy var askButton = MediaIconButton("text.bubble", "Ask About This") { [weak self] in self?.askAbout() }
+    private lazy var trimButton = MediaIconButton("scissors", "Trim and save a copy") { [weak self] in self?.trim() }
+    private lazy var moreButton = MediaIconButton("ellipsis", "More") { [weak self] in self?.showMenu() }
+    private lazy var closeButton = MediaIconButton("xmark", "Close") { [weak self] in self?.onDismiss() }
+    private lazy var previous = MediaIconButton("chevron.left", "Previous") { [weak self] in self?.step(-1) }
+    private lazy var next = MediaIconButton("chevron.right", "Next") { [weak self] in self?.step(1) }
+    private var stage: NSView?
+    private var naturalSize: CGSize?
+    private var isTrimming = false
+    private var keyMonitor: Any?
+
+    private var file: URL { files[index] }
+    var player: AVPlayer? { (stage as? AVPlayerView)?.player }
+    /// What fills the middle, for tests.
+    var shown: (file: URL, view: NSView?) { (file, stage) }
+
+    init(files: [URL], index: Int, player: AVPlayer?, ask: ((ComposerQuote) -> Void)?) {
+        self.files = files
+        self.index = index
+        borrowed = player
+        self.ask = ask
+        super.init(frame: .zero)
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.textColor = .white
+        title.lineBreakMode = .byTruncatingMiddle
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        detail.textColor = .white.withAlphaComponent(0.65)
+        detail.setContentCompressionResistancePriority(.init(200), for: .horizontal)
+        header.orientation = .horizontal
+        header.spacing = 8
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        for view in [title, detail, gap, askButton, trimButton, moreButton, closeButton] {
+            header.addArrangedSubview(view)
+        }
+        askButton.isHidden = ask == nil
+        for view in [header, previous, next] { addSubview(view) }
+        previous.isHidden = files.count < 2
+        next.isHidden = files.count < 2
+        load()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    /// Stop whatever is playing or loaded.
+    func close() {
+        player?.pause()
+        (stage as? AVPlayerView)?.player = nil
+        (stage as? QLPreviewView)?.close()
+        stage?.removeFromSuperview()
+        stage = nil
+    }
+
+    // MARK: Showing a file
+
+    private func load() {
+        close()
+        title.stringValue = file.lastPathComponent
+        toolTip = nil
+        trimButton.isHidden = true
+        isTrimming = false
+        naturalSize = nil
+        showDetail(nil)
+        let kind = MarkdownImage.Kind(file)
+        switch kind {
+        case .image, .vector:
+            let zoom = ZoomView()
+            show(zoom)
+            loadPicture(into: zoom)
+        case .video, .audio:
+            guard let asset = MarkdownImage.player(file) else { return showQuickLook() }
+            let view = AVPlayerView()
+            view.controlsStyle = kind == .audio ? .inline : .floating
+            if let borrowed {
+                // Playing, or paused on the frame the reader stopped at: leave it that way.
+                view.player = borrowed
+            } else {
+                MarkdownImageButton.pausePlaying()
+                view.player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                view.player?.play()
+            }
+            borrowed = nil
+            show(view)
+            describe()
+            trimButton.isHidden = kind != .video
+        case .pdf:
+            guard let document = MarkdownImage.document(file) else { return showQuickLook() }
+            let view = PDFView()
+            view.document = document
+            view.autoScales = true
+            view.backgroundColor = .clear
+            show(view)
+            describe()
+        case .other:
+            showQuickLook()
+        }
+    }
+
+    private func show(_ view: NSView) {
+        stage = view
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 8
+        view.layer?.masksToBounds = true
+        addSubview(view, positioned: .below, relativeTo: header)
+        needsLayout = true
+        if window != nil { window?.makeFirstResponder(focusTarget) }
+    }
+
+    /// A player steps frames with the arrow keys and pauses with Space.
+    var focusTarget: NSView { stage is AVPlayerView || stage is PDFView ? stage ?? self : self }
+
+    private func showQuickLook() {
+        guard let view = QLPreviewView(frame: .zero, style: .normal) else { return }
+        view.previewItem = file as NSURL
+        show(view)
+        describe()
+    }
+
+    private func loadPicture(into zoom: ZoomView) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, file] in
+            let size = MarkdownImage.naturalSize(file)
+            let picture = MarkdownImage.thumbnail(file, maxPixels: 8192)
+            let ink = picture.flatMap(MarkdownImage.inkLightness)
+            let frames = MarkdownImage.animation(file)
+            DispatchQueue.main.async {
+                guard let self, self.stage === zoom, self.file == file else { return }
+                guard let size, let picture else { return self.showQuickLook() }
+                self.naturalSize = size
+                zoom.show(
+                    picture, size: size, frames: frames,
+                    backing: MarkdownImageButton.backing(inkLightness: ink, isDark: true))
+                let isVector = MarkdownImage.Kind(file) == .vector
+                self.showDetail(isVector ? "SVG" : "\(picture.width) × \(picture.height)")
+                self.needsLayout = true
+            }
+        }
+    }
+
+    /// Fill in the size of the video and how long the file is, once read.
+    private func describe() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, file] in
+            let size = MarkdownImage.Kind(file) == .video ? MarkdownImage.naturalSize(file) : nil
+            let detail = MarkdownImage.detail(file)
+            DispatchQueue.main.async {
+                guard let self, self.file == file else { return }
+                self.naturalSize = size
+                let shape = size.map { "\(Int($0.width)) × \(Int($0.height))" }
+                self.showDetail([shape, detail].compactMap { $0 }.joined(separator: " · "))
+                self.needsLayout = true
+            }
+        }
+    }
+
+    private func showDetail(_ text: String?) {
+        let place = files.count > 1 ? "\(index + 1) of \(files.count)" : nil
+        detail.stringValue = [text, place].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func step(_ by: Int) {
+        guard files.count > 1 else { return }
+        index = (index + by + files.count) % files.count
+        load()
+    }
+
+    // MARK: Layout and input
+
+    override func layout() {
+        super.layout()
+        header.frame = CGRect(x: 16, y: 8, width: max(0, bounds.width - 32), height: 28)
+        let side: CGFloat = files.count > 1 ? 48 : 20
+        let area = CGRect(
+            x: side, y: 44, width: max(1, bounds.width - side * 2), height: max(1, bounds.height - 64))
+        previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
+        next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
+        stage?.frame = stageFrame(in: area)
+    }
+
+    private func stageFrame(in area: CGRect) -> CGRect {
+        let size: CGSize
+        switch stage {
+        // Zoomed in, a picture may use all the room there is.
+        case is ZoomView: return area
+        case is AVPlayerView where MarkdownImage.Kind(file) == .audio:
+            size = CGSize(width: min(520, area.width), height: 64)
+        case is AVPlayerView:
+            guard let naturalSize else { return area }
+            size = MarkdownImage.enlarged(naturalSize, in: area.size)
+        default: size = CGSize(width: min(1000, area.width), height: area.height)
+        }
+        return CGRect(
+            x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded(),
+            width: size.width, height: size.height)
+    }
+
+    override func mouseDown(with event: NSEvent) { onDismiss() }
+    override func cancelOperation(_ sender: Any?) { onDismiss() }
+    override func scrollWheel(with event: NSEvent) {}
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        keyMonitor.map(NSEvent.removeMonitor)
+        keyMonitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === window, handles(event) else { return event }
+            return nil
+        }
+    }
+
+    /// The keys that work whatever has the keyboard: a document or a player would keep them.
+    func handles(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+        switch event.keyCode {
+        case 53 where isTrimming: cancelTrim()
+        case 53: onDismiss()
+        // In a clip the arrows step through its frames.
+        case 123 where !(stage is AVPlayerView): step(-1)
+        case 124 where !(stage is AVPlayerView): step(1)
+        default: return false
+        }
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let zoom = stage as? ZoomView
+        switch event.charactersIgnoringModifiers {
+        case "+", "=": zoom?.zoom(by: 1.4)
+        case "-": zoom?.zoom(by: 1 / 1.4)
+        case "0": zoom?.fit()
+        case " ": onDismiss()
+        // Nothing under the scrim should hear the rest.
+        default: break
+        }
+    }
+
+    // MARK: Actions
+
+    /// The moment on screen, for a clip.
+    private var time: CMTime? { MarkdownImage.Kind(file).plays ? player?.currentTime() : nil }
+
+    private func askAbout() {
+        guard let quote = MediaActions.quote(file, at: time) else { return }
+        finish(asking: quote)
+    }
+
+    private func finish(asking quote: ComposerQuote) {
+        // First, because closing gives the keyboard back to where it was.
+        onDismiss()
+        ask?(quote)
+    }
+
+    private func showMenu() {
+        let menu = NSMenu()
+        MediaActions.addItems(for: file, at: time, to: menu, from: moreButton)
+        menu.popUp(positioning: nil, at: CGPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
+    }
+
+    /// The system's trimming handles; Trim then asks where to save, and the clip itself is
+    /// never written to.
+    private func trim() {
+        guard let view = stage as? AVPlayerView, view.canBeginTrimming, let item = view.player?.currentItem else { return }
+        isTrimming = true
+        view.beginTrimming { [weak self] result in
+            self?.isTrimming = false
+            guard let self, result == .okButton else { return }
+            let start = item.reversePlaybackEndTime.isNumeric ? item.reversePlaybackEndTime : .zero
+            let end = item.forwardPlaybackEndTime.isNumeric ? item.forwardPlaybackEndTime : item.duration
+            save(CMTimeRange(start: start, end: end), of: file)
+        }
+    }
+
+    /// AVKit has a Cancel button but no way to press it, and ignores Escape: show the clip afresh.
+    private func cancelTrim() {
+        borrowed = player
+        borrowed?.currentItem?.reversePlaybackEndTime = .invalid
+        borrowed?.currentItem?.forwardPlaybackEndTime = .invalid
+        load()
+    }
+
+    private func save(_ range: CMTimeRange, of file: URL) {
+        guard let window else { return }
+        let panel = NSSavePanel()
+        panel.directoryURL = file.deletingLastPathComponent()
+        panel.nameFieldStringValue = file.deletingPathExtension().lastPathComponent + "-trimmed." + file.pathExtension
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let copy = panel.url else { return }
+            Task { @MainActor in
+                do {
+                    try await MediaTrim.save(range, of: file, to: copy)
+                    self?.trimmed(file, to: range, savedAt: copy)
+                } catch {
+                    guard let window = self?.window else { return }
+                    let alert = NSAlert(error: error)
+                    alert.messageText = "Couldn’t save the trimmed clip"
+                    await alert.beginSheetModal(for: window)
+                }
+            }
+        }
+    }
+
+    private func trimmed(_ file: URL, to range: CMTimeRange, savedAt copy: URL) {
+        let from = MarkdownImage.timestamp(range.start.seconds, exact: true)
+        let to = MarkdownImage.timestamp(range.end.seconds, exact: true)
+        let quote = ComposerQuote(
+            text: "\(copy.lastPathComponent) is \(file.lastPathComponent) from \(from) to \(to) (\(copy.path))",
+            origin: .reply)
+        if ask != nil, let quote {
+            finish(asking: quote)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([copy])
+        }
+    }
+}
+
+enum MediaTrim {
+    enum Failure: LocalizedError {
+        case unreadable
+        var errorDescription: String? { "The clip can’t be exported without converting it." }
+    }
+
+    /// Copy `range` of `file` to `destination` without encoding it again. Written beside it
+    /// first: the destination may be a file that exists, even the clip itself.
+    static func save(_ range: CMTimeRange, of file: URL, to destination: URL) async throws {
+        guard let asset = MarkdownImage.player(file),
+              let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough)
+        else { throw Failure.unreadable }
+        let type: AVFileType = switch destination.pathExtension.lowercased() {
+        case "mp4": .mp4
+        case "m4v": .m4v
+        default: .mov
+        }
+        guard export.supportedFileTypes.contains(type) else { throw Failure.unreadable }
+        let files = FileManager.default
+        let folder = try files.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
+        defer { try? files.removeItem(at: folder) }
+        let made = folder.appendingPathComponent(destination.lastPathComponent)
+        export.timeRange = range
+        try await export.export(to: made, as: type)
+        if files.fileExists(atPath: destination.path) {
+            _ = try files.replaceItemAt(destination, withItemAt: made)
+        } else {
+            try files.moveItem(at: made, to: destination)
+        }
+    }
+}
+
+/// A picture that fits its room until it is pinched, double-clicked or scrolled with ⌘ held.
+final class ZoomView: NSScrollView {
+    private let picture = PictureView()
+
+    init() {
+        super.init(frame: .zero)
+        let clip = CenteringClipView()
+        clip.drawsBackground = false
+        contentView = clip
+        drawsBackground = false
+        documentView = picture
+        allowsMagnification = true
+        hasHorizontalScroller = true
+        hasVerticalScroller = true
+        scrollerStyle = .overlay
+        maxMagnification = 16
+        minMagnification = 0.01
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    fileprivate func show(_ image: CGImage, size: CGSize, frames: Data?, backing: NSColor?) {
+        picture.setFrameSize(size)
+        picture.show(image, frames: frames, backing: backing)
+        fit()
+    }
+
+    private var fitting: CGFloat {
+        let size = picture.frame.size
+        guard size.width > 0, bounds.width > 0, bounds.height > 0 else { return 1 }
+        return MarkdownImage.enlarged(size, in: bounds.size).width / size.width
+    }
+
+    /// Whether it still shows whole, so a resized window should refit it.
+    private var isFitted = true
+
+    func fit() {
+        magnification = fitting
+        isFitted = true
+    }
+
+    func zoom(by factor: CGFloat, at point: CGPoint? = nil) {
+        let wanted = min(maxMagnification, max(min(fitting, 1), magnification * factor))
+        let center = point ?? CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+        setMagnification(wanted, centeredAt: center)
+        isFitted = abs(wanted - fitting) < 0.001
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if isFitted { fit() }
+    }
+
+    override func magnify(with event: NSEvent) {
+        super.magnify(with: event)
+        isFitted = false
+        if event.phase == .ended, magnification <= fitting { fit() }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard event.modifierFlags.contains(.command) else { return super.scrollWheel(with: event) }
+        zoom(by: 1 + event.scrollingDeltaY / 100, at: picture.convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = picture.convert(event.locationInWindow, from: nil)
+        guard picture.bounds.contains(point) else { return superview?.mouseDown(with: event) ?? () }
+        guard event.clickCount == 2 else { return }
+        if isFitted { zoom(by: 2.5, at: point) } else { fit() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !isFitted else { return }
+        let origin = contentView.bounds.origin
+        contentView.scroll(to: contentView.constrainBoundsRect(CGRect(
+            x: origin.x - event.deltaX / magnification, y: origin.y - event.deltaY / magnification,
+            width: contentView.bounds.width, height: contentView.bounds.height)).origin)
+        reflectScrolledClipView(contentView)
+    }
+}
+
+/// The picture under a `ZoomView`: a layer, so zooming never draws it again.
+private final class PictureView: NSView {
+    private var animated: AnimatedImageLayer?
+
+    override var isFlipped: Bool { true }
+
+    func show(_ image: CGImage, frames: Data?, backing: NSColor?) {
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        layer?.contents = image
+        layer?.contentsGravity = .resize
+        layer?.backgroundColor = backing?.cgColor
+        guard let frames else { return }
+        let made = AnimatedImageLayer(data: frames, view: self, isAskedFor: true)
+        made.frame = bounds
+        layer?.addSublayer(made)
+        animated = made
+        made.update()
+    }
+
+    // The scroll view handles the mouse.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Keeps a document smaller than its scroll view in the middle.
+private final class CenteringClipView: NSClipView {
+    override var isFlipped: Bool { true }
+
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposed)
+        guard let size = documentView?.frame.size else { return rect }
+        if size.width < rect.width { rect.origin.x = (size.width - rect.width) / 2 }
+        if size.height < rect.height { rect.origin.y = (size.height - rect.height) / 2 }
+        return rect
+    }
+}
