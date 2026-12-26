@@ -558,8 +558,10 @@ private struct SidebarSessionList: View, Equatable {
         hasRunningTray: Bool
     ) -> some View {
         let archived = resources.sessionHistory.archivedHistory.count
+        let facts = workspace.rowFacts
         return DoneFooter(
             count: (done.first?.liveCount ?? 0) + list.olderCount,
+            unread: done.reduce(0) { $0 + $1.entries.count { facts.isUnread($0.row) } },
             hasRunningTray: hasRunningTray,
             revealSignal: list.revealSelectionSignal,
             collapsed: $doneCollapsed,

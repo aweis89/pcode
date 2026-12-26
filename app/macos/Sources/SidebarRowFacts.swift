@@ -240,12 +240,11 @@ struct SidebarRowFacts {
         return SessionDone.isDone(
             mark: doneMarks[id], turns: historyByID[id]?.turns ?? row.sessionTurns ?? 0,
             activity: activity, runningCommands: runningCommands(for: row),
-            isUnread: isUnread(row), isPinned: isPinned,
-            needsAction: workNeedsAction(id),
+            isPinned: isPinned, needsAction: workNeedsAction(id),
             lastActivity: recentActivityDate(for: row), now: now, quietDays: doneAfterDays)
     }
 
-    /// Whether `row` counts as done, or will once it is read: marked, or unused for the quiet period.
+    /// Whether `row` counts as done once idle: marked, or unused for the quiet period.
     func isMarkedDoneOrQuiet(_ id: String, row: SidebarRow, now: Date = Date()) -> Bool {
         let mark = doneMarks[id]
         return mark?.done == true || !SessionDone.isRecent(
