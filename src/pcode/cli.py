@@ -96,6 +96,10 @@ def main() -> None:
         from pcode.review_github import branch_status
 
         sys.exit(branch_status(sys.argv[2:]))
+    if sys.argv[1:2] == ["--branch-update"]:
+        from pcode.branch_update import main as branch_update
+
+        sys.exit(branch_update(sys.argv[2:]))
     if sys.argv[1:2] == ["--board-completion"]:
         from pcode.board_completion import main as board_completion
 

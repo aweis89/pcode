@@ -93,6 +93,23 @@ struct WorkGlance: Equatable {
         return hours < 48 ? "\(hours)h ago" : "\(hours / 24)d ago"
     }
 
+    static func status(of pr: BranchPR, checkedAt: Date?, now: Date = Date()) -> Status {
+        let work = pr.snapshot
+        return status(of: SessionResults.PullRequest(
+            number: pr.number, title: pr.title, url: work.prURL, status: nil, state: pr.state, isDraft: pr.isDraft,
+            checksLabel: work.checksLabel, reviewLabel: work.githubReviewLabel, checkedAt: checkedAt), now: now)
+    }
+
+    /// Without the pull request's number, where a link beside it says `number` already.
+    func omittingNumber(_ number: Int?) -> Self {
+        guard let number, let status, status.text.hasPrefix("#\(number) ") else { return self }
+        var glance = self
+        glance.status = Status(
+            text: String(status.text.dropFirst("#\(number) ".count)), symbol: status.symbol, tone: status.tone,
+            help: status.help)
+        return glance
+    }
+
     private static func status(of pr: SessionResults.PullRequest, now: Date) -> Status {
         var status = currentStatus(of: pr)
         if pr.state != .merged, pr.state != .closed, let age = age(pr.checkedAt, now: now) {
@@ -742,15 +759,18 @@ struct WorkTitleStatus: View {
     /// In Peek there is no Inspector to open files in.
     var inPeek = false
     var showsWords = true
+    /// The pull request a link beside this names.
+    var linkedPullRequest: Int?
     var onShow: (() -> Void)?
     @ObservedObject private var watch: WorkWatch
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     init(
         pane: SessionPane, workspace: Workspace, inPeek: Bool = false, showsWords: Bool = true,
-        onShow: (() -> Void)? = nil
+        linkedPullRequest: Int? = nil, onShow: (() -> Void)? = nil
     ) {
         self.showsWords = showsWords
+        self.linkedPullRequest = linkedPullRequest
         self.pane = pane
         self.workspace = workspace
         self.inPeek = inPeek
@@ -759,7 +779,7 @@ struct WorkTitleStatus: View {
     }
 
     var body: some View {
-        WorkStatusButton(glance: watch.glance, showsWords: showsWords, onShow: onShow) { close in
+        WorkStatusButton(glance: watch.glance?.omittingNumber(linkedPullRequest), showsWords: showsWords, onShow: onShow) { close in
             WorkDetails {
                 PaneResultView(
                     pane: pane, workspace: workspace, scope: .work, theme: .make(for: surfaceColors),

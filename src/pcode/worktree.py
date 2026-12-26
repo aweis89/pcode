@@ -709,6 +709,9 @@ def _merge(worktree: Worktree) -> str:
             f"{', '.join(conflicted) or worktree.path}; /worktree resolve has the model fix "
             "them, then run this again"
         )
+    if (now := mainline_branch(worktree.main)) != mainline:
+        # Switched meanwhile, from the app's title bar or a terminal: it would move instead.
+        raise WorktreeError(f"{worktree.main} switched from {mainline} to {now}; run this again")
     result = _git(worktree.main, "merge", "--ff-only", worktree.branch, check=False)
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
