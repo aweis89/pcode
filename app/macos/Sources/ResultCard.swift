@@ -442,7 +442,7 @@ struct ResultCard: View {
     private func pullRequestBlock(_ pr: SessionResults.PullRequest, canReview: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "arrow.triangle.pull")
+                Image(symbol: GitHubSymbol.pullRequest)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 Text(verbatim: "#\(pr.number)")
@@ -622,7 +622,7 @@ struct ResultCard: View {
         Button { openURL(pr.url) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "arrow.triangle.pull")
+                    Image(symbol: GitHubSymbol.pullRequest)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                     Text(verbatim: "#\(pr.number)").font(.system(size: 12.5, weight: .semibold).monospacedDigit())
@@ -665,7 +665,7 @@ struct ResultCard: View {
 
     @ViewBuilder private func stateChip(_ state: BranchPR.State?, isDraft: Bool) -> some View {
         switch state {
-        case .merged: chip("Merged", systemImage: "arrow.triangle.merge", tint: .green)
+        case .merged: chip("Merged", systemImage: GitHubSymbol.merge, tint: .green)
         case .closed: chip("Closed", systemImage: "xmark.circle", tint: .red)
         case .open where isDraft: chip("Draft", systemImage: "pencil.circle", tint: .secondary)
         case .open: chip("Open", systemImage: "circle.dotted", tint: .green)
@@ -675,7 +675,7 @@ struct ResultCard: View {
 
     private func chip(_ label: String, systemImage: String, tint: Color) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: systemImage).font(.system(size: 9.5, weight: .semibold))
+            Image(symbol: systemImage).font(.system(size: 9.5, weight: .semibold))
             Text(label).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
         }
         .foregroundStyle(tint)

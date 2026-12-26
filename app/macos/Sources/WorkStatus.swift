@@ -6,6 +6,19 @@ import SwiftUI
 // title bar, beside the name above a split's column, and in Peek's header. Clicking it opens
 // the details.
 
+/// GitHub's own pull request icons (Octicons), in the asset catalog: SF Symbols has none like them.
+enum GitHubSymbol {
+    static let pullRequest = "GitHub/git-pull-request"
+    static let merge = "GitHub/git-merge"
+}
+
+extension Image {
+    /// A `GitHubSymbol`, else an SF Symbol. Both take their size from the font; GitHub's have one weight.
+    init(symbol: String) {
+        if symbol.hasPrefix("GitHub/") { self.init(symbol) } else { self.init(systemName: symbol) }
+    }
+}
+
 /// The changes and pull request at a glance.
 struct WorkGlance: Equatable {
     struct Status: Equatable {
@@ -111,7 +124,7 @@ struct WorkGlance: Equatable {
         let help = [pr.title, pr.checksLabel, pr.reviewLabel].filter { !$0.isEmpty }.joined(separator: "\n")
         switch pr.state {
         case .merged:
-            return Status(text: "\(number) Merged", symbol: "arrow.triangle.merge", tone: .good, help: help)
+            return Status(text: "\(number) Merged", symbol: GitHubSymbol.merge, tone: .good, help: help)
         case .closed:
             return Status(text: "\(number) Closed", symbol: "xmark.circle", tone: .neutral, help: help)
         case .open, nil:
@@ -129,7 +142,7 @@ struct WorkGlance: Equatable {
         if checks.contains("passed") || checks.contains("success") {
             return Status(text: "\(number) Checks", symbol: "checkmark.circle.fill", tone: .good, help: help)
         }
-        return Status(text: "\(number) Open", symbol: "arrow.triangle.pull", tone: .neutral, help: help)
+        return Status(text: "\(number) Open", symbol: GitHubSymbol.pullRequest, tone: .neutral, help: help)
     }
 
     private static func status(of merge: MergeState) -> Status {
@@ -141,7 +154,7 @@ struct WorkGlance: Equatable {
         case .merged(_, let pushed):
             return pushed == false
                 ? Status(text: "Not pushed", symbol: "arrow.up.circle", tone: .attention, help: merge.detail)
-                : Status(text: "Merged", symbol: "arrow.triangle.merge", tone: .good, help: merge.detail)
+                : Status(text: "Merged", symbol: GitHubSymbol.merge, tone: .good, help: merge.detail)
         }
     }
 
@@ -696,7 +709,7 @@ struct WorkStatusButton<Details: View>: View {
             }
             if let status = glance.status {
                 HStack(spacing: 3) {
-                    Image(systemName: status.symbol).font(.system(size: 9.5, weight: .semibold))
+                    Image(symbol: status.symbol).font(.system(size: 9.5, weight: .semibold))
                     if showsText { Text(status.text) }
                 }
                 .foregroundStyle(status.tone.tint)
@@ -704,7 +717,7 @@ struct WorkStatusButton<Details: View>: View {
             }
             if glance.otherPullRequests > 0 {
                 HStack(spacing: 2) {
-                    Image(systemName: "arrow.triangle.pull").font(.system(size: 9.5, weight: .semibold))
+                    Image(symbol: GitHubSymbol.pullRequest).font(.system(size: 9.5, weight: .semibold))
                     if let count = glance.otherPullRequestsText { Text(verbatim: count) }
                 }
                 .foregroundStyle(.secondary)
