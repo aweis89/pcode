@@ -121,16 +121,20 @@ def save_paste(data: bytes) -> Path:
     Pastes older than `PASTE_DAYS` are removed on the way: a session that still
     names one gets a note that the file is gone, which is all a prompt holds.
     """
-    folder = pastes_path()
+    return save_image(pastes_path(), f"paste-{hashlib.sha256(data).hexdigest()[:12]}.png", data)
+
+
+def save_image(folder: Path, name: str, data: bytes) -> Path:
+    """Write `data` as `folder/name`, removing what `PASTE_DAYS` has passed for there."""
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     cutoff = time.time() - PASTE_DAYS * 24 * 60 * 60
-    for old in folder.glob("paste-*.png"):
+    for old in folder.glob(f"{name.partition('-')[0]}-*"):
         try:
             if old.stat().st_mtime < cutoff:
                 old.unlink()
         except OSError:
             pass
-    path = folder / f"paste-{hashlib.sha256(data).hexdigest()[:12]}.png"
+    path = folder / name
     # A screenshot can hold anything that was on screen: readable by you only.
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "wb") as file:

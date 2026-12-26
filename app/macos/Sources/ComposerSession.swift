@@ -285,6 +285,8 @@ final class ComposerSession: ObservableObject {
     @Published private(set) var draftMode: ComposerDraftMode = .normal
     /// Transcript text the next message asks about, shown above the editor.
     @Published var quotes: [ComposerQuote] = []
+    /// The pictures the draft names, shown above the editor.
+    @Published var draftImages: [PromptImages.Reference] = []
     /// The sent prompt being changed in the editor, if any (`PromptEdit.swift`).
     @Published var promptEdit: PromptEdit?
     /// The user has sent something from this composer: a prompt, a `!command`, or a

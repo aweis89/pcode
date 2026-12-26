@@ -138,7 +138,7 @@ struct PendingPromptText: View {
     }
 
     private func prose(_ text: String) -> some View {
-        Text(text)
+        Text(PromptImages.displayText(text))
             .font(font)
             .foregroundStyle(foreground.opacity(0.92))
             .lineLimit(3)

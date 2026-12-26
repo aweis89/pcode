@@ -44,7 +44,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai_harness.sub_agents import DelegatedTask
 
-from pcode import change_events, retries
+from pcode import change_events, retries, tool_pictures
 from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
 from pcode.background_delegation import DelegationDelivered, DelegationDetached
 from pcode.cache_warnings import CacheBustEvent
@@ -726,6 +726,7 @@ async def stream_child_activity(_ctx, events):
                     else ""
                 ),
                 exit_code=exit_code,
+                picture=await asyncio.to_thread(tool_pictures.keep, event),
                 result=capture(event.part.content),
                 run_id=parent.run_id or "",
                 outcome=outcome,

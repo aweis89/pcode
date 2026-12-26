@@ -34,6 +34,7 @@ extension ComposerSession {
             self.completion.update(text: textView.string, caret: textView.selectedRange().location)
         }
         textView.onPasteImage = { [weak self] board in self?.pasteImage(from: board) ?? false }
+        textView.onImagesChange = { [weak self] images in self?.draftImages = images }
         textView.dictationTarget = self
         textView.onDictationKey = { [weak self] event, keyEquivalent in
             guard let self, Thread.isMainThread else { return false }
@@ -221,6 +222,12 @@ extension ComposerSession {
         if state.imageInput == false, pasted.contains(where: { $0.unsendable == nil && $0.isImage }) {
             showToast("\(state.model) does not accept images. Switch models before sending to have it seen.", seconds: 5)
         }
+        focus()
+    }
+
+    /// Take a picture out of the draft, as its × does.
+    func removeDraftImage(_ file: URL) {
+        textView?.removeImages(of: file)
         focus()
     }
 

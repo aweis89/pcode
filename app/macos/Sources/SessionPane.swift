@@ -560,7 +560,7 @@ final class SessionPane: ObservableObject, Identifiable {
                     activeWorkerAfterTurnEnd.removeAll()
                 }
             case .toolStarted(_, _, let name, _, _, _, _, _, _, _, _, _, _, _),
-                 .toolSummary(_, _, let name, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                 .toolSummary(_, _, let name, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
                 if mainOpen && !sideOpen && ToolGrouper.isDelegateTool(name) {
                     mainHasSubAgents = true
                 }
@@ -593,7 +593,7 @@ final class SessionPane: ObservableObject, Identifiable {
             detail: _, command: _, failed: let failed, elapsedSeconds: _, error: _,
             result: let result, isBackgroundJob: let isBackgroundJob, exitCode: _,
             isJobFinished: let isJobFinished, toolKind: _, mcpServer: _, mcpTool: _,
-            outcome: _, purpose: _
+            outcome: _, purpose: _, picture: _
         ):
             if isBackgroundJob
                 || isJobFinished

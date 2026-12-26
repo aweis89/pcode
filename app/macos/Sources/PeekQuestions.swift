@@ -90,7 +90,7 @@ private struct EarlierQuestionRow: View {
                         .frame(width: Self.indent, alignment: .leading)
                     Text(verbatim: expanded
                         ? question.prompt
-                        : ConversationTurnNode.singleLineExcerpt(question.prompt, limit: 300))
+                        : ConversationTurnNode.singleLineExcerpt(PromptImages.displayText(question.prompt), limit: 300))
                         .font(.system(size: 12))
                         .foregroundStyle(expanded ? .primary : .secondary)
                         .lineLimit(expanded ? nil : 2)

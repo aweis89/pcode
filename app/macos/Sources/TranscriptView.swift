@@ -5225,6 +5225,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 selectedRange: localSel,
                 bandColumn: bandColumn,
                 promptText: item.promptSource == "event_group" ? "" : text,
+                images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
+                showsImages: !attributedCache.isMeasuringOffscreen,
+                onAskAbout: onAskAbout,
                 turnActions: actions,
                 siblingActions: siblings,
                 event: event,
@@ -6502,6 +6505,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     theme: theme,
                     baseWeight: baseWeight,
                     inlineCodeFill: codePillFill))
+                PromptImages.label(out, of: trimmedText, color: theme.accent)
             }
         }
         attributedCache.store(out, for: id)

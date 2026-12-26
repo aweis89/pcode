@@ -119,6 +119,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     private let bottomCollapseButton = NSButton()
     private let bottomDivider = CALayer()
     let delegateAccentRail = CALayer()
+    /// The picture this call showed the agent: small beside the line, larger once expanded.
+    let pictures = RowPictures()
+    private var picture: ThumbnailView?
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
     private var lastTheme: TranscriptTheme?
@@ -189,6 +192,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         copyButton.action = #selector(copyPressed)
         copyButton.isHidden = true
         addSubview(copyButton)
+        addSubview(pictures)
 
         inspectButton.isBordered = false
         inspectButton.title = ""
@@ -275,6 +279,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         onToggle = nil
         onInspect = nil
         currentCall = nil
+        _ = hidePicture()
+        pictures.show([], beside: .zero)
         lastIsExpanded = false
         lastCanExpand = false
         showsCopy = false
@@ -288,6 +294,26 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         CATransaction.setDisableActions(true)
         delegateAccentRail.isHidden = true
         CATransaction.commit()
+    }
+
+    /// Under an expanded card's text; how much taller it makes the card.
+    private func showPicture(_ path: String, at origin: CGPoint, width: CGFloat) -> CGFloat {
+        let file = URL(fileURLWithPath: path)
+        let shown = picture?.file == file ? picture! : ThumbnailView(file: file, label: "what the agent saw")
+        if shown !== picture {
+            _ = hidePicture()
+            addSubview(shown)
+            picture = shown
+        }
+        let size = ThumbnailGrid.size(count: 1, width: width)
+        shown.frame = CGRect(origin: origin, size: size)
+        return size.height + Self.expandedBottomPad
+    }
+
+    private func hidePicture() -> CGFloat {
+        picture?.removeFromSuperview()
+        picture = nil
+        return 0
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -700,6 +726,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         let controlsWidth = header.controlsWidth(count: controlCount)
             + (showsCopy ? copyWidth + header.controlGap : 0)
 
+        let picturesWidth = isExpanded || call.picture.isEmpty ? 0 : RowPictures.width(count: 1)
         let textX = header.textX
         // Reserve controls on rows with a visible clock or resting metadata so hovering never moves either.
         let reserveControls: CGFloat = (lastHovered || durationWidth != nil || restingMeta != nil) ? controlsWidth : 0
@@ -707,7 +734,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         // then falls back to its shorter resting tag (e.g. "exit 2"), then goes, once the text
         // would be left less than `minCollapsedTextWidth`.
         let metaRoom = floor(header.maxTextWidth(
-            rowWidth: width, metaWidth: 0, durationWidth: durationWidth, controlsWidth: reserveControls)
+            rowWidth: width - picturesWidth, metaWidth: 0, durationWidth: durationWidth, controlsWidth: reserveControls)
             - Self.minCollapsedTextWidth)
         let badgeWidth: CGFloat? = badgeIdentity.flatMap { identity in
             let intrinsic = DelegateModelBadgeView.intrinsicWidth(for: identity.displayName)
@@ -731,7 +758,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         let metaLabelWidth = resolvedMeta?.width
         let metaWidth = badgeWidth ?? metaLabelWidth
         let maxTextWidth = header.maxTextWidth(
-            rowWidth: width,
+            rowWidth: width - picturesWidth,
             metaWidth: metaWidth,
             durationWidth: durationWidth,
             controlsWidth: reserveControls)
@@ -748,7 +775,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         let contentHeight = isExpanded
             ? max(header.height, textHeight + topPad + Self.expandedBottomPad)
             : max(header.height, textHeight + topPad * 2)
-        let totalHeight = contentHeight + (showBottomCollapse ? Self.bottomCollapseBarHeight : 0)
+        let pictureHeight = isExpanded && !call.picture.isEmpty
+            ? showPicture(call.picture, at: CGPoint(x: textX, y: contentHeight), width: textWidth) : hidePicture()
+        let totalHeight = contentHeight + pictureHeight + (showBottomCollapse ? Self.bottomCollapseBarHeight : 0)
 
         glyphView.frame = header.glyphFrame(headerHeight: header.height, typography: typography)
         glyphView.configure(
@@ -825,7 +854,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
         // Hover-only controls sit right after the highlight: open in inspector, then copy.
         // (An expanded card's header can be wider than the room left; keep them inside.)
-        var controlsX = header.controlsStartX(layout: layout, rowWidth: width, controlsWidth: controlsWidth)
+        var controlsX = header.controlsStartX(
+            layout: layout, rowWidth: width - picturesWidth, controlsWidth: controlsWidth) + picturesWidth
+        pictures.show(picturesWidth > 0 ? [call.picture] : [], beside: layout.hugRect)
         var controls = CGRect.zero
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
@@ -1134,6 +1165,8 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     let textView = TextKit2BlockView()
     let glyphView = RowDisclosureGlyph()
     let elapsedLabel = NSTextField(labelWithString: "")
+    /// The newest pictures its calls showed the agent.
+    let pictures = RowPictures()
     let inspectButton = NSButton()
     let tapButton = DisclosureHeaderButton()
     private var onToggle: (() -> Void)?
@@ -1187,6 +1220,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         inspectButton.action = #selector(inspectPressed)
         inspectButton.isHidden = true
         addSubview(inspectButton)
+        addSubview(pictures)
     }
 
     @available(*, unavailable)
@@ -1242,6 +1276,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         primaryTextView?.inkSweepFrontier = nil
         layer?.removeAllAnimations()
         glyphView.reset()
+        pictures.show([], beside: .zero)
         elapsedLabel.isHidden = true
         elapsedLabel.stringValue = ""
         inspectButton.isHidden = true
@@ -1478,8 +1513,12 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         let elapsedText = liveHeading == nil ? payload.rowElapsedText : nil
         let durationWidth = elapsedText.map(header.durationWidth)
         let controlsWidth = header.controlsWidth(count: onInspect != nil ? 1 : 0)
+        // A finished turn's one line stays plain, and a live one changes too often.
+        let seen = payload.isWorkGroup || payload.isExpanded || liveHeading != nil || !payload.windowEntries.isEmpty
+            ? [] : RowPictures.newest(in: payload.entries)
+        let picturesWidth = RowPictures.width(count: seen.count)
         let textWidth = header.maxTextWidth(
-            rowWidth: width,
+            rowWidth: width - picturesWidth,
             durationWidth: durationWidth,
             controlsWidth: lastHovered || durationWidth != nil ? controlsWidth : 0)
         let measuredHeight = textView.configure(attributedText: attributedText, width: textWidth)
@@ -1534,6 +1573,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             blockWidth: windowRowCount > 0 ? header.usedWidth(of: textView, lines: windowRowCount + 1) : nil,
             blockMaxY: windowRowCount > 0 ? textY + textHeight : nil)
         hugRect = layout.hugRect.offsetBy(dx: 0, dy: summaryY)
+        pictures.show(seen, beside: hugRect)
 
         if let elapsedText, let frame = layout.durationFrame {
             elapsedLabel.stringValue = elapsedText
@@ -1553,7 +1593,8 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
                                           accessibilityDescription: inspectButton.toolTip)?.withSymbolConfiguration(symCfg)
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(
-                x: header.controlsStartX(layout: layout, rowWidth: width, controlsWidth: controlsWidth),
+                x: header.controlsStartX(
+                    layout: layout, rowWidth: width - picturesWidth, controlsWidth: controlsWidth) + picturesWidth,
                 y: summaryY + layout.headerMidY - header.controlSize * 0.5,
                 width: header.controlSize,
                 height: header.controlSize)

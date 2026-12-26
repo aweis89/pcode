@@ -272,6 +272,8 @@ struct PeekToolCall: Identifiable, Equatable {
     /// Real line count of a live `CommandOutput` snapshot before `capTailLines` clipped
     /// `output` to the tail window, so the trailing label never stalls at the cap.
     let outputLineCount: Int?
+    /// Where the picture this call showed the agent is kept, or empty.
+    var picture = ""
 
     init(
         id: Int,
@@ -294,8 +296,10 @@ struct PeekToolCall: Identifiable, Equatable {
         outputLineCount: Int? = nil,
         workerIdentity: WorkerIdentity? = nil,
         workerID: String? = nil,
-        workerPrompt: WorkerPrompt? = nil
+        workerPrompt: WorkerPrompt? = nil,
+        picture: String = ""
     ) {
+        self.picture = picture
         self.workerIdentity = workerIdentity
         self.workerID = workerID
         self.workerPrompt = workerPrompt
@@ -684,7 +688,7 @@ struct PeekToolCall: Identifiable, Equatable {
         if isRunning && isShellLike { return true }
         if isDelegate && (nestedSummary?.totalCount ?? 0) > 0 { return true }
         let summary = summaryText
-        return summary.count > 90 || summary.contains("\n") || !output.isEmpty
+        return summary.count > 90 || summary.contains("\n") || !output.isEmpty || !picture.isEmpty
     }
 
     var formattedElapsed: String? {
@@ -885,7 +889,8 @@ enum TranscriptLoader {
                     elapsedSeconds: elapsed,
                     command: command,
                     exitCode: PeekToolCall.exitCode(from: record["exit_code"]),
-                    workerPrompt: workerPrompt)
+                    workerPrompt: workerPrompt,
+                    picture: record["picture"] as? String ?? "")
                 if let start {
                     turns[start.turn].blocks[start.block] = .tool(call)
                 } else {

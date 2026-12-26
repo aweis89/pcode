@@ -18,12 +18,20 @@ final class MediaViewer: NSView {
     private let detail = NSTextField(labelWithString: "")
     private let header = NSStackView()
     private lazy var askButton = MediaIconButton("text.bubble", "Ask About This") { [weak self] in self?.askAbout() }
+    private lazy var areaButton = MediaIconButton("rectangle.dashed", "Ask about part of this (drag a box)") { [weak self] in
+        self?.toggleArea()
+    }
     private lazy var trimButton = MediaIconButton("scissors", "Trim and save a copy") { [weak self] in self?.trim() }
     private lazy var moreButton = MediaIconButton("ellipsis", "More") { [weak self] in self?.showMenu() }
     private lazy var closeButton = MediaIconButton("xmark", "Close") { [weak self] in self?.onDismiss() }
     private lazy var previous = MediaIconButton("chevron.left", "Previous") { [weak self] in self?.step(-1) }
     private lazy var next = MediaIconButton("chevron.right", "Next") { [weak self] in self?.step(1) }
     private var stage: NSView?
+    /// Shown while the reader draws a box to ask about.
+    private(set) var area: AreaSelector?
+    /// The picture showing, at the size it was read, and the paper behind it.
+    private var picture: (image: CGImage, backing: NSColor?)?
+    private var text: PictureText?
     /// One file is read at a time, and one stepped past is not read at all.
     private static let reader = DispatchQueue(label: "pcode.media-viewer", qos: .userInitiated)
     private var reading: DispatchWorkItem?
@@ -54,7 +62,7 @@ final class MediaViewer: NSView {
         header.spacing = 8
         let gap = NSView()
         gap.setContentHuggingPriority(.init(1), for: .horizontal)
-        for view in [title, detail, gap, askButton, trimButton, moreButton, closeButton] {
+        for view in [title, detail, gap, askButton, areaButton, trimButton, moreButton, closeButton] {
             header.addArrangedSubview(view)
         }
         askButton.isHidden = ask == nil
@@ -62,7 +70,7 @@ final class MediaViewer: NSView {
         previous.isHidden = files.count < 2
         next.isHidden = files.count < 2
         // Tab goes round the buttons here, and VoiceOver stays off the covered conversation.
-        let ring = [self, askButton, trimButton, moreButton, closeButton, previous, next]
+        let ring = [self, askButton, areaButton, trimButton, moreButton, closeButton, previous, next]
         for (view, following) in zip(ring, ring.dropFirst() + [self]) { view.nextKeyView = following }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -78,6 +86,9 @@ final class MediaViewer: NSView {
     /// Stop whatever is playing or loaded.
     func close() {
         reading?.cancel()
+        endArea()
+        picture = nil
+        text = nil
         // A trim moves the clip about; go back to where it was before one.
         player?.leave(at: trimmingFrom)
         trimmingFrom = nil
@@ -95,6 +106,7 @@ final class MediaViewer: NSView {
         setAccessibilityLabel(file.lastPathComponent)
         toolTip = nil
         trimButton.isHidden = true
+        areaButton.isHidden = true
         MediaPlayer.pauseOthers(than: borrowed)
         naturalSize = nil
         showDetail(nil)
@@ -116,6 +128,7 @@ final class MediaViewer: NSView {
             show(view)
             describe()
             trimButton.isHidden = kind != .video
+            areaButton.isHidden = ask == nil || kind != .video
         case .pdf:
             let view = PDFView()
             view.autoScales = true
@@ -182,9 +195,18 @@ final class MediaViewer: NSView {
         } then: { viewer, read in
             guard let size = read.size, let picture = read.picture else { return viewer.showQuickLook() }
             viewer.naturalSize = size
-            zoom.show(
-                picture, size: size, frames: read.frames,
-                backing: MarkdownImageButton.backing(inkLightness: read.ink, isDark: true))
+            let backing = MarkdownImageButton.backing(inkLightness: read.ink, isDark: true)
+            zoom.show(picture, size: size, frames: read.frames, backing: backing)
+            viewer.picture = (picture, backing)
+            // Words in a moving picture would not stay where they were read.
+            if read.frames == nil, let text = PictureText(picture) {
+                viewer.text = text
+                zoom.add(text)
+            }
+            if viewer.ask != nil {
+                viewer.areaButton.isHidden = false
+                zoom.onFittedDrag = { [weak viewer] in viewer?.dragArea($0, from: $1) }
+            }
             viewer.showDetail(isVector ? "SVG" : "\(picture.width) × \(picture.height)")
             viewer.needsLayout = true
         }
@@ -225,6 +247,11 @@ final class MediaViewer: NSView {
         previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
         next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
         stage?.frame = stageFrame(in: area)
+        if let selector = self.area, let stage {
+            selector.frame = bounds
+            selector.limits = showing(in: stage)
+            if selector.area.map({ !selector.limits.contains($0) }) == true { selector.clear() }
+        }
     }
 
     private func stageFrame(in area: CGRect) -> CGRect {
@@ -270,6 +297,7 @@ final class MediaViewer: NSView {
         guard modifiers.isEmpty else { return false }
         switch event.keyCode {
         case 53 where trimmingFrom != nil: cancelTrim()
+        case 53 where area != nil: endArea()
         case 53: onDismiss()
         // In a clip the arrows step through its frames.
         case 123 where !(stage is AVPlayerView): step(-1)
@@ -314,8 +342,90 @@ final class MediaViewer: NSView {
     private var time: CMTime? { MarkdownImage.Kind(file).plays ? player?.currentTime() : nil }
 
     private func askAbout() {
-        guard let quote = MediaActions.quote(file, at: time) else { return }
+        guard let quote = selectedText.flatMap({ quoted($0) }) ?? MediaActions.quote(file, at: time) else { return }
         finish(asking: quote)
+    }
+
+    /// Text the reader selected in a document or a picture.
+    private var selectedText: String? {
+        let words = (stage as? PDFView)?.currentSelection?.string ?? text?.selected
+        return words.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
+    }
+
+    private func quoted(_ words: String) -> ComposerQuote? {
+        let page = (stage as? PDFView).flatMap { view in
+            view.currentSelection?.pages.first.flatMap { view.document?.index(for: $0) }
+        }
+        let place = page.map { ", page \($0 + 1)" } ?? ""
+        return ComposerQuote(text: "\(words)\n(from \(file.lastPathComponent)\(place): \(file.path))", origin: .reply)
+    }
+
+    // MARK: Asking about an area
+
+    private func toggleArea() {
+        if area == nil { beginArea() } else { endArea() }
+    }
+
+    @discardableResult private func beginArea() -> AreaSelector? {
+        guard ask != nil, let stage, trimmingFrom == nil, picture != nil || stage is AVPlayerView else { return nil }
+        // The box is on one frame.
+        player?.pause()
+        let selector = AreaSelector()
+        selector.onCancel = { [weak self] in self?.endArea() }
+        selector.onAsk = { [weak self] in self?.ask(aboutArea: $0) }
+        addSubview(selector, positioned: .below, relativeTo: header)
+        area = selector
+        areaButton.contentTintColor = .controlAccentColor
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        window?.invalidateCursorRects(for: selector)
+        return selector
+    }
+
+    private func endArea() {
+        area?.removeFromSuperview()
+        area = nil
+        areaButton.contentTintColor = .white
+    }
+
+    /// A drag across a picture that shows whole has nothing to pan, so it draws a box.
+    private func dragArea(_ event: NSEvent, from start: NSPoint) {
+        if event.type == .leftMouseUp { return area?.end() ?? () }
+        if area == nil { beginArea()?.begin(at: convert(start, from: nil)) }
+        area?.extend(to: convert(event.locationInWindow, from: nil))
+    }
+
+    /// Where the picture itself is, without the room around it.
+    private func showing(in stage: NSView) -> CGRect {
+        guard let zoom = stage as? ZoomView else {
+            return (stage as? AVPlayerView).map { convert($0.videoBounds, from: $0) } ?? stage.frame
+        }
+        return convert(zoom.pictureBounds, from: zoom.pictureView).intersection(stage.frame)
+    }
+
+    private func ask(aboutArea box: CGRect) {
+        guard let stage else { return }
+        let whole = (stage as? ZoomView).map { convert($0.pictureBounds, from: $0.pictureView) } ?? showing(in: stage)
+        guard whole.width > 0, whole.height > 0 else { return }
+        let unit = CGRect(
+            x: (box.minX - whole.minX) / whole.width, y: (box.minY - whole.minY) / whole.height,
+            width: box.width / whole.width, height: box.height / whole.height)
+        let picture = picture, time = time
+        read { file -> ComposerQuote? in
+            guard let image = picture?.image ?? time.flatMap({ MarkdownImage.frame(of: file, at: $0, maxPixels: 8192) })
+            else { return nil }
+            let pixels = MediaArea.pixels(unit, of: image)
+            return MediaArea.save(pixels, of: image, backing: picture?.backing?.cgColor).flatMap {
+                MediaArea.quote(
+                    pixels, of: CGSize(width: image.width, height: image.height), in: file, at: time?.seconds, saved: $0)
+            }
+        } then: { viewer, quote in
+            guard let quote else {
+                viewer.showDetail("Couldn’t copy that area")
+                return viewer.endArea()
+            }
+            viewer.finish(asking: quote)
+        }
     }
 
     private func finish(asking quote: ComposerQuote) {
@@ -450,6 +560,15 @@ enum MediaTrim {
 /// A picture that fits its room until it is pinched, double-clicked or scrolled with ⌘ held.
 final class ZoomView: NSScrollView {
     private let picture = PictureView()
+    /// A drag while the whole picture shows, with where in the window it began; the last event
+    /// is the button coming up.
+    var onFittedDrag: ((NSEvent, NSPoint) -> Void)?
+    private var fittedDragStart: NSPoint?
+    private var isDragging = false
+
+    var pictureView: NSView { picture }
+    var pictureBounds: CGRect { picture.bounds }
+    func add(_ text: PictureText) { picture.add(text) }
 
     init() {
         super.init(frame: .zero)
@@ -514,11 +633,18 @@ final class ZoomView: NSScrollView {
     override func mouseDown(with event: NSEvent) {
         let point = picture.convert(event.locationInWindow, from: nil)
         guard picture.bounds.contains(point) else { return superview?.mouseDown(with: event) ?? () }
+        fittedDragStart = isFitted && event.clickCount == 1 ? event.locationInWindow : nil
         guard event.clickCount == 2 else { return }
         if isFitted { zoom(by: 2.5, at: point) } else { fit() }
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let start = fittedDragStart, let onFittedDrag {
+            let moved = hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y)
+            guard isDragging || moved > 4 else { return }
+            isDragging = true
+            return onFittedDrag(event, start)
+        }
         guard !isFitted else { return }
         let origin = contentView.bounds.origin
         contentView.scroll(to: contentView.constrainBoundsRect(CGRect(
@@ -526,13 +652,26 @@ final class ZoomView: NSScrollView {
             width: contentView.bounds.width, height: contentView.bounds.height)).origin)
         reflectScrolledClipView(contentView)
     }
+
+    override func mouseUp(with event: NSEvent) {
+        if isDragging, let start = fittedDragStart { onFittedDrag?(event, start) }
+        isDragging = false
+        fittedDragStart = nil
+    }
 }
 
 /// The picture under a `ZoomView`: a layer, so zooming never draws it again.
 private final class PictureView: NSView {
     private var animated: AnimatedImageLayer?
+    private var text: PictureText?
 
     override var isFlipped: Bool { true }
+
+    func add(_ text: PictureText) {
+        self.text = text
+        text.overlay.frame = bounds
+        addSubview(text.overlay)
+    }
 
     func show(_ image: CGImage, frames: Data?, backing: NSColor?) {
         wantsLayer = true
@@ -550,8 +689,12 @@ private final class PictureView: NSView {
         made.update()
     }
 
-    // The scroll view handles the mouse.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    // The scroll view handles the mouse, except on text.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let text, text.holdsText(at: text.overlay.convert(point, from: superview)) || text.selected != nil
+        else { return nil }
+        return super.hitTest(point)
+    }
 }
 
 /// Keeps a document smaller than its scroll view in the middle.
