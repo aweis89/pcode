@@ -354,6 +354,9 @@ private struct LiveBrowserToolbar: View {
                     ForEach(browser.strayPages) { page in Button(page.name) { browser.show(page.id) } }
                 }
             }
+            Button("Open in a Window") { pane.openBrowserInWindow() }
+                .disabled(!usable)
+                .help("For what doesn't work here, such as date pickers. You may have to sign in again there.")
             Toggle("Show Frame Rate and Input Delay", isOn: $browser.showsStats)
             Divider()
             Button("Quit Browser") { pane.quitLiveBrowser() }

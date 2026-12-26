@@ -1,6 +1,6 @@
 """The live browser: a hidden real Chrome that Pcode.app shows and the user can drive.
 
-`/browser live` starts Chrome headless with a throwaway profile, signed in to what the user
+Pcode.app's `/browser` starts Chrome headless with a throwaway profile, signed in to what the user
 saved for the project (`pcode.live_browser_logins`). Two parties use it:
 
 - **The user**, through Pcode.app, which connects straight to Chrome's debugging

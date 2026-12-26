@@ -52,7 +52,7 @@ final class SessionPane: ObservableObject, Identifiable {
     /// relaunched pane starts with a clean allowlist.
     var guiSandboxKey: String { id.uuidString }
 
-    /// The hidden Chrome this session shares with its agent (`/browser live`).
+    /// The hidden Chrome this session shares with its agent (`/browser`).
     @Published private(set) var liveBrowser: LiveBrowser?
     /// Why the browser isn't there yet, once the user has asked for it.
     @Published private(set) var liveBrowserFailure: String?
@@ -137,6 +137,23 @@ final class SessionPane: ObservableObject, Identifiable {
         liveBrowser = nil
         composer.setLiveBrowser(false) { [weak self] failure in
             if let failure { self?.composer.showToast(failure) }
+        }
+    }
+
+    /// Go on from the shown page in an ordinary browser window, which can do what a hidden one
+    /// can't. The shared browser closes once that window is open.
+    @MainActor
+    func openBrowserInWindow() {
+        guard let browser = liveBrowser else { return }
+        composer.openBrowserWindow(at: browser.shownPage?.url ?? "") { [weak self] failure in
+            guard let self else { return }
+            if let failure { return composer.showToast(failure, seconds: 5) }
+            if liveBrowser === browser {
+                inspectorState.leaveLive()
+                browser.close()
+                liveBrowser = nil
+            }
+            composer.showToast("The agent uses the browser window now. /browser off closes it.", seconds: 5)
         }
     }
 

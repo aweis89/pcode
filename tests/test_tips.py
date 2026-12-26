@@ -29,8 +29,8 @@ def test_a_feature_tip_follows_whether_it_is_on():
     on = capability_tips(dict.fromkeys(FEATURES, True), EVERY_COMMAND)
     off = capability_tips(dict.fromkeys(FEATURES, False), EVERY_COMMAND)
     assert "Ask me to test a page: I can drive your browser" in on
-    assert "Run `/browser attach` to let me drive your open Chrome" in off
-    assert not any("/browser attach" in tip for tip in on)
+    assert "Run `/browser` to open a browser I can drive" in off
+    assert not any("/browser" in tip for tip in on)
     # On, a feature that is only status says nothing; every off wording says how to turn it on.
     assert not any("/sandbox" in tip for tip in on)
     assert all(tip.off in off for tip in TIPS if tip.feature)

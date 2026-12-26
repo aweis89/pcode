@@ -49,7 +49,7 @@ is in them.
 
 ## Choose the browser
 
-**Settings > Browser** picks what you share with the agent, and what `/browser launch` opens:
+**Settings > Browser** picks the browser you share with the agent, and the one its own window uses:
 
 - **Automatic:** Chrome, or Edge if Chrome isn't installed.
 - **Google Chrome** or **Microsoft Edge:** always that one.
@@ -86,8 +86,14 @@ Passkeys don't work here. When a site asks for one, choose another way to sign i
 Some logins can't be kept: those a site ends when the browser closes, and those it replaces
 on every visit, which can sign other copies out.
 
+## When something doesn't work here
+
 Date pickers, right-click menus, and upload buttons inside a frame from another site don't
-work in it yet. See
+work in it yet. Choose **… > Open in a Window** between turns to go on from the same page in an
+ordinary browser window, which the agent uses from then on. You may have to sign in again
+there, and your other tabs here close. Type `/browser off`, then `/browser`, to come back.
+
+See
 [Tools](../tools.md) for what the agent can do with it.
 
 ## Links

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -911,8 +912,8 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
         loaded = load_extensions(tmp_path, ui, session_dir=sessions)
         return next(e for e in loaded.extensions if e.name == "browser")
 
-    load().commands[0].handler("live")
-    assert state.enabled and state.live is not None
+    state.live, state.enabled = LiveBrowser(tmp_path), True
+    state.open()
 
     async def nothing(*args):
         return ""
@@ -1099,6 +1100,7 @@ def controller(monkeypatch, tmp_path):
     made.extensions = SimpleNamespace(disabled=())
     made.runtime = SimpleNamespace(replace_agent=None)
     made.session_model = SimpleNamespace(name="m", model="m")
+    made.turns = SimpleNamespace(running=False, starting=False)
     made.activity = SimpleNamespace(busy=False, queued_prompts=[])
     made.view = SimpleNamespace(
         browser_action=browser_action, session_changed=lambda: None, note=lambda *a: None
@@ -1126,7 +1128,7 @@ async def test_the_button_opens_shows_and_quits_the_browser(controller):
 async def test_the_button_says_why_it_cannot_open(controller, monkeypatch):
     controller.state.enabled = controller.state.pane = True
     refused = await controller.set_live_browser(True)
-    assert not refused["ok"] and "another browser" in refused["error"]
+    assert not refused["ok"] and "a browser window of its own" in refused["error"]
 
     controller.state.enabled = controller.state.pane = False
 
@@ -1137,6 +1139,52 @@ async def test_the_button_says_why_it_cannot_open(controller, monkeypatch):
     refused = await controller.set_live_browser(True)
     assert "Google Chrome" in refused["error"]
     assert controller.state.live is None and not controller.state.enabled  # Free to try again.
+
+
+async def test_a_window_takes_over_once_it_is_open(controller, monkeypatch):
+    from pcode import browser
+
+    state = controller.state
+    went: list[str] = []
+
+    async def ready(self):
+        return ""
+
+    def toolset():
+        class Toolset:
+            def __init__(self, **_):
+                pass
+
+            async def navigate(self, url):
+                assert state.live is not None  # Not closed before there is a window.
+                went.append(url)
+
+        return Toolset
+
+    await controller.set_live_browser(True)
+    live = state.live
+    monkeypatch.setattr(browser, "_browser_to_launch", lambda: ("/chrome", Path("/profile")))
+    monkeypatch.setattr(browser, "_toolset_class", toolset)
+    monkeypatch.setattr(BrowserState, "arm", ready)
+
+    async def refuse(self):
+        raise RuntimeError("Another session has it.")
+
+    monkeypatch.setattr(BrowserState, "ensure_chrome", refuse)
+    refused = await controller.set_live_browser(False, "https://a.example/")
+    assert refused == {"ok": False, "error": "Another session has it."}
+    assert state.live is live and state.enabled
+
+    monkeypatch.setattr(BrowserState, "ensure_chrome", ready)
+    controller.turns.running = True
+    assert "working" in (await controller.set_live_browser(False, "https://a.example/"))["error"]
+    controller.turns.running = False
+    assert await controller.set_live_browser(False, "https://a.example/") == {"ok": True}
+    assert went == ["https://a.example/"]
+    assert state.live is None and state.enabled and "own chrome" in state.describe()
+    assert controller.reloads == 2  # The agent's tools drive the window now.
+    refused = await controller.set_live_browser(False, "https://a.example/")
+    assert "isn't open" in refused["error"]
 
 
 async def test_the_browser_opens_before_the_session_has_a_model(controller):

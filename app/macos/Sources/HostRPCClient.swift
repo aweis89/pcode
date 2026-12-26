@@ -604,9 +604,9 @@ enum StripIdle: Equatable {
     /// The app's wording of the host's browser tip: here bare `/browser` opens it.
     static let browserTip = "Run `/browser` to open a browser we can both use"
 
-    /// The host's tips as the app shows them: any naming a `/browser` mode reworded. The terminal keeps the host's own wording.
+    /// The host's tips as the app shows them: the one naming `/browser` reworded. The terminal keeps the host's own wording.
     static func nativeTips(_ tips: [String]) -> [String] {
-        tips.map { $0.range(of: "`/browser ") == nil ? $0 : browserTip }
+        tips.map { $0.range(of: "`/browser`") == nil ? $0 : browserTip }
     }
 
     /// A tip's text and its backticked commands and keys, in order.

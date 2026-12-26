@@ -278,6 +278,10 @@ final class AppHooksImpl: NSObject, AppHooks {
                 pane.liveBrowser?.choose(index, at: CGPoint(x: x, y: y))
                 return finish(["ok": true])
             }
+            if action == "live_window" {
+                pane.openBrowserInWindow()
+                return finish(["ok": true])
+            }
             if action == "live_pick" {
                 pane.liveBrowser?.togglePicking()
                 return finish(["ok": true])

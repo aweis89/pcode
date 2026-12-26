@@ -1,4 +1,4 @@
-# Live browser (`/browser live`)
+# Live browser (`/browser` in Pcode.app)
 
 A hidden real Chrome that the agent drives and Pcode.app shows and lets the user drive. It
 replaced the built-in `WKWebView` browser ([webkit-browser.md](webkit-browser.md)).

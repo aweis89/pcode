@@ -1,6 +1,7 @@
 """A real Chrome the model can drive, with the user logging in by hand.
 
-Off by default and per conversation: `/browser launch` or `/browser attach`
+Off by default and per conversation. `/browser` opens a window here; Pcode.app takes that
+one itself and shows a browser beside the conversation (`pcode.live_browser_button`). Either
 adds Harness's eighteen Playwright tools plus `browser_open`,
 `browser_tabs`, `save_file` and `upload_file`, and a `browser` sub-agent
 that runs multi-step flows without the page text landing in the parent's
@@ -28,7 +29,6 @@ from pcode import notifications as notif
 from pcode import sandbox
 from pcode.browser import STATE, TAB_MARK, show_remote_debugging_toggle
 from pcode.conversation_ids import base_conversation
-from pcode.live_browser import LiveBrowser
 from pcode.sessions import session_title
 from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 from pcode.worker_channel import current_worker
@@ -309,8 +309,8 @@ def _capability(pcode, toolset):
             STATE.session.launch_error = None  # Allow another attempt after a failed launch.
             return (
                 "Could not list browser tabs: the browser is unavailable or did not respond. "
-                "Check /browser status and remote debugging; if needed, use /browser off "
-                "then /browser attach to reconnect."
+                "Ask the user to check remote debugging if it is their own; if needed, they can "
+                "use /browser off, then open it again."
             )
         mine = {page.url for page in STATE.session.pages}
         lines = []
@@ -341,8 +341,8 @@ def _capability(pcode, toolset):
                 continue
             return f"The browser window is in front, showing {page.url}."
         return (
-            "Could not bring the browser to the front: its window keeps closing. Check "
-            "/browser status; if needed, use /browser off then /browser launch or attach."
+            "Could not bring the browser to the front: its window keeps closing. "
+            "If needed, the user can type /browser off, then open it again."
         )
 
     async def browser_request_human(ctx: RunContext, reason: str) -> str:
@@ -485,29 +485,21 @@ def setup(pcode) -> None:
         )
 
     def worth_offering() -> tuple[str, ...]:
-        if STATE.enabled or STATE.session is not None:
-            return ("off", "status")
-        return ("live", "launch", "attach")
+        return ("off",) if STATE.enabled else ("attach",)
 
     def browser(argument: str) -> None:
-        argument = argument.strip() or "status"
-        if argument == "launch":
-            if STATE.session is not None:
-                raise ValueError("A browser is already open; /browser off first.")
+        argument = argument.strip()
+        if STATE.session is not None and not STATE.enabled:
+            raise ValueError("The browser closes when this turn ends. Try again then.")
+        if not argument and STATE.enabled:
+            pcode.ui.notify(f"The browser is {STATE.describe()}. /browser off closes it.")
+        elif not argument:
             STATE.open()  # Refuses a setting it can't follow.
             try:
                 turn_on()
             except ValueError:
                 _spawn(STATE.close())
                 raise
-            _spawn(_launch())
-        elif argument == "live":
-            if STATE.session is not None:
-                raise ValueError("A browser is already open; /browser off first.")
-            live = LiveBrowser(Path(pcode.workspace))  # Refuses a setting it can't follow.
-            turn_on()
-            STATE.live = live
-            STATE.open()
             _spawn(_launch())
         elif argument == "attach":
             if STATE.session is not None:
@@ -543,29 +535,23 @@ def setup(pcode) -> None:
             # The reload's `setup` closes it: a running turn keeps the tools until then.
             STATE.enabled = False
             pcode.ui.notify("Browser off; it closes as its tools leave.")
-        else:
-            pcode.ui.notify(f"Browser {STATE.describe()}. /browser live|launch|attach|off.")
 
     async def _launch() -> None:
         try:
             await _start(pcode)
-            if STATE.live is None:  # Pcode.app shows a live one's first tab itself.
-                await STATE.toolset.navigate("about:blank")
+            await STATE.toolset.navigate("about:blank")
         except Exception as error:  # noqa: BLE001 - a failed launch is a notice, not a crash.
             pcode.ui.notify(f"Browser launch failed: {error}", "error")
 
     pcode.register_command(
         "/browser",
-        "A real browser the model can drive: `live` (Pcode.app), `launch`, `attach`",
+        "Open a browser the agent can drive, or say which one it has",
         browser,
-        arguments=("live", "launch", "attach", "off", "status"),
+        arguments=("attach", "off"),
         argument_provider=worth_offering,
         argument_descriptions={
-            "live": "Hidden Chrome shown live in Pcode.app; either of you can drive",
-            "launch": "Open pcode's own Chrome window, with its own logins",
-            "attach": "Join Chrome, Chromium, or Edge, logins included; needs remote debugging on",
+            "attach": "Use your own Chrome or Edge instead, signed in as you",
             "off": "Close the browser and remove the tools",
-            "status": "Show which browser is in use and where it is",
         },
     )
     # Workers borrow the session browser, not ownership of its process/connection.

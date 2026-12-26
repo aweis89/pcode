@@ -423,14 +423,11 @@ struct CommandCatalogTests {
         #expect(texts(btwCatalog.completions(before: "ask $gpt")) == ["$openai:gpt-5"])
     }
 
-    @Test func theBrowserOffersOnlyTheModesThatMakeSenseNow() throws {
-        let host = SlashCommand("/browser", "", arguments: ["live", "launch", "attach", "off", "status"])
-        func offered(_ now: [String]?) -> [String] {
-            let arguments = now.map { ["/browser": $0] } ?? [:]
-            return texts(CommandCatalog(snapshot: .init(commands: [host], arguments: arguments)).completions(before: "/browser "))
-        }
-        #expect(offered(["live", "launch", "attach"]) == ["launch", "attach"])  // `live` is what bare does.
-        #expect(offered(["off", "status"]) == ["off"])
-        #expect(offered(nil) == ["launch", "attach", "off"])  // A host from before it said which.
+    @Test func theBrowserOffersWhatTheHostSaysMakesSenseNow() {
+        let host = SlashCommand("/browser", "", arguments: ["attach", "off"])
+        let catalog = CommandCatalog(snapshot: .init(commands: [host], arguments: ["/browser": ["off"]]))
+        #expect(texts(catalog.completions(before: "/browser ")) == ["off"])
+        #expect(catalog.find("/browser")?.description == CommandCatalog.browserDescription)
+        #expect(catalog.handling(for: "/browser") == .native && catalog.handling(for: "/browser off") == .session)
     }
 }

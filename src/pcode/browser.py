@@ -91,7 +91,7 @@ def profile_dir(app: str = "") -> Path:
 
 
 def _browser_to_launch() -> tuple[str, Path] | None:
-    """The browser `/browser launch` runs and its profile; None when none is installed.
+    """The browser `/browser` opens a window of and its profile; None when none is installed.
 
     Raises `ValueError` when the user chose one that can't be used: it is never swapped.
     """
@@ -1094,7 +1094,7 @@ class BrowserState:
     def __init__(self) -> None:
         self.enabled = False
         self.attach = False
-        self.live: Any = None  # The `LiveBrowser` of `/browser live`.
+        self.live: Any = None  # The `LiveBrowser` Pcode.app shows.
         self.session: Any = None
         self.toolset: Any = None
         self.cdp_url: str | None = None
@@ -1203,6 +1203,8 @@ class BrowserState:
             )
             deadline = asyncio.get_running_loop().time() + CHROME_START_SECONDS
             while asyncio.get_running_loop().time() < deadline:
+                if self.process.poll() == 0:  # It handed over to the one already running.
+                    raise RuntimeError("Another session has the agent's browser window open.")
                 if self.process.poll() is not None:
                     raise RuntimeError(
                         f"{name} exited at startup (code {self.process.returncode})."
@@ -1257,7 +1259,7 @@ class BrowserState:
         return self.session is not None and self.session.page is not None
 
     def describe(self) -> str:
-        """One line for `/browser status`."""
+        """What the agent has, for `/browser` when it is on."""
         if not self.enabled:
             return "off"
         if self.live is not None:

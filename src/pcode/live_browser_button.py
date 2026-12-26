@@ -1,15 +1,20 @@
-"""Opening and quitting the live browser from Pcode.app's title bar.
+"""Opening, quitting and leaving the live browser from Pcode.app.
 
-`/browser live` waits for a turn to end. The button opens the browser at once, even mid-turn
+`/browser` in a terminal waits for a turn to end. This opens the browser at once, even mid-turn
 or before the session has a model; the agent gets its tools when it can next be reloaded.
 """
 
 from pcode.live_browser import LiveBrowser
 
 
-async def switch(controller, enabled: bool) -> dict[str, object]:
+async def switch(controller, enabled: bool, window: str | None = None) -> dict[str, object]:
     try:
-        await (_open(controller) if enabled else _quit(controller))
+        if enabled:
+            await _open(controller)
+        elif window is None:
+            await _quit(controller)
+        else:
+            await _move_to_window(controller, window)
     except Exception as exc:  # noqa: BLE001 - shown where the browser would be.
         return {"ok": False, "error": str(exc) or type(exc).__name__}
     finally:
@@ -27,7 +32,8 @@ async def _open(controller) -> None:
         if "browser" in getattr(controller.extensions, "disabled", ()):
             raise ValueError("The browser extension is disabled in this session.")
         if STATE.enabled or STATE.session is not None:
-            raise ValueError("The agent is using another browser. Type /browser off first.")
+            which = "your own browser" if STATE.attached else "a browser window of its own"
+            raise ValueError(f"The agent is using {which}. Type /browser off first.")
     action = getattr(controller.view, "browser_action", None)
     if action is None:
         raise ValueError("The live browser requires an attached Pcode.app window.")
@@ -65,6 +71,33 @@ async def _quit(controller) -> None:
     await _apply_reload(controller)  # Its setup closes Chrome: no agent holds the tools.
     if not _has_agent(controller):
         await STATE.close()
+
+
+async def _move_to_window(controller, url: str) -> None:
+    """Put the agent on a window like a terminal's `/browser` opens, for what a hidden browser
+    can't do. Its logins are its own: the live browser's go when that closes."""
+    from pcode.browser import STATE, BrowserState
+
+    if STATE.live is None or not STATE.enabled:
+        raise ValueError("The browser isn't open.")
+    if controller.turns.running or controller.turns.starting:
+        raise ValueError("The agent is working. Try again when it's done.")
+    # Ready before the live one goes, so a window that won't open loses nothing.
+    window = BrowserState()
+    window.enabled = True
+    try:
+        window.open()
+        await window.arm()
+        await window.ensure_chrome()
+        page = url if url.startswith(("http://", "https://")) else "about:blank"
+        await window.toolset.navigate(page)
+    except BaseException:
+        await window.close()
+        raise
+    await STATE.close()
+    vars(STATE).update(vars(window))
+    _reload(controller)
+    await _apply_reload(controller)
 
 
 async def _apply_reload(controller) -> None:

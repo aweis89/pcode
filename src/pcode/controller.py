@@ -1369,13 +1369,14 @@ class SessionController:
         self.view.note(f"Default sandbox for new sessions set to {'on' if enabled else 'off'}.")
         self.view.session_changed()
 
-    async def set_live_browser(self, enabled: bool) -> dict[str, object]:
-        """Open (and show) or quit the live browser, from Pcode.app's title bar."""
+    async def set_live_browser(self, enabled: bool, window: str | None = None) -> dict[str, object]:
+        """Open (and show) or quit the live browser, from Pcode.app. Quitting with an address
+        in `window` goes on there in an ordinary browser window."""
         from pcode import live_browser_button
 
         async with self._browser_lock:
             with self.holds.take(HoldKind.COMMAND) as self._browser_hold:
-                return await live_browser_button.switch(self, bool(enabled))
+                return await live_browser_button.switch(self, enabled, window)
 
     def gui_control(self, event: str) -> None:
         """What the user did with the GUI Sandbox's apps, from Pcode.app."""

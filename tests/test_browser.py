@@ -100,16 +100,20 @@ def test_command_toggles_state_and_requests_a_reload(tmp_path, fresh_state, monk
 
     monkeypatch.setattr(fresh_state, "arm", nothing)
     monkeypatch.setattr(fresh_state, "ensure_chrome", nothing)
-    command.handler("")
-    assert notices == ["info"]
     with pytest.raises(ValueError, match="already off"):
         command.handler("off")
-    command.handler("launch")
+    command.handler("")
     assert fresh_state.enabled and reloads == [True]
+    session, before = fresh_state.session, len(notices)
+    command.handler("")  # Says what is open, and leaves it be.
+    assert fresh_state.session is session and reloads == [True] and len(notices) == before + 1
     with pytest.raises(ValueError, match="already open"):
-        command.handler("launch")
+        command.handler("attach")
     command.handler("off")
     assert not fresh_state.enabled and reloads == [True, True]
+    for argument in ("", "attach"):
+        with pytest.raises(ValueError, match="when this turn ends"):
+            command.handler(argument)
     # A running turn may still be using it; the reload's `setup` closes it.
     assert fresh_state.session is not None
     browser_extension(tmp_path, ui)
@@ -132,7 +136,7 @@ def test_launch_turns_on_and_starts_chrome(tmp_path, fresh_state, monkeypatch):
 
     monkeypatch.setattr(BrowserState, "ensure_chrome", staticmethod(ensure_chrome))
     monkeypatch.setattr(fresh_state, "arm", ensure_chrome)
-    extension.commands[0].handler("launch")
+    extension.commands[0].handler("")
     assert fresh_state.enabled and reloads == [1]
     # `open()` ran, so the session exists before the reload re-imports the extension.
     assert started and fresh_state.session is not None
@@ -147,7 +151,7 @@ def test_a_refused_reload_leaves_state_untouched(tmp_path, fresh_state):
 
     _, extension = browser_extension(tmp_path, ExtensionUI(None, refuse))
     with pytest.raises(ValueError, match="busy"):
-        extension.commands[0].handler("launch")
+        extension.commands[0].handler("")
     assert not fresh_state.enabled and fresh_state.session is None
 
 
@@ -461,7 +465,7 @@ def test_browser_tabs_failure_is_a_tool_result_not_a_failed_turn(
     assert result.output == "Browser unavailable; reconnect it."
     assert len(results) == 1
     assert "Could not list browser tabs" in results[0]
-    assert "/browser attach" in results[0]
+    assert "/browser off" in results[0]
     assert fresh_state.session.launch_error is None
 
 
@@ -664,11 +668,11 @@ def test_attach_opens_the_debugging_switch_when_chrome_is_not_listening(
 def test_command_arguments_are_described_for_completion(tmp_path, fresh_state):
     _, extension = browser_extension(tmp_path)
     (command,) = extension.commands
-    assert command.argument_provider() == ("live", "launch", "attach")  # Nothing to turn off.
+    assert command.argument_provider() == ("attach",)  # Nothing to turn off.
     fresh_state.enabled = True
-    assert command.argument_provider() == ("off", "status")
+    assert command.argument_provider() == ("off",)
     assert set(command.argument_descriptions) == set(command.arguments)
-    assert "remote debugging" in command.argument_descriptions["attach"]
+    assert "signed in as you" in command.argument_descriptions["attach"]
 
 
 def test_attach_command_turns_on_with_a_warning(tmp_path, fresh_state, monkeypatch):

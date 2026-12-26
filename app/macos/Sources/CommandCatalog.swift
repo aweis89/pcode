@@ -213,23 +213,13 @@ struct CommandCatalog: Equatable, Sendable {
         }.map(Self.nativeDescription)
     }
 
-    /// Bare `/browser` shows or hides the session's browser. Of the host's modes, the app
-    /// offers those that do something else, in its own words; `live` is what bare does.
-    static let browserModes = [
-        "launch": "Have the agent use a Chrome window of its own instead",
-        "attach": "Have the agent use your own Chrome, signed in as you",
-        "off": "Quit the browser and take it from the agent",
-    ]
+    /// Bare `/browser` shows or hides the session's browser here, where a terminal opens a window.
     static let browserDescription = "Show or hide the browser you share with the agent"
 
     private static func nativeDescription(_ command: SlashCommand) -> SlashCommand {
         guard command.name == "/browser" else { return command }
         var shown = command
         shown.description = browserDescription
-        shown.arguments = command.arguments.filter { browserModes[$0] != nil }
-        shown.argumentDescriptions = browserModes
-        shown.freeArguments = false
-        shown.completer = nil
         return shown
     }
 
@@ -264,7 +254,7 @@ struct CommandCatalog: Equatable, Sendable {
         let name = String(first)
         // `background_prompt`: `/new` with a prompt; bare `/new` resets the session.
         if name == "/new", parts.count == 2, !parts[1].allSatisfy(\.isWhitespace) { return .native }
-        // Bare `/browser` shows or hides the browser; `/browser launch|attach|off`
+        // Bare `/browser` shows or hides the browser; `/browser attach|off`
         // are the host's.
         if name == "/browser", parts.count == 1 || parts[1].allSatisfy(\.isWhitespace) { return .native }
         // Bare `/agents` opens the Sub-agent Overview; `/agents ...`
@@ -327,9 +317,7 @@ struct CommandCatalog: Equatable, Sendable {
             }
             return results
         }
-        var arguments = snapshot.arguments[command.name] ?? command.arguments
-        // The host says which of its modes make sense now, `live` among them.
-        if command.name == "/browser" { arguments.removeAll { Self.browserModes[$0] == nil } }
+        let arguments = snapshot.arguments[command.name] ?? command.arguments
         return arguments.filter { $0.hasPrefix(prefix) }.map {
             Completion(text: $0, replaceLength: length, display: $0, meta: command.argumentDescriptions[$0] ?? "")
         }

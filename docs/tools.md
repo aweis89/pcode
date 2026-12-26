@@ -202,26 +202,18 @@ Tell any agent to run `pcode app-ui --help` for full usage. View Only still expo
 
 ## Browser (per conversation)
 
-In Pcode.app, run `/browser` or press `⌥⌘L` to open [a browser you and the agent share](app/browser.md).
+| Command | In Pcode.app | In a terminal |
+| --- | --- | --- |
+| `/browser` | Show or hide [a browser you and the agent share](app/browser.md) (`⌥⌘L`) | Open a browser window for the agent, or say which browser it has |
+| `/browser attach` | Use the Chrome or Edge you already have open, signed in as you | Same |
+| `/browser off` | Close the browser, or the agent's tab in yours, and take away its browser tools | Same |
 
-### Terminal browser commands
+Browser tools are off until you open a browser, and are for that conversation only. Changes take effect after the current turn finishes. To change from one browser to another, run `/browser off` first.
 
-If a session already uses a browser opened with `launch` or `attach`, run `/browser off` before opening the shared one.
+The agent's window runs [the browser you chose](app/browser.md#choose-the-browser), Chrome by default, with a profile of its own that keeps its logins between sessions (one session at a time can use it). Without an installed browser it falls back to Playwright's Chromium. It and `attach` give the agent Harness's [Playwright tools](https://pydantic.dev/docs/ai/harness/playwright/) plus `browser_open()`, `browser_tabs()`, `save_file()`, `upload_file()`, and a `browser` sub-agent so multi-step browsing stays out of the main context.
 
-Browser tools are off until enabled per conversation. Changes take effect after the current turn finishes.
-
-| `/browser …` | Does |
-| --- | --- |
-| `live` | Pcode.app only: share a hidden Chrome with the agent, shown in the Inspector's **Browser** tab. Plain `/browser` does the same in the app |
-| `launch` | Open pcode's own window of [the browser you chose](app/browser.md#choose-the-browser), Chrome by default, with a persistent profile per browser (falls back to Playwright Chromium if none is installed) |
-| `attach` | Join Chrome, Chromium, or Edge you already have open, including all existing logins |
-| `off` | Close the browser (or pcode's tab when attached) and remove the browser tools |
-| `status` | Show active browser mode and state |
-
-`launch` and `attach` expose Harness's [Playwright tools](https://pydantic.dev/docs/ai/harness/playwright/) plus `browser_open()`, `browser_tabs()`, `save_file()`, `upload_file()`, and a `browser` sub-agent so multi-step browsing stays out of the main context. Because `launch` drives your real browser (`PCODE_BROWSER_CHROME` to override), standard sign-in pages accept it and logins persist across sessions.
-
-With the [shared browser](app/browser.md) (`⌥⌘L` in Pcode.app, or `/browser live`), you and the agent use the same page and take turns. Click or type in it to take over for a moment, or press **Take Over** to keep the agent off until you press **Hand Back**. If the agent needs you to sign in, it asks above the page and waits. A page's question ("Delete this?") waits for you if you set it off; one the agent sets off is dismissed and reported to it, and it can accept on a second try. Its logins are deleted when the browser closes, unless you [save them for the project](app/browser.md#keep-a-projects-logins). On a Chrome your employer manages, its extensions run there too and may sign that profile in to work accounts; the browser says so and offers [another one](app/browser.md#choose-the-browser).
+With the [shared browser](app/browser.md) in Pcode.app, you and the agent use the same page and take turns. Click or type in it to take over for a moment, or press **Take Over** to keep the agent off until you press **Hand Back**. If the agent needs you to sign in, it asks above the page and waits. A page's question ("Delete this?") waits for you if you set it off; one the agent sets off is dismissed and reported to it, and it can accept on a second try. Its logins are deleted when the browser closes, unless you [save them for the project](app/browser.md#keep-a-projects-logins). On a Chrome your employer manages, its extensions run there too and may sign that profile in to work accounts; the browser says so and offers [another one](app/browser.md#choose-the-browser).
 
 With `/browser attach`, the model works in its own tab and can list open tabs via `browser_tabs()`. The first run opens `chrome://inspect/#remote-debugging` (in Edge, enable `edge://inspect/#remote-debugging` first); override discovery with `PCODE_BROWSER_CDP_URL` or `PCODE_BROWSER_PORT_FILE`. **Attach is the higher-risk mode: the model can act as every account signed in to that browser**, and any page the model reads can try to steer its actions.
 
-In `launch` and `attach`, when a page holds a password or one-time code that you or your password manager filled, pcode replaces those values with `[REDACTED]` in what the model reads, and refuses its clicks, typing, key presses, hovering, option selection, uploads, `save_file` clicks and `execute_js` until you finish signing in or the page navigates. A value the model typed itself is exempt. Screenshots aren't scrubbed, so a password you reveal with a "show password" toggle can appear in one. This catches the common cases, not a determined agent: a page that copies a password somewhere else under a different form is not caught, and a browser extension can still fill a form the model is about to submit. In the browser you attach to, turn off your password manager's **autofill on page load** setting.
+In the agent's window and with `attach`, when a page holds a password or one-time code that you or your password manager filled, pcode replaces those values with `[REDACTED]` in what the model reads, and refuses its clicks, typing, key presses, hovering, option selection, uploads, `save_file` clicks and `execute_js` until you finish signing in or the page navigates. A value the model typed itself is exempt. Screenshots aren't scrubbed, so a password you reveal with a "show password" toggle can appear in one. This catches the common cases, not a determined agent: a page that copies a password somewhere else under a different form is not caught, and a browser extension can still fill a form the model is about to submit. In the browser you attach to, turn off your password manager's **autofill on page load** setting.

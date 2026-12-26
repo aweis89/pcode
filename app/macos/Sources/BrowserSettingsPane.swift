@@ -64,7 +64,7 @@ enum BrowserChoice: Hashable {
     }
 }
 
-/// Settings › Browser: what the shared browser and `/browser launch` run.
+/// Settings › Browser: what the shared browser and the agent's own window run.
 struct BrowserSettingsPane: View {
     @State private var choice = BrowserChoice.automatic
     /// The app being tried before it is accepted, and why the last one wasn't.
@@ -103,7 +103,7 @@ struct BrowserSettingsPane: View {
                 .settingsAnchor("browser.other")
             } footer: {
                 Text(
-                    "The browser you share with the agent, and the one /browser launch opens. Browsers already open "
+                    "The browser you share with the agent, and the one its own window uses. Browsers already open "
                         + "don't change. Each browser keeps its own saved logins. If your organization manages Chrome, "
                         + "its rules and extensions apply there; Automatic doesn't switch away from it.")
                     .settingsFooter()

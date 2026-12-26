@@ -46,7 +46,7 @@ enum NativeCommands {
         /// Add a backlog task (`/todo TEXT`) or open the project task picker (bare `/todo`).
         case todo(String?)
         /// Bare `/browser`: show or hide the browser shared with this session's agent.
-        /// `/browser launch|attach|off|status` go to the host.
+        /// `/browser attach|off` go to the host.
         case browser
     }
 

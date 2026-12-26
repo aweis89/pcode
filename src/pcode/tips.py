@@ -34,7 +34,7 @@ TIPS: tuple[Tip, ...] = (
     Tip("Want a second opinion? `/btw $` then Tab asks another model"),
     Tip(
         "Ask me to test a page: I can drive your browser",
-        "Run `/browser attach` to let me drive your open Chrome",
+        "Run `/browser` to open a browser I can drive",
         "browser",
     ),
     Tip("Ask what we decided last week: I can search your past sessions"),
