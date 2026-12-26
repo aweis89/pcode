@@ -9,7 +9,7 @@ final class MediaViewer: NSView {
     private let files: [URL]
     private var index: Int
     /// Borrowed from a clip already playing in the answer, so it carries on where it was.
-    private var borrowed: AVPlayer?
+    private var borrowed: MediaPlayer?
     private let ask: ((ComposerQuote) -> Void)?
     /// Set by whoever put it on screen.
     var onDismiss: () -> Void = {}
@@ -24,8 +24,6 @@ final class MediaViewer: NSView {
     private lazy var previous = MediaIconButton("chevron.left", "Previous") { [weak self] in self?.step(-1) }
     private lazy var next = MediaIconButton("chevron.right", "Next") { [weak self] in self?.step(1) }
     private var stage: NSView?
-    /// What `stage` shows; `file` may already be the next one.
-    private var stageFile: URL?
     /// One file is read at a time, and one stepped past is not read at all.
     private static let reader = DispatchQueue(label: "pcode.media-viewer", qos: .userInitiated)
     private var reading: DispatchWorkItem?
@@ -35,11 +33,11 @@ final class MediaViewer: NSView {
     private var keyMonitor: Any?
 
     private var file: URL { files[index] }
-    var player: AVPlayer? { (stage as? AVPlayerView)?.player }
+    var player: MediaPlayer? { (stage as? AVPlayerView)?.player as? MediaPlayer }
     /// What fills the middle, for tests.
     var shown: (file: URL, view: NSView?) { (file, stage) }
 
-    init(files: [URL], index: Int, player: AVPlayer?, ask: ((ComposerQuote) -> Void)?) {
+    init(files: [URL], index: Int, player: MediaPlayer?, ask: ((ComposerQuote) -> Void)?) {
         self.files = files
         self.index = index
         borrowed = player
@@ -80,7 +78,9 @@ final class MediaViewer: NSView {
     /// Stop whatever is playing or loaded.
     func close() {
         reading?.cancel()
-        if let player, let stageFile { MarkdownImageButton.stop(player, of: stageFile) }
+        // A trim moves the clip about; go back to where it was before one.
+        player?.leave(at: trimmingFrom)
+        trimmingFrom = nil
         (stage as? AVPlayerView)?.player = nil
         (stage as? QLPreviewView)?.close()
         stage?.removeFromSuperview()
@@ -95,7 +95,7 @@ final class MediaViewer: NSView {
         setAccessibilityLabel(file.lastPathComponent)
         toolTip = nil
         trimButton.isHidden = true
-        trimmingFrom = nil
+        MediaPlayer.pauseOthers(than: borrowed)
         naturalSize = nil
         showDetail(nil)
         let kind = MarkdownImage.Kind(file)
@@ -108,7 +108,7 @@ final class MediaViewer: NSView {
             // A borrowed one is playing, or paused on the frame the reader stopped at: leave it so.
             let borrowed = borrowed
             self.borrowed = nil
-            guard let player = borrowed ?? MarkdownImageButton.makePlayer(file) else { return showQuickLook() }
+            guard let player = borrowed ?? MediaPlayer(file) else { return showQuickLook() }
             let view = AVPlayerView()
             view.controlsStyle = kind == .audio ? .inline : .floating
             view.player = player
@@ -151,14 +151,15 @@ final class MediaViewer: NSView {
     private func show(_ view: NSView) {
         stage?.removeFromSuperview()
         stage = view
-        stageFile = file
+        nextKeyView = view
         view.nextKeyView = askButton
         view.wantsLayer = true
         view.layer?.cornerRadius = 8
         view.layer?.masksToBounds = true
         addSubview(view, positioned: .below, relativeTo: header)
         needsLayout = true
-        if window != nil { window?.makeFirstResponder(focusTarget) }
+        // Someone stepping with Next on the keyboard stays on that button.
+        if let window, !(window.firstResponder is MediaIconButton) { window.makeFirstResponder(focusTarget) }
     }
 
     /// A player steps frames with the arrow keys and pauses with Space.
@@ -391,9 +392,12 @@ final class MediaViewer: NSView {
         let quote = ComposerQuote(
             text: "\(copy.lastPathComponent) is \(file.lastPathComponent) from \(from) to \(to) (\(copy.path))",
             origin: .reply)
-        if ask != nil, let quote {
-            finish(asking: quote)
+        let isShowing = self.file == file && stage != nil
+        if let ask, let quote {
+            // The reader may have moved on to another file while it saved.
+            if isShowing { finish(asking: quote) } else { ask(quote) }
         } else {
+            if isShowing { describe() }
             NSWorkspace.shared.activateFileViewerSelecting([copy])
         }
     }

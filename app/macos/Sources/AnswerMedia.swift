@@ -9,9 +9,6 @@ import SwiftUI
 /// different answer.
 final class MarkdownImageButton: NSButton, NSDraggingSource {
     private static let decoder = DispatchQueue(label: "pcode.markdown-images", qos: .userInitiated)
-    /// Where a clip was when its row scrolled away, by path.
-    private static var leftAt: [String: CMTime] = [:]
-    private static weak var playing: MarkdownImageButton?
 
     private(set) var preview: MarkdownImage.Preview
     let kind: MarkdownImage.Kind
@@ -30,7 +27,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private var inkLightness: CGFloat?
     private var dragStart: NSPoint?
 
-    var player: AVPlayer? { playerView?.player }
+    var player: MediaPlayer? { playerView?.player as? MediaPlayer }
     private var isCard: Bool { preview.extent == .card }
     /// Whether there is something to look at, not just a path to copy.
     var isShowing: Bool { image != nil || isCard }
@@ -254,7 +251,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     @objc private func open() {
         if isShowing {
-            if let player { return player.rate == 0 ? player.play() : player.pause() }
+            if let player { return player.rate == 0 ? player.resume() : player.pause() }
             if kind.plays, play() { return }
             if openLarge() { return }
         }
@@ -267,10 +264,9 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         imagePosition = .noImage
     }
 
-    /// Play in the answer. Starting one stops any other.
+    /// Play in the answer.
     private func play() -> Bool {
-        guard let player = Self.makePlayer(file) else { return false }
-        Self.playing = self
+        guard let player = MediaPlayer(file) else { return false }
         let view = AnswerPlayerView(frame: bounds)
         view.controlsStyle = .inline
         view.player = player
@@ -283,24 +279,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         return true
     }
 
-    /// A player where the reader left the file, with any other in an answer stopped.
-    static func makePlayer(_ file: URL) -> AVPlayer? {
-        guard let asset = MarkdownImage.player(file) else { return nil }
-        playing?.player?.pause()
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-        if let left = leftAt[file.path] { player.seek(to: left, toleranceBefore: .zero, toleranceAfter: .zero) }
-        return player
-    }
-
-    /// Stop, and remember where for the next time it plays.
-    static func stop(_ player: AVPlayer, of file: URL) {
-        player.pause()
-        let isAtEnd = player.currentItem.map { player.currentTime() >= $0.duration } ?? true
-        leftAt[file.path] = isAtEnd ? nil : player.currentTime()
-    }
-
     /// Take the player out of the answer, which goes back to its still.
-    private func detachPlayer() -> AVPlayer? {
+    private func detachPlayer() -> MediaPlayer? {
         let player = player
         playerView?.player = nil
         playerView?.removeFromSuperview()
@@ -314,7 +294,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         guard newWindow == nil else { return }
         showControls(false)
         // Scrolled away, or its session closed: never keep talking unseen.
-        if let player = detachPlayer() { Self.stop(player, of: file) }
+        detachPlayer()?.leave()
     }
 
     override func viewDidMoveToWindow() {
@@ -413,6 +393,67 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     func draggingSession(
         _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
     ) -> NSDragOperation { .copy }
+}
+
+/// Plays one file an answer shows, in the answer or the large view, from where the reader left it.
+/// Only one is heard at a time, however it was started: AVKit's own buttons count too.
+final class MediaPlayer: AVPlayer {
+    /// What was in the file: an agent often makes a new cut under the same name.
+    private struct Version: Equatable {
+        let modified: Date?
+        let size: Int?
+
+        init(_ file: URL) {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+            modified = attributes?[.modificationDate] as? Date
+            size = attributes?[.size] as? Int
+        }
+    }
+
+    private static var places: [String: (version: Version, time: CMTime)] = [:]
+    private static weak var active: MediaPlayer?
+
+    private let path: String
+    private let version: Version
+    private var observation: NSKeyValueObservation?
+
+    init?(_ file: URL) {
+        guard let asset = MarkdownImage.player(file) else { return nil }
+        path = file.path
+        version = Version(file)
+        // Not `init(playerItem:)`, which calls `init()` on this class.
+        super.init()
+        replaceCurrentItem(with: AVPlayerItem(asset: asset))
+        observation = observe(\.rate) { player, _ in
+            DispatchQueue.main.async { [weak player] in
+                guard let player, player.rate != 0 else { return }
+                MediaPlayer.pauseOthers(than: player)
+                MediaPlayer.active = player
+            }
+        }
+        if let place = Self.places[path], place.version == version { move(to: place.time) }
+    }
+
+    static func pauseOthers(than player: MediaPlayer?) {
+        if let active, active !== player { active.pause() }
+    }
+
+    private func isEnd(_ time: CMTime) -> Bool { currentItem.map { time >= $0.duration } ?? true }
+
+    private func move(to time: CMTime) { seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) }
+
+    /// Play on, or again from the start: `play()` does nothing at the end.
+    func resume() {
+        if isEnd(currentTime()) { move(to: .zero) }
+        play()
+    }
+
+    /// Stop, and remember where (or `time`) for the next time the file plays.
+    func leave(at time: CMTime? = nil) {
+        pause()
+        let place = time ?? currentTime()
+        Self.places[path] = isEnd(place) ? nil : (version, place)
+    }
 }
 
 /// The player inside an answer. Scrolling over it moves the transcript, not the playhead.

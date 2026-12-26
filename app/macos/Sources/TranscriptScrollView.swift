@@ -266,7 +266,7 @@ final class WorkspacePreview: NSView {
 
     /// The large view of one of an answer's files, over the dimmed conversation.
     static func showMedia(
-        _ files: [URL], at index: Int, player: AVPlayer? = nil, ask: ((ComposerQuote) -> Void)? = nil,
+        _ files: [URL], at index: Int, player: MediaPlayer? = nil, ask: ((ComposerQuote) -> Void)? = nil,
         from source: NSView
     ) -> Bool {
         guard let root = source.window?.contentView?.superview, files.indices.contains(index),
