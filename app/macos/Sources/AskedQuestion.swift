@@ -261,19 +261,12 @@ struct QuestionForm: View {
             }
             .id(draft.step)
             .transition(.opacity)
-            if showsFooter { footer }
+            footer
         }
         // Not `disabled`, which would dim the answer just given with the rest.
         .allowsHitTesting(!draft.isBusy)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: draft.step)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: draft.phase)
-    }
-
-    /// A pick-one answer moves on by itself, so the button is only for what doesn't. A lone
-    /// pick also says "Sent" in its own row, where the click was, and the card keeps its size.
-    private var showsFooter: Bool {
-        draft.phase == .failed || draft.current.multiSelect || !draft.answer.trimmed.isEmpty
-            || (draft.questions.count > 1 && !draft.answer.isEmpty)
     }
 
     /// The second half of a double-click, which would land on the next question. Only a mouse
@@ -346,6 +339,8 @@ struct QuestionForm: View {
     private var footer: some View {
         HStack(spacing: 8) {
             switch draft.phase {
+            // A pick says so in its own row, where the click was.
+            case .sent where !draft.answer.picked.isEmpty: EmptyView()
             case .sent:
                 Label("Sent", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(.pcodeSuccess)
@@ -356,16 +351,23 @@ struct QuestionForm: View {
             }
             Spacer(minLength: 0)
             if draft.phase == .sending { ProgressView().controlSize(.small) }
-            if draft.phase != .sent {
-                Button { if !Self.isSecondClick { draft.pressButton() } } label: {
-                    HStack(spacing: 6) {
-                        Text(draft.buttonTitle)
-                        if keysLive && draft.canSkip { QuickKeycap(key: "s", size: .small, highlighted: true) }
+            if !draft.isBusy {
+                let press = { if !Self.isSecondClick { draft.pressButton() } }
+                if draft.canSkip {
+                    // Quiet: a way out, not one more answer.
+                    Button(action: press) {
+                        HStack(spacing: 5) {
+                            if keysLive { QuickKeycap(key: "s", size: .small) }
+                            Text(draft.buttonTitle).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4).contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .help("Let the agent decide")
+                } else {
+                    Button(draft.buttonTitle, action: press)
+                        .buttonStyle(QuestionButtonStyle())
                 }
-                .buttonStyle(QuestionButtonStyle(prominent: !draft.canSkip))
-                .disabled(draft.isBusy)
-                .help(draft.canSkip ? "Let the agent decide" : "")
             }
         }
         .frame(minHeight: 24)
@@ -375,16 +377,13 @@ struct QuestionForm: View {
 /// Prominent even in a window that isn't active, as the floating panel usually isn't;
 /// `.borderedProminent` goes grey there.
 private struct QuestionButtonStyle: ButtonStyle {
-    let prominent: Bool
-    @Environment(\.isEnabled) private var isEnabled
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(isEnabled && prominent ? Color.pcodeOnAccent : .secondary)
+            .foregroundStyle(Color.pcodeOnAccent)
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(
-                isEnabled && prominent ? Color.accentColor : Color.primary.opacity(0.08),
+                Color.accentColor,
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .opacity(configuration.isPressed ? 0.8 : 1)
             .contentShape(Rectangle())

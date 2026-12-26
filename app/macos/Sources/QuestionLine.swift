@@ -35,10 +35,14 @@ final class QuestionShortcut: ObservableObject {
 }
 
 extension QuestionDraft.Key {
+    /// A key held down, which must not answer the questions after this one.
+    @MainActor
+    static func isHeldDown(_ event: NSEvent) -> Bool {
+        event.isARepeat && !(123...126).contains(event.keyCode)
+    }
+
     @MainActor
     init?(_ event: NSEvent) {
-        // A key held down must not answer the questions after this one.
-        if event.isARepeat, !(123...126).contains(event.keyCode) { return nil }
         switch event.keyCode {
         case 126: self = .up
         case 125: self = .down
@@ -278,6 +282,7 @@ struct SessionQuestionCard: View {
 
     private func handle(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else { return false }
+        if QuestionDraft.Key.isHeldDown(event) { return true }
         switch event.keyCode {
         case 53: fold()
         case 48: keys.typeRequests += 1
