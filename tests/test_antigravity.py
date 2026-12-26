@@ -6118,3 +6118,112 @@ def test_antigravity_executes_deferred_bundled_extensions_without_load_capabilit
         assert "not available yet" not in output
         assert "load_capability" not in output
         assert "tool said:" in output
+
+
+SHARED = "s3cr3t/Value+with=odd"
+
+
+def secret_agent(tmp_path, ask, *, model=None, worker=False):
+    from pcode.agent import create_coder
+    from pcode.ext import ExtensionAPI, ExtensionUI
+    from pcode.extensions import share_secret
+
+    api = ExtensionAPI("share_secret", tmp_path, ExtensionUI(share_secret=ask), is_worker=worker)
+    share_secret.setup(api)
+    return Agent(
+        model or AcpModel("fake-neon", worker=worker),
+        model_settings={CWD_SETTING: str(tmp_path)},
+        capabilities=[create_coder(tmp_path), *api.capabilities()],
+    )
+
+
+@pytest.fixture
+def secrets_store():
+    from pcode.session_secrets import STORE
+
+    STORE.clear()
+    yield STORE
+    STORE.clear()
+
+
+def test_a_shared_secret_works_in_a_bridged_command_and_stays_hidden(
+    fake_agy, tmp_path, secrets_store, subagent_models
+):
+    async def ask(request):
+        return {"status": "shared", "value": SHARED}
+
+    async def go():
+        agent = secret_agent(tmp_path, ask)
+        asked = await streamed(
+            agent, mcp_prompt("request_secret", {"name": "API_KEY", "reason": "Try it"})
+        )
+        ran = await streamed(
+            agent,
+            mcp_prompt("shell", {"command": 'echo "key=$API_KEY"', "secrets": ["API_KEY"]}),
+            asked.all_messages(),
+        )
+        plain = await streamed(
+            agent, mcp_prompt("shell", {"command": "echo hi"}), ran.all_messages()
+        )
+        return asked.output, ran.output, plain.output
+
+    asked, ran, plain = run(go())
+    assert "API_KEY is available" in asked
+    assert "key=[secret:API_KEY]" in ran
+    assert "your own terminal tool" in plain
+    assert SHARED not in json.dumps(fake_agy())
+    listed = next(e for e in fake_agy() if "mcp_tools" in e)
+    tools = {tool["name"]: tool for tool in listed["mcp_tools"]}
+    assert {"request_secret", "secret_request", "shell", "wait_for_job"} <= set(tools)
+    assert "secrets" in tools["shell"]["inputSchema"]["required"]
+
+
+def test_the_bridged_shell_goes_with_the_secret_tools(fake_agy, tmp_path, subagent_models):
+    from pcode.agent import create_coder
+
+    async def go(agent):
+        return (await streamed(agent, mcp_prompt("shell", {"command": "echo hi"}))).output
+
+    without = Agent(
+        AcpModel("fake-neon"),
+        model_settings={CWD_SETTING: str(tmp_path)},
+        capabilities=[create_coder(tmp_path)],
+    )
+    assert "no tool named 'shell'" in run(go(without))
+
+
+def test_a_prompt_outlives_the_call_that_opened_it(
+    fake_agy, tmp_path, secrets_store, subagent_models, monkeypatch
+):
+    monkeypatch.setattr("pcode.extensions.share_secret.MAX_WAIT_SECONDS", 0.05)
+    prompts = []
+
+    async def go():
+        answered = asyncio.Event()
+
+        async def ask(request):
+            prompts.append(request)
+            await answered.wait()
+            return {"status": "shared", "value": SHARED}
+
+        agent = secret_agent(tmp_path, ask)
+        call = mcp_prompt("request_secret", {"name": "API_KEY", "reason": "Try it"})
+        first = await streamed(agent, call)
+        answered.set()
+        await asyncio.sleep(0.05)
+        second = await streamed(agent, call, first.all_messages())
+        return first.output, second.output
+
+    first, second = run(go())
+    assert "still open" in first and "is available" in second
+    assert len(prompts) == 1
+
+
+def test_bridged_waits_end_before_the_cli_gives_up():
+    from pcode.bridged_shell import MAX_WAIT_SECONDS, narrow_arguments
+
+    assert narrow_arguments("wait_for_job", {"job_id": "j1"})["timeout"] == MAX_WAIT_SECONDS
+    given = {"command": "x", "secrets": ["A"], "timeout": 270}
+    assert narrow_arguments("shell", given)["timeout"] == MAX_WAIT_SECONDS
+    assert narrow_arguments("wait_for_job", {"job_id": "j1", "timeout": 5})["timeout"] == 5
+    assert "timeout" not in narrow_arguments("job_output", {"job_id": "j1"})

@@ -8,6 +8,7 @@ The user can start it too, with `/secret NAME`. See `pcode.session_secrets`.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from pydantic_ai import ModelRetry, RunContext, Tool
@@ -15,6 +16,7 @@ from pydantic_ai.capabilities import Capability
 from pydantic_ai.exceptions import ToolFailed
 
 from pcode import remote_profile, secret_http
+from pcode.bridged_shell import MAX_WAIT_SECONDS
 from pcode.extensions.notify import _is_side
 from pcode.secret_sharing import SecretUnavailable, share
 
@@ -56,6 +58,11 @@ async def secret_request(
 def setup(pcode) -> None:
     if remote_profile.active() is not None:
         return
+    # Antigravity and Grok Build get these too, with a shell for commands that need a
+    # secret (`pcode.bridged_shell`).
+    pcode.bridge_to_acp = True
+    # Prompts still open after a call had to return: what was asked for, and the asking.
+    waiting: dict[tuple, asyncio.Task] = {}
 
     async def request_secret(
         ctx: RunContext,
@@ -77,17 +84,38 @@ def setup(pcode) -> None:
         """
         if _is_side(ctx):
             raise ToolFailed("Only the main conversation can ask the user for a secret.")
+        from pcode.antigravity import unwrap
+
         try:
             keys = [secret_http.host_key(host) for host in hosts or ()]
-            secret, note = await share(
-                pcode.ui.share_secret,
-                pcode.ui.confirm,
-                name,
-                reason=reason,
-                commands=not keys,
-                hosts=keys,
-                replace_value=replace,
+            asked = (name, tuple(sorted(keys)), replace)
+            task = waiting.pop(asked, None) or asyncio.create_task(
+                share(
+                    pcode.ui.share_secret,
+                    pcode.ui.confirm,
+                    name,
+                    reason=reason,
+                    commands=not keys,
+                    hosts=keys,
+                    replace_value=replace,
+                )
             )
+            # Their CLIs drop a call that waits on the user for long.
+            limited = unwrap(getattr(ctx, "model", None)) is not None
+            try:
+                await asyncio.wait({task}, timeout=MAX_WAIT_SECONDS if limited else None)
+            except asyncio.CancelledError:
+                task.cancel()
+                raise
+            if not task.done():
+                waiting[asked] = task
+                # Answered or not, nobody may come back for it.
+                task.add_done_callback(lambda done: done.cancelled() or done.exception())
+                return (
+                    f"The user hasn't answered yet and the prompt for {name} is still open. "
+                    "Call request_secret again with the same arguments to keep waiting."
+                )
+            secret, note = task.result()
         except SecretUnavailable as error:
             raise ToolFailed(str(error)) from None
         except ValueError as error:

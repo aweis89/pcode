@@ -38,7 +38,7 @@ _MIN_FRAGMENT = 4
 # Texts of at least this length are remembered as clean, this many at a time.
 _REMEMBER = 200
 _REMEMBERED = 4_096
-_PADDED = re.compile(r"\[secret:([A-Za-z_][A-Za-z0-9_]*)\*+\]")
+_PADDED = re.compile(r"\[secret((?::[A-Za-z_][A-Za-z0-9_]*)?)\*+\]")
 
 
 @dataclass(frozen=True)
@@ -139,7 +139,7 @@ class Redactor:
         if cut and (size := self._leading_fragment(text)):
             text = "[secret]" + text[size:]
         text = self._regex.sub(lambda match: f"[secret:{self.names[match[0]]}]", text)
-        return _PADDED.sub(r"[secret:\1]", text) if "[secret:" in text else text
+        return _PADDED.sub(r"[secret\1]", text) if "[secret" in text else text
 
     def _leading_fragment(self, text: str) -> int:
         for pattern in self.patterns:
@@ -199,8 +199,8 @@ class Redactor:
 
 def _mask(name: str, length: int) -> bytes:
     """A label of exactly `length` bytes; `redact` drops the padding again."""
-    stars = length - len(f"[secret:{name}]")
-    return b"*" * length if stars < 0 else f"[secret:{name}{'*' * stars}]".encode()
+    label = f"[secret:{name}" if length > len(f"[secret:{name}") else "[secret"
+    return f"{label.ljust(length - 1, '*')}]".encode() if length > len(label) else b"*" * length
 
 
 class StreamRedactor:
