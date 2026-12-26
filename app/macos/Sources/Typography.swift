@@ -406,6 +406,8 @@ final class Typography: ObservableObject {
         static let darkTheme = "PCodeThemeDark"
         static let palette = "PcodeColorPalette"
         static let proseColor = "PcodeProseColor"
+        static let darkCanvas = "PcodeDarkCanvas"
+        /// Before Soft Dark, a Bool: whether the dark canvas was Hard Dark.
         static let hardDark = "PcodeHardDark"
         static let usesGhosttyThemes = "PcodeUsesGhosttyThemes"
     }
@@ -532,9 +534,9 @@ final class Typography: ObservableObject {
         didSet { persistTheme(proseColor == .defaultValue ? nil : proseColor.rawValue, key: Keys.proseColor) }
     }
 
-    /// Whether Pcode's dark canvas is the nearly black one.
-    @Published var hardDark: Bool {
-        didSet { defaults.set(hardDark, forKey: Keys.hardDark) }
+    /// Which of Pcode's dark canvases dark windows take.
+    @Published var darkCanvas: AppCanvas.Tone {
+        didSet { defaults.set(darkCanvas.rawValue, forKey: Keys.darkCanvas) }
     }
 
     /// Takes `lightTheme`/`darkTheme` (or the user's Ghostty config) instead of Pcode's canvases.
@@ -550,7 +552,7 @@ final class Typography: ObservableObject {
     var canvases: (light: AppCanvas, dark: AppCanvas)? {
         usesGhosttyThemes ? nil : (
             AppCanvas(palette: palette, tone: .light),
-            AppCanvas(palette: palette, tone: hardDark ? .hardDark : .dark))
+            AppCanvas(palette: palette, tone: darkCanvas))
     }
 
     private func persistTheme(_ value: String?, key: String) {
@@ -569,8 +571,8 @@ final class Typography: ObservableObject {
             $lightTheme.map(AppTheme.normalized),
             $darkTheme.map(AppTheme.normalized),
             $windowAppearance)
-            .combineLatest($palette, $hardDark, $usesGhosttyThemes)
-            .map { [$0.0, $0.1, $0.2, $0.3?.rawValue, $1.id, "\($2)", "\($3)"] }
+            .combineLatest($palette, $darkCanvas, $usesGhosttyThemes)
+            .map { [$0.0, $0.1, $0.2, $0.3?.rawValue, $1.id, $2.rawValue, "\($3)"] }
             .removeDuplicates()
             .dropFirst()
             // @Published emits in willSet; hop so didSet has run before the file is written.
@@ -646,7 +648,9 @@ final class Typography: ObservableObject {
         self.darkTheme = AppTheme.normalized(defaults.string(forKey: Keys.darkTheme))
         self.palette = AppPalette.named(defaults.string(forKey: Keys.palette))
         self.proseColor = defaults.string(forKey: Keys.proseColor).flatMap(ProseColor.init) ?? .defaultValue
-        self.hardDark = defaults.bool(forKey: Keys.hardDark)
+        let storedCanvas = defaults.string(forKey: Keys.darkCanvas).flatMap(AppCanvas.Tone.init(rawValue:))
+        self.darkCanvas = storedCanvas.flatMap { $0.isLight ? nil : $0 }
+            ?? (defaults.bool(forKey: Keys.hardDark) ? .hardDark : .dark)
         self.usesGhosttyThemes = defaults.bool(forKey: Keys.usesGhosttyThemes)
     }
 
@@ -686,7 +690,7 @@ final class Typography: ObservableObject {
         darkTheme = nil
         palette = .violet
         proseColor = .defaultValue
-        hardDark = false
+        darkCanvas = .dark
         usesGhosttyThemes = false
     }
 
