@@ -80,7 +80,7 @@ about to do, and never quit or restart it unless asked):
           pick a pop-up menu item; "current" (the shown title) says which pop-up
   focus / activate  {"surface": "a1b2"} / {"window": 0}
   settings {"action": "show" | "hide", "tab": "appearance"}  (tab: a pane id,
-          e.g. general, profiles, agents, browser, languageServers)
+          e.g. general, profiles, agents, languageServers)
   sidebar {"width": 260, "auto_hide": true, "revealed": true, "reset": true}
   peek    {"session": "id prefix", "open": true, "dismiss": true}
 

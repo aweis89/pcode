@@ -74,7 +74,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
     /// What the transcript itself does for its menus.
     struct ViewActions {
         let copyText: (String) -> Void
-        let openLink: (URL, LinkDisposition?) -> Void
+        let openLink: (URL) -> Void
         let promptStyle: () -> PromptStyle
         let setPromptStyle: (PromptStyle) -> Void
         let groupTools: () -> Bool
@@ -84,13 +84,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
 
     /// What was under the pointer when the right-click menu opened.
     struct Click {
-        struct Link {
-            let url: URL
-            let opensInPcode: Bool
-            let hasSession: Bool
-        }
-
-        var link: Link?
+        var link: URL?
         /// The tool group under the pointer, when it has something to inspect.
         var toolGroup: ToolGroupCardView?
         var quote: String?
@@ -98,15 +92,6 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         var answerMarkdown: String?
         var turn: TranscriptRowTurn?
         var canAskAboutSelection = false
-    }
-
-    private final class LinkPayload: NSObject {
-        let url: URL
-        let disposition: LinkDisposition?
-        init(url: URL, disposition: LinkDisposition?) {
-            self.url = url
-            self.disposition = disposition
-        }
     }
 
     private final class TurnForkPayload: NSObject {
@@ -335,24 +320,8 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         return makeItem("Show in Tree", #selector(showTurnInTreeFromMenu(_:)), turn.turnID)
     }
 
-    /// Where a web link can go, with the click that does the same as each.
-    private func addLinkItems(for link: Click.Link, to menu: NSMenu) {
-        let url = link.url
-        func add(_ title: String, _ disposition: LinkDisposition?, key: String? = nil) {
-            let item = makeItem(
-                title, #selector(openLinkFromMenu(_:)), LinkPayload(url: url, disposition: disposition))
-            item.toolTip = key
-            menu.addItem(item)
-        }
-        add("Open Link", nil)
-        if link.opensInPcode, link.hasSession {
-            add("Open in Background Tab", .background, key: "⌘-click")
-            add("Open in Browser", .fullWidth, key: "⇧-click")
-            add("Open Beside Session", .besideSessions, key: "⌥-click")
-        }
-        if link.opensInPcode {
-            menu.addItem(makeItem("Open in Default Browser", #selector(openLinkInDefaultBrowserFromMenu(_:)), url))
-        }
+    private func addLinkItems(for url: URL, to menu: NSMenu) {
+        menu.addItem(makeItem("Open Link", #selector(openLinkFromMenu(_:)), url))
         menu.addItem(makeItem("Copy Link", #selector(copyTextFromMenu(_:)), url.absoluteString))
     }
 
@@ -377,8 +346,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         case #selector(toggleGroupToolsFromMenu(_:)):
             menuItem?.state = view.groupTools() ? .on : .off
             return true
-        case #selector(openLinkFromMenu(_:)), #selector(openLinkInDefaultBrowserFromMenu(_:)),
-             #selector(inspectToolGroupFromMenu(_:)), #selector(askAboutSelectionFromMenu(_:)):
+        case #selector(openLinkFromMenu(_:)), #selector(inspectToolGroupFromMenu(_:)), #selector(askAboutSelectionFromMenu(_:)):
             // Only offered where there is a link, a tool group or a selection to act on.
             return true
         default:
@@ -396,18 +364,8 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
     }
 
     @objc private func openLinkFromMenu(_ sender: Any?) {
-        guard let payload = (sender as? NSMenuItem)?.representedObject as? LinkPayload else { return }
-        view.openLink(payload.url, payload.disposition)
-    }
-
-    @objc private func openLinkInDefaultBrowserFromMenu(_ sender: Any?) {
         guard let url = (sender as? NSMenuItem)?.representedObject as? URL else { return }
-        // With Pcode the default browser, NSWorkspace would hand it straight back.
-        if SystemURLHandler.isDefaultBrowser {
-            SystemURLHandler.openInOtherBrowser(url)
-        } else {
-            NSWorkspace.shared.open(url)
-        }
+        view.openLink(url)
     }
 
     @objc private func inspectToolGroupFromMenu(_ sender: Any?) {

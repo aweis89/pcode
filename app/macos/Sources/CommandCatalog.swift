@@ -213,10 +213,10 @@ struct CommandCatalog: Equatable, Sendable {
         }.map(Self.nativeDescription)
     }
 
-    /// Bare `/browser` is the app's tab picker, which both shares and stops sharing.
+    /// Bare `/browser` shows or hides the session's browser.
     /// The host's modes (`/browser pane|launch|attach|off|status`) still run when typed,
     /// but the app never offers them: no arguments, completions or help text name them.
-    static let browserDescription = "Share a browser tab with this session, or stop sharing"
+    static let browserDescription = "Show or hide the browser you share with the agent"
 
     private static func nativeDescription(_ command: SlashCommand) -> SlashCommand {
         guard command.name == "/browser" else { return command }
@@ -260,7 +260,7 @@ struct CommandCatalog: Equatable, Sendable {
         let name = String(first)
         // `background_prompt`: `/new` with a prompt; bare `/new` resets the session.
         if name == "/new", parts.count == 2, !parts[1].allSatisfy(\.isWhitespace) { return .native }
-        // Bare `/browser` opens the app's tab picker; typed `/browser pane|off|...` still
+        // Bare `/browser` shows or hides the browser; typed `/browser pane|off|...` still
         // reach the host for compatibility, though nothing in the app offers them.
         if name == "/browser", parts.count == 1 || parts[1].allSatisfy(\.isWhitespace) { return .native }
         // Bare `/agents` opens the Sub-agent Overview; `/agents ...`

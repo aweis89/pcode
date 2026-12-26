@@ -20,37 +20,28 @@ struct SidebarView: View {
     @Binding var spaceEditor: SpaceDraft?
     let onEditProjectSettings: (ProjectGroup) -> Void
 
-    private var browserSidebarActive: Bool {
-        workspace.browserOwnsSidebar && !workspace.sessionSearch.isActive
-    }
-
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
             ExtensionStrip(workspace: workspace, spaces: workspace.tabs(order: surfaceOrder))
-            if browserSidebarActive {
-                BrowserSidebarAddress(browser: workspace.browser, store: workspace.browser.displayedStore)
-                if showsConductor { conductorButton }
-            } else {
-                HStack(spacing: 2) {
-                    if showsConductor {
-                        conductorButton
-                    } else {
-                        NothingUnreadNotice(trigger: workspace.sidebarList.nothingUnreadSignal) {
-                            Text("Sessions")
-                                .font(SidebarActionRow.labelFont)
-                                .foregroundStyle(.secondary)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        .lineLimit(1)
-                        .padding(.leading, SidebarActionRow.horizontalPadding)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 2) {
+                if showsConductor {
+                    conductorButton
+                } else {
+                    NothingUnreadNotice(trigger: workspace.sidebarList.nothingUnreadSignal) {
+                        Text("Sessions")
+                            .font(SidebarActionRow.labelFont)
+                            .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
                     }
-                    newConversationButton
-                        .padding(.trailing, 8)
-                    SidebarSessionControls(
-                        workspace: workspace, list: workspace.sidebarList, resources: workspace.resources,
-                        searching: workspace.sessionSearch.isActive)
+                    .lineLimit(1)
+                    .padding(.leading, SidebarActionRow.horizontalPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                newConversationButton
+                    .padding(.trailing, 8)
+                SidebarSessionControls(
+                    workspace: workspace, list: workspace.sidebarList, resources: workspace.resources,
+                    searching: workspace.sessionSearch.isActive)
             }
         }
         .padding(.horizontal, 10)
@@ -117,12 +108,9 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             sidebarHeader
             Group {
-                if browserSidebarActive {
-                    BrowserSidebar(browser: workspace.browser, store: workspace.browser.displayedStore)
-                }
                 if workspace.sessionSearch.isActive {
                     SessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
-                } else if !browserSidebarActive {
+                } else {
                     SidebarSessionList(
                         workspace: workspace, folderDrag: folderDrag, spaceEditor: $spaceEditor, workTarget: $workTarget,
                         onEditProjectSettings: onEditProjectSettings)
@@ -131,8 +119,7 @@ struct SidebarView: View {
             }
             .modifier(SpaceSwipeOffset(swipe: workspace.activeSpaceSwipe))
             Divider().opacity(0.5)
-            SpaceBar(workspace: workspace, registry: workspace.browserRegistry,
-                          editor: $spaceEditor, showsArchive: browserSidebarActive)
+            SpaceBar(workspace: workspace, spaces: workspace.spaceStore, editor: $spaceEditor)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
         }
@@ -653,7 +640,7 @@ private struct SidebarSessionList: View, Equatable {
         }
         Button("New Schedule…") { workspace.presentNewSchedule(projectPath: group.path) }
         Button("Project Settings…") { onEditProjectSettings(group) }
-        ProjectSpaceMenu(workspace: workspace, registry: workspace.browserRegistry,
+        ProjectSpaceMenu(workspace: workspace, spaces: workspace.spaceStore,
                               editor: $spaceEditor, path: group.path)
         if let first = sectionPaths.first, first != group.path {
             Button("Move to Top") {
@@ -1360,7 +1347,6 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             // Read the id on click: closures aren't compared by the row's `==`.
             onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
             onToggleForkCollapse: onToggleForkCollapse,
-            onOpenBrowser: { workspace.openBrowser(for: pane) },
             onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
             onArchive: state.doneAction == .markDone ? nil : archive,
             doneAction: state.doneAction,

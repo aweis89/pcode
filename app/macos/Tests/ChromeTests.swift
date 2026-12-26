@@ -12,7 +12,7 @@ struct ChromeTests {
                 let visible = Layout.sidebarVisible(autoHide: autoHide, revealed: revealed)
                 let collapsed = autoHide && !revealed
                 #expect(visible != collapsed)
-                for count in 1...4 {
+                for count in 1...3 {
                     let width = Layout.compactWidth(sidebarVisible: visible, tabCount: count)
                     let buttons = Layout.toggleWidth * CGFloat(count)
                     // Sessions alone has nothing to switch to, so its tab isn't drawn.

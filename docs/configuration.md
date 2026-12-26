@@ -90,6 +90,7 @@ Each profile can store its own API keys, tokens, and `${VAR}` MCP secrets withou
 
 - By default, profile variables are visible only to pcode itself (provider keys and `${VAR}` expansion in `mcp.json`). **Agent shell commands, unsandboxed commands, and Antigravity tools cannot see them unless you opt in with `--shell`.** Provider API keys stay hidden from agent commands either way. Keep the [sandbox](tools.md#write-policy-and-shell-sandbox-opt-in) on to prevent shell commands from reading the profile file on disk directly. Worktree setup scripts and git hooks see all profile variables.
 - Values live owner-only under `~/.config/pcode/profiles/` and are never displayed again after saving. Variables already exported in the process environment win (marked overridden in `/env`), so a repo's `.envrc` can still override a profile. Sessions started in another profile's folder drop the first profile's variables.
+- To give the agent a key for one task without exposing it to every command, [share it as a secret](guide/sharing-secrets.md) instead of using `--shell`.
 - pcode reads `/env` changes immediately; shell commands see `--shell` changes starting with the next session.
 
 Non-default profiles also store their own model and provider defaults (`model`, `team`, `auto_model`, `auto_model_order`, `model_providers`, `advisor_model`, `subagent_models`, `recent_providers`) in `~/.config/pcode/profiles/<id>/preferences.json`, falling back to global `preferences.json` when unset.
@@ -247,7 +248,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `session_host` | `off` | `on`, `off` (start sessions in a [background host](sessions.md#background-sessions) by default; `--host`/`--no-host` override once) |
 | `session_host_idle_minutes` | `0` | Minutes an idle unattached host stays alive (`0` = 15s, `off` = never stop; see [idle hosts](sessions.md#idle-hosts-stop)) |
 | `spare_host` | `on` | `on`, `off` (keep one warm [spare host](sessions.md#host-processes) for fast startup) |
-| `live_browser_app` | unset | Path of a browser app to use in the [live browser](app/browser.md#use-a-browser-other-than-chrome) instead of Chrome. User-only |
+| `live_browser_app` | unset | Path of a browser app to use in the [browser](app/browser.md#use-a-browser-other-than-chrome) instead of Chrome. User-only |
 | `task_board` | `off` | `on`, `off` (Pcode.app: add the Board extension, with the sidebar Backlog and `/todo`; also in Settings > Extensions) |
 | `worktree` | `off` | `on`, `off` (start new git sessions in `.worktrees/` worktrees) |
 | `sandbox` | `off` | `on`, `off` (start new sessions sandboxed; `--sandbox`/`--no-sandbox` override once, `/sandbox on|off` toggles live) |

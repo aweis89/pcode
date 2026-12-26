@@ -21,7 +21,7 @@ struct QuickItem: Identifiable, Equatable {
 struct QuickMenu: Equatable {
     /// The focused surface's own keys. Empty inside a workspace group.
     var local: [QuickItem] = []
-    /// Sessions, Terminal, Browser, Board: to show, or in `w` to open alongside.
+    /// Sessions, Terminal, Board: to show, or in `w` to open alongside.
     var surfaces: [QuickItem] = []
     /// The rest of the workspace's keys.
     var shared: [QuickItem] = []
@@ -336,7 +336,7 @@ final class QuickKeys: ObservableObject {
             if jump.page(down: key == .down) { return }
         case .character("/"):
             end()
-            return workspace.perform(workspace.browserOwnsSidebar ? .findBrowserTab : .findSession)
+            return workspace.perform(.findSession)
         case .character(let character):
             switch jump.press(character) {
             case .waiting: return

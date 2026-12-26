@@ -98,9 +98,6 @@ struct SettingsSearchTests {
             ("claude login", "providers.provider.claude"),
             ("openrouter", "providers.apiKeys"),
             ("default model", "providers.defaultModel"),
-            ("adblock", "browser.contentBlocking"),
-            ("search engine", "browser.searchEngine"),
-            ("default browser", "browser.openLinks"),
             ("dock badge", "notifications.badge"),
             ("banner position", "notifications.position"),
             ("lsp go", "languageServers.go"),
@@ -127,7 +124,7 @@ struct SettingsSearchTests {
         #expect(ids("notification sounds").contains("notifications.sounds"))
         let permissions = Set(ids("permissions"))
         #expect(permissions.isSuperset(of: [
-            "notifications.permission", "general.modelAccess", "agents.guiSandbox.access", "browser.agentAccess",
+            "notifications.permission", "general.modelAccess", "agents.guiSandbox.access",
         ]))
         // A pane's name lists the pane first.
         for pane in SettingsPane.allCases {
@@ -188,8 +185,8 @@ struct SettingsSearchTests {
         #expect(navigator.highlighted == "notifications.sounds", "the highlight outlives the scroll")
 
         // A pane opens at its top.
-        navigator.open(.forPane(.browser), defaults: defaults)
-        #expect(defaults.string(forKey: SettingsPane.storageKey) == "browser")
+        navigator.open(.forPane(.agents), defaults: defaults)
+        #expect(defaults.string(forKey: SettingsPane.storageKey) == "agents")
         #expect(navigator.request == nil && navigator.highlighted == nil)
     }
 

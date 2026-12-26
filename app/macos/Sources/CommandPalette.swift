@@ -3,17 +3,17 @@ import SwiftUI
 
 // MARK: - Model
 
-/// The app-wide ⌘K palette: one field that jumps to a session, project, task, browser tab,
+/// The app-wide ⌘K palette: one field that jumps to a session, project, task,
 /// Settings pane, or runs any app action. Pure, so ranking, prefixes, and what each key does
 /// are testable without a window.
 ///
-/// A leading `>` lists only commands and Settings, `@` sessions and projects, `#` tasks,
-/// and `/` browser tabs. Full-text search, the directory browser, and file Quick Open stay
+/// A leading `>` lists only commands and Settings, `@` sessions and projects, and `#` tasks.
+/// Full-text search, the directory browser, and file Quick Open stay
 /// in their own pickers; the palette hands off to them.
 struct CommandPalette: Equatable {
     /// What a leading prefix narrows the list to.
     enum Scope: Equatable {
-        case all, commands, sessions, tasks, tabs
+        case all, commands, sessions, tasks
 
         static func parse(_ query: String) -> (Scope, String) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -23,7 +23,6 @@ struct CommandPalette: Equatable {
             case ">": scope = .commands
             case "@": scope = .sessions
             case "#": scope = .tasks
-            case "/": scope = .tabs
             default: return (.all, trimmed)
             }
             return (scope, String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -31,11 +30,10 @@ struct CommandPalette: Equatable {
 
         var placeholder: String {
             switch self {
-            case .all: return "Jump to a session, project, task, tab, or action…"
+            case .all: return "Jump to a session, project, task, or action…"
             case .commands: return "Run an action or open Settings…"
             case .sessions: return "Find a session or project…"
             case .tasks: return "Find a task…"
-            case .tabs: return "Find a browser tab…"
             }
         }
     }
@@ -62,9 +60,8 @@ struct CommandPalette: Equatable {
             case .shortcut(let action):
                 switch action {
                 case .toggleBoard: return "Show or Hide Task Board"
-                case .toggleGlobalBrowser: return "Show or Hide Browser"
                 case .toggleConductor: return "Show or Hide Conductor"
-                case .toggleLiveBrowser: return "Show or Hide Live Browser"
+                case .toggleLiveBrowser: return "Show or Hide Browser"
                 case .usage: return "Show Plan Usage"
                 case .findSession: return "Search Session Content"
                 case .openProject: return "Open or Add Project…"
@@ -106,14 +103,11 @@ struct CommandPalette: Equatable {
                 case .inspectorActivity: return "bolt.horizontal"
                 case .toggleLiveBrowser: return LiveBrowser.icon
                 case .conversationTree: return "point.3.connected.trianglepath.dotted"
-                case .toggleGlobalBrowser: return "globe"
-                case .showSessions, .showBrowser, .showBoard, .splitSessions,
-                     .splitBrowser, .splitBoard, .splitTerminal, .toggleSpaceSplit,
+                case .showSessions, .showBoard, .splitSessions,
+                     .splitBoard, .splitTerminal, .toggleSpaceSplit,
                      .focusLeftSpace, .focusRightSpace, .rotateSplits, .moveSplitLeft, .moveSplitRight,
                      .zoomSplit: return "rectangle.split.2x1"
                 case .toggleBoard: return "rectangle.split.3x1"
-                case .findBrowserTab: return "square.on.square"
-                case .browserHistory: return "clock"
                 case .toggleConductor: return "wand.and.stars"
                 case .usage: return "gauge.with.dots.needle.33percent"
                 case .nextUnread, .previousUnread, .toggleUnread: return "circle.badge"
@@ -188,7 +182,6 @@ struct CommandPalette: Equatable {
         var sessions: [Session] = []
         var projects: [Project] = []
         var tasks: [TaskRow] = []
-        var tabs: [BrowserPalette.Tab] = []
         var terminals: [TerminalRow] = []
         var commands: [Command] = Command.all
         /// Settings panes and rows (`SettingsSearch.entries`); the panes alone by default.
@@ -201,7 +194,6 @@ struct CommandPalette: Equatable {
         case session(Session)
         case project(Project)
         case task(TaskRow)
-        case tab(BrowserPalette.Tab)
         case terminal(TerminalRow)
         case command(Command)
         case setting(SettingsSearch.Entry)
@@ -213,7 +205,6 @@ struct CommandPalette: Equatable {
             case .session: return "Sessions"
             case .project: return "Projects"
             case .task: return "Tasks"
-            case .tab: return "Browser Tabs"
             case .terminal: return "Terminals"
             case .command: return "Commands"
             case .setting: return "Settings"
@@ -226,22 +217,19 @@ struct CommandPalette: Equatable {
         case openSession(String, alongside: Bool)
         case newSession(inProject: String)
         case openTask(projectPath: String, id: String)
-        case switchToTab(UUID, beside: Bool)
         case switchToTerminal(UUID)
         case run(Command)
         case openSettings(SettingsSearch.Entry)
         case searchContent(String)
     }
 
-    typealias Modifiers = BrowserPalette.Modifiers
-
     /// Per-section caps while searching everything; a prefix lifts them to `scopedLimit`.
     static let limits: [String: Int] = [
-        "Sessions": 8, "Projects": 5, "Terminals": 6, "Commands": 6, "Settings": 4, "Tasks": 6, "Browser Tabs": 6,
+        "Sessions": 8, "Projects": 5, "Terminals": 6, "Commands": 6, "Settings": 4, "Tasks": 6,
     ]
     static let scopedLimit = 60
     /// Sections in the order ties (and the empty list) show them.
-    static let sectionOrder = ["Sessions", "Projects", "Terminals", "Commands", "Settings", "Tasks", "Browser Tabs"]
+    static let sectionOrder = ["Sessions", "Projects", "Terminals", "Commands", "Settings", "Tasks"]
 
     let query: String
     let scope: Scope
@@ -260,7 +248,6 @@ struct CommandPalette: Equatable {
             case .commands: return section == "Commands" || section == "Settings"
             case .sessions: return section == "Sessions" || section == "Projects"
             case .tasks: return section == "Tasks"
-            case .tabs: return section == "Browser Tabs"
             }
         }
 
@@ -302,10 +289,6 @@ struct CommandPalette: Equatable {
         let tasks = sources.tasks.filter { !$0.done } + sources.tasks.filter(\.done)
         add("Tasks", tasks.map { task in
             (.task(task), Self.score(terms, title: task.title, details: [task.project, task.id]))
-        })
-        add("Browser Tabs", sources.tabs.map { tab in
-            (.tab(tab), Self.score(terms, title: tab.title,
-                                   details: [BrowserHistory.displayURL(tab.url)] + tab.details))
         })
         add("Terminals", sources.terminals.map { terminal in
             (.terminal(terminal), Self.score(terms, title: terminal.title,
@@ -369,14 +352,12 @@ struct CommandPalette: Equatable {
     }
 
     /// Return opens the selected item. Cmd-Return opens a session alongside the current one;
-    /// Option-Return shows a browser tab beside the session.
-    func action(_ modifiers: Modifiers) -> Action? {
+    func action(_ modifiers: PaletteModifiers) -> Action? {
         guard let item = selectedItem else { return nil }
         switch item {
         case .session(let session): return .openSession(session.id, alongside: modifiers.contains(.command))
         case .project(let project): return .newSession(inProject: project.path)
         case .task(let task): return .openTask(projectPath: task.projectPath, id: task.id)
-        case .tab(let tab): return .switchToTab(tab.id, beside: modifiers.contains(.option))
         case .terminal(let terminal): return .switchToTerminal(terminal.id)
         case .command(let command): return .run(command)
         case .setting(let entry): return .openSettings(entry)
@@ -389,7 +370,6 @@ struct CommandPalette: Equatable {
         case .session: return "Open"
         case .project: return "New Session"
         case .task: return "Show Task"
-        case .tab: return "Switch to Tab"
         case .terminal: return "Switch to Terminal"
         case .command: return "Run"
         case .setting(let entry): return entry.anchor == nil ? "Open Settings" : "Show Setting"
@@ -401,7 +381,6 @@ struct CommandPalette: Equatable {
     var modifierHint: (key: String, label: String)? {
         switch selectedItem {
         case .session: return ("⌘↩", "Open Alongside")
-        case .tab: return ("⌥↩", "Beside Session")
         default: return nil
         }
     }
@@ -447,12 +426,12 @@ extension Workspace {
         case .moveSplitRight:
             return sessionSplit.neighbour(1) != nil && spaceLayout.visible.contains(.sessions)
         case .conversationTree, .quickOpenFile:
-            return selectedPane != nil && !showingDirectoryPicker && !browser.isFullWidth
+            return selectedPane != nil && !showingDirectoryPicker
         case .insertFile, .dictate:
             return selectedPane != nil && selectedPane?.activeAgentsUI.selectedAgentID == nil
                 && !DictationHoldKeyMonitor.workerSelected(responder: window?.firstResponder, pane: selectedPane)
         case .toggleShell:
-            return spaceLayout.visible.contains(.terminal) || !browser.isFullWidth
+            return true
         case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .togglePlan,
              .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
              .toggleLiveBrowser, .toggleUnread:
@@ -505,11 +484,9 @@ extension Workspace {
         case .toggleLiveBrowser: toggleLiveBrowser()
         case .conversationTree: showConversationTree()
         case .showSessions: activateSurface(.sessions)
-        case .showBrowser: activateSurface(.browser)
         case .showBoard: activateSurface(.board)
         case .showTerminal: activateSurface(.terminal)
         case .splitSessions: splitWith(.sessions)
-        case .splitBrowser: splitWith(.browser)
         case .splitBoard: splitWith(.board)
         case .splitTerminal: toggleTerminalSplit()
         case .toggleSpaceSplit: toggleSpaceSplit()
@@ -519,9 +496,6 @@ extension Workspace {
             if canPerform(action) { arrangeSessionColumns(action) }
         case .focusRightSpace: focusPane(1)
         case .toggleBoard: toggleBoard()
-        case .toggleGlobalBrowser: browser.toggle()
-        case .findBrowserTab: browser.showPalette(.tabs)
-        case .browserHistory: BrowserHistoryWindow.show(browser: browser)
         case .toggleConductor: toggleConductor()
         case .usage: toggleUsagePopover()
         case .nextUnread: selectUnread(forward: true)
@@ -574,7 +548,6 @@ extension Workspace {
                 }
             }
         }
-        browserRegistry.sync(browser)
         let terminalRows = terminalTabs.map { tab in
             let path = tab.effectivePath
             let project = tab.projectPath.map { ProjectGroup.displayName(forPath: $0, profileName: profileName) }
@@ -594,7 +567,6 @@ extension Workspace {
         }
         return CommandPalette.Sources(
             sessions: sessions, projects: projects, tasks: tasks,
-            tabs: browserRegistry.entries.filter { $0.belongs(to: activeSpace) }.map { BrowserPalette.Tab($0) },
             terminals: terminalRows,
             commands: commands, settings: SettingsSearch.entries, currentSessionID: selectedPane?.sessionID)
     }
@@ -632,8 +604,6 @@ extension Workspace {
         case .openTask(let projectPath, let id):
             guard let task = resources.taskBoard.tasksByProject[projectPath]?.first(where: { $0.id == id }) else { return }
             editingTask = TaskEditTarget(projectPath: projectPath, task: task)
-        case .switchToTab(let id, let beside):
-            browser.showTab(id, beside: beside ? selectedPane : nil)
         case .switchToTerminal(let id):
             selectTerminalTab(id, reveal: true)
         case .run(.shortcut(let shortcut)):
@@ -704,7 +674,7 @@ struct CommandPaletteView: View {
     var body: some View {
         let palette = palette
         VStack(spacing: 0) {
-            BrowserSearchField(
+            PaletteSearchField(
                 query: Binding(
                     get: { query },
                     set: {
@@ -720,7 +690,7 @@ struct CommandPaletteView: View {
                     next.move(delta)
                     selection = next.selection
                 },
-                submit: { flags in submit(CommandPalette.Modifiers(flags)) },
+                submit: { flags in submit(PaletteModifiers(flags)) },
                 cancel: dismiss)
                 .padding(12)
             Divider()
@@ -744,7 +714,7 @@ struct CommandPaletteView: View {
                                 .onTapGesture {
                                     var picked = self.palette
                                     picked.select(index)
-                                    let flags = CommandPalette.Modifiers(NSEvent.modifierFlags)
+                                    let flags = PaletteModifiers(NSEvent.modifierFlags)
                                     if let action = picked.action(flags) { onAction(action) }
                                 }
                         }
@@ -776,14 +746,14 @@ struct CommandPaletteView: View {
         .onAppear { if sources == nil { sources = buildSources() } }
         .background {
             // The field editor doesn't see Cmd/Option-Return in a sheet; key equivalents reach
-            // these first. `submit` reads `self.palette` at keypress time (see the Browser palette).
+            // these first. `submit` reads `self.palette` at keypress time.
             Button("") { submit(.command) }.keyboardShortcut(.return, modifiers: .command).hidden()
             Button("") { submit(.option) }.keyboardShortcut(.return, modifiers: .option).hidden()
             Button("", action: dismiss).keyboardShortcut(.cancelAction).hidden()
         }
     }
 
-    private func submit(_ modifiers: CommandPalette.Modifiers) {
+    private func submit(_ modifiers: PaletteModifiers) {
         guard let action = palette.action(modifiers) else { return }
         onAction(action)
     }
@@ -833,7 +803,6 @@ private struct CommandPaletteRow: View {
         case .session(let session): return session.isOpen ? "bubble.left.fill" : "bubble.left"
         case .project: return "folder"
         case .task(let task): return task.done ? "checkmark.circle" : "circle"
-        case .tab(let tab): return tab.pinned ? "pin.fill" : "globe"
         case .terminal: return "terminal"
         case .command(let command): return command.icon
         case .setting(let entry): return entry.pane.symbol
@@ -846,7 +815,6 @@ private struct CommandPaletteRow: View {
         case .session(let session): return session.title
         case .project(let project): return project.name
         case .task(let task): return task.title.isEmpty ? "Untitled task" : task.title
-        case .tab(let tab): return tab.title.isEmpty ? "New Tab" : tab.title
         case .terminal(let terminal): return terminal.title
         case .command(let command): return command.title
         case .setting(let entry): return entry.anchor == nil ? "Settings: \(entry.title)" : entry.title
@@ -860,10 +828,6 @@ private struct CommandPaletteRow: View {
             return ([session.project] + [session.detail].compactMap { $0 }).joined(separator: " · ")
         case .project(let project): return project.abbreviatedPath
         case .task(let task): return task.project
-        case .tab(let tab):
-            let url = tab.url.isEmpty ? [] : [BrowserHistory.displayURL(tab.url)]
-            let text = (url + tab.details.prefix(1)).joined(separator: " · ")
-            return text.isEmpty ? nil : text
         case .terminal(let terminal):
             let parts = [terminal.project, terminal.path].compactMap { $0 }.filter { !$0.isEmpty }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")

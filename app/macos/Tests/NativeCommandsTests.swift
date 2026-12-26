@@ -17,12 +17,10 @@ struct NativeCommandsTests {
             directory: root, resumeSessionID: nil, launchHostID: "cafe0000", existingHostID: "cafe0000")
         let pane = SessionPane(composer: session, directory: root, projectPath: root, sessionID: "test")
         defer {
-            first.browserRegistry.stop()
-            pane.browserStore.teardown()
             session.stop()
         }
-        first.presentedSpaceID = first.browserRegistry.activeSpaceID
-        second.presentedSpaceID = first.browserRegistry.addSpace(name: "Second").id
+        first.presentedSpaceID = first.spaceStore.activeSpaceID
+        second.presentedSpaceID = first.spaceStore.add(name: "Second").id
         first.resources.panes = [pane]
         second.selected = pane.id
         let target = try #require(first.commandPane(for: session))
@@ -550,7 +548,7 @@ struct NativeCommandsTests {
                 if case .picker(_, let picker) = presentation { presentedPicker = picker }
             },
             perform: { _ in },
-            openWebLink: { url in
+            openLink: { url in
                 opened.append(url)
                 return true
             }

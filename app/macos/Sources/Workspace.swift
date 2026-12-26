@@ -27,23 +27,7 @@ final class Workspace: ObservableObject {
     private(set) var panes: [SessionPane] {
         get { resources.panes }
         set {
-            let oldValue = resources.panes
             resources.panes = newValue
-            MainActor.assumeIsolated {
-                guard browserRegistry.started else { return }
-                for pane in oldValue where !panes.contains(where: { $0 === pane }) {
-                    let owner = presentation(for: pane)
-                    let project = projectPath(for: pane)
-                    let home = owner.includesProject(project) ? owner.activeSpaceID
-                        : browserRegistry.spaces.first { $0.includesProject(project) }?.id ?? activeSpaceID
-                    let destination = browserRegistry.globalStore(for: home)
-                    pane.browserStore.retireTabs(to: destination, activate: owner.browser.presentation.focusStore === pane.browserStore)
-                    for workspace in presentations where workspace.browser.presentation.focusStore === pane.browserStore {
-                        workspace.browser.presentation.focusStore = nil
-                    }
-                }
-                browserRegistry.sync(browser)
-            }
             paneTitles.observe(panes: panes)
             syncDetachedHostStatuses()
             resources.sessionHistory.publish()
@@ -110,8 +94,6 @@ final class Workspace: ObservableObject {
     let spaceSwipe = SpaceSwipeProgress()
     /// Live scrub progress for switching Spaces (Personal, Work, ...) in the main sidebar.
     let activeSpaceSwipe = SpaceSwipeProgress()
-    /// Live scrub progress for switching Spaces in the inline browser tab sidebar.
-    let inlineSpaceSwipe = SpaceSwipeProgress()
     /// Discrete preview step (+1 / -1) for any active Space swipe, shared with `SpaceBar`.
     let spaceSwipePreview = SpaceSwipeStep()
     @Published var spaceLayout = SpaceLayout() {
@@ -123,17 +105,6 @@ final class Workspace: ObservableObject {
             if oldValue.fractionKey != spaceLayout.fractionKey, spaceLayout.right != nil {
                 spaceFraction = UserDefaults.standard.object(forKey: spaceLayout.fractionKey) as? Double ?? 0.5
             }
-            if linkLayoutReturn?.holds(for: spaceLayout) == false { linkLayoutReturn = nil }
-            if oldValue.visible.contains(.browser) != spaceLayout.visible.contains(.browser) {
-                browser.notifyVisibilityChanged()
-            }
-            if !browser.presentation.isPoppedOut {
-                MainActor.assumeIsolated {
-                    browser.layoutChanged(
-                        isOpen: spaceLayout.contains(.browser), wasShown: oldValue.visible.contains(.browser),
-                        isShown: spaceLayout.visible.contains(.browser))
-                }
-            }
             if oldValue.visible.contains(.terminal) != spaceLayout.visible.contains(.terminal)
                 || oldValue.visible.contains(.sessions) != spaceLayout.visible.contains(.sessions) {
                 syncOcclusion()
@@ -143,30 +114,8 @@ final class Workspace: ObservableObject {
     @Published var spaceFraction: CGFloat = 0.5 {
         didSet {
             UserDefaults.standard.set(Double(spaceFraction), forKey: spaceLayout.fractionKey)
-            // Resizing makes a link-made split the person's own.
-            if spaceFraction != oldValue { linkLayoutReturn = nil }
         }
     }
-    /// A split a clicked link made, undone once its tabs are closed (`openSessionLink`).
-    var linkLayoutReturn: LinkLayoutReturn? {
-        didSet {
-            guard (linkLayoutReturn == nil) != (linkLayoutReturnWatch == nil) else { return }
-            linkLayoutReturnWatch = linkLayoutReturn == nil ? nil : MainActor.assumeIsolated {
-                browserRegistry.$entries.dropFirst().sink { [weak self] _ in
-                    // `@Published` fires before the change lands.
-                    DispatchQueue.main.async {
-                        MainActor.assumeIsolated {
-                            guard let self else { return }
-                            self.restoreLinkLayoutIfDone(liveTabIDs: Set(self.browserRegistry.entries.map(\.id)))
-                        }
-                    }
-                }
-            }
-        }
-    }
-    private var linkLayoutReturnWatch: AnyCancellable?
-    // Commands target the focused space; mounting uses the visible pair.
-    var showingGlobalBrowser: Bool { spaceLayout.focused == .browser }
     /// Space-scoped shared shell tabs across all sessions in this Space.
     var terminals: TerminalStore { resources.terminals }
     private var terminalsSubscription: AnyCancellable?
@@ -188,18 +137,12 @@ final class Workspace: ObservableObject {
 
     var showingBoard: Bool { spaceLayout.focused == .board }
 
-    var browserOwnsSidebar: Bool {
-        spaceLayout.visible.contains(.browser) && !spaceLayout.visible.contains(.sessions)
-    }
-    @MainActor var browserRegistry: BrowserRegistry { resources.browserRegistry }
+    @MainActor var spaceStore: SpaceStore { resources.spaceStore }
 
     /// The app-wide ⌘K palette, while it is up.
     @Published var commandPalette: CommandPaletteRequest?
     /// The palette's choice, run once its sheet has finished closing.
     var pendingCommandPaletteAction: CommandPalette.Action?
-    /// This window's Browser: its presentation, palette and extra windows.
-    private(set) lazy var browser: WindowBrowser = makeBrowser(sharing: sharedOwner?.browser)
-    private var browserSubscription: AnyCancellable?
     /// This window's Conductor presentation (shown, docked or popped out, scope).
     let conductor = ConductorPresentation()
     private var conductorSubscription: AnyCancellable?
@@ -347,9 +290,6 @@ final class Workspace: ObservableObject {
                 self?.lastShellTabClosed(in: spaceID, hadFocus: hadFocus)
             }
         }
-        browserSubscription = browser.stateWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
-        }
         connectSidebarList()
         sidebarList.projectGroupsCache.observe(resources.objectWillChange)
         sidebarList.projectGroupsCache.observe(resources.groupInputsChanged)
@@ -362,7 +302,7 @@ final class Workspace: ObservableObject {
             sessionSearchSubscription = sessionSearch.$isActive.dropFirst().sink { [weak self] _ in
                 self?.objectWillChange.send()
             }
-            spacesSubscription = browserRegistry.$state.dropFirst().sink { [weak self] _ in
+            spacesSubscription = spaceStore.objectWillChange.sink { [weak self] _ in
                 self?.sidebarList.objectWillChange.send()
             }
             sidebarList.projectGroupsCache.observe(ProfileStore.shared.$config)
@@ -539,7 +479,6 @@ final class Workspace: ObservableObject {
         badgeSubscription = objectWillChange
             .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateDockBadge() }
-        browser.observePictureInPicture()
         let center = NotificationCenter.default
         observers.append(center.addObserver(
             forName: Ghostty.Notification.ghosttyCloseSurface, object: nil, queue: .main
@@ -1007,7 +946,7 @@ final class Workspace: ObservableObject {
         showingDirectoryPicker = false
         if location.conductor == nil { dismissDockedConductorIfNeeded() }
         if let pane {
-            if pane !== selectedPane || showingBoard || showingGlobalBrowser {
+            if pane !== selectedPane || showingBoard {
                 select(pane)
             }
             pendingSplit = []
@@ -1075,7 +1014,6 @@ final class Workspace: ObservableObject {
                 event: event)
         }
         defer { if isConductorSplitOverlay { dismissConductor(recordHistory: false) } }
-        if browser.isFullWidth { browser.dismiss() }
         let openedPane: SessionPane?
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
             select(pane)
@@ -1150,82 +1088,6 @@ final class Workspace: ObservableObject {
             }
         }
         return nil
-    }
-
-    @MainActor
-    func showBrowserBesideSessions(focusBrowser: Bool, requireSplit: Bool = false) {
-        if browser.presentation.isPoppedOut {
-            if focusBrowser {
-                browser.presentation.windowController?.present()
-            } else {
-                browser.presentation.windowController?.window?.orderFront(nil)
-            }
-            return
-        }
-        var next = spaceLayout
-        let narrow = (window?.frame.width ?? .infinity) < LinkLayoutContext.splitMinimumWidth
-        let needsSplit = requireSplit && !next.visible.contains(.sessions) && !narrow
-        if !next.visible.contains(.browser) || needsSplit {
-            if narrow || (!requireSplit && !next.visible.contains(.sessions)) {
-                next.keep(.browser)
-            } else {
-                next.place(.browser, beside: .sessions)
-            }
-        }
-        if focusBrowser {
-            next.activate(.browser)
-        }
-        spaceLayout = next
-    }
-
-    /// Passive reveal for agent-initiated browser actions (`open`, `navigate`, `request_human`, etc.).
-    /// Never steals window key status, dismisses Peek/pickers, moves keyboard focus, replaces a
-    /// non-Sessions surface, or double-parents a WKWebView owned by another window.
-    @MainActor
-    func revealSessionBrowserPassively(for pane: SessionPane, isRequestHuman: Bool) {
-        guard browser.otherOwner(of: pane.browserStore) == nil else { return }
-        guard selectedPane === pane, spaceLayout.visible.contains(.sessions) else {
-            if isRequestHuman { pane.pendingBrowserReveal = true }
-            return
-        }
-        pane.pendingBrowserReveal = false
-        let store = pane.browserStore
-        let browserShowing = spaceLayout.visible.contains(.browser) || browser.presentation.isPoppedOut
-        if browserShowing {
-            if browser.displayedStore === store || browser.presentation.splitStoreIDs.contains(store.storeID) {
-                return
-            }
-            // Don't yank a page the user is actively interacting with in Browser unless the agent
-            // explicitly paused for human input.
-            if isRequestHuman || !browser.isFocused {
-                browser.presentation.focusStore = store
-                browserRegistry.touch(store.activeTabID)
-            }
-            return
-        }
-        let narrow = (window?.frame.width ?? .infinity) < LinkLayoutContext.splitMinimumWidth
-        guard !narrow, (!spaceLayout.isSplit || isRequestHuman) else {
-            if isRequestHuman { pane.pendingBrowserReveal = true }
-            return
-        }
-        browser.presentation.focusStore = store
-        browserRegistry.touch(store.activeTabID)
-        var next = spaceLayout
-        next.place(.browser, beside: .sessions)
-        spaceLayout = next
-    }
-
-    @MainActor
-    func openBrowser(for pane: SessionPane) {
-        if let owner = otherOwner(of: pane) {
-            WorkspaceController.focus(owner)
-            return owner.openBrowser(for: pane)
-        }
-        pane.pendingBrowserReveal = false
-        dismissDockedConductorIfNeeded()
-        select(pane)
-        guard showInBrowser(pane.browserStore.activeTabID, of: pane.browserStore) else { return }
-        showBrowserBesideSessions(focusBrowser: true, requireSplit: true)
     }
 
     /// Reopen the sessions open at last quit, and every session a background
@@ -1968,7 +1830,7 @@ final class Workspace: ObservableObject {
     }
 
     /// Whether the keyboard is in a terminal or an editable text view (composer,
-    /// browser address bar...), which use Escape themselves.
+    /// address bar...), which use Escape themselves.
     @MainActor
     private var focusIsTextInput: Bool {
         guard let responder = window?.firstResponder else { return false }
@@ -2005,7 +1867,7 @@ final class Workspace: ObservableObject {
            diff.onOpenFocusedInEditor?() == true {
             return
         }
-        guard !showingDirectoryPicker, !showingQuickAddTask, !browser.isFullWidth,
+        guard !showingDirectoryPicker, !showingQuickAddTask,
               let pane = selectedPane,
               ExternalEditor.openDirectory(path: pane.directory)
         else {
@@ -2408,7 +2270,6 @@ final class Workspace: ObservableObject {
             composer.openModelPicker()
             return
         }
-        guard !browser.isFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let composer = panes.first(where: { $0.id == paneID })?.composer {
@@ -2430,7 +2291,6 @@ final class Workspace: ObservableObject {
             composer.adjustEffort(direction)
             return
         }
-        guard !browser.isFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let composer = panes.first(where: { $0.id == paneID })?.composer {
@@ -2459,7 +2319,6 @@ final class Workspace: ObservableObject {
             composer.togglePlan()
             return
         }
-        guard !browser.isFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let composer = panes.first(where: { $0.id == paneID })?.composer,
@@ -2558,7 +2417,7 @@ final class Workspace: ObservableObject {
     /// Present the Fork Session sheet for the currently selected pane (⌘⇧B / File > Fork Session…).
     @MainActor
     func presentForkSheetForSelectedPane() {
-        guard !showingDirectoryPicker, !browser.isFullWidth, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, let pane = selectedPane else { return }
         guard let target = forkTarget(for: pane) else {
             pane.composer.showToast("Nothing to fork yet: send a message first.")
             return
@@ -3501,10 +3360,6 @@ final class Workspace: ObservableObject {
             pane.onLiveHandedBack = { [weak pane, attention = resources.attention] in
                 if let id = pane?.sessionID { attention.handedBack(id) }
             }
-            pane.onBrowserActionReveal = { [weak self, weak pane] isRequestHuman in
-                guard let pane, let owner = self?.presentation(for: pane) else { return }
-                owner.revealSessionBrowserPassively(for: pane, isRequestHuman: isRequestHuman)
-            }
             pane.filesStore.willNavigate = { [weak self, weak pane] destination in
                 guard let pane, let self = self?.presentation(for: pane), !self.showingBoard else { return }
                 if self.selectedPane !== pane, self.hasSessionPlace(pane.id) {
@@ -3786,7 +3641,6 @@ final class Workspace: ObservableObject {
     var canToggleSelectedUnread: Bool {
         !showingDirectoryPicker
             && !showingBoard
-            && !showingGlobalBrowser
             && window?.attachedSheet == nil
             && selectedPane.map { !$0.isBlank } == true
     }
@@ -3976,7 +3830,7 @@ final class Workspace: ObservableObject {
         // A matching result will promote the Peek in `select`; Done, a browser
         // result or a different session must not leave a preview behind.
         if openedID == nil || peek.target?.sessionID != openedID { peek.dismiss(restoreFocus: false) }
-        let shown = sessionSearch.rows(sessions: resources.sessionHistory.allHistory, tabs: browserRegistry.entries).targets
+        let shown = sessionSearch.rows(sessions: resources.sessionHistory.allHistory).targets
         let origin = sessionSearch.end(targetIDs: shown.map(\.id), openedID: openedID)
         sidebar.scheduleHideIfPointerOutside()
         // The opened result or an editor the user moved into owns focus now.
@@ -4188,14 +4042,6 @@ final class Workspace: ObservableObject {
             close(previous)
         }
         if changing { restartDwell() }
-        if pane.pendingBrowserReveal {
-            pane.pendingBrowserReveal = false
-            MainActor.assumeIsolated {
-                if pane.browserStore.hasAnyTabPaused {
-                    revealSessionBrowserPassively(for: pane, isRequestHuman: true)
-                }
-            }
-        }
         syncOcclusion()
         // After SwiftUI has put the pane's views in the window.
         let skipFocus = suppressNextSelectFocus
@@ -4315,14 +4161,14 @@ final class Workspace: ObservableObject {
 
     /// The conversation tree popup (`/tree`, ⌥⌘T) for the selected session.
     func showConversationTree() {
-        guard !showingDirectoryPicker, !browser.isFullWidth, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             ConversationTreePopup.present(for: pane, in: window, ghostty: ghostty)
         }
     }
 
     func openQuickFilePicker() {
-        guard !showingDirectoryPicker, !browser.isFullWidth, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             dismissDockedConductorIfNeeded()
             pane.flushDeferredInspectorEvents()
@@ -4549,11 +4395,7 @@ final class Workspace: ObservableObject {
     /// wait for their hosts (`SessionInfo.awaitRestarted`).
     func beginRestart() {
         MainActor.assumeIsolated {
-            for workspace in presentations {
-                workspace.saveSpacePresentation()
-                workspace.browser.closeWindows()
-            }
-            browserRegistry.flush()
+            for workspace in presentations { workspace.saveSpacePresentation() }
         }
         saveOpen()
         saveSelected()
@@ -4636,7 +4478,7 @@ extension Workspace {
 
         /// Provided by the host, in focus order. The model doesn't own the windows.
         var activePresentations: () -> [Workspace] = { [] }
-        @MainActor lazy var browserRegistry = BrowserRegistry()
+        @MainActor lazy var spaceStore = SpaceStore()
         let spacePresentations = SpacePresentations()
         weak var conductorPresenter: Workspace?
         @Published var conductorPane: SessionPane?

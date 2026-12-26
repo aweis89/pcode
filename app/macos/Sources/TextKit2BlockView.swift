@@ -151,13 +151,37 @@ final class TextLayoutFragment: NSTextLayoutFragment {
         // `origin` is the fragment's origin, which TextKit 2 places at the paragraph's
         // indent; bars sit at the column's left edge (container x = level * 14).
         let columnX = origin.x - layoutFragmentFrame.minX
+        // One bar down the whole quote: rounded at its ends, not at every paragraph. Whole
+        // points, so neighbouring pieces meet without a seam.
+        let neighbours = neighbouringQuoteDepths()
+        let top = origin.y.rounded()
+        let bottom = max(top + 1, (origin.y + height).rounded())
+        context.clip(to: CGRect(x: columnX, y: top, width: CGFloat(depth) * 14, height: bottom - top))
         for level in 0..<depth {
-            let x = columnX + CGFloat(level) * 14
-            let rect = CGRect(x: x, y: origin.y, width: 3, height: height)
-            let path = CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
+            let above: CGFloat = level < neighbours.above ? 3 : 0
+            let below: CGFloat = level < neighbours.below ? 3 : 0
+            let rect = CGRect(
+                x: columnX + CGFloat(level) * 14, y: top - above,
+                width: 3, height: bottom - top + above + below)
+            let radius = min(1.5, rect.height / 2)
+            let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
             context.addPath(path)
             context.fillPath()
         }
+    }
+
+    /// Quote depth of the paragraphs just before and after this one, 0 where there is none.
+    private func neighbouringQuoteDepths() -> (above: Int, below: Int) {
+        guard let storage = textLayoutManager?.textContentManager as? NSTextContentStorage,
+              let text = storage.attributedString, let range = textElement?.elementRange
+        else { return (0, 0) }
+        let start = storage.offset(from: storage.documentRange.location, to: range.location)
+        let end = storage.offset(from: storage.documentRange.location, to: range.endLocation)
+        func depth(at index: Int) -> Int {
+            guard index >= 0, index < text.length else { return 0 }
+            return text.attribute(.pcodeBlockquoteDepth, at: index, effectiveRange: nil) as? Int ?? 0
+        }
+        return (depth(at: start - 1), depth(at: end))
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {
@@ -170,6 +194,11 @@ final class TextLayoutFragment: NSTextLayoutFragment {
     private func drawDecorations(for paragraph: NSAttributedString, at origin: CGPoint, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
+
+        // 0. Blockquote vertical left bars (continuous across line spacing), beside a rule too
+        if !suppressesBlockquoteBars {
+            drawBlockquoteBars(at: origin, height: layoutFragmentFrame.height, in: context)
+        }
 
         // 1. Thematic break (horizontal rule spanning full column width)
         if let ruleColor = paragraph.attribute(.pcodeThematicBreak, at: 0, effectiveRange: nil) as? NSColor {
@@ -193,11 +222,6 @@ final class TextLayoutFragment: NSTextLayoutFragment {
         if let rule = tableHeaderRuleRect() {
             context.setFillColor(rule.color.cgColor)
             context.fill(rule.rect.offsetBy(dx: origin.x, dy: origin.y))
-        }
-
-        // 3. Blockquote vertical left bars (continuous across line spacing)
-        if !suppressesBlockquoteBars {
-            drawBlockquoteBars(at: origin, height: layoutFragmentFrame.height, in: context)
         }
 
         // 3b. Tree connector (continuous across line spacing)

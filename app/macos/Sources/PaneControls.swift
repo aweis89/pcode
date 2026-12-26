@@ -17,7 +17,6 @@ enum WorkspacePane: Equatable {
     var closeHelp: String {
         switch self {
         case .session, .surface(.sessions): "Close pane; the session keeps running"
-        case .surface(.browser): "Close pane; its tabs stay open"
         case .surface(.terminal): "Close pane; its shells keep running"
         case .surface(.board): "Close pane"
         }
@@ -84,7 +83,6 @@ extension Workspace {
     /// ⌘W on a pane. False when the focused one is a lone session: only then does ⌘W end it.
     func closeFocusedPane() -> Bool {
         let pane = focusedPane
-        if pane == .surface(.browser), browser.closeFocusedSplitPage() { return true }
         guard isSplit(pane) || pane != .surface(.sessions) else { return false }
         close(pane)
         return true
@@ -168,28 +166,6 @@ struct PaneHandle: ViewModifier {
             .onTapGesture(count: 2) { workspace.toggleMaximize(.surface(surface)) }
             .onDrag { surface.dragProvider() }
             .contextMenu { PaneMenuItems(workspace: workspace, pane: .surface(surface)) }
-    }
-}
-
-/// Browser's toolbar has no empty space to take hold of, so its pane gets a grip to drag.
-struct BrowserPaneControls: View {
-    let workspace: Workspace
-
-    var body: some View {
-        HStack(spacing: 0) {
-            grip
-            PaneControls(workspace: workspace, pane: .surface(.browser))
-        }
-    }
-
-    private var grip: some View {
-        Image(systemName: "line.3.horizontal")
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.tertiary)
-            .frame(width: 20, height: 22)
-            .modifier(PaneHandle(workspace: workspace, surface: .browser))
-            .help("Drag to the other side; double-click to maximize")
-            .accessibilityLabel("Browser pane handle")
     }
 }
 

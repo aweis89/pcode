@@ -381,7 +381,7 @@ class AppDelegate: NSObject,
             Self.logger.debug("ignoring command argument open-file event path=\(filename, privacy: .public)")
             return true
         }
-        return Hooks.shared.openDocument(filename)
+        return false
     }
 
     /// Setup signal handlers

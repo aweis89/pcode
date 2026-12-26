@@ -73,7 +73,7 @@ struct SessionSearchTests {
         let hit = HistorySearchHit(
             sessionID: "three", title: "", workspace: "/repo", updated: "", turns: [turn])
         let matches = Model.merge(titles: [sessions[0]], hits: [hit], known: sessions)
-        let filtered = Model.Rows(titles: matches.titles, tabs: [], content: matches.content)
+        let filtered = Model.Rows(titles: matches.titles, content: matches.content)
         #expect(filtered.targets.map(\.id) == ["one", "three#t"])
         #expect(filtered.lines(recent: false).map(\.heading?.title) == ["Sessions", "In conversations"])
         // A session only its conversation matched is named above its first match.
@@ -84,7 +84,7 @@ struct SessionSearchTests {
         search.moveSelection(by: 1, count: filtered.targets.count)
         #expect(filtered.targets[search.selection].id == "three#t")
         search.query = ""
-        let recent = search.rows(sessions: sessions, tabs: [])
+        let recent = search.rows(sessions: sessions)
         #expect(recent.targets.map(\.id) == ["one", "two", "three"])
         #expect(recent.lines(recent: true).map(\.heading?.title) == ["Recent", nil, nil])
         #expect(recent.titles.allSatisfy { $0.turns.isEmpty })
@@ -99,9 +99,9 @@ struct SessionSearchTests {
                 id: "s", title: "S", workspace: "/repo", worktreeName: nil, updatedDate: nil,
                 turns: (0..<count).map { .init(turnID: "t\($0)", time: "", snippet: "") })
         }
-        let few = Model.Rows(titles: [row(4)], tabs: [], content: [])
+        let few = Model.Rows(titles: [row(4)], content: [])
         #expect(few.targets.map(\.id) == ["s", "s#t0", "s#t1", "s#t2", "s#t3"])
-        var many = Model.Rows(titles: [], tabs: [], content: [row(6)])
+        var many = Model.Rows(titles: [], content: [row(6)])
         #expect(many.targets.map(\.id) == ["s#t0", "s#t1", "s#t2", "s#more"])
         many.expandedIDs = ["s"]
         #expect(many.targets.count == 6)
@@ -208,7 +208,7 @@ struct SessionSearchTests {
     @Test @MainActor func searchProtectsBothPanesWhenNeitherIsSessions() {
         var layout = SpaceLayout()
         layout.activate(.terminal)
-        layout.split(with: .browser)
+        layout.split(with: .board)
         func reflows(_ width: CGFloat, _ fraction: CGFloat = 0.5) -> Bool {
             SidebarLayout.searchPresentation(
                 sidebarWidth: 250, totalWidth: width, layout: layout, fraction: fraction).reflows
@@ -263,16 +263,16 @@ struct SessionSearchTests {
         let model = Model()
         model.begin(projectPath: nil, spaceID: UUID(), projects: ["/repo"])
         #expect(model.scope == .space)
-        #expect(model.rows(sessions: sessions, tabs: []).titles.map(\.id) == ["worktree"])
+        #expect(model.rows(sessions: sessions).titles.map(\.id) == ["worktree"])
         model.query = "M"
-        #expect(model.rows(sessions: sessions, tabs: []).titles.map(\.id) == ["worktree"])
+        #expect(model.rows(sessions: sessions).titles.map(\.id) == ["worktree"])
         model.scope = .all
-        #expect(model.rows(sessions: sessions, tabs: []).titles.first?.id == "other0")
+        #expect(model.rows(sessions: sessions).titles.first?.id == "other0")
         model.end()
         model.begin(projectPath: nil, spaceID: UUID(), projects: [])
-        #expect(model.rows(sessions: sessions, tabs: []).titles.isEmpty)
+        #expect(model.rows(sessions: sessions).titles.isEmpty)
         model.scope = .all
-        #expect(!model.rows(sessions: sessions, tabs: []).titles.isEmpty)
+        #expect(!model.rows(sessions: sessions).titles.isEmpty)
     }
 
     @Test @MainActor func searchRestorationIsLocalToTheOriginatingSpace() {

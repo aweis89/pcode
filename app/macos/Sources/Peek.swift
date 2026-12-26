@@ -2194,7 +2194,6 @@ struct PeekOverlay: View {
                 onEngage: { peek.engage() }
             )
             .id(taskTarget.id)
-            .pcodeWebLinks(.init(workspace: workspace, projectPath: taskTarget.projectPath))
             .environment(\.pcodeSurfaceColors, surfaceColors)
         }
         .environment(\.colorScheme, transcriptColorScheme)
@@ -2350,7 +2349,6 @@ struct PeekOverlay: View {
             )
             .id(target.sessionID ?? target.title)
             .environment(\.pcodeSurfaceColors, surfaceColors)
-            .pcodeWebLinks(.init(workspace: workspace, projectPath: target.info?.normalizedProjectPath ?? target.directory))
             .pcodeGhostty(ghostty)
         }
     }
@@ -2551,7 +2549,6 @@ private struct PeekSettledTranscriptView: FillingRepresentable {
         // Peek is a transient preview; mounting + overscan already measures rows scrolled into view.
         doc.offscreenMeasureRadius = 0
         doc.following.holdsAtAnswers = true
-        doc.webLinks = context.environment.pcodeWebLinks
         doc.menus.onForkSessionFromTurn = onForkSessionFromTurn
         applyJournal(to: doc)
         context.coordinator.lastSessionID = sessionID
@@ -2566,7 +2563,6 @@ private struct PeekSettledTranscriptView: FillingRepresentable {
     func updateNSView(_ nsView: TranscriptScrollView, context: Context) {
         let coord = context.coordinator
         let doc = nsView.transcriptDocumentView
-        doc.webLinks = context.environment.pcodeWebLinks
         doc.menus.onForkSessionFromTurn = onForkSessionFromTurn
         let snap = typography.snapshot
         if coord.lastTheme != theme || coord.lastTypographySnapshot != snap {

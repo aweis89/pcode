@@ -55,12 +55,11 @@ PROFILE_AUTH_COMMAND = "--profile-auth"
 
 @dataclass
 class Profile:
-    """One named identity (folder rules, AI logins, and browser data store)."""
+    """One named identity (folder rules and AI logins)."""
 
     id: str
     name: str
     directories: list[str] = field(default_factory=list)
-    allow_agent: bool = True
     fallback_models: list[str] = field(default_factory=list)
 
     @property
@@ -72,7 +71,6 @@ class Profile:
             "id": self.id.upper(),
             "name": self.name,
             "directories": list(self.directories),
-            "allow_agent": bool(self.allow_agent),
         }
         if self.fallback_models:
             data["fallback_models"] = list(self.fallback_models)
@@ -100,12 +98,10 @@ class Profile:
             for entry in raw_fallbacks:
                 if isinstance(entry, str) and entry.strip():
                     fallback_models.append(entry.strip())
-        allow_agent = data.get("allow_agent")
         return cls(
             id=profile_id,
             name=name,
             directories=directories,
-            allow_agent=allow_agent if isinstance(allow_agent, bool) else True,
             fallback_models=fallback_models,
         )
 
@@ -115,7 +111,6 @@ def default_profile() -> Profile:
         id=DEFAULT_PROFILE_ID,
         name=DEFAULT_PROFILE_NAME,
         directories=[],
-        allow_agent=True,
     )
 
 

@@ -11,7 +11,7 @@ In narrow panes, **Send** and **Stop** stay on the right. Open **…** for contr
 
 ## Composer styles
 
-Pick a look in **Settings > Editor > Composer**. Open composers change right away, and every style has the same controls. The style also applies to Conductor, Peek, `/btw`, sub-agent messages, the browser assistant and the Board's task prompt.
+Pick a look in **Settings > Editor > Composer**. Open composers change right away, and every style has the same controls. The style also applies to Conductor, Peek, `/btw`, sub-agent messages and the Board's task prompt.
 
 - **Classic** (default): controls and text share one card.
 - **Slim:** a thin, softly rounded box that grows as you type, with the controls floating above it.
@@ -130,7 +130,7 @@ Your draft stays in view. A pulsing caret that swells with your voice shows wher
 
 With several editors on screen, you talk into the one with the cursor. Tap `⌃` to see a number on each, press the number to move there, then hold `⌃`. (A sub-agent's message box takes typing only.)
 
-Holding `⌃` works in Sessions; in Terminal, Browser and other apps it's left alone, since shells use it constantly. To talk from any app, choose Option, Right Command or Fn as the hold key in **Settings → Speech** and turn on **Use it in any app**.
+Holding `⌃` works in Sessions; in Terminal and other apps it's left alone, since shells use it constantly. To talk from any app, choose Option, Right Command or Fn as the hold key in **Settings → Speech** and turn on **Use it in any app**.
 
 While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancels and puts your draft back exactly as it was. Dictation replaces any selected text and goes in at the caret, so you can type part of a prompt, insert a file, then speak the rest. `⌘Z` removes a whole dictation in one step.
 

@@ -39,7 +39,7 @@ extension TranscriptDocumentView {
         if textSelection.pressIsClick {
             let point = convert(event.locationInWindow, from: nil)
             if let url = linkURL(at: point) {
-                openLink(url, disposition: LinkDisposition.forClick(event.modifierFlags))
+                openLink(url)
             } else {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
                 textSelection.select(nil)
@@ -123,7 +123,7 @@ extension TranscriptDocumentView {
         button.isHidden = false
         // Rows mounted since are above it otherwise.
         if subviews.last !== button { addSubview(button) }
-        button.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        button.applyTheme(theme)
         button.frame.origin = SelectionAskButton.origin(
             for: button.frame.size, beside: anchor, in: visibleRect)
     }
@@ -158,22 +158,38 @@ final class SelectionAskButton: NSButton {
         title = "Ask About This"
         image = NSImage(systemSymbolName: "text.quote", accessibilityDescription: nil)
         imagePosition = .imageLeading
-        bezelStyle = .push
-        controlSize = .small
-        font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        imageHugsTitle = true
+        symbolConfiguration = .init(pointSize: 11, weight: .medium)
+        // Drawn on its own layer: a system bezel lets the text underneath show through.
+        isBordered = false
+        font = .systemFont(ofSize: 12, weight: .medium)
         // The keyboard stays with the selection, so Cmd+C still copies it.
         refusesFirstResponder = true
         toolTip = "Quote this above the editor and ask about it"
         target = self
         action = #selector(pressed)
-        sizeToFit()
+        setFrameSize(CGSize(width: ceil(intrinsicContentSize.width) + 22, height: 26))
         wantsLayer = true
+        layer?.cornerRadius = 13
+        layer?.borderWidth = 1
+        let dropShadow = NSShadow()
+        dropShadow.shadowColor = NSColor.black.withAlphaComponent(0.25)
+        dropShadow.shadowBlurRadius = 6
+        dropShadow.shadowOffset = NSSize(width: 0, height: -2)
+        shadow = dropShadow
         // Over the rows, whose own layers may be raised.
         layer?.zPosition = 50
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func applyTheme(_ theme: TranscriptTheme) {
+        appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        layer?.backgroundColor = theme.floatingFill.cgColor
+        layer?.borderColor = theme.floatingBorder.cgColor
+        contentTintColor = theme.foreground
+    }
 
     @objc private func pressed() { onPress() }
 

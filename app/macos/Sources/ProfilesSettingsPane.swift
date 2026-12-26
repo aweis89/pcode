@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Profiles
 
-/// Unified profiles: folders, MCP sign-ins, secrets and browser data stores (`ProfileStore`).
+/// Unified profiles: folders, MCP sign-ins and secrets (`ProfileStore`).
 /// Their AI logins are on the Providers page.
 struct ProfilesSettingsPane: View {
     @ObservedObject var store: ProfileStore = .shared
@@ -12,7 +12,6 @@ struct ProfilesSettingsPane: View {
     @State private var selectedID: UUID = Profile.defaultID
     @State private var nameDraft = ""
     @State private var pendingDelete: Profile?
-    @State private var pendingClearHistory: Profile?
 
     private var selectedProfile: Profile {
         store.profile(id: selectedID) ?? store.profiles.first ?? .defaultProfile
@@ -30,7 +29,7 @@ struct ProfilesSettingsPane: View {
             ProfileFallbacksSection(store: store, profile: selectedProfile)
             ProfileMCPSection(store: store, profile: selectedProfile)
             ProfileEnvSection(store: store, profile: selectedProfile)
-            browserSection
+            OldBrowserDataSection()
         }
         .formStyle(.grouped)
         .onAppear {
@@ -55,18 +54,7 @@ struct ProfilesSettingsPane: View {
                 syncSelection(to: selectedProfile)
             }
         } message: { _ in
-            Text("Its stored AI logins, MCP sign-ins, browser cookies, site data and browsing history are deleted.")
-        }
-        .confirmationDialog(
-            "Clear browsing history for “\(pendingClearHistory?.name ?? "")”?",
-            isPresented: isPresent($pendingClearHistory),
-            presenting: pendingClearHistory
-        ) { profile in
-            Button("Clear History", role: .destructive) {
-                BrowserHistory.shared.clearAllHistory(profileID: profile.id)
-            }
-        } message: { _ in
-            Text("Your visits and saved agent visits are deleted. Address bar suggestions start over. Cookies and logins are kept.")
+            Text("Its stored AI logins, MCP sign-ins, and cookies, site data and history from Pcode's old browser are deleted.")
         }
     }
 
@@ -113,7 +101,7 @@ struct ProfilesSettingsPane: View {
         } header: {
             Text("Profile")
         } footer: {
-            Text("Each profile keeps its own folders, AI logins, MCP sign-ins, environment variables and browser data.")
+            Text("Each profile keeps its own folders, AI logins, MCP sign-ins and environment variables.")
                 .settingsFooter()
         }
     }
@@ -191,51 +179,6 @@ struct ProfilesSettingsPane: View {
         }
     }
 
-    private var browserSection: some View {
-        Section {
-            Toggle(
-                "Allow agent to control this profile's browser tabs",
-                isOn: Binding(
-                    get: { store.profile(id: selectedProfile.id)?.allowAgent ?? true },
-                    set: { allow in
-                        let id = selectedProfile.id
-                        // Site sessions outlive the last choice of password manager.
-                        if allow {
-                            let alert = NSAlert()
-                            alert.messageText = "Allow agent control of signed-in tabs?"
-                            alert.informativeText = "Agents may use sites you’re signed in to in “\(selectedProfile.name)”. This also closes any protected view using this profile. Sign out first if you don’t want to share those sessions."
-                            alert.addButton(withTitle: "Cancel")
-                            alert.addButton(withTitle: "Allow Agent Control")
-                            guard alert.runModal() == .alertSecondButtonReturn else { return }
-                        }
-                        store.setAllowAgent(allow, forProfile: id)
-                    }
-                )
-            )
-            .toggleStyle(.pcodeSettingsSwitch)
-            .settingsAnchor("profiles.allowAgent")
-
-            if BrowserSettingsStore.shared.requiresPageApproval(selectedProfile.id) {
-                Text("This profile shares website logins with protected browsing. Agents need your approval for each page and each click, even after Bitwarden is removed.")
-                    .settingsFooter()
-            }
-
-            LabeledContent {
-                Button("Clear Browsing History…") {
-                    pendingClearHistory = selectedProfile
-                }
-            } label: {
-                SettingLabel("Browsing history", detail: "Includes your visits and saved agent visits. Cookies and logins are kept.")
-            }
-            .settingsAnchor("profiles.history")
-        } header: {
-            Text("Browser")
-        } footer: {
-            Text("Each profile keeps its own cookies, logins and history, and is used by default for new browser tabs in matching projects.")
-                .settingsFooter()
-        }
-    }
-
     // MARK: Actions
 
     private func addProfile() {
@@ -279,6 +222,47 @@ struct ProfilesSettingsPane: View {
 
     private func isPresent<T>(_ binding: Binding<T?>) -> Binding<Bool> {
         optionalPresence(binding)
+    }
+}
+
+/// Offered only while the removed browser's files are still here.
+private struct OldBrowserDataSection: View {
+    @State private var exists = OldBrowserData.exists
+    @State private var asking = false
+    @State private var deleting = false
+    @State private var problem: String?
+
+    var body: some View {
+        if exists {
+            Section {
+                HStack {
+                    Text(problem ?? "Tabs, history, bookmarks and logins from the browser Pcode used to have.")
+                        .foregroundStyle(problem == nil ? Color.secondary : Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Delete Old Browser Data…") { asking = true }
+                        .disabled(deleting)
+                }
+                .settingsAnchor("profiles.oldBrowser")
+            } header: {
+                Text("Old Browser")
+            }
+            .confirmationDialog("Delete the old browser's data?", isPresented: $asking) {
+                Button("Delete for Every Profile", role: .destructive) { delete() }
+            } message: {
+                Text("This can't be undone. Your spaces and the browser you share with the agent aren't affected.")
+            }
+        }
+    }
+
+    private func delete() {
+        deleting = true
+        Task { @MainActor in
+            let left = await OldBrowserData.deleteAll()
+            deleting = false
+            problem = left.isEmpty ? nil : "Couldn't delete \(left.map(\.lastPathComponent).joined(separator: ", "))."
+            exists = OldBrowserData.exists
+        }
     }
 }
 

@@ -98,8 +98,6 @@ struct ViewObservationTests {
         let project = "/tmp/observation-\(UUID())"
         let pane = makePane("wired", in: project)
         defer {
-            workspace.browserRegistry.stop()
-            pane.browserStore.teardown()
             pane.composer.stop()
         }
         let resources = workspace.resources
@@ -164,7 +162,6 @@ struct ViewObservationTests {
 
     @Test func archivedSessionsAppearInTheOpenSheet() throws {
         let workspace = try makeWorkspace()
-        defer { workspace.browserRegistry.stop() }
         let info = try makeInfo("archived", in: "/tmp/archived", title: "Put away")
         #expect(try redraws(
             ArchivedSessionsSheet(workspace: workspace), size: CGSize(width: 560, height: 420)
@@ -178,8 +175,6 @@ struct ViewObservationTests {
         let id = "attention-\(UUID().uuidString.lowercased())"
         let pane = makePane(id, in: "/tmp/\(id)")
         defer {
-            workspace.browserRegistry.stop()
-            pane.browserStore.teardown()
             pane.composer.stop()
         }
         let store = workspace.resources.attention
@@ -198,8 +193,6 @@ struct ViewObservationTests {
         let id = "question-\(UUID().uuidString.lowercased())"
         let pane = makePane(id, in: "/tmp/\(id)")
         defer {
-            workspace.browserRegistry.stop()
-            pane.browserStore.teardown()
             pane.composer.stop()
         }
         let store = workspace.resources.attention
@@ -214,7 +207,6 @@ struct ViewObservationTests {
 
     @Test func aReviewItemReachesAClosedSessionsStatus() throws {
         let workspace = try makeWorkspace()
-        defer { workspace.browserRegistry.stop() }
         let id = "closed-\(UUID().uuidString.lowercased())"
         #expect(try redraws(
             ClosedWorkStatus(sessionID: id, directory: "/tmp/\(id)", project: "/tmp/\(id)", workspace: workspace),
@@ -264,8 +256,6 @@ struct ViewObservationTests {
         let project = Paths.normalize("/tmp/observation-\(UUID())")
         let pane = makePane("open", in: project)
         defer {
-            workspace.browserRegistry.stop()
-            pane.browserStore.teardown()
             pane.composer.stop()
         }
         workspace.resources.panes = [pane]
@@ -298,8 +288,6 @@ struct ViewObservationTests {
         defer {
             resources.conductorPresenter = nil
             resources.conductorPane = nil
-            first.browserRegistry.stop()
-            pane.browserStore.teardown()
             pane.composer.stop()
         }
         var changes = 0
@@ -323,7 +311,6 @@ struct ViewObservationTests {
     /// the resources sits it out, while everything the resources publish still reaches the window.
     @Test func theResourcesStillReachTheWindowButNotTheReverse() throws {
         let workspace = try makeWorkspace()
-        defer { workspace.browserRegistry.stop() }
         let id = "forward-\(UUID().uuidString.lowercased())"
         var window = 0
         var shared = 0

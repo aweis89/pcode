@@ -11,9 +11,7 @@ Right-click a session and choose **Work Types…** to [start tracking an outcome
 
 ## Spaces and windows
 
-Use the **top** of the sidebar to choose a surface (Sessions, Browser, Board, or Terminal); drag a surface's icon sideways to reorder them (surface swiping follows your order). Use the **bottom** to choose a Space (for example, Work or Personal). Switching Spaces changes which projects, sessions, boards, project terminals, and [browser tabs](browser.md#spaces-favourites-and-the-archive) you see. Each Space remembers its selection, split layout, and collapsed folders.
-
-If you already used Browser Spaces, they're now available across all four surfaces. They keep their order, names, icons, colours, tabs, favourites, and new-tab profiles. Each starts with **All Projects**, so no projects disappear on upgrade.
+Use the **top** of the sidebar to choose a surface (Sessions, Board, or Terminal); drag a surface's icon sideways to reorder them (surface swiping follows your order). Use the **bottom** to choose a Space (for example, Work or Personal). Switching Spaces changes which projects, sessions, boards, and project terminals you see. Each Space remembers its selection, split layout, and collapsed folders.
 
 Click a Space icon, choose a name from the footer menu, or swipe sideways with two fingers on the sidebar (when you have only one Space, swiping the sidebar switches surfaces instead). Press `⌃⌥Tab` (Control-Option-Tab) to return to the previous Space. The menu shows unread counts. The Inbox covers all Spaces: an alert won't switch you away, but opening it takes you to the work.
 
@@ -100,12 +98,11 @@ For a quick second opinion in the middle of a conversation, use a [side thread](
 Sessions is the whole app until you add more. Click **Add Extension** at the top of the sidebar (or open **Settings > Extensions**) and turn on the pages you want:
 
 - **[Board](board.md):** a Kanban board for each project, with a Backlog section in the sidebar.
-- **[Browser](browser.md):** web pages and tabs beside your sessions.
 - **Terminal:** shell tabs with their own page.
 
-Each one gets a tab next to **Sessions**. Drag tabs to reorder them, or right-click one to remove it. Removing an extension keeps its data. Browser and Terminal still open from links and shortcuts when they aren't added: their tab stays while the page is open, and **Keep in Sidebar** in its right-click menu adds it for good.
+Each one gets a tab next to **Sessions**. Drag tabs to reorder them, or right-click one to remove it. Removing an extension keeps its data. Terminal still opens from its shortcut when it isn't added: its tab stays while the page is open, and **Keep in Sidebar** in its right-click menu adds it for good.
 
-Switch pages by clicking a tab or with `⌃⌘1` through `⌃⌘4` (`⌃⌘3`, Board, works once you add it). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. To put another surface alongside the current one, right-click its icon and choose **Open in Split**, Option-click it, or drag it to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
+Switch pages by clicking a tab or with `⌃⌘1` (Sessions), `⌃⌘3` (Board, once you add it) and `⌃⌘4` (Terminal). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. To put another surface alongside the current one, right-click its icon and choose **Open in Split**, Option-click it, or drag it to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
 
 **Use the same terminal below, beside, or instead of Sessions.** Press `⌘J` for the bottom drawer under Sessions. Press `⌃⌥⌘4` to move the live terminal beside Sessions, or `⌃⌘4` to give it the whole workspace. Use the maximize button in its corner if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below Sessions. Moving the terminal preserves running commands and scrollback.
 
@@ -113,7 +110,7 @@ Switch pages by clicking a tab or with `⌃⌘1` through `⌃⌘4` (`⌃⌘3`, B
 
 Closing the Terminal pane leaves the shells running; use `⌘W` while focused inside a terminal (or click a tab's `×`) to close a tab.
 
-To jump to a surface from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal` (Board has to be added first). Pcode comes to the front on that surface, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
+To jump to a surface from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/board`, or `pcode://space/terminal` (Board has to be added first). Pcode comes to the front on that surface, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
 
 ```lua
 hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
@@ -123,15 +120,15 @@ end)
 
 Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths.
 
-Every pane has the same two buttons in its top right corner. The diagonal arrows maximize it, and restore the split when you click them again. The `×` closes the pane and nothing else: sessions and shells keep running, and Browser tabs stay open. `⌘W` closes the focused pane the same way (in Terminal, it closes the current tab first). It ends a session only when that session is alone in the window.
+Every pane has the same two buttons in its top right corner. The diagonal arrows maximize it, and restore the split when you click them again. The `×` closes the pane and nothing else: sessions and shells keep running. `⌘W` closes the focused pane the same way (in Terminal, it closes the current tab first). It ends a session only when that session is alone in the window.
 
-The top of a pane is its handle. Drag it to the other side, double-click it to maximize, or right-click it for the rest. In Browser, use the grip beside the buttons. The layout menu next to the notification bell goes back to a single pane, picks what sits side by side, and swaps or evens out the two sides.
+The top of a pane is its handle. Drag it to the other side, double-click it to maximize, or right-click it for the rest. The layout menu next to the notification bell goes back to a single pane, picks what sits side by side, and swaps or evens out the two sides.
 
-Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. When links open in Pcode Browser, clicking a web link in a session opens Browser beside it in a wide window and full width in a smaller one (see [open links from a session](browser.md#open-links-from-a-session)).
+Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1`, `⌃⌥⌘3` and `⌃⌥⌘4`.
 
 Conductor and `/btw` side threads resize too: drag the card's left edge to give it half the pane or more.
 
-With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the left and right arrows to move it, or press Return to give both panes equal width. The sidebar, inspector, browser, Conductor and side thread dividers also support arrow keys. VoiceOver users can adjust the size of the named pane or choose the divider’s reset action.
+With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the left and right arrows to move it, or press Return to give both panes equal width. The sidebar, inspector, Conductor and side thread dividers also support arrow keys. VoiceOver users can adjust the size of the named pane or choose the divider’s reset action.
 
 ## Sidebar views
 
@@ -240,7 +237,7 @@ Pcode.app tracks approvals, failures and completions. Agents can also raise five
 | Kind | When it fires | Moves to Needs You |
 | --- | --- | --- |
 | **Question** | The agent needs a choice or clarification | Yes |
-| **Your turn** | The agent is waiting for you in the [live browser](browser.md#live-browser-experimental) | Yes |
+| **Your turn** | The agent is waiting for you in the [browser](browser.md) | Yes |
 | **Blocked** | Something outside the agent's reach stopped it (missing credentials, permissions) | Yes |
 | **Incomplete** | Only part of the request finished, a rule could not be met, or a scheduled run failed | Yes |
 | **Notice** | Heads-up that requires no action | No |

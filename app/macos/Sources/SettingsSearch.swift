@@ -280,7 +280,7 @@ enum SettingsSearch {
                       ["add", "extension", "plugin"] + item.keywords)
             }
         case .profiles:
-            return [
+            var rows: [Entry] = [
                 Entry(.profiles, "profiles.profile", "Editing profile", in: "Profile",
                       ["profile", "account", "accounts", "add profile", "delete profile", "rename", "switch profile"]),
                 Entry(.profiles, "profiles.folders", "Profile folders", in: "Folders",
@@ -293,11 +293,12 @@ enum SettingsSearch {
                       ["mcp", "tools", "remote server", "mcp.json", "oauth"]),
                 Entry(.profiles, "profiles.env", "Environment & secrets", in: "Environment & Secrets",
                       ["environment variables", "env", "api key", "token", "secret", "credentials"]),
-                Entry(.profiles, "profiles.allowAgent", "Allow agent to control this profile's browser tabs",
-                      in: "Browser", ["permission", "agent", "browser control", "signed-in tabs"]),
-                Entry(.profiles, "profiles.history", "Browsing history", in: "Browser",
-                      ["clear history", "history"]),
             ]
+            if OldBrowserData.exists {
+                rows.append(Entry(.profiles, "profiles.oldBrowser", "Delete old browser data", in: "Old Browser",
+                                  ["browser", "cookies", "history", "bookmarks", "clear"]))
+            }
+            return rows
         case .agents:
             return [
                 Entry(.agents, "agents.usage", "Delegation", in: "Usage", ["usage", "delegate", "sub-agent", "automatic"]),
@@ -315,35 +316,6 @@ enum SettingsSearch {
                       ["simulator", "ios", "iphone", "gui sandbox"]),
                 Entry(.agents, "agents.guiSandbox.rescue", "Stranded windows", in: "GUI Sandbox",
                       ["rescue windows", "off-screen", "lost windows", "gui sandbox"]),
-            ]
-        case .browser:
-            return [
-                Entry(.browser, "browser.profiles", "Browser profiles", in: "Profiles", ["manage profiles"]),
-                Entry(.browser, "browser.addressBar", "Address bar", in: "Appearance",
-                      ["url bar", "location bar", "toolbar", "sidebar"]),
-                Entry(.browser, "browser.adaptiveDarkMode", "Darken light websites", in: "Appearance",
-                      ["adaptive dark mode", "night", "dim websites", "force dark", "moon"]),
-                Entry(.browser, "browser.openLinks", "Open links in", in: "Links",
-                      ["default browser", "safari", "chrome", "session links", "web links", "$browser", "open command",
-                       "terminal", "cli"]),
-                Entry(.browser, "browser.archiveTabs", "Archive tabs", in: "Idle Tabs", ["idle", "auto archive", "close tabs"]),
-                Entry(.browser, "browser.unloadTabs", "Unload idle tabs", in: "Idle Tabs",
-                      ["memory", "sleep tabs", "discard", "idle"]),
-                Entry(.browser, "browser.agentHistory", "Save agent browsing history", in: "History", ["history", "agent"]),
-                Entry(.browser, "browser.downloads", "Save downloads automatically", in: "Downloads",
-                      ["download", "downloads folder", "ask where to save"]),
-                Entry(.browser, "browser.contentBlocking", "Block ads and trackers", in: "Content Blocking",
-                      ["adblock", "ad blocker", "trackers", "privacy", "filter lists", "custom rules", "allowlist"]),
-                Entry(.browser, "browser.agentAccess", "Agent access", in: "Agent Sites",
-                      ["trusted sites", "blocked sites", "permission", "allowlist", "untrusted", "agent"]),
-                Entry(.browser, "browser.searchEngine", "Search engine", in: "Search",
-                      ["google", "duckduckgo", "bing", "kagi", "default search", "search url"]),
-                Entry(.browser, "browser.bookmarks", "Import bookmarks", in: "Bookmarks",
-                      ["bookmarks", "import", "export", "arc", "favourites", "favorites"]),
-                Entry(.browser, "browser.passwords", "Passwords & login", in: "Passwords & Login",
-                      ["passwords", "bitwarden", "1password", "autofill", "fill logins", "cli fill"]),
-                Entry(.browser, "browser.extensions", "Browser extensions", in: "Extensions",
-                      ["extensions", "web extensions", "add-ons", "plugins", "xpi", "crx"]),
             ]
         case .notifications:
             let section = "Notify me about"
@@ -400,7 +372,6 @@ extension SettingsPane {
         case .agents: ["workers", "sub-agents", "subagents", "delegation", "worker models", "limits", "quota",
                        "usage", "model teams", "advanced", "gui sandbox"]
         case .extensions: ["plugins", "add-ons", "pages", "sidebar"]
-        case .browser: ["web", "tabs", "links", "content blocking", "search engine", "extensions"]
         case .notifications: ["alerts", "banners", "sounds", "badge"]
         case .languageServers: ["lsp", "completions", "go to definition"]
         }

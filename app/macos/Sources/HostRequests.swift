@@ -133,7 +133,7 @@ enum HostRequests {
             let action = (args.first as? String) ?? (kwargs["action"] as? String) ?? ""
             let params = (args.count > 1 ? args[1] as? [String: Any] : nil) ?? (kwargs["params"] as? [String: Any]) ?? [:]
             guard let handler = session.onBrowserAction else {
-                client.reply(id: id, result: ["ok": false, "error": "No side-pane browser is attached to this session."])
+                client.reply(id: id, result: ["ok": false, "error": "This session has no browser."])
                 return
             }
             handler(action, params) { result in

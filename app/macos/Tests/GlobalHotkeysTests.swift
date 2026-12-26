@@ -42,7 +42,7 @@ struct GlobalHotkeysTests {
         #expect(hotkeys.conflicts(for: .board).isEmpty)
         hotkeys.set(boardKey, for: .sessions)
         #expect(hotkeys.conflicts(for: .board) == [.sessions])
-        #expect(hotkeys.conflicts(for: .browser).isEmpty)
+        #expect(hotkeys.conflicts(for: .terminal).isEmpty)
     }
 
     @Test func safetyNeedsTwoOfCommandOptionControl() {
@@ -57,14 +57,13 @@ struct GlobalHotkeysTests {
         let hotkeys = GlobalHotkeys(defaults: freshDefaults(), live: false)
         let mods: NSEvent.ModifierFlags = [.command, .control]
         hotkeys.set(GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, mods), keyCode: 36), for: .board)
-        hotkeys.set(GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, mods), keyCode: 76), for: .browser)
+        hotkeys.set(GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, mods), keyCode: 76), for: .terminal)
         #expect(hotkeys.conflicts(for: .board).isEmpty)
     }
 
     @Test func carbonModifiersAndIDsMap() {
         let mods = boardKey.carbonModifiers
         #expect(mods == UInt32(cmdKey) | UInt32(optionKey) | UInt32(controlKey))
-        #expect(GlobalHotkeys.space(forID: 4) == .terminal)
         for space in WorkspaceSurface.allCases {
             #expect(GlobalHotkeys.space(forID: GlobalHotkeys.id(for: space)) == space)
         }

@@ -26,10 +26,7 @@ struct SidebarRowFacts {
         case .pane(let pane):
             let saved = info(for: pane)
             let host = pane.hostStatus ?? pane.sessionID.flatMap { hosts[$0] }
-            let browserWaiting = Thread.isMainThread
-                ? MainActor.assumeIsolated { pane.browserStore.hasAnyTabPaused }
-                : false
-            let liveActivity: SessionPane.Activity = browserWaiting ? .waiting : pane.activity
+            let liveActivity = pane.activity
             let ack = pane.sessionID.flatMap { acknowledgedFailures[$0] }
             let isLocked = pane.sessionID.map(lockedRunningIDs.contains) ?? false
             return SidebarStatus.resolve(

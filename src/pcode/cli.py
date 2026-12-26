@@ -105,21 +105,15 @@ def main() -> None:
         from pcode.history_serve import serve
 
         sys.exit(serve())
-    if sys.argv[1:2] == ["--browser-assistant"]:
-        # Pcode.app's Browser assistant: browser tools only, no frontend or project.
-        from pcode.browser_assistant import main as browser_assistant
-
-        sys.exit(browser_assistant(sys.argv[2:]))
     if sys.argv[1:2] == ["app-ui"]:
         # A script or another agent looking at Pcode.app: no frontend needed.
         from pcode.app_ui import main as app_ui
 
         sys.exit(app_ui(sys.argv[2:]))
     if sys.argv[1:2] == ["open-url"]:
-        # Open an http(s):// URL in Pcode.app's browser: fast path, no frontend needed.
-        from pcode.open_url import main as open_url
-
-        sys.exit(open_url(sys.argv[2:]))
+        # Terminals opened by an older Pcode.app still have its `open` shim on their PATH.
+        # This status has it hand the link to macOS.
+        sys.exit(2)
     if sys.argv[1:2] == ["work"]:
         from pcode.work import main as work_main
 

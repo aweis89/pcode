@@ -166,13 +166,13 @@ class ExtensionUI:
             self._request_reload()
 
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
-        """Send a browser action to the attached Pcode.app side-pane browser."""
+        """Send a browser action to the attached Pcode.app."""
         if self._browser_action is None:
-            return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
+            return {"ok": False, "error": "The browser requires Pcode.app."}
         result = await self._browser_action(action, params or {})
         if isinstance(result, dict):
             return result
-        return {"ok": False, "error": "The side-pane browser did not respond."}
+        return {"ok": False, "error": "The browser did not respond."}
 
     async def gui_action(self, action: str, params: dict | None = None) -> dict:
         """Send a GUI Sandbox action to the attached Pcode.app (`dev/gui-sandbox.md`)."""

@@ -44,6 +44,14 @@ struct TranscriptTheme: Equatable {
         return (accent ?? self.accent).withAlphaComponent(alpha)
     }
 
+    /// An opaque control floating over the transcript.
+    var floatingFill: NSColor {
+        (isDark ? background.blended(withFraction: 0.18, of: .white) : background.blended(withFraction: 0.04, of: .black))
+            ?? .windowBackgroundColor
+    }
+
+    var floatingBorder: NSColor { foreground.withAlphaComponent(isDark ? 0.18 : 0.14) }
+
     static func make(background: NSColor, foreground: NSColor) -> TranscriptTheme {
         let isLight = background.isLightColor
         // Soften dark-mode body text slightly toward the canvas so prose reads as calm

@@ -57,10 +57,8 @@ struct SpacePresentation: Codable {
     var expandedForks: Set<String> = []
 
     // Back/forward can contain inspector and live pane handles. Restore those
-    // only for this run; tab persistence belongs to the browser registry.
+    // only for this run.
     var navigation = NavigationHistory()
-    var browserTab: UUID?
-    var browserSplit: BrowserSplit.Snapshot?
     var boardSearch = ""
 
     private enum CodingKeys: CodingKey {
@@ -119,15 +117,15 @@ final class SpacePresentations {
 }
 
 extension Workspace {
-    /// Unlike registry.activeSpaceID (the last key window), this value belongs
+    /// Unlike spaceStore.activeSpaceID (the last key window), this value belongs
     /// to the presentation and stays put when a different window becomes key.
     var activeSpaceID: UUID {
-        presentedSpaceID ?? MainActor.assumeIsolated { browserRegistry.activeSpaceID }
+        presentedSpaceID ?? MainActor.assumeIsolated { spaceStore.activeSpaceID }
     }
 
     var activeSpace: Space {
         MainActor.assumeIsolated {
-            browserRegistry.spaces.first { $0.id == activeSpaceID } ?? browserRegistry.activeSpace
+            spaceStore.spaces.first { $0.id == activeSpaceID } ?? spaceStore.activeSpace
         }
     }
 
@@ -137,7 +135,7 @@ extension Workspace {
 
     func spaceUnreadCount(_ id: UUID) -> Int {
         MainActor.assumeIsolated {
-            guard let space = browserRegistry.spaces.first(where: { $0.id == id }) else { return 0 }
+            guard let space = spaceStore.spaces.first(where: { $0.id == id }) else { return 0 }
             if space.projectScope == .all { return unreadCount }
             return sidebarList.allProjectGroups.reduce(0) { $0 + (space.includesProject($1.path) ? $1.unreadCount(resources.readState.unseenIDs) : 0) }
         }
@@ -145,14 +143,14 @@ extension Workspace {
 
     func updateProjectScope(_ scope: ProjectScope, in id: UUID) {
         MainActor.assumeIsolated {
-            browserRegistry.updateSpace(id) { $0.projectScope = scope }
+            spaceStore.update(id) { $0.projectScope = scope }
             for workspace in presentations where workspace.activeSpaceID == id { workspace.reconcileSpaceMembership() }
         }
     }
 
     func addProject(_ path: String, toSpace id: UUID) {
         MainActor.assumeIsolated {
-            guard var scope = browserRegistry.spaces.first(where: { $0.id == id })?.projectScope else { return }
+            guard var scope = spaceStore.spaces.first(where: { $0.id == id })?.projectScope else { return }
             scope.add(path)
             updateProjectScope(scope, in: id)
         }
@@ -160,7 +158,7 @@ extension Workspace {
 
     func moveProject(_ path: String, toSpace id: UUID) {
         MainActor.assumeIsolated {
-            guard activeSpaceID != id, browserRegistry.spaces.contains(where: { $0.id == id }) else { return }
+            guard activeSpaceID != id, spaceStore.spaces.contains(where: { $0.id == id }) else { return }
             addProject(path, toSpace: id)
             removeProjectFromSpace(path)
         }
@@ -194,8 +192,6 @@ extension Workspace {
             }
         }
         MainActor.assumeIsolated {
-            browser.reconcileSplit()
-            if let path = browser.presentation.focusStore?.projectPath, !includesProject(path) { browser.presentation.focusStore = nil }
             if sessionSearch.isActive { endSessionSearch() }
         }
         syncOcclusion()
@@ -212,7 +208,7 @@ extension Workspace {
                 WorkspaceController.focus(open)
                 return open
             }
-            if let space = browserRegistry.spaces.first(where: { $0.includesProject(path) }) {
+            if let space = spaceStore.spaces.first(where: { $0.includesProject(path) }) {
                 return switchSpace(space.id)
             }
             addProject(path, toSpace: activeSpaceID)
@@ -228,11 +224,7 @@ extension Workspace {
             $0.selected == pane.id || $0.holdsSession(pane.id)
         }) { return owner }
         return MainActor.assumeIsolated {
-            windows.first { workspace in
-                workspace.browser.presentation.focusStore === pane.browserStore
-                    || workspace.browser.presentation.splitStoreIDs.contains(pane.browserStore.storeID)
-                    || workspace.peek.target?.paneID == pane.id
-            } ?? self
+            windows.first { $0.peek.target?.paneID == pane.id } ?? self
         }
     }
 
@@ -255,15 +247,15 @@ extension Workspace {
 
     func switchToPreviousSpace() {
         MainActor.assumeIsolated {
-            let previous = browserRegistry.spaces.first { $0.id == previousSpaceID && $0.id != activeSpaceID }
-            if let target = previous ?? browserRegistry.adjacentSpace(-1, from: activeSpaceID) { switchSpace(target.id) }
+            let previous = spaceStore.spaces.first { $0.id == previousSpaceID && $0.id != activeSpaceID }
+            if let target = previous ?? spaceStore.adjacent(-1, from: activeSpaceID) { switchSpace(target.id) }
         }
     }
 
     @discardableResult
     func switchSpace(_ id: UUID) -> Workspace {
         MainActor.assumeIsolated {
-            guard browserRegistry.spaces.contains(where: { $0.id == id }) else { return self }
+            guard spaceStore.spaces.contains(where: { $0.id == id }) else { return self }
             if let owner = presentations.first(where: { $0 !== self && $0.presentedSpaceID == id }) {
                 owner.previousSpaceID = activeSpaceID
                 WorkspaceController.focus(owner)
@@ -302,10 +294,6 @@ extension Workspace {
         state.groupMode = sidebarList.groupMode.rawValue
         state.sortMode = sidebarList.sortMode.rawValue
         state.navigation = navigator.history
-        MainActor.assumeIsolated {
-            state.browserTab = browser.presentation.focusStore?.activeTabID
-            if state.layout.contains(.browser) { state.browserSplit = browser.presentation.split.snapshot }
-        }
         resources.spacePresentations[id] = state
     }
 
@@ -317,8 +305,6 @@ extension Workspace {
             endSessionSearch()
             peek.dismiss(restoreFocus: false)
             releaseConductor()
-            if browser.presentation.isPoppedOut { browser.dock() }
-            browser.palette = nil
             commandPalette = nil
         }
         navigator.supersede()
@@ -330,18 +316,14 @@ extension Workspace {
         shellDrawerVisible = false
         boardProjectPath = nil
         // The primary controller outlives its closed window. Unmount its
-        // browser and shell before another window can present their Space.
+        // shell before another window can present their Space.
         spaceLayout = SpaceLayout()
-        // Clear connected focus only once hidden: nil means display the standalone page.
-        browser.presentation.focusStore = nil
-        linkLayoutReturn = nil
         showingQuickAddTask = false
         showingDirectoryPicker = false
         previousSpaceID = presentedSpaceID
         presentedSpaceID = nil
         waitingForSceneRestore = false
         syncOcclusion()
-        MainActor.assumeIsolated { browserRegistry.globalBrowserVisibilityDidChange() }
     }
 
     /// The window manager calls this for the first presentation as well as a
@@ -349,12 +331,12 @@ extension Workspace {
     /// has checked open sessions and reconnected their live hosts.
     func activateSpace(_ id: UUID) {
         MainActor.assumeIsolated {
-            guard browserRegistry.spaces.contains(where: { $0.id == id }) else { return }
+            guard spaceStore.spaces.contains(where: { $0.id == id }) else { return }
             if presentedSpaceID != nil { detachSpacePresentation() }
             restoringSpace = true
             defer { restoringSpace = false }
             presentedSpaceID = id
-            browserRegistry.selectSpace(id)
+            spaceStore.select(id)
             let saved = resources.spacePresentations[id]
             let state = saved ?? SpacePresentation()
             navigator.history = state.navigation
@@ -382,17 +364,8 @@ extension Workspace {
             spaceLayout = layout
             shellDrawerVisible = state.shellDrawerVisible && !layout.visible.contains(.terminal)
             spaceFraction = min(0.95, max(0.05, state.fraction))
-            browser.applySpaceSelection()
-            if layout.contains(.browser), let split = state.browserSplit,
-               let focused = browser.presentation.split.restore(split, isAvailable: { browser.splitTab($0) != nil }) {
-                browser.focusSplitTab(focused)
-                if layout.visible.contains(.browser) { browser.syncSplit() }
-            } else if let tab = state.browserTab {
-                browser.focusSplitTab(tab)
-            }
             waitingForSceneRestore = !hasRestored || resources.restoring
             if !waitingForSceneRestore { restoreSpacePanes(saved) }
-            browserRegistry.globalBrowserVisibilityDidChange()
             WorkspaceController.spaceDidChange(in: self)
         }
     }
@@ -467,18 +440,9 @@ extension Workspace {
 
     func deleteSpace(_ id: UUID) {
         MainActor.assumeIsolated {
-            guard browserRegistry.spaces.count > 1,
-                  let index = browserRegistry.spaces.firstIndex(where: { $0.id == id }) else { return }
-            let heir = browserRegistry.spaces[index == 0 ? 1 : index - 1].id
+            guard let heir = spaceStore.heir(of: id)?.id else { return }
             let owner = presentations.first { $0.activeSpaceID == id }
-            browserRegistry.deleteSpace(id)
-            guard !browserRegistry.spaces.contains(where: { $0.id == id }) else {
-                let alert = NSAlert()
-                alert.messageText = "Can’t move every tab out of this Space"
-                alert.informativeText = "Finish any pending page interactions and try again."
-                if let window { alert.beginSheetModal(for: window) }
-                return
-            }
+            spaceStore.delete(id)
             terminals.moveAllTabs(from: id, to: heir)
             if let owner {
                 if let existing = presentations.first(where: { $0 !== owner && $0.activeSpaceID == heir }) {

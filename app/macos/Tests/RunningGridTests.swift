@@ -83,10 +83,9 @@ struct RunningGridTests {
             return SessionPane(composer: session, directory: root, projectPath: root, sessionID: "grid-\(index)")
         }
         defer {
-            workspace.browserRegistry.stop()
-            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+            for pane in panes { pane.composer.stop() }
         }
-        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
         workspace.resources.panes = panes
         workspace.selected = panes[0].id
         workspace.detailSize = CGSize(width: 1400, height: 900)
@@ -133,9 +132,9 @@ struct RunningGridTests {
         #expect(workspace.holdsSession(panes[1].id) && !workspace.hasSessionPlace(panes[1].id))
 
         // Leaving it for another surface's sake doesn't bring Sessions forward.
-        workspace.spaceLayout.activate(.browser)
+        workspace.spaceLayout.activate(.board)
         workspace.closeRunningGrid(showingSessions: false)
-        #expect(workspace.spaceLayout.focused == .browser && workspace.sessionSplit == split)
+        #expect(workspace.spaceLayout.focused == .board && workspace.sessionSplit == split)
         workspace.spaceLayout.activate(.sessions)
 
         // Closing the last tile's session goes back to the split as it was.

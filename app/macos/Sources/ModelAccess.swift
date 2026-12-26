@@ -54,7 +54,7 @@ final class ModelAccess: ObservableObject {
     ) -> String {
         let state = environment["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
             ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/state")
-        let name = OpenURLServer.sanitizedBundleSuffix(bundleIdentifier).map { "app-debug-\($0).sock" }
+        let name = AppIdentity.sanitizedBundleSuffix(bundleIdentifier).map { "app-debug-\($0).sock" }
             ?? "app-debug.sock"
         return (state as NSString).appendingPathComponent("pcode/\(name)")
     }
@@ -69,8 +69,7 @@ final class ModelAccess: ObservableObject {
             problem = nil
             return
         case .view, .full:
-            // A model must not observe or drive the vault through the app UI socket.
-            if #available(macOS 15.4, *) { BitwardenBrowser.shared.end() }
+            break
         }
         if let current = DebugSocket.shared, current.fromEnvironment {
             problem = "This app was started with GHOSTTY_DEBUG_SOCKET, which takes precedence."

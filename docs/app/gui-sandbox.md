@@ -142,7 +142,7 @@ pop up over your work while `make app-test` runs. Set `PCODE_TESTS_VISIBLE=1`
 to show them on your main screen instead, for example to watch a failing test:
 
 ```sh
-PCODE_TESTS_VISIBLE=1 make app-test ONLY=BrowserTabTests
+PCODE_TESTS_VISIBLE=1 make app-test ONLY=LiveBrowserTests
 ```
 
 Windows opened during a test run go there automatically, whether the test or the

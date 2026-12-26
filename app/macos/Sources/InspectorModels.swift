@@ -206,7 +206,7 @@ struct InspectorTabMigration: Equatable, Sendable {
         case "live":
             return .init(tab: .live)
         default:
-            // `tree` (now a popup), `browser` (now the shared Browser surface), and any unknown
+            // `tree` (now a popup), `browser` (removed), and any unknown
             // name fall back to the default tab.
             return .init(tab: .files)
         }

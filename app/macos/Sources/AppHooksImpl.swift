@@ -19,14 +19,6 @@ final class AppHooksImpl: NSObject, AppHooks {
         }
     }
 
-    /// As the default browser Pcode is also macOS's handler for HTML files,
-    /// which upstream would offer to execute. Pass them to the next browser.
-    func openDocument(_ path: String) -> Bool {
-        guard SystemURLHandler.isHTMLDocument(path) else { return false }
-        SystemURLHandler.openInOtherBrowser(URL(fileURLWithPath: path))
-        return true
-    }
-
     func configureMainMenu(_ menu: NSMenu) {
         AppMenu.configureMainMenu(menu)
         // Start Keep Awake unconditionally on launch so it restores in non-workspace mode too.
@@ -63,7 +55,7 @@ final class AppHooksImpl: NSObject, AppHooks {
 
     func showHelp() -> Bool {
         if let url = URL(string: "https://aweis89.github.io/pcode/") {
-            DispatchQueue.main.async { WebLinks().open(url) }
+            DispatchQueue.main.async { NSWorkspace.shared.open(url) }
         }
         return true
     }
@@ -88,7 +80,6 @@ final class AppHooksImpl: NSObject, AppHooks {
         MainActor.assumeIsolated {
             ModelAccess.shared.apply()
             KeepAwake.shared.start()
-            OpenURLServer.shared.startIfNeeded()
         }
         WorkspaceController.show(ghostty)
         // Links macOS handed over before the workspace existed (a cold launch by a link).
@@ -147,38 +138,6 @@ final class AppHooksImpl: NSObject, AppHooks {
             // open on the next main-loop turn so the layout change can't reenter it.
             DispatchQueue.main.async {
                 pane.openFileInInspector(path: target.path, line: target.startLine, endLine: target.endLine)
-            }
-            return true
-        }
-    }
-
-    /// A web link clicked in a terminal opens in Pcode Browser when Open Links In is
-    /// Pcode Browser, using the active session if one is selected or the terminal's project/Space profile.
-    func openWebLink(_ url: URL, from view: Ghostty.SurfaceView) -> Bool {
-        let surface = pane(forOverlay: view) ?? view
-        return MainActor.assumeIsolated {
-            guard BrowserSettingsStore.shared.opensWebLinksInPcode,
-                  BrowserLinkTarget.isWebLink(url),
-                  let root = WorkspaceController.existing?.workspace,
-                  let workspace = root.presentation(forTerminal: surface)
-            else { return false }
-            let tab = workspace.terminals.tab(for: surface)
-            // Read the keys now: by the deferred open they may be up.
-            let disposition = LinkDisposition.forClick(NSEvent.modifierFlags, inTerminal: true)
-            // Called with the renderer mutex held, as `openLocalFile` is. Already
-            // claimed, so the deferred open must not re-check the setting and drop it.
-            DispatchQueue.main.async {
-                if let pane = workspace.selectedPane, workspace.panes.contains(where: { $0 === pane }) {
-                    if !pane.openWebLink(url, checkSetting: false, disposition: disposition) {
-                        NSWorkspace.shared.open(url)
-                    }
-                } else {
-                    let profile = BrowserSettingsStore.shared.profileForLink(
-                        projectPath: tab?.projectPath, spaceProfileID: workspace.activeSpace.profileID)
-                    if workspace.browser.openExternalWebLink(url, profileID: profile.id, activate: disposition != .background) == nil {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
             }
             return true
         }
@@ -292,9 +251,8 @@ final class AppHooksImpl: NSObject, AppHooks {
         ])
     }
 
-    /// Runs one agent browser action on the selected pane's browser, as the agent's host would,
-    /// to test the agent overlay without a model: `{"cmd": "browser", "action": "click",
-    /// "params": {"ref": "@e1"}}`, replying once the action returns. Only on a socket opened by
+    /// Drives the selected pane's live browser as its host would, to test it without a model:
+    /// `{"cmd": "browser", "action": "live_state"}`. Only on a socket opened by
     /// `GHOSTTY_DEBUG_SOCKET` (an isolated test build), never the user's Model Access socket.
     private static func browserCommand(_ args: [String: Any], _ finish: @escaping ([String: Any]) -> Void) throws {
         // The socket answering must be the environment's: if that one failed to bind, a Model
@@ -333,21 +291,7 @@ final class AppHooksImpl: NSObject, AppHooks {
                 return finish(["ok": true])
             }
             if action == "live_state" { return finish(pane.liveBrowser?.debugState ?? ["ok": false]) }
-            if ["open", "navigate", "screenshot", "resize_viewport"].contains(action) {
-                controller.workspace.openBrowser(for: pane)
-            }
-            let store = pane.browserStore
-            Task { @MainActor in
-                var result = await store.performRPCAction(action, params: params)
-                // A screenshot goes to a file rather than down the socket.
-                if let base64 = result.removeValue(forKey: "png_base64") as? String, let png = Data(base64Encoded: base64) {
-                    let file = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("pcode-browser-\(UUID().uuidString).png")
-                    try? png.write(to: file)
-                    result["png_path"] = file.path
-                }
-                finish(result)
-            }
+            finish(["ok": false, "error": "unknown browser action"])
         }
     }
 

@@ -38,21 +38,6 @@ enum HostControlRPC {
         }
     }
 
-    static func setBrowserPane(_ enabled: Bool, sessionID: String?, hostID: String?) {
-        queue.async {
-            guard let socketPath = SessionInfo.hostSocketPath(
-                forSessionID: sessionID,
-                hostID: hostID
-            ), !socketPath.isEmpty else { return }
-            _ = sendRequest(
-                socketPath: socketPath,
-                method: "set_browser_pane",
-                args: [enabled],
-                timeoutSeconds: 5.0
-            )
-        }
-    }
-
     /// Ask the session's host to stop once its pane's terminal has gone and it
     /// is idle, keeping the worktree (`SessionHost.release`). False when the
     /// host is unreachable or too old to know `release`: then the pane must
@@ -577,7 +562,7 @@ struct InspectorSplit<MainContent: View>: View {
                 && inspectorState.isFileListDropdownPresented
             // The panel itself also keeps one structural position for split, overlay, and
             // expanded, changing only its width. Rebuilding it elsewhere pulls hosted AppKit views
-            // out of the window; a `WKWebView` (Browser tab) comes back black until it repaints.
+            // out of the window; a `WKWebView` comes back black until it repaints.
             let panelWidth = isExpanded ? totalWidth : (isOverlay ? drawerWidth : inspectorWidth)
             let btwUseOverlay = BtwSideChatLayout.shouldUseOverlay(totalWidth: totalWidth)
             // Keep `/btw` all the way on the far right: in the split inspector's column when
@@ -744,7 +729,6 @@ struct InspectorSplit<MainContent: View>: View {
                 .animation(panelAnimation, value: btwOpen)
                 .zIndex(6)
             }
-            .pcodeWebLinks(.session(pane))
             .overlay(alignment: .leading) {
                 if !searching, let sidebarPeek { sidebarPeek.placed(placement) }
             }
@@ -1037,7 +1021,7 @@ struct InspectorSplit<MainContent: View>: View {
         case .gui:
             return count > 0 ? "GUI Sandbox, \(count) apps" : "GUI Sandbox"
         case .live:
-            return running ? "Live browser, agent working" : "Live browser"
+            return running ? "Browser, agent working" : "Browser"
         }
     }
 

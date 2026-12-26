@@ -150,12 +150,12 @@ struct ProjectGroupsCacheTests {
 
     @Test func unpublishedPaneInputsAreCheckedOncePerTurn() async {
         let cache = ProjectGroupsCache()
-        var waiting = false
+        var started = Date.distantPast
         var checks = 0
         func read() {
             _ = cache.groups(paneInputs: {
                 checks += 1
-                return [.init(pane: ObjectIdentifier(cache), started: .distantPast, browserWaiting: waiting)]
+                return [.init(pane: ObjectIdentifier(cache), started: started)]
             }) { [] }
         }
         read()
@@ -165,7 +165,7 @@ struct ProjectGroupsCacheTests {
         read()
         #expect(checks == 2)
         #expect(cache.buildCount == 1)
-        waiting = true
+        started = Date()
         await drainMainQueue()
         read()
         #expect(cache.buildCount == 2)

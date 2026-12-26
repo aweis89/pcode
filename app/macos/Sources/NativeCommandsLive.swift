@@ -81,11 +81,6 @@ extension NativeCommands.Context {
                 MainActor.assumeIsolated {
                     pane?.transcriptScrollView?.transcriptDocumentView.showThinking
                 }
-            },
-            openWebLink: { [weak pane] url in
-                MainActor.assumeIsolated {
-                    pane?.openWebLink(url) ?? false
-                }
             })
     }
 }
@@ -258,14 +253,11 @@ extension NativeCommands {
                 })
             }
         case .browser:
+            // The same button as in the title bar. A session is needed to share it with.
             guard let workspace, let pane, pane.composer === session, !session.isConductor else {
-                // No pane browser to share into (Conductor, a detached composer). The host's
-                // `/browser status` would advertise its legacy modes, so explain here instead.
-                return toast(BrowserSharePicker.noPaneMessage)
+                return toast("Open a session first: the browser is shared with its agent.")
             }
-            MainActor.assumeIsolated {
-                workspace.browser.presentSharePicker(for: pane, present: present, toast: toast)
-            }
+            workspace.toggleLiveBrowser()
         }
     }
 

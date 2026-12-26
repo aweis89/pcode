@@ -13,7 +13,7 @@ import pcode
 
 SOURCE = Path(pcode.__file__).parent
 # Things of their own that are busy or not; nothing to do with a session's activity.
-OTHER_BUSY = {"browser_workflows.py", "claude_sdk/session.py", "claude_sdk/session_pool.py"}
+OTHER_BUSY = {"claude_sdk/session.py", "claude_sdk/session_pool.py"}
 
 Place = tuple[str, str]  # The file, and the function in it ("Class.method").
 
@@ -119,7 +119,6 @@ def test_holds_are_taken_by_the_work_they_are_for():
         ("message_queue.py", "MessageQueue.put_command"),
         ("controller.py", "SessionController.__init__"),  # Startup.
         ("controller.py", "SessionController.hold_for_move"),
-        ("controller.py", "SessionController.set_browser_pane"),
         ("controller.py", "SessionController.set_live_browser"),
         ("controller.py", "SessionController.start_history_task"),
         ("controller.py", "SessionController.navigate_tree"),

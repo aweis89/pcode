@@ -687,6 +687,8 @@ def test_default_deny_read_targeted_entries_and_safe_exclusions(repo):
         home / "Library" / "Group Containers" / "ABC.com.1password" / "Library" / "x",
         home / ".config" / "op" / "config",
         home / "Library" / "Application Support" / "com.pcode.terminal" / "browser-extensions",
+        home / "Library" / "Application Support" / "com.pcode.terminal" / "browser-tabs.json",
+        home / "Library" / "Application Support" / "com.pcode.terminal" / "bitwarden-trials" / "x",
         home / "Library" / "Application Support" / "Google" / "Chrome" / "Default" / "Login Data",
         home / "Library" / "Application Support" / "Google" / "Chrome" / "Profile 1" / "Cookies",
         home

@@ -229,10 +229,6 @@ final class ComposerSession: ObservableObject {
     /// The host's latest state, including a `status` not yet published.
     var currentState: HostClientState { heldState ?? state }
     @Published private(set) var outbox: [Outgoing] = []
-    /// `set_browser_pane` in flight (what it asked for) and the last refusal, for `browserShareStatus`.
-    @Published private(set) var browserSharePending: Bool?
-    @Published private(set) var browserShareFailure: String?
-    private var browserShareTicket: UUID?
     /// The saved send mode (`send_mode`) and a one-send override from the toggle.
     @Published private(set) var sendMode: String
     @Published private(set) var sendModeOnce: String?
@@ -456,7 +452,7 @@ final class ComposerSession: ObservableObject {
     var onConversationReset: (() -> Void)?
     /// Prompt waiting to be sent once `conversation_reset` arrives after Conductor `/new <prompt>`.
     @Published private(set) var pendingPromptAfterReset: String?
-    /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
+    /// Handles `browser_action` requests from the session host.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// Handles `gui_action` requests (the GUI Sandbox, `GUISandbox`) for this pane's session.
     var onGUIAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
@@ -758,10 +754,6 @@ final class ComposerSession: ObservableObject {
         let profilePath = self.directory
         let isConductorSession = self.isConductor
         let conductorProfile = self.conductorProfileID
-        let enableOpenURLShims = MainActor.assumeIsolated {
-            BrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
-        }
-        let openURLSocket = OpenURLServer.shared.socketPath
         let resolvedProjectPath = self.projectPath
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let stopping { Self.stopHost(id: stopping.id, pid: stopping.pid, wait: 5) }
@@ -773,17 +765,6 @@ final class ComposerSession: ObservableObject {
                 ? ProfileStore.resolvedEnvironment(forProfileID: conductorProfile)
                 : ProfileStore.resolvedEnvironment(forProject: profilePath)
             mergedEnv.merge(profileEnv) { _, new in new }
-            var existingForShim = ProcessInfo.processInfo.environment
-            existingForShim.merge(mergedEnv) { _, new in new }
-            let openURLEnv = OpenURLServer.terminalEnvironment(
-                projectPath: isConductorSession ? nil : (resolvedProjectPath ?? profilePath),
-                socketPath: openURLSocket,
-                enableShims: enableOpenURLShims,
-                pcodeBinaryPath: WorkspaceMode.cachedCommandPath,
-                existingEnv: existingForShim,
-                prependPath: true
-            )
-            mergedEnv.merge(openURLEnv) { _, new in new }
             let result = Self.runSpawn(command: launch.command, env: mergedEnv, directory: directory, hostID: hostID)
             DispatchQueue.main.async {
                 guard let self else { return Self.abandon(result) }
@@ -2092,40 +2073,6 @@ final class ComposerSession: ObservableObject {
             client.notify("set_sandbox_default", [enabled])
         } else {
             pendingSandboxDefault = enabled
-        }
-    }
-
-    /// Whether this session's agent can drive its browser pane, as `/browser` and the
-    /// Browser toolbar show it: host state, an in-flight request, or the last refusal.
-    var browserShareStatus: BrowserShareStatus {
-        .resolve(hostEnabled: state.browserPaneEnabled, pending: browserSharePending, failure: browserShareFailure)
-    }
-
-    /// Toggle `/browser pane` agent control for this session over host RPC.
-    /// Waits for the host's reply rather than mutating optimistically, so refused
-    /// changes (another browser open, remote host) never stick and show as failed.
-    /// `completion` gets nil on success, else the reason.
-    func setBrowserPaneEnabled(_ enabled: Bool, completion: ((String?) -> Void)? = nil) {
-        guard let client, connection == .attached else {
-            let message = "The session isn't connected yet."
-            browserShareFailure = message
-            completion?(message)
-            return
-        }
-        browserSharePending = enabled
-        browserShareFailure = nil
-        let ticket = UUID()
-        browserShareTicket = ticket
-        client.request("set_browser_pane", [enabled]) { [weak self] result, error in
-            DispatchQueue.main.async {
-                let failure = BrowserShareStatus.failure(result: result, error: error, wanted: enabled)
-                // A newer toggle owns the status; this reply only answers its caller.
-                if let self, self.browserShareTicket == ticket {
-                    self.browserSharePending = nil
-                    self.browserShareFailure = failure
-                }
-                completion?(failure)
-            }
         }
     }
 

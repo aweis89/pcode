@@ -129,11 +129,9 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case toggleLiveBrowser
     case conversationTree
     case showSessions
-    case showBrowser
     case showBoard
     case showTerminal
     case splitSessions
-    case splitBrowser
     case splitBoard
     case splitTerminal
     case toggleSpaceSplit
@@ -144,9 +142,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case moveSplitRight
     case zoomSplit
     case toggleBoard
-    case toggleGlobalBrowser
-    case findBrowserTab
-    case browserHistory
     case toggleConductor
     case usage
     // Unread
@@ -172,12 +167,12 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile, .dictate:
             .composer
         case .commandPalette, .quickKeys, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
-             .inspectorActivity, .toggleLiveBrowser, .conversationTree, .toggleBoard, .toggleGlobalBrowser,
-             .showSessions, .showBrowser, .showBoard, .showTerminal,
-             .splitSessions, .splitBrowser, .splitBoard, .splitTerminal,
+             .inspectorActivity, .toggleLiveBrowser, .conversationTree, .toggleBoard,
+             .showSessions, .showBoard, .showTerminal,
+             .splitSessions, .splitBoard, .splitTerminal,
              .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
              .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
-             .findBrowserTab, .browserHistory, .toggleConductor, .usage:
+             .toggleConductor, .usage:
             .panels
         case .nextUnread, .previousUnread, .toggleUnread:
             .unread
@@ -209,14 +204,12 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .expandInspector: "Expand inspector"
         case .inspectorFiles: "Inspector: Files"
         case .inspectorActivity: "Inspector: Activity"
-        case .toggleLiveBrowser: "Live browser"
+        case .toggleLiveBrowser: "Browser"
         case .conversationTree: "Conversation tree"
         case .showSessions: "Show Sessions"
-        case .showBrowser: "Show Browser"
         case .showBoard: "Show Board"
         case .showTerminal: "Show Terminal"
         case .splitSessions: "Split with Sessions"
-        case .splitBrowser: "Split with Browser"
         case .splitBoard: "Split with Board"
         case .splitTerminal: "Split with Terminal"
         case .toggleSpaceSplit: "Toggle workspace split"
@@ -227,9 +220,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .moveSplitRight: "Move session right"
         case .zoomSplit: "Maximize or restore pane"
         case .toggleBoard: "Task board"
-        case .toggleGlobalBrowser: "Browser"
-        case .findBrowserTab: "Find browser tab"
-        case .browserHistory: "Browser history"
         case .toggleConductor: "Conductor"
         case .usage: "Plan usage"
         case .nextUnread: "Next unread session"
@@ -266,11 +256,9 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .toggleLiveBrowser: Shortcut("l", [.command, .option])
         case .conversationTree: Shortcut("t", [.command, .option])
         case .showSessions: Shortcut("1", [.command, .control])
-        case .showBrowser: Shortcut("2", [.command, .control])
         case .showBoard: Shortcut("3", [.command, .control])
         case .showTerminal: Shortcut("4", [.command, .control])
         case .splitSessions: Shortcut("1", [.command, .control, .option])
-        case .splitBrowser: Shortcut("2", [.command, .control, .option])
         case .splitBoard: Shortcut("3", [.command, .control, .option])
         case .splitTerminal: Shortcut("4", [.command, .control, .option])
         case .toggleSpaceSplit: Shortcut("\\", [.command, .control])
@@ -281,9 +269,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .moveSplitRight: Shortcut("]", [.command, .control, .option])
         case .zoomSplit: Shortcut("\\", [.command, .control, .option])
         case .toggleBoard: Shortcut("b", [.command, .option])
-        case .toggleGlobalBrowser: Shortcut("g", [.command, .option])
-        case .findBrowserTab: Shortcut("g", [.command, .control])
-        case .browserHistory: Shortcut("y", .command)
         case .toggleConductor: Shortcut("k", [.command, .option])
         case .usage: Shortcut("u", [.command, .shift])
         case .nextUnread: Shortcut("u", [.command, .control])

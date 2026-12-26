@@ -7,7 +7,7 @@ import SwiftUI
 /// These are separate from the Python extensions a session loads (`/extensions`), which give
 /// the agent tools but have no page of their own.
 enum AppExtension: String, CaseIterable, Identifiable {
-    case board, browser, terminal
+    case board, terminal
 
     init?(_ surface: WorkspaceSurface) { self.init(rawValue: surface.rawValue) }
 
@@ -16,7 +16,6 @@ enum AppExtension: String, CaseIterable, Identifiable {
     var surface: WorkspaceSurface {
         switch self {
         case .board: .board
-        case .browser: .browser
         case .terminal: .terminal
         }
     }
@@ -27,8 +26,6 @@ enum AppExtension: String, CaseIterable, Identifiable {
         switch self {
         case .board:
             "A Kanban board for each project, plus /todo and a Backlog section in the sidebar."
-        case .browser:
-            "Web pages and tabs beside your sessions. Links still open here when it isn't added."
         case .terminal:
             "Shell tabs with their own page. The drawer under a session works either way."
         }
@@ -38,7 +35,6 @@ enum AppExtension: String, CaseIterable, Identifiable {
     var keywords: [String] {
         switch self {
         case .board: ["task board", "tasks", "kanban", "backlog", "todo"]
-        case .browser: ["web", "tabs"]
         case .terminal: ["shell"]
         }
     }
@@ -49,9 +45,8 @@ enum AppExtension: String, CaseIterable, Identifiable {
 /// Which built-in extensions the user has added. A new install has none.
 ///
 /// The Board is stored as the `task_board` preference, because adding it also turns on its
-/// Backlog section, shortcuts and `/todo`. The others work whether or not they are added
-/// (a link opens Browser, `⌘J` opens the shell), so for them this only decides what stays
-/// in the sidebar.
+/// Backlog section, shortcuts and `/todo`. Terminal works whether or not it is added (`⌘J`
+/// opens the shell), so for it this only decides what stays in the sidebar.
 @MainActor
 final class ExtensionStore: ObservableObject {
     static let shared = ExtensionStore()

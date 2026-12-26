@@ -461,8 +461,7 @@ final class SidebarStore: ObservableObject {
         guard Thread.isMainThread else { return buildProjectGroupsNow() }
         return projectGroupsCache.groups(paneInputs: {
             MainActor.assumeIsolated {
-                rowFacts().panes.map { .init(pane: ObjectIdentifier($0), started: $0.sessionStartedAt,
-                                          browserWaiting: $0.browserStore.hasAnyTabPaused) }
+                rowFacts().panes.map { .init(pane: ObjectIdentifier($0), started: $0.sessionStartedAt) }
             }
         }) {
             buildProjectGroupsNow(stable: showsStableOrder, todo: groupMode == .todo)

@@ -150,14 +150,13 @@ struct SessionDoneTests {
         defer {
             history.forgetDone([id])
             UserDefaults.standard.set(saved, forKey: groupKey)
-            workspace.browserRegistry.stop()
         }
         let stamp = ISO8601DateFormatter().string(from: Date())
         let json = """
         {"id":"\(id)","workspace":"/tmp/\(id)","updated":"\(stamp)","title":"One","turns":1,"status":"complete"}
         """
         let info = try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
-        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
         workspace.updateProjectScope(.explicit([info.normalizedProjectPath]), in: workspace.activeSpaceID)
         history.allHistory = [info]
         history.publish()

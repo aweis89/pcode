@@ -115,7 +115,7 @@ struct SidebarTests {
     @Test func sidebarSwipeStepsOneTabThroughEveryTabInCustomOrder() {
         let spaces = WorkspaceSurface.available(
             added: Set(AppExtension.allCases), open: SpaceLayout(), order: "terminal,sessions,board,browser")
-        #expect(spaces == [.terminal, .sessions, .board, .browser])
+        #expect(spaces == [.terminal, .sessions, .board])
         var visited = [spaces[0]]
         while let next = SidebarSwipe.destination(1, from: visited.last!, in: spaces) { visited.append(next) }
         #expect(visited == spaces)
@@ -123,10 +123,10 @@ struct SidebarTests {
         #expect(SidebarSwipe.destination(-1, from: .terminal, in: spaces) == nil)
         #expect(SidebarSwipe.destination(0.4, from: .sessions, in: spaces) == nil)
         #expect(SidebarSwipe.destination(1, from: .board,
-                                              in: [.sessions, .browser, .terminal]) == nil)
+                                              in: [.sessions, .terminal]) == nil)
         let noBoard = WorkspaceSurface.available(
-            added: [.browser, .terminal], open: SpaceLayout(), order: "terminal,board,sessions")
-        #expect(noBoard == [.terminal, .sessions, .browser])
+            added: [.terminal], open: SpaceLayout(), order: "terminal,board,sessions")
+        #expect(noBoard == [.terminal, .sessions])
         #expect(SidebarSwipe.destination(1, from: .terminal, in: noBoard) == .sessions)
     }
 
@@ -154,7 +154,7 @@ struct SidebarTests {
         // Never close the window: the test host quits when its last window closes.
         defer { sidebar.removeFromSuperview() }
         let bar = SwipeRegion(frame: NSRect(x: 10, y: 6, width: 230, height: 24))
-        bar.kind = .browser
+        bar.kind = .space
         sidebar.kind = .workspace
         sidebar.addSubview(bar)
         window.contentView?.addSubview(sidebar)
@@ -172,11 +172,11 @@ struct SidebarTests {
     @Test func surfaceOrderDropsUnknownIdsAndAppendsNewSurfaces() {
         #expect(WorkspaceSurface.ordered("") == WorkspaceSurface.allCases)
         #expect(WorkspaceSurface.ordered("browser,retired,,browser,terminal")
-            == [.browser, .terminal, .sessions, .board])
+            == [.terminal, .sessions, .board])
         let order = WorkspaceSurface.ordered("")
         #expect(WorkspaceSurface.ordered(WorkspaceSurface.encode(order)) == order)
-        #expect(WorkspaceSurface.reordered(order, moving: .sessions, onto: .board) == [.browser, .board, .sessions, .terminal])
-        #expect(WorkspaceSurface.reordered(order, moving: .terminal, onto: .browser) == [.sessions, .terminal, .browser, .board])
+        #expect(WorkspaceSurface.reordered(order, moving: .sessions, onto: .board) == [.board, .sessions, .terminal])
+        #expect(WorkspaceSurface.reordered(order, moving: .terminal, onto: .board) == [.sessions, .terminal, .board])
         #expect(WorkspaceSurface.reordered(order, moving: .board, onto: .board) == order)
     }
 
@@ -1673,6 +1673,12 @@ struct SidebarTests {
         #expect(!SidebarRowLayout.showsMarkReadButton(unread: false, hasAction: true))
         #expect(!SidebarRowLayout.showsMarkReadButton(unread: true, hasAction: false))
         #expect(!SidebarRowLayout.showsMarkReadButton(unread: false, hasAction: false))
+    }
+
+    @Test func secondLineLeavesRoomForItsButtons() {
+        #expect(SidebarRowLayout.metadataButtonsWidth(showsDone: false, showsReview: false) == 0)
+        #expect(SidebarRowLayout.metadataButtonsWidth(showsDone: true, showsReview: false) == 21)
+        #expect(SidebarRowLayout.metadataButtonsWidth(showsDone: true, showsReview: true) == 40)
     }
 
     @Test func estimatedHoverControlsWidthScalesWithVisibleButtons() {

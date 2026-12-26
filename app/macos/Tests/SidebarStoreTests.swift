@@ -38,7 +38,7 @@ struct SidebarStoreTests {
                     composer: session, directory: root + "/one", projectPath: root + "/one",
                     sessionID: "pane\(index)-\(UUID())")
             }
-            workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+            workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
             workspace.updateProjectScope(.explicit([one, two]), in: workspace.activeSpaceID)
             list.groupMode = mode
             workspace.resources.panes = panes
@@ -57,11 +57,9 @@ struct SidebarStoreTests {
             }
             workspace.resources.sessionHistory.forgetDone(Set(ids))
             for pane in panes {
-                pane.browserStore.teardown()
                 pane.composer.stop()
             }
             for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) }
-            workspace.browserRegistry.stop()
         }
 
         /// The sidebar as the app hosts it, in a window that is never shown.

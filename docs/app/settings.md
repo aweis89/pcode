@@ -10,7 +10,7 @@ Appearance, Transcript, and Editor include previews. In **Keyboard Shortcuts**, 
 
 The first time you open Pcode.app without a default model, it asks you to connect a provider. Sign in with a plan you already pay for or paste an API key, check the model new sessions start on, then open a project or let [Conductor](conductor.md) walk you through the rest. **Skip for Now** leaves a reminder above the project list.
 
-**Settings > Providers** has the same controls any time after that, for each [profile](#profiles-isolated-logins-secrets-mcp-and-browser-per-folder):
+**Settings > Providers** has the same controls any time after that, for each [profile](#profiles-isolated-logins-secrets-and-mcp-per-folder):
 
 - **Connected** lists what this profile can use, and its **⋯** menu signs in again, replaces a key, or disconnects.
 - **Default model** is what new sessions start on. If none is set, connecting a provider picks one for you.
@@ -19,9 +19,9 @@ The first time you open Pcode.app without a default model, it asks you to connec
 
 Saved keys are the same variables as **Settings > Profiles > Environment & Secrets**, and commands the agent runs can't see them. A key already set in your shell wins over a saved one, and shows as **Set in your shell environment**.
 
-## Profiles: isolated logins, secrets, MCP, and browser per folder
+## Profiles: isolated logins, secrets, and MCP per folder
 
-Profiles keep work, client, and personal setups completely separate inside one Pcode.app window. Each profile isolates its own AI provider logins, rate-limit backups, default model and provider order, MCP server sign-ins and defaults, environment variables and secrets, browser cookies and history, and [Conductor](conductor.md) conversations.
+Profiles keep work, client, and personal setups completely separate inside one Pcode.app window. Each profile isolates its own AI provider logins, rate-limit backups, default model and provider order, MCP server sign-ins and defaults, environment variables and secrets, and [Conductor](conductor.md) conversations.
 
 Profile rules live in `~/.config/pcode/profiles.json`, so Pcode.app and the `pcode` CLI share the exact same folder mappings and credentials.
 
@@ -30,7 +30,7 @@ Profile rules live in `~/.config/pcode/profiles.json`, so Pcode.app and the `pco
 
 *Settings > Profiles groups folders, rate-limit backups, MCP servers, and secrets per profile. AI logins now have their own Providers page.*
 
-Attach one or more root directories (such as `~/work` or `~/clients/acme`) to a profile, and any repo inside automatically uses that profile for sessions, `/usage`, and browser tabs. When folders nest, the deepest match wins. You can override a single repository from its sidebar header (**Project Settings…**), including opting it back into **Default**; non-default repos show their profile badge in the sidebar and in Plan Usage. Deleting a non-default profile removes its stored logins, browser data, and Conductor history (**Default** cannot be deleted).
+Attach one or more root directories (such as `~/work` or `~/clients/acme`) to a profile, and any repo inside automatically uses that profile for sessions and `/usage`. When folders nest, the deepest match wins. You can override a single repository from its sidebar header (**Project Settings…**), including opting it back into **Default**; non-default repos show their profile badge in the sidebar and in Plan Usage. Deleting a non-default profile removes its stored logins, browser data, and Conductor history (**Default** cannot be deleted).
 
 ### AI logins on personal or work subscriptions
 
@@ -53,13 +53,11 @@ Under **Rate-Limit Backups**, build an ordered fallback list of models (`provide
 
 Under **Model Teams** (compatibility), you can still pair a lead model with a worker model under one name (`team:NAME`), even across providers. Saved teams are shared across profiles, while saving a model or team for new sessions inside a non-default profile changes that profile's model preferences without touching **Default**. For most setups, configuring worker behavior in **Settings → Agents** (below) is simpler; see [Sub-agents](../subagents.md) and [Advisor and model teams](../model-teams.md).
 
-### MCP servers, secrets, and browser isolation
+### MCP server and secret isolation
 
 MCP server definitions live in one shared `mcp.json`, while OAuth sign-ins and **Default on** toggles are stored per profile. Work and personal profiles can sign into the same remote server as different accounts and enable different defaults, with non-default profiles inheriting `mcp.json` until overridden (see [MCP profiles](../mcp.md#profiles)).
 
 **Environment & Secrets** stores per-profile API keys, tokens, and `${VAR}` MCP secrets owner-only under `~/.config/pcode/profiles/` so you do not need secrets in dotfiles or `.envrc` (values are never displayed again after saving). By default, **Visible to shell commands** stays off (matching `/env set` without `--shell`): pcode and `mcp.json` can read the variable, while commands the agent runs in your shell cannot. Enable it per variable (equivalent to `--shell`) only when shell commands should inherit that variable; provider API keys stay hidden from shell commands either way, and variables already in the process environment still take precedence (see [Profile variables and secrets](../configuration.md#profile-variables-and-secrets)).
-
-Each profile also owns a separate WebKit cookie store, site storage, and browsing history. You can turn off **Allow agent to control this profile's browser tabs** per profile to keep signed-in tabs off-limits to agent browser tools, or clear browsing history without touching cookies (see [the built-in browser](browser.md)).
 
 ## Agents
 
@@ -98,7 +96,7 @@ Each bar carries a tick mark where even spending would sit right now: fill to th
 
 Right-click the panel to refresh, see when it last updated, hide or show providers, or choose a profile. **Auto** follows the active session’s profile (switching projects switches the panel too); picking a profile pins its usage across sessions and app restarts without changing credentials or routing. Deleting the pinned profile returns the panel to Auto. A non-default or pinned profile shows its name at the top of the panel.
 
-## General, Browser, and Advanced
+## General and Advanced
 
 ![Pcode Settings General tab showing typography preview, fonts, size, themes, prompt style, tool groups, and streaming](../assets/screenshots/app/settings-general-light.png#only-light){ .shot-medium }
 ![Pcode Settings General tab showing typography preview, fonts, size, themes, prompt style, tool groups, and streaming](../assets/screenshots/app/settings-general-dark.png#only-dark){ .shot-medium }
@@ -116,8 +114,6 @@ Prefer a theme you already know? Turn on **Use Ghostty themes** and pick a **Lig
 Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the transcript, diff viewer, editor, and built-in shell. None of these settings change standalone Ghostty or the CLI. **Settings > Transcript** controls prompt framing, which tool groups open automatically, optional dimmed progress notes (off by default), and streaming reveal pace and effects. See [the transcript](transcript.md).
 
 **Settings > General** controls system and session defaults: whether new sessions start sandboxed (`sandbox`, still toggleable live per session in [the composer](composer.md)), **Move to Done after** (how long the [To Do view](sessions.md#sidebar-views) waits before a quiet session counts as done), **Keep Awake** (**Off**, **While Working**, or **Always**, optionally **Only while plugged in**), **Model Access** (**Off**, **View Only**, or **Full Control** so agents can inspect or drive Pcode.app windows via `pcode app-ui` without macOS Screen Recording or Accessibility permissions; `GHOSTTY_DEBUG_SOCKET` takes precedence; see [Seeing Pcode.app](../tools.md#seeing-pcodeapp)), and dedicated [Conductor](conductor.md) defaults (`conductor_model`, `conductor_effort`, and `conductor_profile`).
-
-The **Browser** tab sets whether clicked links open in your macOS default browser or Pcode Browser (and, for Pcode Browser, whether a session's links open beside Sessions, full width, or whichever suits the window size), manages **Trusted** and **Blocked** host rules for agent browsing (localhost is always allowed and manual browsing is never gated), and picks the address-bar search engine (see [the built-in browser](browser.md)). The **Advanced** tab toggles **Emacs** or **Vi** editing and vi options for the composer; see [Vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp).
 
 ## Language Servers
 

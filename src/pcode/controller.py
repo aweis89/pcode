@@ -233,7 +233,6 @@ INTENTS = frozenset(
         "mcp_logout",
         "enable_all_mcp",
         "cancel_mcp",
-        "set_browser_pane",
         "set_live_browser",
         "adjust_effort",
         "stop_jobs",
@@ -396,7 +395,7 @@ class SessionView(Protocol):
         code: str = "",
     ) -> bool: ...
 
-    # Side-pane WKWebView browser actions handled by Pcode.app.
+    # Actions on the session's browser, handled by Pcode.app.
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None: ...
 
     # GUI Sandbox actions on Pcode.app's virtual display (`dev/gui-sandbox.md`).
@@ -581,8 +580,8 @@ class SessionController:
         self._startup_hold = self.holds.take(HoldKind.STARTUP)
         # While the session moves to another process (`settle_for_handoff`).
         self._move_hold: Hold | None = None
-        self._browser_pane_lock = asyncio.Lock()
-        self._pane_hold: Hold | None = None  # While the browser pane is switched.
+        self._browser_lock = asyncio.Lock()
+        self._browser_hold: Hold | None = None  # While the live browser is opened or closed.
         # The messages and slash commands still to run, and the message running.
         self.queue = MessageQueue(activity, self.holds)
         self.turns = Turns()
@@ -1080,10 +1079,6 @@ class SessionController:
             "sandbox": self._sandbox_state(),
             # Per-session MCP server state for Pcode.app's composer strip indicator and popover.
             "mcp": self.mcp_servers.state(),
-            # Whether Pcode.app's embedded side-pane browser is enabled for agent control.
-            "browser_pane": self._browser_pane_enabled(),
-            # A `/browser launch|attach` Chrome that blocks sharing a tab until disconnected.
-            "browser_external": self._browser_external_state(),
             # Folder trust state for the footer indicator and hosted terminals.
             "trust": self._trust_state(),
             # Per-session sub-agent policy snapshot for Pcode.app and hosted terminals.
@@ -1368,138 +1363,13 @@ class SessionController:
         self.view.note(f"Default sandbox for new sessions set to {'on' if enabled else 'off'}.")
         self.view.session_changed()
 
-    def _browser_pane_enabled(self) -> bool:
-        from pcode.browser import STATE
-
-        return bool(STATE.enabled and STATE.pane)
-
-    def _browser_external_state(self) -> dict[str, bool]:
-        """An external (non-pane) browser connection; `attached` means the user's own Chrome."""
-        from pcode.browser import STATE
-
-        # Only what `/browser off` can end; a session still closing after it is not offered.
-        active = STATE.enabled and not STATE.pane
-        return {"active": bool(active), "attached": bool(active and STATE.attach)}
-
     async def set_live_browser(self, enabled: bool) -> dict[str, object]:
         """Open (and show) or quit the live browser, from Pcode.app's title bar."""
         from pcode import live_browser_button
 
-        async with self._browser_pane_lock:
-            with self.holds.take(HoldKind.COMMAND) as self._pane_hold:
+        async with self._browser_lock:
+            with self.holds.take(HoldKind.COMMAND) as self._browser_hold:
                 return await live_browser_button.switch(self, bool(enabled))
-
-    async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
-        """Enable or disable `/browser pane` agent control from Pcode.app's toolbar."""
-        from pcode import remote_profile
-        from pcode.browser import STATE
-
-        async with self._browser_pane_lock:
-            with self.holds.take(HoldKind.COMMAND) as self._pane_hold:
-                return await self._set_browser_pane_locked(bool(enabled), remote_profile, STATE)
-
-    async def _set_browser_pane_locked(
-        self, want: bool, remote_profile, state
-    ) -> dict[str, object]:
-        if want:
-            if state.enabled and state.pane:
-                self.view.session_changed()
-                return {"ok": True, "enabled": True}
-            if remote_profile.active() is not None:
-                msg = "Side-pane browser is unavailable on remote hosts."
-                self.view.warning(msg)
-                self.view.session_changed()
-                return {"ok": False, "enabled": False, "error": msg}
-            extensions = getattr(self, "extensions", None)
-            if extensions is not None and "browser" in getattr(extensions, "disabled", ()):
-                msg = "The browser extension is disabled in this session."
-                self.view.warning(msg)
-                self.view.session_changed()
-                return {"ok": False, "enabled": False, "error": msg}
-            if state.enabled or state.session is not None:
-                msg = (
-                    "Open /browser to disconnect the external browser first."
-                    if state.enabled
-                    else "The external browser is still closing; try again when this turn ends."
-                )
-                self.view.warning(msg)
-                self.view.session_changed()
-                return {"ok": False, "enabled": False, "error": msg}
-            browser_action = getattr(self.view, "browser_action", None)
-            if browser_action is None:
-                msg = "The side-pane browser requires an attached Pcode.app window."
-                self.view.warning(msg)
-                self.view.session_changed()
-                return {"ok": False, "enabled": False, "error": msg}
-            try:
-                open_result = await browser_action("open", {})
-            except Exception as exc:  # noqa: BLE001
-                msg = f"Side-pane browser error: {exc}"
-                self.view.warning(msg)
-                self.view.session_changed()
-                return {"ok": False, "enabled": False, "error": msg}
-            if not isinstance(open_result, dict) or not open_result.get("ok"):
-                msg = str(
-                    (open_result or {}).get("error")
-                    if isinstance(open_result, dict)
-                    else "Could not open side-pane browser."
-                )
-                self.view.warning(msg)
-                self.view.session_changed()
-                return {"ok": False, "enabled": False, "error": msg}
-            try:
-                self.request_extension_reload()
-            except ValueError as exc:
-                self.view.warning(str(exc))
-                self.view.session_changed()
-                return {"ok": False, "enabled": False, "error": str(exc)}
-            state.pane = True
-            state.enabled = True
-            self.view.note(
-                "Browser tools on for this conversation. Pages the model reads can act on "
-                "whatever you log in to there."
-            )
-            if self.reload_requested:
-                try:
-                    await self.reload_extensions()
-                except Exception as exc:  # noqa: BLE001 - roll back state if reload fails.
-                    state.pane = False
-                    state.enabled = False
-                    self.view.error(error_message(exc), title="Reload failed")
-                    self.view.session_changed()
-                    return {"ok": False, "enabled": False, "error": error_message(exc)}
-            self.view.session_changed()
-            return {"ok": True, "enabled": True}
-
-        if not (state.enabled and state.pane):
-            self.view.session_changed()
-            return {"ok": True, "enabled": False}
-        try:
-            self.request_extension_reload()
-        except ValueError as exc:
-            self.view.warning(str(exc))
-            self.view.session_changed()
-            return {"ok": False, "enabled": True, "error": str(exc)}
-        state.enabled = False
-        state.pane = False
-        browser_action = getattr(self.view, "browser_action", None)
-        if browser_action is not None:
-            try:
-                await browser_action("cancel_handoff", {})
-            except Exception:  # noqa: BLE001 - best-effort UI cleanup on disable.
-                pass
-        self.view.note("Browser off; it closes as its tools leave.")
-        if self.reload_requested:
-            try:
-                await self.reload_extensions()
-            except Exception as exc:  # noqa: BLE001 - roll back state if reload fails.
-                state.enabled = True
-                state.pane = True
-                self.view.error(error_message(exc), title="Reload failed")
-                self.view.session_changed()
-                return {"ok": False, "enabled": True, "error": error_message(exc)}
-        self.view.session_changed()
-        return {"ok": True, "enabled": False}
 
     def manage_sandbox(self, argument: str) -> None:
         """`/sandbox` shows status; `on`/`off` toggles this session; `default on|off` saves."""
@@ -1814,8 +1684,8 @@ class SessionController:
         if typed := [command.text for command in commands if command.tag is not HANDOFF_TAG]:
             tell_dropped(typed, warning=self.view.warning, note=self.view.note)
         self._drop_messages()
-        if self._pane_hold is not None:
-            self._pane_hold.release()  # As for a running command: it may be stuck.
+        if self._browser_hold is not None:
+            self._browser_hold.release()  # As for a running command: it may be stuck.
 
     def cancel(self) -> None:
         """Ctrl+C: clear the queue and stop what is running."""

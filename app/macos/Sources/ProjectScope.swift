@@ -1,6 +1,6 @@
 import Foundation
 
-/// A visibility filter, independent of the profile used for new browser tabs.
+/// A visibility filter, independent of the profile a space uses.
 /// Callers supply project roots (e.g. a session's project, not its worktree).
 struct ProjectScope: Codable, Equatable, Sendable {
     static let all = Self(includesAll: true)

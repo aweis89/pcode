@@ -2,8 +2,7 @@ import Dispatch
 import Foundation
 
 /// The app's one listener for macOS memory pressure. On each level change it trims the
-/// app-wide caches (`trimAppCaches`), then tells its observers (the browser registry unloads
-/// idle tabs). The system signals once per level change, so this doesn't thrash.
+/// app-wide caches (`trimAppCaches`), then tells its observers. The system signals once per level change, so this doesn't thrash.
 ///
 /// Nothing trimmed here is what a transcript on screen draws from: those keep their rows and
 /// parsed text in their own document view, so trimming never reloads or moves what is shown.

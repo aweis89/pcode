@@ -206,7 +206,7 @@ see `AGENTS.md` for build and patch rules). Historical and active notes in
 - [ghostty-app-plan.md](ghostty-app-plan.md) — original Ghostty-based app plan (shipped)
 - [native-app-plan.md](native-app-plan.md) — moving transcript and composer to native Swift/AppKit (shipped)
 - [inspector-and-diffs-plan.md](inspector-and-diffs-plan.md) — right-hand Session Inspector for Files/diffs, Activity and Browser (shipped)
-- [agentic-browser-plan.md](agentic-browser-plan.md) — embedded `WKWebView` browser and human handoff (shipped)
+- [webkit-browser.md](webkit-browser.md) — the old `WKWebView` browser: why it was removed and how to recover it
 - [quiet-transcript.md](quiet-transcript.md) — native transcript dimming, row settling and answer stability (active reference)
 - [global-backend-plan.md](global-backend-plan.md) — forking spare host and idle hibernation budgets (done)
 - [app-restart.md](app-restart.md) — keeping sessions alive across app restarts via `SIGUSR2` (active reference)

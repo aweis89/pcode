@@ -2686,9 +2686,7 @@ final class ConductorMenu: NSObject, NSMenuItemValidation {
         ShortcutStore.shared.bind(item, to: .toggleConductor)
         item.toolTip = "Conductor: \(Conductor.shortSummary)"
         item.target = self
-        if let browserIndex = viewMenu.items.firstIndex(where: { $0.title == GlobalBrowserMenu.title }) {
-            viewMenu.insertItem(item, at: browserIndex + 1)
-        } else if let boardIndex = viewMenu.items.firstIndex(where: { $0.title == BoardMenu.boardTitle }) {
+        if let boardIndex = viewMenu.items.firstIndex(where: { $0.title == BoardMenu.boardTitle }) {
             viewMenu.insertItem(item, at: boardIndex + 1)
         } else {
             viewMenu.insertItem(item, at: 0)

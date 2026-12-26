@@ -89,7 +89,6 @@ struct ConductorTests {
     @Test @MainActor
     func conductorMenuInstallsShortcutInViewMenuOnce() {
         let menu = NSMenu(title: "View")
-        GlobalBrowserMenu.shared.installInViewMenu(menu)
         ConductorMenu.shared.installInViewMenu(menu)
         ConductorMenu.shared.installInViewMenu(menu)
 

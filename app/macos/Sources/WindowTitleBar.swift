@@ -59,13 +59,11 @@ enum WindowTitleBarMetrics {
 
     static func trailingClearance(
         sessionVisible: Bool,
-        showingBrowserToolbar: Bool,
         restoresSplit: Bool = false,
         hasQuickKeys: Bool = false
     ) -> CGFloat {
         let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 3 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
-        let leadingGap = showingBrowserToolbar ? dividerWidth : 4
-        return (trailingInset - 4) + toggles + leadingGap
+        return trailingInset + toggles
     }
 
     /// Where content may start: past the traffic lights, the space switcher when the sidebar
@@ -148,36 +146,15 @@ struct WindowTitleBar: View {
     private var trailingClearance: CGFloat {
         WindowTitleBarMetrics.trailingClearance(
             sessionVisible: sessionVisible,
-            showingBrowserToolbar: showingBrowserToolbar,
             restoresSplit: restoresSplit,
             hasQuickKeys: quickKeys.showsHints
         )
     }
 
-    private var showingGlobalBrowserTitle: Bool {
-        !workspace.spaceLayout.isSplit && workspace.spaceLayout.focused == .browser
-    }
-
     /// A maximized pane keeps its own Restore button, unless this bar is its only header.
     private var restoresSplit: Bool {
         workspace.spaceLayout.maximized
-            && (showingBrowserToolbar || (workspace.spaceLayout.focused == .sessions && !workspace.sessionSplit.isSplit))
-    }
-
-    private var showingBrowserToolbar: Bool {
-        showingGlobalBrowserTitle && workspace.browser.presentation.splitTabIDs.isEmpty
-    }
-
-    private var browserLeadingClearance: CGFloat {
-        let baseLeading = leadingClearance + Self.toggleWidth + 8
-        let effectiveSidebar = titleBarWidth > 0
-            ? workspace.effectiveSidebarWidth(in: titleBarWidth)
-            : workspace.sidebarWidth
-        return BrowserTitleBarLayout.browserLeadingClearance(
-            baseLeading: baseLeading,
-            sidebarVisible: sidebar.visible,
-            sidebarWidth: effectiveSidebar
-        )
+            && (workspace.spaceLayout.focused == .sessions && !workspace.sessionSplit.isSplit)
     }
 
     var body: some View {
@@ -191,28 +168,7 @@ struct WindowTitleBar: View {
                 let leading = WindowTitleBarMetrics.leadingClearance(
                     windowInset: windowInset, sidebarVisible: sidebar.visible, tabCount: spaces.count)
                 let trailing = trailingClearance
-                if showingBrowserToolbar {
-                    BrowserTitleBarChrome(
-                        browser: workspace.browser,
-                        store: workspace.browser.displayedStore,
-                        leadingClearance: browserLeadingClearance,
-                        trailingClearance: trailing,
-                        sidebarVisible: sidebar.visible
-                    )
-                    .onChange(of: BrowserTitleBarLayout.fitsAddress(
-                        width: titleBarWidth - browserLeadingClearance - trailing
-                    ), initial: true) { _, fits in
-                        if workspace.browser.presentation.toolbarFitsAddress != fits {
-                            workspace.browser.presentation.toolbarFitsAddress = fits
-                        }
-                    }
-                } else if showingGlobalBrowserTitle {
-                    GlobalBrowserTitleContent(
-                        store: workspace.browser.displayedStore,
-                        leadingClearance: leading,
-                        trailingClearance: trailing
-                    )
-                } else if sessionVisible, let pane = workspace.selectedPane {
+                if sessionVisible, let pane = workspace.selectedPane {
                     if let titles, let titleSpan {
                         SessionTitleStrip(
                             workspace: workspace, titles: titles, span: titleSpan,
@@ -254,19 +210,13 @@ struct WindowTitleBar: View {
                         help: ShortcutAction.toggleSidebarAutoHide.help(
                             sidebar.autoHide ? "Keep sidebar visible" : "Auto-hide sidebar")
                     ) { sidebar.toggleAutoHide() }
-                    // Browser supplies page history here; avoid two indistinguishable arrow pairs.
-                    if !showingBrowserToolbar {
-                        titleBarToggle("chevron.left", help: ShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
-                            .disabled(!workspace.canNavigateBack)
-                        titleBarToggle("chevron.right", help: ShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
-                            .disabled(!workspace.canNavigateForward)
-                    }
+                    titleBarToggle("chevron.left", help: ShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
+                        .disabled(!workspace.canNavigateBack)
+                    titleBarToggle("chevron.right", help: ShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
+                        .disabled(!workspace.canNavigateForward)
                 }
 
                 Spacer(minLength: 0)
-                if showingBrowserToolbar {
-                    TitleBarDivider()
-                }
                 // Session-only toggles sit leftmost so the layout menu and bell stay put
                 // when leaving Sessions removes them.
                 if sessionVisible {
@@ -329,7 +279,7 @@ struct WindowTitleBar: View {
     private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool, _ liveOpen: Bool) -> some View {
         let conductorDocked = workspace.conductor.isDockedVisible
         titleBarToggle(LiveBrowser.icon, active: liveOpen && !conductorDocked,
-                       help: ShortcutAction.toggleLiveBrowser.help("Live browser")) {
+                       help: ShortcutAction.toggleLiveBrowser.help("Browser")) {
             workspace.toggleLiveBrowser()
         }
         .overlay(alignment: .topTrailing) {
@@ -485,11 +435,6 @@ struct SpaceSwitcher: View {
             PaneMenuItems(workspace: workspace, pane: .surface(space))
         } else {
             Button("Open in Split") { workspace.splitWith(space) }.disabled(layout.focused == space)
-        }
-        if space == .browser {
-            Divider()
-            Button("Open in Separate Window") { workspace.browser.popOut() }
-                .disabled(workspace.browser.presentation.isPoppedOut)
         }
         if let item = AppExtension(space) {
             Divider()

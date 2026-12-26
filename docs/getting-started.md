@@ -16,7 +16,7 @@ brew install --cask aweis89/tap/pcode    # upgrade later with: brew upgrade --ca
 Open **Pcode** from Applications or Spotlight for a native workspace window with
 a project sidebar, transcript and composer, embedded shell (`⌘J`, reading your
 Ghostty config), and a right-hand inspector for live diffs, sub-agents,
-commands, and a built-in browser. See [Tour of Pcode.app](app/index.md). Its
+commands, and a browser you share with the agent. See [Tour of Pcode.app](app/index.md). Its
 Files editor also supports [language servers](language-servers.md).
 
 ### Terminal CLI (macOS and Linux)
@@ -102,8 +102,8 @@ Four habits worth picking up on day one:
 - Mix models on the fly: switch mid-turn with `⌘L` / `Ctrl+L`, override one
   prompt inline with `$provider:model+effort`, or ask the agent to delegate a
   review to another provider.
-- Watch work live in Pcode.app's Inspector (`⌘I`, including the built-in
-  Browser `⌥⌘3`), jump to sessions waiting on you with Peek & Unread (`⌃⌘U`),
+- Watch work live in Pcode.app's Inspector (`⌘I`, and the browser you share with
+  the agent, `⌥⌘L`), jump to sessions waiting on you with Peek & Unread (`⌃⌘U`),
   or triage across projects in [Conductor](app/conductor.md) (`⌥⌘K`). In the
   terminal, use `/tools`, `/diffs`, and `Ctrl+G`
   ([scrollback and transparency](guide/scrollback.md)).

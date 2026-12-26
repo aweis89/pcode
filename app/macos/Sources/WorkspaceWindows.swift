@@ -87,13 +87,12 @@ final class WorkspaceWindows: NSObject {
         open = [primary]
         let workspace = primary.workspace
         workspace.startApplicationServices()
-        let registry = workspace.browserRegistry
-        if !registry.started { registry.start(workspace.browser) }
+        let spaces = workspace.spaceStore
         let saved = WorkspaceWindowState.restored(from: UserDefaults.standard.data(forKey: defaultsKey),
-                                                       available: Set(registry.spaces.map(\.id)))
+                                                       available: Set(spaces.spaces.map(\.id)))
         primary.restoreFrame(saved.first?.frame)
         InspectorState.workspaceWindow = primary.window
-        let id = saved.first?.spaceID ?? registry.activeSpaceID
+        let id = saved.first?.spaceID ?? spaces.activeSpaceID
         workspace.activateSpace(id)
         if !workspace.hasRestored { workspace.restore() }
         // Place other windows behind the primary without activating the app
@@ -102,7 +101,7 @@ final class WorkspaceWindows: NSObject {
             let controller = add(record.spaceID, frame: record.frame, sharing: workspace)
             if showingOthers { controller.window?.orderBack(nil) } else { unshown.append(controller) }
         }
-        registry.selectSpace(id)
+        spaces.select(id)
         return primary
     }
 
@@ -124,7 +123,7 @@ final class WorkspaceWindows: NSObject {
     }
 
     func openSpace(_ id: UUID, from source: Workspace) {
-        guard let root, root.workspace.browserRegistry.spaces.contains(where: { $0.id == id }) else { return }
+        guard let root, root.workspace.spaceStore.spaces.contains(where: { $0.id == id }) else { return }
         if let owner = open.first(where: { $0.workspace.activeSpaceID == id }) {
             focus(owner.workspace)
             return
@@ -157,11 +156,10 @@ final class WorkspaceWindows: NSObject {
         if previous !== controller {
             for workspace in [previous?.workspace, controller.workspace].compactMap({ $0 }) {
                 workspace.objectWillChange.send()
-                workspace.browser.objectWillChange.send()
             }
         }
         InspectorState.workspaceWindow = controller.window
-        controller.workspace.browserRegistry.selectSpace(controller.workspace.activeSpaceID)
+        controller.workspace.spaceStore.select(controller.workspace.activeSpaceID)
         save()
     }
 
@@ -170,7 +168,6 @@ final class WorkspaceWindows: NSObject {
         // With no windows open, retain the last window as the reopen target.
         if open.count == 1 { save() }
         open.remove(at: index)
-        controller.workspace.browser.closeWindows()
         controller.workspace.detachSpacePresentation()
         InspectorState.workspaceWindow = open.first?.window
         save()
@@ -188,15 +185,7 @@ final class WorkspaceWindows: NSObject {
         guard !terminating, let workspace = root?.workspace else { return }
         save()
         terminating = true
-        for controller in open {
-            controller.workspace.saveSpacePresentation()
-            // Return popped-out tabs before the registry writes its final snapshot.
-            controller.workspace.browser.closeWindows()
-        }
-        workspace.browserRegistry.stop()
-        for pane in workspace.panes { pane.browserStore.teardown() }
-        workspace.browser.teardown()
-        workspace.browser.assistant.shutdown()
+        for controller in open { controller.workspace.saveSpacePresentation() }
         workspace.teardownConductor()
     }
 }

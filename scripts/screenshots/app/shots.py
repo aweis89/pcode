@@ -39,7 +39,6 @@ MODEL = "claude:claude-opus-5-6"
 OUT = REPO / "docs" / "assets" / "screenshots" / "app"
 # Window frame in screen points (x y w h) and the screen it was saved on.
 FRAME = "36 40 1440 900 0 0 1512 949 "
-SITE_PORT = 8765
 
 CODEX = "openai-codex:gpt-6.2-sol"
 GEMINI = "antigravity:gemini-4-neon"
@@ -358,28 +357,6 @@ def snap(
     return path
 
 
-def serve_site() -> None:
-    """Serve ROOT/site on localhost for the Browser tab shots."""
-    site_dir = str(ROOT / "site")
-    if not pids(site_dir):
-        subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "http.server",
-                str(SITE_PORT),
-                "--bind",
-                "127.0.0.1",
-                "--directory",
-                site_dir,
-            ],
-            cwd=ROOT / "site",
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-
-
 # Window points (from the top-left of the 1440x900 window) read off snapshots.
 # Only the ones marked "seen" were confirmed; the rest are where the control
 # should be and need a look on the first foreground run (`shots.py g hit X Y`).
@@ -417,7 +394,6 @@ def capture(args: argparse.Namespace) -> None:
     launch_args = argparse.Namespace(light=light, foreground=True)
 
     setup(args)
-    serve_site()
     launch(launch_args)
     time.sleep(2.0)
 
@@ -506,13 +482,6 @@ def capture(args: argparse.Namespace) -> None:
     click(1290, 86)  # Back to Diff
     time.sleep(0.4)
 
-    # 5. Inspector Browser on the local Acme Supply demo page.
-    url = f"http://127.0.0.1:{SITE_PORT}/"
-    raw({"cmd": "browser", "action": "navigate", "params": {"url": url}})
-    time.sleep(2.5)
-    click(600, 100)  # Neutral click to clear web-view focus ring
-    time.sleep(0.5)
-    snap(f"inspector-browser{suffix}")
     click(1420, 50)  # Close inspector
     time.sleep(0.6)
 
@@ -556,19 +525,7 @@ def capture(args: argparse.Namespace) -> None:
     raw({"cmd": "peek", "dismiss": True})
     time.sleep(0.5)
 
-    # 7. Global Browser, Task Board and Task Sheet.
-    menu("Global Browser")
-    time.sleep(1.0)
-    click(650, 54)
-    time.sleep(0.4)
-    g("type", url)
-    time.sleep(0.3)
-    keys("enter")
-    time.sleep(2.5)
-    snap(f"global-browser{suffix}")
-    menu("Global Browser")
-    time.sleep(0.6)
-
+    # 7. Task Board and Task Sheet.
     menu("Task Board")
     time.sleep(1.5)
     snap(f"board-overview{suffix}")
@@ -629,11 +586,10 @@ def capture(args: argparse.Namespace) -> None:
     click(445, 90)
     time.sleep(0.5)
 
-    # 10. All four Settings tabs.
+    # 10. All three Settings tabs.
     tabs = {
         "general": "general",
         "profiles": "profiles",
-        "browser": "browser",
         "languageServers": "language-servers",
     }
     for tab, name in tabs.items():
@@ -685,7 +641,7 @@ def pids(pattern: str) -> list[int]:
 def quit_app(args: argparse.Namespace, hosts: bool = True) -> None:
     """Stop the test app, by its bundle path, and with `hosts` what it started:
     its session hosts, then anything else whose command line names ROOT (job
-    supervisors, the site's server). Never a broad pattern: the user's own
+    supervisors, the local servers). Never a broad pattern: the user's own
     Pcode.app and hosts are running on this machine too.
     """
     signal_all([f"{APP}/Contents/MacOS/"], signal.SIGTERM)

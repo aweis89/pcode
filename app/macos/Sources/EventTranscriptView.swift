@@ -136,7 +136,6 @@ final class EventTranscriptHostView: NSView {
 /// content height so the caller can grow it up to a cap, and scrolls the outer view once
 /// it reaches its own top or bottom.
 struct EventTranscriptView: FillingRepresentable {
-    @Environment(\.pcodeWebLinks) private var webLinks
     let feed: TranscriptEventFeed
     let theme: TranscriptTheme
     var typography: Typography = .shared
@@ -192,7 +191,6 @@ struct EventTranscriptView: FillingRepresentable {
 
     private func wire(_ view: EventTranscriptHostView) {
         let doc = view.scrollView.transcriptDocumentView
-        doc.webLinks = webLinks
         doc.onInspectFile = onInspectFile
         if let onContentHeightChange {
             // Reported from inside AppKit layout: hand it to SwiftUI on the next turn.

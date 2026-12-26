@@ -45,7 +45,7 @@ enum NativeCommands {
         case setThinking(Bool)
         /// Add a backlog task (`/todo TEXT`) or open the project task picker (bare `/todo`).
         case todo(String?)
-        /// Bare `/browser`: pick an open tab to share with this session's agent.
+        /// Bare `/browser`: show or hide the browser shared with this session's agent.
         /// Typed `/browser pane|launch|attach|off|status` still go to the host for
         /// compatibility, but the app never offers them.
         case browser
@@ -116,8 +116,7 @@ enum NativeCommands {
         var perform: (Action) -> Void
         /// Current transcript thinking visibility, when a native transcript is mounted.
         var showThinking: () -> Bool? = { nil }
-        /// Open an `http(s)://` link in the session's browser when Settings > Browser > Open Links In is Pcode Browser.
-        var openWebLink: (URL) -> Bool = { _ in false }
+        var openLink: (URL) -> Bool = { NSWorkspace.shared.open($0) }
         /// Persist a pcode preference (`preferences.json`); overridable in tests.
         var savePreference: (_ key: String, _ value: String) -> Void = {
             NativeCommands.savePreference($0, $1)
@@ -426,7 +425,7 @@ enum NativeCommands {
             }
             let opened = url.isFileURL
                 ? ExternalEditor.open(fileURL: url)
-                : (context.openWebLink(url) || NSWorkspace.shared.open(url))
+                : context.openLink(url)
             if !opened { context.toast("Could not open \(id).") }
         }
         context.present(.picker(title: "Links", picker))

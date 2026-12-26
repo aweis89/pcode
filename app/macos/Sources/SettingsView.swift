@@ -123,7 +123,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case extensions
     case profiles
     case agents
-    case browser
     case notifications
     case languageServers
 
@@ -135,7 +134,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         [.providers],
         [.general, .appearance, .transcript, .editor, .speech, .shortcuts],
         [.profiles, .agents],
-        [.extensions, .browser, .notifications, .languageServers],
+        [.extensions, .notifications, .languageServers],
     ]
 
     /// Resolves any saved or requested tag, including retired ones, to a pane.
@@ -161,7 +160,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .profiles: "Profiles"
         case .agents: "Agents"
         case .extensions: "Extensions"
-        case .browser: "Browser"
         case .notifications: "Notifications"
         case .languageServers: "Language Servers"
         }
@@ -179,7 +177,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .profiles: "person.crop.circle"
         case .agents: "person.2"
         case .extensions: "puzzlepiece.extension"
-        case .browser: "globe"
         case .notifications: "bell.badge"
         case .languageServers: "curlybraces"
         }
@@ -198,7 +195,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .profiles: .orange
         case .agents: .purple
         case .extensions: .brown
-        case .browser: .cyan
         case .notifications: .red
         case .languageServers: .green
         }
@@ -245,7 +241,6 @@ struct SettingsView: View {
             maxWidth: .infinity,
             minHeight: SettingsController.minimumContentSize.height,
             maxHeight: .infinity)
-        .pcodeWebLinks(.init())
         .pcodePalette()
         .onAppear { onPaneChange(pane) }
         .onChange(of: selectedTag) { _, next in
@@ -351,7 +346,6 @@ struct SettingsView: View {
         case .profiles: ProfilesSettingsPane()
         case .agents: AgentsSettingsPane()
         case .extensions: ExtensionsSettingsPane()
-        case .browser: BrowserSettingsPane(onManageProfiles: { selectedTag = SettingsPane.profiles.rawValue })
         case .notifications: NotificationSettingsPane()
         case .languageServers: LSPSettingsPane()
         }
