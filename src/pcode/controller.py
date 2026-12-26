@@ -2510,6 +2510,7 @@ class SessionController:
                     + ". Use /jobs to list or stop them."
                 )
         elif retrying:
+            self.turns.ask_to_stop(Stop.MOVE)  # Keeps the queue, for the next process.
             self.view.warning(stale_retry.NOTICE)
         elif failure:
             from pcode.diagnostics import stale_install

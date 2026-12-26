@@ -12,7 +12,7 @@ import os
 
 from pcode import schedules
 from pcode.message_queue import GuardedMessageOwner
-from pcode.running_turn import RESENT_MODES, Stop
+from pcode.running_turn import RESENT_MODES
 
 NOTICE = (
     "pcode was updated while this session was running, which broke this turn. "
@@ -21,7 +21,10 @@ NOTICE = (
 
 
 def retry_elsewhere(controller, failure: Exception) -> bool:
-    """Have a new process try the failed turn again, if only old code broke it."""
+    """Have a new process try the failed turn again, if only old code broke it.
+
+    The caller stops the turn as for any move, which keeps what is queued behind it.
+    """
     from pcode.diagnostics import mixed_code_error, stale_install
 
     turn = controller.turns.current
@@ -38,8 +41,6 @@ def retry_elsewhere(controller, failure: Exception) -> bool:
         or not controller.view.restart_to_retry()
     ):
         return False
-    # As a move: what is queued behind it stays, for the next process.
-    controller.turns.ask_to_stop(Stop.MOVE)
     turn.retry = True
     controller.runtime.last_turn_interrupted = True  # Listed so, not as cancelled.
     return True
