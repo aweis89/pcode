@@ -483,45 +483,46 @@ private struct SourceTab: View {
     var body: some View {
         let isDark = colorScheme == .dark
         let icon = InspectorFiles.fileIcon(forFilename: buffer.basename)
-        HStack(spacing: 4) {
-            Image(systemName: icon.systemImage)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(icon.tint ?? Color.secondary.opacity(0.75))
-            Text(buffer.basename)
-                .font(.system(size: 11, weight: isSelected ? .medium : .regular))
-                .foregroundStyle(isSelected ? Color.primary.opacity(0.92) : Color.secondary.opacity(0.8))
-                .lineLimit(1)
+        OpenOnPressButton(action: onSelect) {
+            HStack(spacing: 4) {
+                Image(systemName: icon.systemImage)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(icon.tint ?? Color.secondary.opacity(0.75))
+                Text(buffer.basename)
+                    .font(.system(size: 11, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Color.primary.opacity(0.92) : Color.secondary.opacity(0.8))
+                    .lineLimit(1)
 
-            // The close button takes the unsaved dot's place on hover, as editor tabs do.
-            ZStack {
-                if buffer.isDirty && !hovered {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 6, height: 6)
-                } else {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 7.5, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 14, height: 14)
-                            .contentShape(Rectangle())
+                // The close button takes the unsaved dot's place on hover, as editor tabs do.
+                ZStack {
+                    if buffer.isDirty && !hovered {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 6, height: 6)
+                    } else {
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 7.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 14, height: 14)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .opacity(hovered || isSelected ? 1 : 0)
+                        .accessibilityLabel("Close \(buffer.basename)")
                     }
-                    .buttonStyle(.plain)
-                    .opacity(hovered || isSelected ? 1 : 0)
-                    .accessibilityLabel("Close \(buffer.basename)")
                 }
+                .frame(width: 14, height: 14)
             }
-            .frame(width: 14, height: 14)
+            .padding(.leading, 7)
+            .padding(.trailing, 4)
+            .frame(height: 19)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.primary.opacity(isSelected ? (isDark ? 0.09 : 0.07) : (hovered ? 0.045 : 0)))
+            )
         }
-        .padding(.leading, 7)
-        .padding(.trailing, 4)
-        .frame(height: 19)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color.primary.opacity(isSelected ? (isDark ? 0.09 : 0.07) : (hovered ? 0.045 : 0)))
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
+        .focusable(false)
         .onHover { hovered = $0 }
         .help(buffer.displayPath)
         .accessibilityElement(children: .contain)
@@ -613,35 +614,34 @@ struct QuickOpenOverlay: View {
                                     let isHighlighted = idx == min(selectionIndex, matches.count - 1)
                                     let basename = (relPath as NSString).lastPathComponent
                                     let dir = (relPath as NSString).deletingLastPathComponent
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "doc")
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(isHighlighted ? Color.accentColor : .secondary)
-                                        Text(basename)
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        if !dir.isEmpty && dir != "." {
-                                            Text(dir)
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                                .truncationMode(.head)
-                                        }
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .frame(height: 24)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(isHighlighted ? Color.accentColor.opacity(isDark ? 0.24 : 0.15) : Color.clear)
-                                    )
-                                    .contentShape(Rectangle())
                                     // No `.id(idx)`: a nested index id makes the lazy stack reuse cells
                                     // 0…n with the content they first showed while `matches` changes.
-                                    .onTapGesture {
-                                        open(relPath)
+                                    OpenOnPressButton { open(relPath) } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "doc")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(isHighlighted ? Color.accentColor : .secondary)
+                                            Text(basename)
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            if !dir.isEmpty && dir != "." {
+                                                Text(dir)
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.head)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 24)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(isHighlighted ? Color.accentColor.opacity(isDark ? 0.24 : 0.15) : Color.clear)
+                                        )
                                     }
+                                    .focusable(false)
                                 }
                             }
                             .padding(5)

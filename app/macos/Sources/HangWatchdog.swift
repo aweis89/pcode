@@ -83,7 +83,7 @@ struct HangActivity {
     }
 }
 
-/// Records evidence of a frozen UI. macOS keeps no stack trace of an app that beachballs
+/// Records evidence of a frozen UI (`StallMonitor` covers stalls too short for this). macOS keeps no stack trace of an app that beachballs
 /// and is then force-quit, so when the main thread stops answering for a second this
 /// runs `/usr/bin/sample` on the app and saves the result under
 /// ~/Library/Logs/<bundle id>/hangs/, with onset and recovery in `hangs.log`.
@@ -106,10 +106,24 @@ final class HangWatchdog: @unchecked Sendable {
         queue.async { [self] in activity.record(event, at: time) }
     }
 
+    /// Adds a `StallMonitor` report to `stalls.log`, with the UI activity leading up to it.
+    func logStall(_ text: @escaping @Sendable () -> String) {
+        let time = Self.now
+        queue.async { [self] in
+            // The activity goes on the first line, so one grep lists every stall and its trigger.
+            var lines = text().components(separatedBy: "\n")
+            lines[0] += " activity: \(activity.summary(at: time))"
+            let stamp = Self.timestamp.string(from: Date())
+            Self.appendLog("\(stamp) \(lines.joined(separator: "\n"))", to: "stalls.log", rotatingAt: 2_000_000)
+        }
+    }
+
     /// Starts watching; later calls do nothing. Off under tests, which stall the main
     /// thread on purpose.
     func start() {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        StallMonitor.shared.start()
+        StallMonitor.shared.watchInput()
         queue.async { [self] in
             guard timer == nil else { return }
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -191,8 +205,14 @@ final class HangWatchdog: @unchecked Sendable {
         return name
     }
 
-    private static func appendLog(_ line: String) {
-        guard let file = directory?.appendingPathComponent("hangs.log") else { return }
+    /// With `rotatingAt`, a file past that many bytes first becomes `<name>.old`, replacing the last one.
+    private static func appendLog(_ line: String, to name: String = "hangs.log", rotatingAt limit: Int? = nil) {
+        guard let file = directory?.appendingPathComponent(name) else { return }
+        if let limit, let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit {
+            let old = file.appendingPathExtension("old")
+            try? FileManager.default.removeItem(at: old)
+            try? FileManager.default.moveItem(at: file, to: old)
+        }
         if !FileManager.default.fileExists(atPath: file.path) {
             FileManager.default.createFile(atPath: file.path, contents: nil)
         }

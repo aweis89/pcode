@@ -709,14 +709,16 @@ struct CommandPaletteView: View {
                                     .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
                                     .padding(.horizontal, 8).padding(.top, index == 0 ? 2 : 8).padding(.bottom, 2)
                             }
-                            CommandPaletteRow(item: item, selected: index == palette.selection)
-                                .id(index)
-                                .onTapGesture {
-                                    var picked = self.palette
-                                    picked.select(index)
-                                    let flags = PaletteModifiers(NSEvent.modifierFlags)
-                                    if let action = picked.action(flags) { onAction(action) }
-                                }
+                            OpenOnPressButton {
+                                var picked = self.palette
+                                picked.select(index)
+                                let flags = PaletteModifiers(NSEvent.modifierFlags)
+                                if let action = picked.action(flags) { onAction(action) }
+                            } label: {
+                                CommandPaletteRow(item: item, selected: index == palette.selection)
+                            }
+                            .focusable(false)
+                            .id(index)
                         }
                     }
                     .padding(6)

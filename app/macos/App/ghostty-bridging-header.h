@@ -5,3 +5,4 @@
 
 // Pcode's GUI Sandbox: the private CGVirtualDisplay API.
 #import "../Sources/VirtualDisplayBridge.h"
+#import "../Sources/ThreadStack.h"

@@ -238,13 +238,13 @@ struct ProjectLauncher: View {
                     ScrollView {
                         LazyVStack(spacing: 2) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                candidateRow(item, isSelected: index == activeIndex)
+                                OpenOnPressButton { selectCandidate(item) } label: {
+                                    candidateRow(item, isSelected: index == activeIndex)
+                                }
+                                    .focusable(false)
                                     .id(item.id)
                                     .onHover { inside in
                                         hoveredID = inside ? item.id : (hoveredID == item.id ? nil : hoveredID)
-                                    }
-                                    .onTapGesture {
-                                        selectCandidate(item)
                                     }
                             }
                         }

@@ -78,7 +78,7 @@ struct SidebarScheduleSection: View {
     @ViewBuilder private func row(_ schedule: Schedule) -> some View {
         let isHovered = hoveredID == schedule.id
         let label = ScheduleStore.nextRunLabel(schedule, now: now)
-        Button {
+        OpenOnPressButton {
             workspace.presentSchedule(schedule, projectPath: projectPath)
         } label: {
             HStack(spacing: SidebarLayout.rowStatusGap) {
@@ -108,7 +108,6 @@ struct SidebarScheduleSection: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(SidebarRowButtonStyle())
         .focusable(false)
         .onHover { hovering in
             if hovering { hoveredID = schedule.id } else if hoveredID == schedule.id { hoveredID = nil }

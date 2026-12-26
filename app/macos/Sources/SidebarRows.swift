@@ -391,12 +391,6 @@ private struct DraftPaneRow<Actions: View>: View {
     }
 }
 
-/// A sidebar row's click target. The row draws its own hover, selected and Peek states,
-/// so pressing changes nothing.
-struct SidebarRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label }
-}
-
 struct HoverOverlayWidthKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -857,12 +851,8 @@ struct SessionRow<Actions: View>: View {
             }
         }
         .contentShape(Rectangle())
-        // A button, not `onTapGesture`: a tap gesture ignores the click that brings the
-        // window forward and gives up once the pointer drifts a few points between press
-        // and release, so opening a session took a second click. The trailing controls
-        // inside still take their own clicks.
-        Button(action: onSelect) { rowContent }
-        .buttonStyle(SidebarRowButtonStyle())
+        // The trailing controls inside still take their own clicks.
+        OpenOnPressButton(action: onSelect) { rowContent }
         // A click opens the session; it must not pull the keyboard off the composer or add
         // every sidebar row to the Tab focus graph.
         .focusable(false)

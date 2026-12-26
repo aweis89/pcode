@@ -1468,7 +1468,7 @@ struct SidebarBacklogSection: View {
                         let isBlocked = !blockers.isEmpty
                         let isHovered = hoveredTaskID == task.id
                         let isPeeked = peekTarget.isPeeked(taskID: task.id, projectPath: projectPath)
-                        Button {
+                        OpenOnPressButton {
                             workspace.peek.dismiss(restoreFocus: false)
                             workspace.editingTask = TaskEditTarget(projectPath: projectPath, task: task)
                         } label: {
@@ -1516,7 +1516,6 @@ struct SidebarBacklogSection: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(SidebarRowButtonStyle())
                         .focusable(false)
                         .matchedGeometryEffect(
                             id: Self.launchGeometryID(taskID: task.id, fallback: task.id),

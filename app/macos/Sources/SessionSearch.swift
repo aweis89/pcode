@@ -895,11 +895,10 @@ struct SessionSearchPanel: View {
     private func target<Content: View>(
         _ target: SessionSearchModel.Rows.Target, index: Int, @ViewBuilder content: () -> Content
     ) -> some View {
-        Button {
+        OpenOnPressButton {
             search.selection = index
             Self.open(target, workspace: workspace, search: search)
         } label: { content() }
-            .buttonStyle(SidebarRowButtonStyle())
             .focusable(false)
             .onContinuousHover { phase in
                 switch phase {
