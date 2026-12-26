@@ -297,39 +297,56 @@ private struct LiveBrowserStrip<Actions: View>: View {
 private struct LiveBrowserToolbar: View {
     @ObservedObject var browser: LiveBrowser
     let pane: SessionPane
+    /// Too narrow for every button and an address worth reading: the rest go in the menu.
+    @State private var compact = false
 
     var body: some View {
         HStack(spacing: 4) {
             Group {
                 LiveStageButton(image: "chevron.left", help: "Back (⌘[)") { browser.go(-1) }
-                LiveStageButton(image: "chevron.right", help: "Forward (⌘])") { browser.go(1) }
-                LiveStageButton(image: "arrow.clockwise", help: "Reload (⌘R)") { browser.reload() }
+                if !compact {
+                    LiveStageButton(image: "chevron.right", help: "Forward (⌘])") { browser.go(1) }
+                    LiveStageButton(image: "arrow.clockwise", help: "Reload (⌘R)") { browser.reload() }
+                }
             }
             .disabled(browser.showsStartPage || !usable)
             // Never disabled: a field that is can't be given the keyboard as the browser opens.
             LiveBrowserAddressField(browser: browser)
                 .padding(.horizontal, 4)
             Group {
-                LiveStageButton(
-                    image: "scope", help: browser.picking ? "Cancel pointing" : "Point at an element to describe it in the composer",
-                    active: browser.picking
-                ) { browser.togglePicking() }
-                .disabled(browser.showsStartPage)
+                // Stays while pointing, as the way to cancel.
+                if !compact || browser.picking {
+                    LiveStageButton(
+                        image: "scope", help: browser.picking ? "Cancel pointing" : "Point at an element to describe it in the composer",
+                        active: browser.picking
+                    ) { browser.togglePicking() }
+                    .disabled(browser.showsStartPage)
+                }
                 LiveDriverControl(
                     held: browser.held, userDriving: browser.userDriving, agentActive: browser.agentActive,
-                    takeOver: browser.takeOver, handBack: browser.handBack)
+                    compact: compact, takeOver: browser.takeOver, handBack: browser.handBack)
             }
             .disabled(!usable)
             menu
         }
         .padding(.horizontal, 8)
         .frame(height: PanelControls.rowHeight)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 420 } action: { compact = $0 }
     }
 
     private var usable: Bool { browser.status == .live }
 
     private var menu: some View {
         Menu {
+            if compact {
+                Group {
+                    Button("Forward") { browser.go(1) }
+                    Button("Reload") { browser.reload() }
+                    Button("Point at an Element") { browser.togglePicking() }
+                }
+                .disabled(browser.showsStartPage || !usable)
+                Divider()
+            }
             Button("New Tab") { browser.newTab() }.disabled(!usable)
             if let logins = browser.logins { loginItems(logins) }
             if !browser.strayPages.isEmpty {

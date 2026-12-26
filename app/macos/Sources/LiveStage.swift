@@ -10,6 +10,8 @@ struct LiveDriverControl: View {
     let held: Bool
     let userDriving: Bool
     let agentActive: Bool
+    /// No room to name the driver; the outline around the page still shows it.
+    var compact = false
     let takeOver: () -> Void
     let handBack: () -> Void
 
@@ -20,7 +22,7 @@ struct LiveDriverControl: View {
                 .help("Let the agent carry on from here")
         } else {
             HStack(spacing: 6) {
-                if userDriving || agentActive {
+                if !compact, userDriving || agentActive {
                     HStack(spacing: 4) {
                         Circle().fill(userDriving ? Color.orange : .accentColor).frame(width: 6, height: 6)
                         Text(userDriving ? "You" : "Agent")
