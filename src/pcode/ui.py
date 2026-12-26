@@ -35,7 +35,7 @@ from prompt_toolkit.layout.containers import Container, VerticalAlign
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.layout import walk
 from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.output import Output, create_output
+from prompt_toolkit.output import create_output
 from prompt_toolkit.renderer import Renderer
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
@@ -60,6 +60,8 @@ from pcode.aside import typed_word
 from pcode.block import INDENT, RULE, RUNNING, block_heading
 from pcode.command_transcript import CommandTranscript
 from pcode.commands import CommandRegistry, SlashCompleter
+from pcode.conveyor import ConveyorOutput
+from pcode.cursor_output import CursorSafeOutput
 from pcode.delta import Delta
 from pcode.delta import from_preferences as delta_from_preferences
 from pcode.drafts import Drafts
@@ -74,7 +76,6 @@ from pcode.frame import TITLE_CHROME, Frame
 from pcode.glide import GlidingOutput, MeasuredSplit, layout_top_row
 from pcode.input_keys import configure_newline_keys
 from pcode.jobs import WATCHED_PREFIX
-from pcode.keyboard_protocol import keyboard_output
 from pcode.keymap import PromptKeymap
 from pcode.layout_speed import install_fast_layout_division
 from pcode.markdown import Markdown
@@ -109,6 +110,7 @@ from pcode.task_prompt import TaskPrompt
 from pcode.terminal_color import color_depth, true_color
 from pcode.terminal_text import safe_text
 from pcode.theme import (
+    conveyor_supported,
     detect_theme,
     glide_supported,
     marks_supported,
@@ -1650,58 +1652,6 @@ def command_heading(activity: Activity, event: CommandOutput) -> str:
     return block_heading(RUNNING, "Shell")
 
 
-@Output.register
-class CursorSafeOutput:
-    """Keep renderer erases out of history and hide the cursor during handoffs."""
-
-    def __init__(self, output: Output):
-        self.output = keyboard_output(output)
-        self._hidden = 0
-        self._visible = True
-
-    def __getattr__(self, name):
-        return getattr(self.output, name)
-
-    def erase_down(self) -> None:
-        # Avoid ED at column zero: terminals such as tmux preserve a full-screen
-        # erase in scrollback, including the supposedly transient editor frame.
-        # prompt_toolkit calls this at column zero. Split the erase into ED from
-        # column one plus EL from column zero, keeping the final cursor unchanged.
-        if self.output.get_size().columns < 2:
-            self.output.erase_down()
-            return
-        self.output.cursor_forward(1)
-        self.output.erase_down()
-        self.output.cursor_backward(1)
-        self.output.erase_end_of_line()
-
-    def show_cursor(self) -> None:
-        self._visible = True
-        if not self._hidden:
-            self.output.show_cursor()
-
-    def hide_cursor(self) -> None:
-        self._visible = False
-        self.output.hide_cursor()
-
-    @contextmanager
-    def hidden_cursor(self):
-        self._hidden += 1
-        # Not flushed: the hide goes out inside the handoff's synchronized
-        # frame (its erase flushes). Flushed on its own, it reached the
-        # terminal ahead of the frame, possibly a cursor report round trip
-        # early, and iTerm2 blinked the cursor out on every row written.
-        self.output.hide_cursor()
-        try:
-            yield
-        finally:
-            self._hidden -= 1
-            if not self._hidden:
-                if self._visible:
-                    self.output.show_cursor()
-                self.output.flush()
-
-
 # DEC private mode 2026: the terminal holds the frame between these, so the
 # editor's erase, the transcript write, and the repaint appear as one change.
 # Terminals without it ignore both sequences.
@@ -1768,6 +1718,8 @@ async def suspended_editor(app: Application, *, atomic: bool = False):
     if not isinstance(app, Application) or not app._is_running:
         yield Handoff(None)
         return
+    if (halt := getattr(app.output, "before_handoff", None)) is not None:
+        halt()
     # Chain to any handoff already in progress, as in_terminal does.
     previous = app._running_in_terminal_f
     done: Future[None] = Future()
@@ -2098,7 +2050,7 @@ def settled_lines(source: str) -> int:
     return end
 
 
-class TerminalOutput(GlidingOutput):
+class TerminalOutput(GlidingOutput, ConveyorOutput):
     """Commit completed Markdown blocks once; buffer unfinished text.
 
     All writes run through one batched terminal handoff. Never hold the handoff
@@ -2153,6 +2105,7 @@ class TerminalOutput(GlidingOutput):
         # Absolute index of ``rows[0]``: rows written or dropped so far.
         self._row_base = 0
         self._init_glide()
+        self._init_conveyor()
         # Reader mode (protocol 10): write each row's mark, and arm a park
         # before the next submitted prompt (`begin_turn`) once it is rendered.
         self.marks = False
@@ -2440,6 +2393,8 @@ class TerminalOutput(GlidingOutput):
                 # A popup or a rebuilt screen must not be drawn gliding.
                 self._reset_native_state()
                 self._declare(None)
+            if self.conveying and (drain or self._regenerate is not None):
+                self._halt_conveyor()
             # The layout's drawn height before this write, to work out how far
             # the write scrolls the screen (see `_scrolled`).
             drawn = self._drawn_height() if self.gliding and self._regenerate is None else None
@@ -2452,6 +2407,8 @@ class TerminalOutput(GlidingOutput):
                 if self.gliding:
                     # The terminal paces and reveals the batch itself.
                     due = self._native_batch()
+                elif self.conveying and self._convey():
+                    pass  # Its own thread draws them.
                 elif self.rows:
                     due, typed = self._advance()
                 if not due and typed != self._typed:
@@ -2559,6 +2516,8 @@ class TerminalOutput(GlidingOutput):
         terminal draws the moved rows unglided for a frame first.
         """
         app.output.write_raw(SYNC_START)
+        if self.conveying:
+            app.output.hold()
 
     def _after_render(self, app) -> None:
         """Keep the glide region's bottom on the reserved row, glide panel growth, end the frame.
@@ -2569,8 +2528,12 @@ class TerminalOutput(GlidingOutput):
         try:
             if self.gliding:
                 self._track_layout(app)
+            if self.conveying:
+                self._conveyor_rendered()
         finally:
             app.output.write_raw(SYNC_END)
+            if self.conveying:
+                app.output.release()
             app.output.flush()
 
     async def run(self) -> None:
@@ -2579,9 +2542,14 @@ class TerminalOutput(GlidingOutput):
             return
         self.app.before_render += self._before_render
         self.app.after_render += self._after_render
+        if self.conveying:
+            self._start_conveyor()
         try:
             await self._run_frames()
         finally:
+            if self.conveying:
+                self._halt_conveyor()
+                self.app.output.release()
             self.app.before_render -= self._before_render
             self.app.after_render -= self._after_render
             self._declare(None)
@@ -3236,7 +3204,7 @@ class PromptLayout:
         the layout calculation.
         """
         transcript = self.transcript
-        if transcript is None or self.gliding():
+        if transcript is None or self.gliding() or self.conveying():
             # Gliding, the reserved row below the typing row is the gap. One
             # that came and went with each line would resize the layout
             # under the glide region and jolt it.
@@ -3258,8 +3226,9 @@ class PromptLayout:
         # Attached, the thought never sits above the box.
         unboxed = not self.activity.attach_activity
         return (
-            # Gliding, the typing row and the reserved row are always there.
-            (2 if self.gliding() else bool(self.typing_row()))
+            # Gliding, the typing row and the reserved row are always there;
+            # conveying, just the reserved row.
+            (2 if self.gliding() else 1 if self.conveying() else bool(self.typing_row()))
             + (len(self.thought_rows()) if unboxed else 0)
             + len(self.tool_rows())
             + len(self.group_rows())
@@ -3632,10 +3601,13 @@ class PromptLayout:
         )
 
     def glide_reserve(self) -> ConditionalContainer:
-        """Gliding, a blank row under the typing row: the region's hidden bottom row."""
+        """Gliding, a blank row under the typing row: the region's hidden bottom row.
+
+        Conveying, the gap above the panel, so that it never comes and goes.
+        """
         return ConditionalContainer(
             Window(height=1, dont_extend_height=True),
-            filter=Condition(self.gliding),
+            filter=Condition(lambda: self.gliding() or self.conveying()),
         )
 
     def typing(self) -> ConditionalContainer:
@@ -3657,6 +3629,10 @@ class PromptLayout:
     def gliding(self) -> bool:
         output = self.transcript.output if self.transcript is not None else None
         return output is not None and output.gliding
+
+    def conveying(self) -> bool:
+        output = self.transcript.output if self.transcript is not None else None
+        return output is not None and output.conveying
 
     def session_name(self) -> str:
         """The session's /rename name or model-given title, on one line; else empty.
@@ -4582,7 +4558,16 @@ class Transcript:
                 and isinstance(output.app, Application)
             )
             output.gliding = output.paced and self.smooth_scroll == "auto" and glide_supported()
-            output.typed = output.paced and self.paced_scrollback == "typed"
+            output.conveying = (
+                output.paced
+                and not output.gliding
+                and self.smooth_scroll == "auto"
+                and conveyor_supported()
+            )
+            # Conveyed rows slide in whole, prose too.
+            output.typed = (
+                output.paced and not output.conveying and self.paced_scrollback == "typed"
+            )
             output.marks = self.console.is_terminal and marks_supported()
             output.park = output.marks and self.reader_park == "on"
             if self.replays_on_resize:

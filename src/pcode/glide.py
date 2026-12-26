@@ -246,6 +246,10 @@ class GlidingOutput:
         if self.gliding and isinstance(self.app, Application):
             self._declare(None)
 
+    def _layout_placed(self) -> bool:
+        """Whether the renderer knows where on the screen the layout is."""
+        return layout_top_row(self.app) is not None
+
     def _editor_pinned(self, *, just_drawn: bool = False) -> bool:
         """Whether the editor sits at the bottom, so written rows scroll the screen.
 
