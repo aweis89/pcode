@@ -287,7 +287,7 @@ extension ComposerSession {
     func referenceBtwInNewSession(_ thread: String) {
         guard let reference = Self.btwReference(
             to: asideList.compactMap(AsideState.init(json:)).filter { $0.thread == thread })
-        else { return showToast("This side thread isn't saved yet.") }
+        else { return showToast("This side thread isn't saved, so another session can't read it.") }
         guard let composer = onNewSession?() else { return }
         // Asked for first: `replaceText` does nothing before the editor is made.
         let textView = composer.editor.textView
