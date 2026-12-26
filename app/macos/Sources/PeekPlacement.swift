@@ -6,8 +6,8 @@ struct PeekPlacement: Equatable {
     var trailingReserve: CGFloat = 0
     /// Set when Peek is a drawer out of the sidebar, nil when it is a centered card.
     var drawerWidth: CGFloat?
-    /// How far the active conversation moves over. Less than the drawer takes up when the
-    /// drawer has to cover part of it.
+    /// How far the active conversation moves over to sit clear of the drawer. Zero when they
+    /// don't both fit: moving it only part of the way is motion that still leaves it covered.
     var leadingReserve: CGFloat = 0
 
     /// Peek's share of the room beside other panels: enough for a comfortable column of
@@ -19,18 +19,12 @@ struct PeekPlacement: Equatable {
     static let drawerInset: CGFloat = 8
 
     /// The drawer is clear of the conversation, so both can be read and used at once.
-    var isBeside: Bool {
-        drawerWidth.map { leadingReserve >= Self.drawerInset + $0 + ChromeStyle.panelChannelWidth } ?? false
-    }
+    var isBeside: Bool { leadingReserve > 0 }
 
-    /// - Parameters:
-    ///   - canCover: the drawer may lie over the conversation when it doesn't fit beside it.
-    ///   - canShiftWhenCovering: false keeps a covered conversation where it is, for content
-    ///     that a new width would reflow (a shell's PTY).
+    /// - Parameter canCover: the drawer may lie over the conversation when it doesn't fit beside it.
     @MainActor static func sidebar(
         target: PeekTarget?, totalWidth: CGFloat, trailingReserve: CGFloat,
-        canSplit: Bool, canCover: Bool, canShiftWhenCovering: Bool = true,
-        typography: TypographySnapshot
+        canSplit: Bool, canCover: Bool, typography: TypographySnapshot
     ) -> Self {
         var placement = Self(trailingReserve: trailingReserve)
         guard canSplit, let target, target.taskTarget == nil else { return placement }
@@ -55,8 +49,6 @@ struct PeekPlacement: Equatable {
             let readable = max(0, min(available - 2 * drawerInset, PeekOverlay.minimumCardWidth))
             placement.drawerWidth = max(
                 readable, min(comfortableDrawerWidth, available - drawerInset - PeekOverlay.cardSideInset))
-            // Move over as far as the line breaks allow, so the drawer covers less text.
-            placement.leadingReserve = canShiftWhenCovering ? max(0, free) : 0
         }
         return placement
     }

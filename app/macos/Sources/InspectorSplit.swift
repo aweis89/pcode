@@ -592,7 +592,6 @@ struct InspectorSplit<MainContent: View>: View {
                 target: peekTarget.target, totalWidth: totalWidth, trailingReserve: trailingReserve,
                 canSplit: !searching && !covered && sidebarPeek?.hasSessionCard == true,
                 canCover: sidebarPeek?.joinsSidebar == true,
-                canShiftWhenCovering: !(workspace?.isTerminalDrawerMounted ?? false),
                 typography: typography.snapshot)
             let transcriptCovered = covered || (peekTarget.target != nil && !placement.isBeside)
             // Promotion has its own reveal. Resize only on entry/exit, not target swaps.
@@ -608,7 +607,7 @@ struct InspectorSplit<MainContent: View>: View {
                         // Inside the panel: its background stays put under the Peek drawer
                         // and only the conversation moves over.
                         .padding(.leading, placement.leadingReserve)
-                        .animation(slide, value: placement.leadingReserve > 0)
+                        .animation(slide, value: placement.isBeside)
                         .pcodeInsetPanel(
                             background: surfaceColors.background,
                             isDark: colorScheme == .dark
