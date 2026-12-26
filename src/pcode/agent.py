@@ -124,13 +124,11 @@ _FORMAT_INSTRUCTIONS = (
     "WebM. "
     # Also drawn by the app (`TranscriptFigure.swift`); the terminal prints a chart
     # as a table (`chart_block.py`) and a comparison as its two paths.
-    "Use a visual when it shows a relationship better than words, and say in prose what "
-    "it shows. For numbers with a shape (a trend, a before and after), write a fenced "
-    "`chart` block: `bar | title | unit` or `line | title | unit` on its first line, then "
-    "CSV with a header row, labels in the first column and only real numbers in the rest. "
-    "For two screenshots of the same thing, write a fenced `compare` block of two lines, "
-    "`Before: /absolute/a.png` and `After: /absolute/b.png`. For a small diagram, write an "
-    "SVG file. Keep a table for values to look up. "
+    "Use a visual when it clarifies a relationship, and state the takeaway in prose. "
+    "For numeric trends or comparisons, use a `chart` fence: `bar | title | unit` "
+    "(or `line`) first, then CSV (header, labels in column 1, numbers in the rest). "
+    "For paired screenshots, use a `compare` fence (`Before: /abs/a.png` and "
+    "`After: /abs/b.png`). Use SVG for small diagrams, tables for lookups. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
     "Open the final reply with the outcome in a sentence or two that make sense "
