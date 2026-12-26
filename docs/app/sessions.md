@@ -72,6 +72,12 @@ Type in the bar across the top of the grid and press `Return` (or type in the fo
 
 It goes to every session at work, in every project and Space, including those without a tile. Each one reads it at its next step and carries on. Finished sessions don't get it, since a message would start them again. If some couldn't be reached, such as `pcode` running in a plain terminal, the bar says how many.
 
+### Continue all failed sessions
+
+When your internet drops, every running session can fail at once. As soon as two or more have failed, a button appears under the title bar: click **Continue All** and each one picks up from its last checkpoint, as if you had sent `/continue` in it. That covers every project and Space, including sessions that aren't open.
+
+Sessions that you dismissed or marked done, or that you haven't used for a few days, are left alone. So are open sessions that need you to sign in again. If some couldn't be reached, such as `pcode` open in a plain terminal, the message says how many. Click `×` to put the button away; it returns when more sessions fail.
+
 ## Compare models on the same question
 
 Ask two or three models the same thing and read each answer yourself, instead of trusting one of them to sum up the rest. It suits questions where a second opinion matters: a design choice, a stubborn bug, a review.
@@ -150,7 +156,7 @@ Use the filter button (three shrinking lines) to show only the projects you tick
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
 - Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens up to half the sidebar by default, and you can drag its top divider to resize it or double-click to reset. Marking a session done also marks it read, dismisses its question and hides its work warning. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
 - Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).
-- Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Unread, pinned, running and waiting sessions stay. The session you have open moves like any other, so its row always sits where its state belongs. Change the number of days in **Settings > General > Move to Done after**.
+- Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Pinned, running and waiting sessions stay. Reading never moves a session: an unread one can be in Done, where it keeps its dot, and **Done** shows a dot while it holds any. The session you have open moves like any other, so its row always sits where its state belongs. Change the number of days in **Settings > General > Move to Done after**.
 
 **Projects** keeps folders in the order you arrange them. Opening a conversation doesn't move its project. Drag a header to reorder it, or collapse it to see activity counts. **Hide Inactive Projects** temporarily hides quiet history without live sessions, pins, unread replies or requests for attention.
 
@@ -224,11 +230,13 @@ The card appears in two places, and they share what you've filled in so far:
 - **At the top of the screen, over any app.** A question from any session drops down as a single line in the top right corner, so it's hard to miss without covering what you're reading. Rest the mouse on it to see the answers, and move away to fold it again. Click it, or press `⌥⌘Return` from any app, to keep it open. Pick an answer and it is sent, without opening Pcode. It stays until you deal with it, and never takes the keyboard by itself, so typing in another app can't answer it.
 - **Above the message field in the session.** If you're already looking at the session, this is the only card you get. Click its top line to fold it to one line while you read what led up to it, and again to open it. `⌥⌘Return` does the same from the keyboard. You can also just type a reply as usual.
 
-A single question is sent as soon as you pick. When an agent asks several things at once, or lets you pick more than one answer, you go through them step by step and press **Send Answers** at the end.
+Your answer is sent as soon as you pick it. When an agent asks several things at once, each pick takes you to the next one and the last pick sends them all. Until then you can go back and change an answer. If you type your own answer, or a question lets you pick more than one, press `Return` or **Done** when you're finished.
+
+No preference? **Skip** tells the agent to use its own judgment and carry on. When there are several questions, you can skip just one of them.
 
 If several sessions are waiting, their questions stack up behind the line. Open it and the others are listed underneath: click one to switch to it, and switch back whenever you like without losing what you'd filled in. If you look at a question in its session and move to another session without answering, it goes back in the stack, without a sound.
 
-Once a card is held open, the keys that work are lit up on it: `1`–`9` pick an answer and a letter switches to that question in the stack. `↑` `↓` move, `←` `→` step through a question with several parts, `Tab` goes to the text field, and `Return` continues. `Esc` puts the floating card away, or folds the one in the session. Press `⌥⌘Return` again to fold either back to a line. That shortcut is only taken from other apps while a question is waiting, and you can change it in [Settings](shortcuts.md#global-shortcuts). Putting a question away doesn't dismiss the question: it stays in the Inbox and the session, and **Remind Me** brings it back in 5, 15 or 60 minutes. The agent doesn't sit waiting in the meantime, so you can answer hours later or after a restart.
+Once a card is held open, the keys that work are lit up on it: `1`–`9` pick an answer and a letter switches to that question in the stack. `↑` `↓` move, `←` `→` step through a question with several parts, `Tab` goes to the text field, `S` skips, and `Return` picks the highlighted answer or finishes a typed one. `Esc` puts the floating card away, or folds the one in the session. Press `⌥⌘Return` again to fold either back to a line. That shortcut is only taken from other apps while a question is waiting, and you can change it in [Settings](shortcuts.md#global-shortcuts). Putting a question away doesn't dismiss the question: it stays in the Inbox and the session, and **Remind Me** brings it back in 5, 15 or 60 minutes. The agent doesn't sit waiting in the meantime, so you can answer hours later or after a restart.
 
 To have questions drop down in the middle of the screen, change **Position** in **Settings → Notifications**. To get ordinary cards and macOS alerts instead, turn off **Show questions over any app** in **Settings → Notifications**. With macOS previews set to **Hidden**, the floating card keeps the question covered until you click **Show Question** or open it with the shortcut.
 

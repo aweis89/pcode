@@ -203,6 +203,32 @@ struct SidebarStoreTests {
         #expect(section() == .todo)
     }
 
+    /// Unread is a state of its own: neither getting a reply read nor marking it unread moves
+    /// a session between To Do and Done.
+    @Test func readingNeverMovesASession() throws {
+        let fixture = try Fixture(mode: .todo)
+        defer { fixture.tearDown() }
+        let (workspace, history) = (fixture.workspace, fixture.workspace.resources.sessionHistory)
+        let pane = fixture.panes[0]
+        let id = try #require(pane.sessionID)
+        defer {
+            history.forgetDone([id])
+            workspace.resources.readState.forgetUnread(id)
+        }
+        func section() -> SidebarFlatSectionKind? {
+            fixture.list.flatSections().first { $0.entries.contains { $0.row.sessionID == id } }?.kind
+        }
+        workspace.selected = pane.id
+        for (done, expected) in [(false, SidebarFlatSectionKind.todo), (true, .done)] {
+            history.setDone(done, sessionID: id)
+            for unread in [true, false] {
+                workspace.setUnread(unread, row: .pane(pane))
+                #expect(pane.unseen == unread)
+                #expect(section() == expected)
+            }
+        }
+    }
+
     @Test func windowChangesTheListDoesNotDrawLeaveItAlone() async throws {
         let fixture = try Fixture(mode: .status)
         let workspace = fixture.workspace

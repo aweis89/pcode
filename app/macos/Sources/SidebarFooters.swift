@@ -142,6 +142,8 @@ struct SidebarSectionHeader<Icon: View>: View {
     let title: String
     let count: Int
     var countColor = Color.secondary.opacity(0.7)
+    /// Unread sessions in here, which folding would otherwise hide.
+    var unread = 0
     @Binding var collapsed: Bool
     /// Set for Running, which offers its controls beside the arrow.
     var runningControls: Workspace?
@@ -163,6 +165,9 @@ struct SidebarSectionHeader<Icon: View>: View {
                     .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
                 Text(count, format: .number).monospacedDigit()
                     .foregroundStyle(countColor)
+                if unread > 0 {
+                    UnreadDot(size: 5.5)
+                }
                 Spacer(minLength: 0)
                 if runningControls != nil {
                     Color.clear.frame(width: RunningControls.width, height: 1)
@@ -181,7 +186,7 @@ struct SidebarSectionHeader<Icon: View>: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help("\(collapsed ? "Show" : "Hide") \(title.lowercased()) sessions")
-        .accessibilityLabel("\(title), \(count) sessions")
+        .accessibilityLabel("\(title), \(count) sessions" + (unread > 0 ? ", \(unread) unread" : ""))
         .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
         .overlay(alignment: .trailing) {
             if let runningControls {
@@ -359,6 +364,7 @@ struct DoneFooter<Content: View>: View {
     private var headerHeight: CGFloat { 31 }
 
     let count: Int
+    let unread: Int
     let hasRunningTray: Bool
     /// Changes when a fork link asks to see the session it selected.
     let revealSignal: Int
@@ -427,7 +433,7 @@ struct DoneFooter<Content: View>: View {
                         .fill(collapsed ? Color.clear : Color(nsColor: .separatorColor))
                         .frame(height: 1)
                     SidebarSectionHeader(
-                        title: "Done", count: count, collapsed: $collapsed, height: 30
+                        title: "Done", count: count, unread: unread, collapsed: $collapsed, height: 30
                     ) { hovering in
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 13))
