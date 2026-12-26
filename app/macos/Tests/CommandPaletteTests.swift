@@ -88,7 +88,7 @@ struct CommandPaletteTests {
         // "board" is a word prefix in a session, a task, and a command: ties keep the section order.
         // Mid-word hits ("Keyboard", "dashboards") put their sections after.
         let palette = Palette(query: "board", sources: sources)
-        #expect(sections(palette) == ["Sessions", "Commands", "Tasks", "Settings", "Browser Tabs"])
+        #expect(sections(palette) == ["Sessions", "Commands", "Tasks", "Settings"])
         // Open tasks before done ones.
         let tasks = palette.items.filter { $0.section == "Tasks" }
         #expect(tasks.first == .task(sources.tasks[1]))

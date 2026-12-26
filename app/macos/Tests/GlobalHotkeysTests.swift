@@ -64,7 +64,6 @@ struct GlobalHotkeysTests {
     @Test func carbonModifiersAndIDsMap() {
         let mods = boardKey.carbonModifiers
         #expect(mods == UInt32(cmdKey) | UInt32(optionKey) | UInt32(controlKey))
-        #expect(GlobalHotkeys.space(forID: 4) == .terminal)
         for space in WorkspaceSurface.allCases {
             #expect(GlobalHotkeys.space(forID: GlobalHotkeys.id(for: space)) == space)
         }

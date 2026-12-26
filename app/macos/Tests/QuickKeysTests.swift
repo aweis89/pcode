@@ -257,14 +257,14 @@ struct QuickKeysTests {
         try withKeys { keys, workspace in
             keys.begin(in: workspace)
             #expect(keys.state?.visible == false)
-            #expect(keys.press(.character("k")))
+            #expect(keys.press(.character("t")))
             #expect(keys.state == nil)
-            #expect(workspace.spaceLayout.focused == .board)
+            #expect(workspace.spaceLayout.focused == .terminal)
 
             keys.begin(in: workspace)
             _ = keys.press(.character("w"))
             _ = keys.press(.character("s"))
-            #expect(workspace.spaceLayout.visible.sorted { $0.rawValue < $1.rawValue } == [.board, .sessions])
+            #expect(workspace.spaceLayout.visible.sorted { $0.rawValue < $1.rawValue } == [.sessions, .terminal])
 
             // Pressed again, it is already open: nothing closes.
             let before = workspace.spaceLayout
@@ -298,7 +298,7 @@ struct QuickKeysTests {
 
     @MainActor @Test func repeatableCommandsHandBackTheFirstOtherKey() throws {
         try withKeys { keys, workspace in
-            workspace.splitWith(.board)
+            workspace.splitWith(.terminal)
             workspace.spaceFraction = 0.5
             keys.begin(in: workspace)
             _ = keys.press(.character("w"))
@@ -320,9 +320,9 @@ struct QuickKeysTests {
                     .first { $0.key == key }?.title
             }
             #expect(title("m") == "Model…")
-            workspace.activateSurface(.board)
+            workspace.activateSurface(.terminal)
             #expect(title("m") == nil)
-            #expect(title("r") == "Start task…")
+            #expect(title("a") == "New tab")
             #expect(title("n")?.hasPrefix("New session") == true)
         }
     }
