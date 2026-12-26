@@ -53,7 +53,6 @@ final class Workspace: ObservableObject {
             if selected != oldValue {
                 pendingSplit = []
                 sessionSplit.select(selected)
-                sidebarList.holdSelectionInToDo()
             }
         }
     }
@@ -436,9 +435,6 @@ final class Workspace: ObservableObject {
         sidebarList.rowsWillMove = { [weak self] in
             self?.peek.clearHoverAndUnpinned()
             MainActor.assumeIsolated { self?.forkSpotlight.clear() }
-        }
-        sidebarList.toDoStarted = { [weak self] in
-            for workspace in self?.presentations ?? [] { workspace.sidebarList.holdSelectionInToDo() }
         }
         // Other views still observe the whole workspace.
         sidebarList.objectWillChange.sink { [weak self] _ in
@@ -1475,14 +1471,6 @@ final class Workspace: ObservableObject {
             }
         } else {
             resources.readState.restoreWarning(id)
-        }
-        if sidebarList.selectedRowKey == row.key { sidebarList.releasePosition() }
-        for workspace in presentations {
-            if done {
-                workspace.sidebarList.releaseFromToDo(row.key)
-            } else {
-                workspace.sidebarList.holdInToDo(row.key)
-            }
         }
         resources.sessionHistory.setDone(
             done, sessionID: id, needsAction: reviewItems[id]?.snapshot.status.needsAction == true)
@@ -3435,7 +3423,6 @@ final class Workspace: ObservableObject {
             // Work resumes here, even if this turn is stopped before it counts. Commands such
             // as `/rename` aren't work. Peek may be what sent it, so leave Peek open.
             if isPrompt {
-                self.sidebarList.holdInToDo(key)
                 if let id = pane.sessionID, self.resources.sessionHistory.doneMarks[id]?.done == true {
                     self.resources.sessionHistory.setDone(false, sessionID: id)
                 }

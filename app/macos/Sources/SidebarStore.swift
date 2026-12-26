@@ -25,8 +25,6 @@ final class SidebarStore: ObservableObject {
     var unreadCount: () -> Int = { 0 }
     /// The rows are about to move under the pointer, so SwiftUI may never send hover(false).
     var rowsWillMove: () -> Void = {}
-    /// To Do was given its starting done sessions, which changes it in every window.
-    var toDoStarted: () -> Void = {}
 
     init(history: HistoryStore, readState: ReadStateStore) {
         self.history = history
@@ -54,7 +52,6 @@ final class SidebarStore: ObservableObject {
                 UserDefaults.standard.set(groupMode.rawValue, forKey: Self.groupModeKey)
                 statusGroupSticky = selectedPane().flatMap { statusPosition(for: $0) }
                 startToDoIfNeeded()
-                holdSelectionInToDo()
                 history.publish()
             }
         }
@@ -73,10 +70,10 @@ final class SidebarStore: ObservableObject {
         }
     }
 
-    /// Whether rows sit in status sections (Inbox, Running, ...), where the selected row is
-    /// pinned in place so reading it does not move it.
-    private var showsStatusSections: Bool {
-        groupMode == .status || groupMode == .todo || (groupMode == .project && sortMode == .byStatus)
+    /// Whether the selected row keeps its place in the status sections (Inbox, Running, ...),
+    /// so reading it does not move it. To Do always lists it where its state puts it.
+    private var holdsSelectedPosition: Bool {
+        groupMode == .status || (groupMode == .project && sortMode == .byStatus)
     }
     /// Whether folders list their sessions in Stable order.
     var showsStableOrder: Bool {
@@ -113,9 +110,6 @@ final class SidebarStore: ObservableObject {
     @Published private(set) var unreadFilterSticky: String?
     /// Preserve the selected queue position without changing live status or read state.
     @Published private(set) var statusGroupSticky: SidebarStickyRow?
-    /// The selected row while it wasn't done when selected: a delivery that lands as the
-    /// user reads doesn't move it out of To Do until they switch away.
-    @Published private(set) var todoHeldKey: String?
     /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
     @Published private(set) var nothingUnreadSignal = 0
 
@@ -169,11 +163,10 @@ final class SidebarStore: ObservableObject {
         if statusGroupSticky?.key == oldKey {
             if let newKey { statusGroupSticky?.key = newKey } else { statusGroupSticky = nil }
         }
-        if todoHeldKey == oldKey { todoHeldKey = newKey }
     }
 
     private func statusPosition(for pane: SessionPane) -> SidebarStickyRow? {
-        guard showsStatusSections else { return nil }
+        guard holdsSelectedPosition else { return nil }
         let row = SidebarRow.pane(pane)
         let facts = rowFacts()
         return SidebarGrouping.sticky(
@@ -208,7 +201,6 @@ final class SidebarStore: ObservableObject {
             return !history.isStarred(info.id) && !facts.isUnread(row)
                 && facts.activity(for: row) == .idle && facts.runningCommands(for: row) == 0
         }, needsAction: facts.reviewItems.mapValues(\.snapshot.status.needsAction), open: Set(open.keys))
-        toDoStarted()
     }
 
     /// What `row` offers in the To Do view: nothing while its turn runs or waits on
@@ -219,32 +211,7 @@ final class SidebarStore: ObservableObject {
         let facts = rowFacts()
         let resolution = facts.statusResolution(for: row), activity = resolution.activity
         guard activity == .idle || activity == .failed || resolution.waitsOnFlagOnly else { return nil }
-        let done = row.key != todoHeldKey
-            && facts.isDone(row, activity: activity, isPinned: history.isStarred(id))
-        return done ? .reopen : .markDone
-    }
-
-    /// Keep the selected row in To Do until another is selected, unless it is done already.
-    func holdSelectionInToDo() {
-        todoHeldKey = selectedPane().flatMap { todoHold(for: $0) }
-    }
-
-    /// The same for the row with `key`, whether or not it is done, if it is the selected one.
-    func holdInToDo(_ key: String) {
-        if groupMode == .todo, selectedRowKey == key { todoHeldKey = key }
-    }
-
-    func releaseFromToDo(_ key: String) {
-        if todoHeldKey == key { todoHeldKey = nil }
-    }
-
-    private func todoHold(for pane: SessionPane) -> String? {
-        guard groupMode == .todo else { return nil }
-        let row = SidebarRow.pane(pane)
-        let facts = rowFacts()
-        let done = facts.isDone(
-            row, activity: facts.activity(for: row), isPinned: history.isStarred(pane.sessionID))
-        return done ? nil : row.key
+        return facts.isDone(row, activity: activity, isPinned: history.isStarred(id)) ? .reopen : .markDone
     }
 
     // MARK: Older sessions
@@ -536,8 +503,7 @@ final class SidebarStore: ObservableObject {
     /// The Status or To Do sections across all projects, before disclosure and history limits.
     func flatSections() -> [SidebarRowList.FlatSection] {
         if groupMode == .todo {
-            return SidebarRowList.todoSections(
-                filteredProjectGroups, facts: rowFacts(), sticky: statusGroupSticky, heldKey: todoHeldKey)
+            return SidebarRowList.todoSections(filteredProjectGroups, facts: rowFacts())
         }
         return SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: statusGroupSticky)
     }

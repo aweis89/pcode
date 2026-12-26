@@ -867,16 +867,13 @@ enum SidebarGrouping {
     /// The To Do view: Pinned, To Do (whatever needs the user first, then drafts and the
     /// rest by recency), Running, and Done, last done first. Reading a reply doesn't move
     /// its row, so unread isn't a queue here. To Do is always there, even when empty.
-    static func todoSections<ID: Hashable>(
-        _ candidates: [Candidate<ID>],
-        sticky: SidebarStickyRow? = nil
-    ) -> [FlatSection<ID>] {
+    static func todoSections<ID: Hashable>(_ candidates: [Candidate<ID>]) -> [FlatSection<ID>] {
         let open = candidates.filter { $0.doneDate == nil }.map { candidate in
             var candidate = candidate
             candidate.isUnread = false
             return candidate
         }
-        let queues = flatSections(open, sticky: sticky?.reason == .unread ? nil : sticky)
+        let queues = flatSections(open)
         let todo = queues.filter { $0.kind == .needsYou || $0.kind == .idle }
         var done: [(offset: Int, date: Date, id: ID)] = []
         for (offset, candidate) in candidates.enumerated() {
@@ -885,8 +882,7 @@ enum SidebarGrouping {
         done.sort { $0.date == $1.date ? $0.offset < $1.offset : $0.date > $1.date }
 
         var result = queues.filter { $0.kind == .pinned }
-        result.append(FlatSection(
-            kind: .todo, ids: todo.flatMap(\.ids), countAdjustment: todo.reduce(0) { $0 + $1.countAdjustment }))
+        result.append(FlatSection(kind: .todo, ids: todo.flatMap(\.ids)))
         result += queues.filter { $0.kind == .running }
         if !done.isEmpty { result.append(FlatSection(kind: .done, ids: done.map(\.id))) }
         return result

@@ -125,14 +125,11 @@ struct SessionDoneTests {
     }
 
     @Test func readingAReplyDoesNotMoveItsRow() {
-        let sticky = SidebarStickyRow(key: "s:b", reason: .unread, arrivedAt: ago(days: 2))
-        func ids(unread: Bool, _ sticky: SidebarStickyRow?) -> [String]? {
-            SidebarGrouping.todoSections(
-                [candidate("a", days: 1), candidate("b", unread: unread, days: 2)], sticky: sticky).first?.ids
+        for unread in [true, false] {
+            let sections = SidebarGrouping.todoSections(
+                [candidate("a", days: 1), candidate("b", unread: unread, days: 2)])
+            #expect(sections.first?.ids == ["a", "b"])
         }
-        #expect(ids(unread: true, nil) == ["a", "b"])
-        #expect(ids(unread: true, sticky) == ["a", "b"])
-        #expect(ids(unread: false, sticky) == ["a", "b"])
     }
 
     @Test func toDoIsListedEvenWhenEmpty() {

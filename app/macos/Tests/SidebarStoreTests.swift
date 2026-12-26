@@ -144,6 +144,43 @@ struct SidebarStoreTests {
         }
     }
 
+    /// Status keeps the open session where it was clicked; To Do moves it as its state changes.
+    @Test(arguments: [SidebarGroupMode.status, .todo])
+    func onlyToDoMovesTheSelectedRowAsItsStateChanges(mode: SidebarGroupMode) throws {
+        let fixture = try Fixture(mode: mode)
+        defer { fixture.tearDown() }
+        let (workspace, list) = (fixture.workspace, fixture.list)
+        let resources = workspace.resources
+        let pane = fixture.panes[0]
+        let id = try #require(pane.sessionID)
+        defer {
+            resources.attention.dismiss(id)
+            resources.sessionHistory.forgetDone([id])
+        }
+        func place() -> SidebarFlatSectionKind? {
+            list.flatSections().first { $0.entries.contains { $0.row.sessionID == id } }?.kind
+        }
+        // A pinned row has its own section, so only its state can take it elsewhere.
+        resources.sessionHistory.setStarred(true, sessionID: id)
+        defer { resources.sessionHistory.setStarred(false, sessionID: id) }
+        #expect(place() == .pinned)
+
+        resources.attention.receive(
+            SessionAttention(id: "flag-\(id)", sessionID: id, kind: "question", message: "Which one?"))
+        list.willSelect(pane)
+        workspace.selected = pane.id
+        #expect(place() == (mode == .todo ? .todo : .needsYou))
+
+        // Answered while still open.
+        resources.attention.dismiss(id)
+        #expect(place() == (mode == .todo ? .pinned : .needsYou))
+
+        // Done without the user asking, as a delivered change is.
+        resources.sessionHistory.setDone(true, sessionID: id)
+        #expect(place() == (mode == .todo ? .done : .needsYou))
+        #expect(workspace.selected == pane.id)
+    }
+
     @Test func windowChangesTheListDoesNotDrawLeaveItAlone() async throws {
         let fixture = try Fixture(mode: .status)
         let workspace = fixture.workspace
