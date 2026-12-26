@@ -294,6 +294,8 @@ enum SettingsSearch {
                       ["logins", "accounts"]),
                 Entry(.profiles, "profiles.fallbacks", "Rate-limit backups", in: "Rate-Limit Backups",
                       ["fallback", "backup model", "model", "rate limit", "quota", "chains"]),
+                Entry(.profiles, "profiles.memory", "Shared memory", in: "Memory",
+                      ["memory", "remember", "lessons", "approve", "global"]),
                 Entry(.profiles, "profiles.mcp", "MCP servers", in: "MCP Servers",
                       ["mcp", "tools", "remote server", "mcp.json", "oauth"]),
                 Entry(.profiles, "profiles.env", "Environment & secrets", in: "Environment & Secrets",

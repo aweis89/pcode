@@ -45,11 +45,12 @@ struct CommandPalette: Equatable {
         case newTerminalTab
         case newTerminalInSession
         case archivedSessions
+        case memory
 
         /// Every command, in the order an empty list shows them.
         static let all: [Command] = [.newSession]
             + ShortcutAction.allCases.filter { $0 != .commandPalette && $0 != .quickKeys }.map(Command.shortcut)
-            + [.newTerminalTab, .newTerminalInSession, .archivedSessions]
+            + [.newTerminalTab, .newTerminalInSession, .archivedSessions, .memory]
 
         var title: String {
             switch self {
@@ -57,6 +58,7 @@ struct CommandPalette: Equatable {
             case .newTerminalTab: return "New Terminal Tab"
             case .newTerminalInSession: return "New Terminal in Current Session"
             case .archivedSessions: return "Show Archived Sessions"
+            case .memory: return "Show Memory"
             case .shortcut(let action):
                 switch action {
                 case .toggleBoard: return "Show or Hide Task Board"
@@ -77,6 +79,7 @@ struct CommandPalette: Equatable {
             case .newSession: return "square.and.pencil"
             case .newTerminalTab, .newTerminalInSession: return "terminal"
             case .archivedSessions: return "archivebox"
+            case .memory: return "brain"
             case .shortcut(let action):
                 switch action {
                 case .openProject: return "folder.badge.plus"
@@ -122,6 +125,7 @@ struct CommandPalette: Equatable {
             case .newTerminalTab: return ["shell", "console", "tab", "terminal"]
             case .newTerminalInSession: return ["shell", "worktree", "directory", "terminal"]
             case .archivedSessions: return ["archive", "restore", "hidden"]
+            case .memory: return ["remember", "lessons", "gotchas", "knowledge"]
             case .shortcut(let action):
                 var words = [action.title]
                 switch action {
@@ -562,7 +566,7 @@ extension Workspace {
             switch $0 {
             case .shortcut(let action): return canPerform(action)
             case .newTerminalInSession: return selectedPane != nil
-            case .newSession, .newTerminalTab, .archivedSessions: return true
+            case .newSession, .newTerminalTab, .archivedSessions, .memory: return true
             }
         }
         return CommandPalette.Sources(
@@ -620,6 +624,8 @@ extension Workspace {
             }
         case .run(.archivedSessions):
             showingArchivedSessions = true
+        case .run(.memory):
+            showingMemory = true
         case .openSettings(let entry):
             SettingsController.shared.show(entry)
         case .searchContent(let text):
@@ -846,7 +852,7 @@ private struct CommandPaletteRow: View {
         case .shortcut(let action): labels = [QuickKeysStore.shared.label(for: .app(action)), action.hint]
         case .newSession: labels = [QuickKeysStore.shared.label(for: .quick(.newSession)), "⌘N"]
         case .newTerminalTab: labels = [QuickKeysStore.shared.label(for: .quick(.newTerminalTab))]
-        case .newTerminalInSession: labels = []
+        case .newTerminalInSession, .memory: labels = []
         case .archivedSessions: labels = [QuickKeysStore.shared.label(for: .quick(.archivedSessions))]
         }
         let shown = labels.compactMap { $0 }
