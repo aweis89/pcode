@@ -598,7 +598,7 @@ def test_a_chosen_browser_is_never_swapped_for_chrome(chosen_browser, tmp_path):
     assert live_chrome.executable(app) == str(chosen_browser)
     # Chrome may be the one they are avoiding, so nothing falls back to it.
     (chosen_browser.parents[1] / "Info.plist").write_text("<plist>cut")
-    with pytest.raises(RuntimeError, match="live_browser_app"):
+    with pytest.raises(RuntimeError, match="Settings > Browser"):
         live_chrome.executable(app)
     for broken in ('{"live_browser_app": "/x",}', '{"live_browser_app": 3}'):
         preferences_path().write_text(broken)
@@ -686,6 +686,10 @@ def test_edge_is_used_only_where_there_is_no_chrome(monkeypatch, tmp_path):
     # Choosing Chrome outright keeps the logins it had by default.
     save_preferences(live_browser_app=str(chrome.parents[2]))
     assert live_chrome.kept_for(live_chrome.browser_app()) == ""
+    # Kept apart while it was thought another browser: they come along.
+    before = ProjectLogins(tmp_path, live_chrome.browser_app()).path
+    before.mkdir(parents=True)
+    assert LiveBrowser(tmp_path).logins.saved and not before.exists()
     save_preferences(live_browser_app=None)
     chrome.unlink()
     app = live_chrome.browser_app()

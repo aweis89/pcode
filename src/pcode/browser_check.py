@@ -17,6 +17,7 @@ import base64
 import contextlib
 import json
 import os
+import signal
 import struct
 import subprocess
 import sys
@@ -27,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 STEP_SECONDS = 30
+# Settings gives up on a quick check after 60 s, which must have cleaned up before then.
+QUICK_SECONDS = 40
 WIDTH, HEIGHT = 800, 600
 SCALE = 2  # `live_chrome.start` runs every browser at it.
 
@@ -236,6 +239,19 @@ async def check(app: str, *, quick: bool = False, report: Report = lambda *_: No
     return first
 
 
+async def _check_or_stop(app: str, quick: bool, report: Report) -> str:
+    """`check`, leaving no browser behind when it is stopped or takes too long."""
+    checking = asyncio.create_task(check(app, quick=quick, report=report))
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, checking.cancel)
+    try:
+        async with asyncio.timeout(QUICK_SECONDS if quick else None):
+            return await checking
+    except TimeoutError:
+        return "It took too long to answer."
+    except asyncio.CancelledError:
+        return "The check was stopped."
+
+
 @contextlib.contextmanager
 def _apart(state: Path, quick: bool):
     """Keep profiles and logins away from the user's own.
@@ -289,7 +305,7 @@ def main(arguments: list[str]) -> int:
             print(_version(executable), flush=True)
         report = (lambda *_: None) if options.json else said
         # As a chosen app even when it was found, so nothing else is tried in its place.
-        problem = asyncio.run(check(app or executable, quick=options.quick, report=report))
+        problem = asyncio.run(_check_or_stop(app or executable, options.quick, report))
     except (RuntimeError, ValueError) as error:
         problem = str(error)
         if not options.json:

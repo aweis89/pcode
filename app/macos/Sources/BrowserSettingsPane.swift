@@ -46,6 +46,7 @@ enum BrowserChoice: Hashable {
         switch self {
         case .automatic where installed(Self.chromeApp): ("Uses Google Chrome.", false)
         case .automatic where installed(Self.edgeApp): ("Uses Microsoft Edge, as Chrome isn't installed.", false)
+        case .automatic where installed("/Applications/Chromium.app"): ("Uses Chromium, as neither Chrome nor Edge is installed.", false)
         case .automatic: ("Install Google Chrome or Microsoft Edge to use the browser.", true)
         case _ where !installed(path ?? ""): ("\(title) isn't installed.", true)
         default: ("Always uses \(title).", false)

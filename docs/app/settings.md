@@ -115,9 +115,11 @@ Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the 
 
 **Settings > General** controls system and session defaults: whether new sessions start sandboxed (`sandbox`, still toggleable live per session in [the composer](composer.md)), **Move to Done after** (how long the [To Do view](sessions.md#sidebar-views) waits before a quiet session counts as done), **Keep Awake** (**Off**, **While Working**, or **Always**, optionally **Only while plugged in**), **Model Access** (**Off**, **View Only**, or **Full Control** so agents can inspect or drive Pcode.app windows via `pcode app-ui` without macOS Screen Recording or Accessibility permissions; `GHOSTTY_DEBUG_SOCKET` takes precedence; see [Seeing Pcode.app](../tools.md#seeing-pcodeapp)), and dedicated [Conductor](conductor.md) defaults (`conductor_model`, `conductor_effort`, and `conductor_profile`).
 
-## Language Servers
+## Browser
 
 **Settings > Browser** chooses the [browser](browser.md#choose-the-browser) you share with the agent.
+
+## Language Servers
 
 **Settings > Language Servers** configures the six built-in language servers (**Python**, **TypeScript/JavaScript**, **Go**, **Rust**, **Swift**, and **C/C++/Objective-C**) powering `⌘`-click go to definition and symbol completions in the [Files](files.md) editor.
 

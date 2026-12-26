@@ -1,8 +1,11 @@
 """`pcode browser-check` passes a working browser and says what is wrong with others."""
 
 import json
+import os
 import plistlib
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -49,6 +52,21 @@ async def test_a_browser_that_is_not_right_says_why(browser, flag, problem):
 async def test_an_agent_that_is_not_held_off_is_caught(browser, monkeypatch):
     monkeypatch.setattr(live_browser, "_FENCED_METHODS", set())
     assert "while the user was driving" in await browser_check.check(browser())
+
+
+def test_a_stopped_check_takes_its_browser_with_it(browser, tmp_path):
+    environment = os.environ | {"TMPDIR": str(tmp_path), "PCODE_BROWSER_CHROME": browser()}
+    command = "import sys; from pcode.browser_check import main; main(['--json'])"
+    checking = subprocess.Popen([sys.executable, "-c", command], env=environment)
+    deadline = time.monotonic() + 20
+    while not (owners := list(tmp_path.glob("**/owner.json"))) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    chrome = json.loads(owners[0].read_text())["chrome"]
+    checking.terminate()
+    checking.wait(20)
+    with pytest.raises(ProcessLookupError):
+        os.kill(chrome, 0)
+    assert not list(tmp_path.glob("pcode-check-*"))
 
 
 def test_what_settings_reads(monkeypatch, tmp_path, capsys):

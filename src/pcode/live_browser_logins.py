@@ -78,9 +78,17 @@ class ProjectLogins:
     def __init__(self, workspace: Path, app: str = "") -> None:
         self.project = project_checkout(workspace) or workspace.resolve()
         # Another browser can't read these: each encrypts them with a key of its own.
+        self.path = self._path_for(app)
+
+    def _path_for(self, app: str) -> Path:
         kept_for = f"{self.project}\0{app}" if app else self.project
-        digest = hashlib.sha256(str(kept_for).encode()).hexdigest()[:16]
-        self.path = logins_root() / digest
+        return logins_root() / hashlib.sha256(str(kept_for).encode()).hexdigest()[:16]
+
+    def take_over(self, app: str) -> None:
+        """Use what was saved for `app`, from when it was thought another browser, if alone."""
+        if app and not self.saved:
+            with contextlib.suppress(OSError):
+                self._path_for(app).rename(self.path)
 
     @property
     def saved(self) -> bool:
@@ -137,9 +145,15 @@ class ProjectLogins:
             url = await live_chrome.ready(process, draft)
             await _write_cookies(url, cookies)
             try:
-                await asyncio.to_thread(process.wait, 10)
+                await asyncio.to_thread(process.wait, 5)
             except subprocess.TimeoutExpired:
-                raise RuntimeError("Chrome didn't finish writing them.") from None
+                # Edge writes them but stays up on a Mac where it was never opened. This is an
+                # ordinary quit too.
+                process.terminate()
+                try:
+                    await asyncio.to_thread(process.wait, 5)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError("The browser didn't finish writing them.") from None
             await _in_thread(self._keep, draft, token)
         finally:
             if process is not None and process.poll() is None:

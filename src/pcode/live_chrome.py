@@ -61,11 +61,13 @@ def executable(chosen: str) -> str:
         if isinstance(name, str) and name:
             path = path / "Contents" / "MacOS" / name
     if chosen and not (path.is_file() and os.access(path, os.X_OK)):
-        raise RuntimeError(f"`live_browser_app` is set to {chosen}, which isn't a browser.")
+        raise RuntimeError(
+            f"{chosen} isn't a browser pcode can run. Choose another in Settings > Browser."
+        )
     if _bundle_id(path).startswith("com.vivaldi."):
         raise RuntimeError(
-            "Vivaldi draws pages at the wrong size, so clicks would miss. Set "
-            "`live_browser_app` to another browser, such as Chrome, Chromium or Edge."
+            "Vivaldi draws pages at the wrong size, so clicks would miss. Use another browser, "
+            "such as Chrome or Edge."
         )
     return str(path)
 

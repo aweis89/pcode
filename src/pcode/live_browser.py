@@ -231,6 +231,8 @@ class LiveBrowser:
         self._app = app = live_chrome.browser_app() if app is None else app
         kept_for = live_chrome.kept_for(app)
         self.logins = ProjectLogins(workspace, kept_for) if workspace is not None else None
+        if self.logins is not None and kept_for != app:  # Chrome, once kept apart when chosen.
+            self.logins.take_over(app)
         self._logins_change: asyncio.Task | None = None
         self.process: subprocess.Popen | None = None
         self.profile = live_root() / f"{os.getpid()}-{secrets.token_hex(4)}"
