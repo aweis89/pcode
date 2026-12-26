@@ -73,6 +73,9 @@ private struct GUISandboxSessionView: View {
             toolbar
             ZStack {
                 LiveSurfaceHost(surface: session.surface)
+                if let recorder = session.recorder {
+                    GUITakeOverOffer(recorder: recorder, offered: session.offersTakeOver) { session.paused = true }
+                }
                 if session.takenOver {
                     message("The app is on your screen.") {
                         Button("Bring It Back") { GUISandbox.shared.handBack(session) }.buttonStyle(.borderedProminent)
@@ -135,6 +138,38 @@ private struct GUISandboxSessionView: View {
     }
 }
 
+/// Asks a user who clicked or typed during a recording whether they mean to take over: what
+/// they did was held back, since it would have been in the video.
+private struct GUITakeOverOffer: View {
+    @ObservedObject var recorder: GUIRecorder
+    let offered: Bool
+    let takeOver: () -> Void
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if offered, recorder.isRecording {
+                HStack(spacing: 10) {
+                    Image(systemName: "record.circle").foregroundStyle(.red).accessibilityHidden(true)
+                    Text("The agent is recording.").lineLimit(1)
+                    Button("Take Over", action: takeOver)
+                        .buttonStyle(.borderedProminent).tint(.orange).controlSize(.small)
+                        .help("Ends the recording and saves it, and keeps the agent off until you hand the app back")
+                }
+                .font(.callout)
+                .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.12)))
+                .shadow(color: .black.opacity(0.2), radius: 8, y: 2)
+                .padding(20)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: 0.15), value: offered && recorder.isRecording)
+    }
+}
+
 /// Shows that the agent is recording, and stops it; the agent still gets what was recorded.
 private struct GUIRecordingControl: View {
     @ObservedObject var recorder: GUIRecorder
@@ -144,7 +179,7 @@ private struct GUIRecordingControl: View {
             Button { recorder.finish(note: "The user stopped it.") } label: {
                 Label("Stop Recording", systemImage: "record.circle").foregroundStyle(.red)
             }
-            .help("The agent is recording its apps on the GUI Sandbox")
+            .help("The agent is recording. Your clicks and keys wait until it's done or you take over.")
         }
     }
 }

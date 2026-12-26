@@ -495,6 +495,8 @@ class _Client:
         # Advertised in `hello` once the client's `confirm` takes `code` (the command) as
         # its sixth argument; older clients get the command as the message instead.
         self.confirm_code = False
+        # Whether it ran this session's GUI Sandbox apps when last asked (`gui_app_first`).
+        self.has_gui_apps = False
         # The view calls this client wants broadcast (`hello`'s `notifications`); None is
         # all of them. Pcode.app's composer draws no transcript (its observer connection
         # does), so it skips the per-delta encode and send of every streamed event.
@@ -1188,7 +1190,7 @@ class HostView:
 
     async def gui_action(self, action: str, params: dict | None = None) -> dict | None:
         """Send a GUI Sandbox action (`dev/gui-sandbox.md`) to an attached Pcode.app."""
-        from pcode.gui_sandbox import gui_unavailable
+        from pcode.gui_sandbox import gui_app_first, gui_unavailable
         from pcode.rpc import RemoteError
 
         candidates: list[_Client] = []
@@ -1202,6 +1204,8 @@ class HostView:
         error = gui_unavailable()
         if not candidates:
             return error
+        if len(candidates) > 1:
+            candidates = await gui_app_first(candidates)
         # The first launch may wait on the user's inline approval; any later action on a
         # permission prompt, which shows only as the reply taking long.
         # Collecting a recording never asks, but can take that long.

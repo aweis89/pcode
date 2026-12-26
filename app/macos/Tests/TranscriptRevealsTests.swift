@@ -51,6 +51,37 @@ struct TranscriptRevealsTests {
         #expect(!off.isActive)
     }
 
+    @Test(arguments: [
+        ("![Page](/tmp/a.png)", true), ("![One](/tmp/a.png)\n![Two](/tmp/b.mp4)", true), ("![Page][shot]", true),
+        ("![Page](/tmp/a.png) and a note (here)", false), ("Look: ![Page](/tmp/a.png)", false),
+        ("[![Page](/tmp/a.png)](https://example.org)", false), ("![Web](https://example.org/a.png)", false),
+        ("- ![Page](/tmp/a.png)", false), ("Words", false),
+    ])
+    func onlyMediaIsMedia(markdown: String, expected: Bool) {
+        #expect(MarkdownImage.isOnlyMedia(markdown, referenceDefinitions: "[shot]: /tmp/a.png") == expected)
+    }
+
+    @Test(arguments: [StreamingPaceMode.typed, .rows])
+    func mediaWaitsItsTurnAndUncoversFasterThanCode(pace: StreamingPaceMode) throws {
+        // One frame's progress of a row alone in the queue.
+        func step(_ row: TranscriptItem) throws -> CGFloat {
+            let reveals = Self.reveals(pace)
+            #expect(reveals.start(row, estimatedHeight: 200))
+            #expect(reveals.state(of: "0")?.style == .curtain)
+            _ = Self.frame(reveals)
+            return try #require(reveals.progress(of: "0"))
+        }
+        let picture = "![Page](/tmp/a.png)"
+        #expect(try step(Self.prose("0", picture)) > step(Self.code("0")) * 2.5)
+
+        let reveals = Self.reveals(pace)
+        _ = reveals.start(Self.prose("0"), estimatedHeight: 40)
+        _ = reveals.start(Self.prose("1", picture), estimatedHeight: 200)
+        _ = Self.frame(reveals)
+        #expect(reveals.progress(of: "0") ?? 0 > 0)
+        #expect(reveals.progress(of: "1") == 0)
+    }
+
     @Test func aNewLookIsDrawnOnceAndReadableWhileItIs() {
         let reveals = Self.reveals()
         var drawn: [RevealEffect] = []
