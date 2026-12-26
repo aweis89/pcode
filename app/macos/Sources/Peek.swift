@@ -889,8 +889,7 @@ enum TranscriptLoader {
                     elapsedSeconds: elapsed,
                     command: command,
                     exitCode: PeekToolCall.exitCode(from: record["exit_code"]),
-                    workerPrompt: workerPrompt,
-                    picture: record["picture"] as? String ?? "")
+                    workerPrompt: workerPrompt, picture: record["picture"] as? String ?? "")
                 if let start {
                     turns[start.turn].blocks[start.block] = .tool(call)
                 } else {

@@ -121,7 +121,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     let delegateAccentRail = CALayer()
     /// The picture this call showed the agent: small beside the line, larger once expanded.
     let pictures = RowPictures()
-    private var picture: ThumbnailView?
+    private let cardPicture = CardPicture()
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
     private var lastTheme: TranscriptTheme?
@@ -279,7 +279,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         onToggle = nil
         onInspect = nil
         currentCall = nil
-        _ = hidePicture()
+        cardPicture.hide()
         pictures.show([], beside: .zero)
         lastIsExpanded = false
         lastCanExpand = false
@@ -294,26 +294,6 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         CATransaction.setDisableActions(true)
         delegateAccentRail.isHidden = true
         CATransaction.commit()
-    }
-
-    /// Under an expanded card's text; how much taller it makes the card.
-    private func showPicture(_ path: String, at origin: CGPoint, width: CGFloat) -> CGFloat {
-        let file = URL(fileURLWithPath: path)
-        let shown = picture?.file == file ? picture! : ThumbnailView(file: file, label: "what the agent saw")
-        if shown !== picture {
-            _ = hidePicture()
-            addSubview(shown)
-            picture = shown
-        }
-        let size = ThumbnailGrid.size(count: 1, width: width)
-        shown.frame = CGRect(origin: origin, size: size)
-        return size.height + Self.expandedBottomPad
-    }
-
-    private func hidePicture() -> CGFloat {
-        picture?.removeFromSuperview()
-        picture = nil
-        return 0
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -775,8 +755,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         let contentHeight = isExpanded
             ? max(header.height, textHeight + topPad + Self.expandedBottomPad)
             : max(header.height, textHeight + topPad * 2)
-        let pictureHeight = isExpanded && !call.picture.isEmpty
-            ? showPicture(call.picture, at: CGPoint(x: textX, y: contentHeight), width: textWidth) : hidePicture()
+        let pictureHeight = cardPicture.show(
+            isExpanded ? call.picture : "", in: self, at: CGPoint(x: textX, y: contentHeight), width: textWidth)
         let totalHeight = contentHeight + pictureHeight + (showBottomCollapse ? Self.bottomCollapseBarHeight : 0)
 
         glyphView.frame = header.glyphFrame(headerHeight: header.height, typography: typography)

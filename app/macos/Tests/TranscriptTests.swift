@@ -3999,7 +3999,7 @@ struct TranscriptTests {
         let records = try #require(
             JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: Any]])
         func decoded(_ key: String, kind: String = "ToolSummary") -> (failed: Bool, exitCode: Int?)? {
-            guard case .toolSummary(_, _, _, _, _, let failed, _, _, _, _, let exitCode, _, _, _, _, _, _)? =
+            guard case .toolSummary(_, _, _, _, _, let failed, _, _, _, _, let exitCode, _, _, _, _, _, _, _)? =
                 HostEventDecoder.decodeRuntimeEvent(kind: kind, fields: records[key] ?? [:])
             else { return nil }
             return (failed, exitCode)
