@@ -83,7 +83,7 @@ struct SessionColumns: View {
         // to the session pane so it never sweeps across the right inspector/activity panel.
         InspectorSplit(
             pane: pane,
-            suppressInspector: conductorVisible || (workspace.spaceLayout.isSplit && self.width < 700),
+            suppressInspector: conductorVisible || workspace.hidesPanel(sessionsWidth: self.width),
             sidebarPeek: first ? peekOverlay : nil,
             outline: ColumnSpotlightOutline(
                 spotlight: workspace.columnSpotlight, paneID: pane.id, alone: alone)
@@ -360,6 +360,9 @@ extension Workspace {
         }
         if !now.isSubset(of: before) { closeInspectorsWithoutRoom() }
     }
+
+    /// Beside the Board or Terminal, a Sessions side this narrow shows no panel at all.
+    func hidesPanel(sessionsWidth: CGFloat) -> Bool { spaceLayout.isSplit && sessionsWidth < 700 }
 
     /// A split column too narrow for an inspector would be covered by it instead.
     @MainActor func closeInspectorsWithoutRoom() {

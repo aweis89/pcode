@@ -17,7 +17,8 @@ struct PanelSwitcher: View {
     }
 
     static let padding: CGFloat = 2
-    /// Files, Activity and Browser as icons: the least the switcher takes.
+    /// Files, Activity and Browser as icons: the least the switcher takes. Apps isn't counted,
+    /// so one opening never moves the names of a split; where it's tight the gauge gives way.
     static let compactWidth = 3 * PanelSegmentLabel.compactWidth + 2 * padding
 
     var body: some View {
@@ -56,12 +57,14 @@ struct PanelSwitcher: View {
     }
 
     static func help(_ tab: InspectorTab, shown: Bool) -> String {
-        let name = shown ? "Hide \(tab.title)" : tab.title
+        // The Files and Activity shortcuts only open; what closes them is the panel's own.
+        if shown { return (tab == .live ? ShortcutAction.toggleLiveBrowser : .toggleInspector).help("Hide \(tab.title)") }
+        let name = tab.title
         return switch tab {
         case .files: ShortcutAction.inspectorFiles.help(name)
         case .activity: ShortcutAction.inspectorActivity.help(name)
         case .live: ShortcutAction.toggleLiveBrowser.help(name)
-        case .gui: shown ? name : "Apps the agent opened"
+        case .gui: "Apps the agent opened"
         }
     }
 

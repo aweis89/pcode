@@ -20,6 +20,10 @@ extension Workspace {
                 }
                 return
             }
+            if makeRoomForPanel() {
+                pane.inspectorState.reveal()
+                return
+            }
             // Likewise an open inspector hidden behind `/btw`: ⌘I brings it back.
             if pane.inspectorState.isOpen, pane.composer.btwDrawer.isOpen == true {
                 pane.inspectorState.reveal()
@@ -29,10 +33,25 @@ extension Workspace {
         }
     }
 
+    /// Where the panel has no room beside the Board or Terminal, give this session the window.
+    /// Its Restore button brings the rest back. False when there was room.
+    @discardableResult
+    func makeRoomForPanel() -> Bool {
+        guard spaceLayout.visible.contains(.sessions),
+              hidesPanel(sessionsWidth: proposedSessionsWidth(in: spaceLayout)) else { return false }
+        spaceLayout.activate(.sessions)
+        spaceLayout.maximize()
+        // The other sessions of a split would take the room straight back.
+        if sessionSplit.isSplit, !sessionSplit.zoomed { sessionSplit.toggleZoom() }
+        sessionColumnsChanged()
+        return true
+    }
+
     /// Whether `tab` is what the reader sees beside `pane`: nothing else stands in its place.
     func isShowingPanel(_ tab: InspectorTab, of pane: SessionPane) -> Bool {
         MainActor.assumeIsolated {
             spaceLayout.visible.contains(.sessions) && runningGrid == nil && !conductor.isDockedVisible
+                && !hidesPanel(sessionsWidth: proposedSessionsWidth(in: spaceLayout))
                 && !pane.composer.btwDrawer.isOpen
                 && pane.inspectorState.isOpen && pane.inspectorState.activeTab == tab
         }
@@ -55,6 +74,7 @@ extension Workspace {
             if !spaceLayout.visible.contains(.sessions) { spaceLayout.activate(.sessions) }
             openFromRunningGrid(pane)
             dismissDockedConductorIfNeeded()
+            makeRoomForPanel()
             if tab == .live { return pane.showLiveBrowser() }
             state.activeTab = tab
             if state.isOpen || tab.isStage { state.reveal() } else { state.setOpenByUser(true) }
@@ -65,6 +85,7 @@ extension Workspace {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             dismissDockedConductorIfNeeded()
+            makeRoomForPanel()
             pane.inspectorState.selectTab(tab)
         }
     }

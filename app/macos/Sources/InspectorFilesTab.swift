@@ -190,7 +190,8 @@ struct InspectorFilesTabView: View {
                         collapses: collapses,
                         showsColumn: showsColumn,
                         hasOpenFile: hasOpenFile,
-                        viewerWidth: viewerWidth
+                        viewerWidth: viewerWidth,
+                        width: width - PanelControls.width
                     )
                     .panelControlsInset()
                     Rectangle()
@@ -323,8 +324,11 @@ struct InspectorFilesTabView: View {
         collapses: Bool,
         showsColumn: Bool,
         hasOpenFile: Bool,
-        viewerWidth: CGFloat
+        viewerWidth: CGFloat,
+        width: CGFloat
     ) -> some View {
+        // Room for every button beside an unsaved Markdown file's Reader and Save.
+        let tight = width < 350
         let isSourceWithFile = viewerMode == .source && hasOpenFile
         return HStack(spacing: 6) {
             if let openedLabel {
@@ -342,7 +346,7 @@ struct InspectorFilesTabView: View {
                     .frame(width: 16, height: 16)
             }
 
-            if viewerMode == .source, let status = filesStore.statusMessage, viewerWidth > 440 {
+            if viewerMode == .source, let status = filesStore.statusMessage, width > 440 {
                 Text(status)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
@@ -354,8 +358,9 @@ struct InspectorFilesTabView: View {
                 LSPStatusBadge(lsp: filesStore.lsp, path: filesStore.activeFilePath)
             }
 
-            if viewerMode == .source, let buffer = filesStore.activeBuffer, buffer.isMarkdown, buffer.canEdit {
-                markdownModeToggleButton
+            if viewerMode == .source, let buffer = filesStore.activeBuffer, buffer.isMarkdown, buffer.canEdit,
+               !(tight && buffer.isDirty) {  // Save needs the room; the options menu has this too.
+                markdownModeToggleButton(iconOnly: tight)
             }
 
             if viewerMode == .source, let buffer = filesStore.activeBuffer, buffer.canEdit, buffer.isDirty {
@@ -376,7 +381,7 @@ struct InspectorFilesTabView: View {
                 .transition(.opacity)
             }
 
-            if viewerMode == .source {
+            if viewerMode == .source, !tight {
                 InspectorIconButton(
                     systemImage: "plus",
                     label: "Open file",
@@ -458,7 +463,7 @@ struct InspectorFilesTabView: View {
         .animation(Motion.micro(reduceMotion: reduceMotion), value: filesStore.markdownReaderMode)
     }
 
-    private var markdownModeToggleButton: some View {
+    private func markdownModeToggleButton(iconOnly: Bool) -> some View {
         let isReader = filesStore.markdownReaderMode
         return Button {
             filesStore.markdownReaderMode.toggle()
@@ -466,9 +471,11 @@ struct InspectorFilesTabView: View {
             HStack(spacing: 3.5) {
                 Image(systemName: isReader ? "pencil" : "doc.richtext")
                     .font(.system(size: 9.5, weight: .semibold))
-                Text(isReader ? "Edit" : "Reader")
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
+                if !iconOnly {
+                    Text(isReader ? "Edit" : "Reader")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(.primary)

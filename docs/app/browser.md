@@ -47,8 +47,7 @@ like Chrome here. Vivaldi is refused, because it draws pages at the wrong size.
 The browser starts signed out, and its logins are deleted when it closes. To stay signed in
 to the sites a project needs, sign in, then choose **Save Logins** in the bar that appears
 above the page, or from the **…** menu at any time. New browsers in that
-project, its worktrees included, start with those logins. The key is filled in once a project
-has some.
+project, its worktrees included, start with those logins.
 
 - Nothing else is ever saved. After signing in somewhere new, choose **Update Logins**.
 - Each browser works on its own copy, so sessions don't disturb each other.

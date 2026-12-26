@@ -347,8 +347,8 @@ struct InspectorSplit<MainContent: View>: View {
     @ObservedObject var inspectorState: InspectorState
     @ObservedObject var changesStore: SessionChangesStore
     @ObservedObject var filesStore: InspectorFilesStore
-    @ObservedObject var agentsStore: InspectorAgentsStore
-    @ObservedObject var commandsStore: InspectorCommandsStore
+    let agentsStore: InspectorAgentsStore
+    let commandsStore: InspectorCommandsStore
     @ObservedObject var btwDrawer: Drawer
     @ObservedObject private var typography = Typography.shared
     /// Temporarily yields the right-hand slot to another workspace panel (e.g. docked Conductor)
