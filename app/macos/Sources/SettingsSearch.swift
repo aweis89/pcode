@@ -281,6 +281,10 @@ enum SettingsSearch {
                 Entry(.profiles, "profiles.env", "Environment & secrets", in: "Environment & Secrets",
                       ["environment variables", "env", "api key", "token", "secret", "credentials"]),
             ]
+            if OldBrowserData.exists {
+                rows.append(Entry(.profiles, "profiles.oldBrowser", "Delete old browser data", in: "Old Browser",
+                                  ["browser", "cookies", "history", "bookmarks", "clear"]))
+            }
             return rows
         case .agents:
             return [

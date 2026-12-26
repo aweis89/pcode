@@ -63,7 +63,19 @@ Date pickers, right-click menus, and upload buttons inside a frame from another 
 work in it yet. See
 [Tools](../tools.md) for what the agent can do with it.
 
+## Searches
+
+Words typed in the address field go to Google, or to the search engine you had chosen in
+Pcode's old built-in browser.
+
 ## Links
 
 Web links you click in a session, a terminal or the inspector open in your Mac's default
 browser. Links inside the browser stay in it.
+
+## If you used the old built-in browser
+
+Pcode had a browser of its own until December 2026. Its tabs, history, bookmarks and logins
+are still on your Mac, though nothing in Pcode opens them. To remove them for every profile,
+choose **Settings > Profiles > Delete Old Browser Data…**. The button only appears while there
+is something to delete. Your spaces are kept.

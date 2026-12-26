@@ -287,11 +287,11 @@ DEFAULT_DENY_READ = (
     "~/Library/Containers/com.1password.1password",
     "~/Library/Group Containers/*.com.1password",
     "~/.config/op",
-    # What Pcode's old built-in browser left behind (`dev/webkit-browser.md`): extension
-    # storage (Bitwarden's vault view) and history. Its website
-    # data lives under ~/Library/WebKit, above.
-    "~/Library/Application Support/com.pcode.terminal*/browser-extensions",
-    "~/Library/Application Support/com.pcode.terminal*/browser-history",
+    # What Pcode's old built-in browser left behind (`dev/webkit-browser.md`): tabs,
+    # history, bookmarks, extension storage (Bitwarden's vault view). Its website data lives
+    # under ~/Library/WebKit, above.
+    "~/Library/Application Support/com.pcode.terminal*/browser-*",
+    "~/Library/Application Support/com.pcode.terminal*/bitwarden-*",
     # The user's own Chromium browsers: saved logins, cookies, autofill data and extension
     # storage (a password manager extension keeps its vault there).
     *(

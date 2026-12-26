@@ -226,7 +226,7 @@ extension View {
     }
 }
 
-/// Frames a workspace content pane (chat canvas, Inspector, Board, Global Browser, or launcher)
+/// Frames a workspace content pane (chat canvas, Inspector, Board, or launcher)
 /// as an inset rounded panel on top of the unified outer chrome frame.
 struct InsetPanelModifier: ViewModifier {
     let background: Color

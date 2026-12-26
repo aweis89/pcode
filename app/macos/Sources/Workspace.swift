@@ -27,7 +27,6 @@ final class Workspace: ObservableObject {
     private(set) var panes: [SessionPane] {
         get { resources.panes }
         set {
-            let oldValue = resources.panes
             resources.panes = newValue
             paneTitles.observe(panes: panes)
             syncDetachedHostStatuses()

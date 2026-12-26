@@ -35,9 +35,8 @@ touches your own Pcode.app, its sessions, or its logins.
 - **Real:** Pcode.app's SwiftUI and AppKit rendering, real `pcode` session
   hosts, real tool execution (`read_file`, `grep`, `edit_file`, `write_file`,
   `shell`, `write_plan`, `delegate_task`, background jobs), real git diffs in
-  the `acme-api` demo repo, real Task Board store, real full-text session search
-  (`--history-search-serve`), and a real `WKWebView` rendering a local static
-  demo page (`127.0.0.1:8765`).
+  the `acme-api` demo repo, real Task Board store, and real full-text session search
+  (`--history-search-serve`).
 - **Scripted / faked (`launcher.py` + `script.py`):**
   - Model responses, titles, and Conductor summaries come from
     `script.TURNS` / `script.TITLES` via `pcode.agent.resolve_model` and

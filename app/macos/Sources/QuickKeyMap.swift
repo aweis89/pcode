@@ -37,7 +37,7 @@ extension QuickCommand {
     var repeats: Bool {
         guard case .quick(let action) = self else { return false }
         return [
-            .widerPane, .narrowerPane, .nextTerminalTab, .previousTerminalTab, 
+            .widerPane, .narrowerPane, .nextTerminalTab, .previousTerminalTab,
             .boardNextProject, .boardPreviousProject,
         ].contains(action)
     }

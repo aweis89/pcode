@@ -393,7 +393,7 @@ class SessionView(Protocol):
         code: str = "",
     ) -> bool: ...
 
-    # Side-pane WKWebView browser actions handled by Pcode.app.
+    # Actions on the session's browser, handled by Pcode.app.
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None: ...
 
     # GUI Sandbox actions on Pcode.app's virtual display (`dev/gui-sandbox.md`).

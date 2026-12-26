@@ -833,10 +833,8 @@ extension Ghostty {
         ) -> Bool {
             let action = Ghostty.Action.OpenURL(c: v)
 
-            // A local file clicked in a surface may open in pcode's own viewer,
-            // and a web link in its own browser. Only a file URL, or a web URL
-            // UntrustedURL would open directly, reaches a hook, so no other
-            // target is launched from here.
+            // A local file clicked in a surface may open in pcode's own viewer.
+            // Only a file URL reaches the hook, so no other target is launched from here.
             if let target, target.tag == GHOSTTY_TARGET_SURFACE,
                let surface = target.target.surface,
                let view = surfaceView(from: surface) {
@@ -913,16 +911,6 @@ extension Ghostty {
             guard action.kind != .osc8, !action.url.isEmpty else { return nil }
             let path = NSString(string: action.url).standardizingPath
             return path.hasPrefix("/") ? URL(filePath: path) : nil
-        }
-
-        /// The `http(s)` URL an open-URL action points at, if UntrustedURL would
-        /// open it without asking; nil for anything else.
-        private static func webURL(_ action: Ghostty.Action.OpenURL) -> URL? {
-            guard case .allow(let url) = UntrustedURL(action.url).decision,
-                  let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https"
-            else { return nil }
-            return url
         }
 
         private static func openUntrustedURL(_ value: String) -> Bool {

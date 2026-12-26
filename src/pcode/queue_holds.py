@@ -19,7 +19,7 @@ class HoldKind(Enum):
 
     # The agent is not built yet. Released once, for good.
     STARTUP = "startup"
-    # A slash command waits or runs, or the browser pane is being switched.
+    # A slash command waits or runs, or the browser is being switched.
     COMMAND = "command"
     # MCP servers are being enabled, signed in to, or signed out of.
     MCP = "mcp"

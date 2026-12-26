@@ -45,7 +45,7 @@ enum NativeCommands {
         case setThinking(Bool)
         /// Add a backlog task (`/todo TEXT`) or open the project task picker (bare `/todo`).
         case todo(String?)
-        /// Bare `/browser`: pick an open tab to share with this session's agent.
+        /// Bare `/browser`: show or hide the browser shared with this session's agent.
         /// Typed `/browser pane|launch|attach|off|status` still go to the host for
         /// compatibility, but the app never offers them.
         case browser

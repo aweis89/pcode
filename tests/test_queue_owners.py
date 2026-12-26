@@ -13,7 +13,7 @@ import pcode
 
 SOURCE = Path(pcode.__file__).parent
 # Things of their own that are busy or not; nothing to do with a session's activity.
-OTHER_BUSY = {"browser_workflows.py", "claude_sdk/session.py", "claude_sdk/session_pool.py"}
+OTHER_BUSY = {"claude_sdk/session.py", "claude_sdk/session_pool.py"}
 
 Place = tuple[str, str]  # The file, and the function in it ("Class.method").
 

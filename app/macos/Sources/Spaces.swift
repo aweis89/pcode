@@ -92,12 +92,14 @@ final class SpaceStore: ObservableObject {
     private let file: URL?
     private var others: [String: Any] = [:]
 
+    nonisolated static let fileName = "browser-tabs-spaces.json"
+
     private nonisolated static var defaultFile: URL? {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.pcode.terminal")
-            .appendingPathComponent("browser-tabs-spaces.json")
+            .appendingPathComponent(fileName)
     }
 
     init(file: URL? = SpaceStore.defaultFile) {
@@ -126,6 +128,13 @@ final class SpaceStore: ObservableObject {
         } catch {
             NSLog("Could not save spaces: %@", error.localizedDescription)
         }
+    }
+
+    /// Drops the old browser's favourites, bookmarks and archived tabs from the file.
+    func forgetOldBrowser() {
+        guard !others.isEmpty else { return }
+        others = [:]
+        save()
     }
 
     func select(_ id: UUID) {

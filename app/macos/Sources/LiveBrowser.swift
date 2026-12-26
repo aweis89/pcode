@@ -968,12 +968,14 @@ enum LiveBrowserAddress {
     }
 
     /// The results page for text that is no address, or nil if it is blank.
-    static func search(for text: String) -> String? {
+    static func search(for text: String, template: String? = OldBrowserData.searchTemplate()) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         // Only unreserved characters stay as they are, so none can end the query early.
         let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        return text.addingPercentEncoding(withAllowedCharacters: plain).map { "https://www.google.com/search?q=" + $0 }
+        return text.addingPercentEncoding(withAllowedCharacters: plain).map {
+            (template ?? "https://www.google.com/search?q=%s").replacingOccurrences(of: "%s", with: $0)
+        }
     }
 }
 

@@ -37,6 +37,7 @@ final class SystemURLHandler: NSObject {
     }
 
     func open(_ url: URL) {
+        if ["http", "https"].contains(url.scheme?.lowercased()) { return openInBrowser(url) }
         guard let space = Self.space(from: url) else {
             NSLog("pcode: unknown app URL %@", url.absoluteString)
             NSSound.beep()
@@ -47,6 +48,16 @@ final class SystemURLHandler: NSObject {
         } else if workspaceModeEnabled() {
             pendingSpace = space
         }
+    }
+
+    /// macOS may still send web links here if Pcode was the default browser before it lost its
+    /// own. Names another app, since asking for the default one could come straight back.
+    private func openInBrowser(_ url: URL) {
+        let apps = NSWorkspace.shared.urlsForApplications(toOpen: url)
+        guard let app = apps.first(where: {
+            Bundle(url: $0)?.bundleIdentifier?.hasPrefix("com.pcode.terminal") != true
+        }) else { return NSSound.beep() }
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
     func flushPending() {

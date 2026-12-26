@@ -7,8 +7,7 @@ import Foundation
 /// Shared resource publications, the two local ordering preferences, profile
 /// changes and pane publications invalidate immediately. Window chrome,
 /// selection and unrelated presentation state aren't grouping inputs. The first
-/// read each turn checks the few pane inputs that can change without publishing
-/// (notably a background browser tab pausing) rather than sorting history again.
+/// read each turn checks the few pane inputs that can change without publishing rather than sorting history again.
 ///
 /// Main thread only; `SidebarStore.projectGroups` builds afresh off the main thread.
 final class ProjectGroupsCache {

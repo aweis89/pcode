@@ -29,6 +29,7 @@ struct ProfilesSettingsPane: View {
             ProfileFallbacksSection(store: store, profile: selectedProfile)
             ProfileMCPSection(store: store, profile: selectedProfile)
             ProfileEnvSection(store: store, profile: selectedProfile)
+            OldBrowserDataSection()
         }
         .formStyle(.grouped)
         .onAppear {
@@ -55,7 +56,7 @@ struct ProfilesSettingsPane: View {
                 syncSelection(to: selectedProfile)
             }
         } message: { _ in
-            Text("Its stored AI logins, MCP sign-ins, and anything left from Pcode's old browser are deleted.")
+            Text("Its stored AI logins, MCP sign-ins, and cookies, site data and history from Pcode's old browser are deleted.")
         }
     }
 
@@ -293,6 +294,47 @@ struct ProfilesSettingsPane: View {
 
     private func isPresent<T>(_ binding: Binding<T?>) -> Binding<Bool> {
         optionalPresence(binding)
+    }
+}
+
+/// Offered only while the removed browser's files are still here.
+private struct OldBrowserDataSection: View {
+    @State private var exists = OldBrowserData.exists
+    @State private var asking = false
+    @State private var deleting = false
+    @State private var problem: String?
+
+    var body: some View {
+        if exists {
+            Section {
+                HStack {
+                    Text(problem ?? "Tabs, history, bookmarks and logins from the browser Pcode used to have.")
+                        .foregroundStyle(problem == nil ? Color.secondary : Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Delete Old Browser Data…") { asking = true }
+                        .disabled(deleting)
+                }
+                .settingsAnchor("profiles.oldBrowser")
+            } header: {
+                Text("Old Browser")
+            }
+            .confirmationDialog("Delete the old browser's data?", isPresented: $asking) {
+                Button("Delete for Every Profile", role: .destructive) { delete() }
+            } message: {
+                Text("This can't be undone. Your spaces and the browser you share with the agent aren't affected.")
+            }
+        }
+    }
+
+    private func delete() {
+        deleting = true
+        Task { @MainActor in
+            let left = await OldBrowserData.deleteAll()
+            deleting = false
+            problem = left.isEmpty ? nil : "Couldn't delete \(left.map(\.lastPathComponent).joined(separator: ", "))."
+            exists = OldBrowserData.exists
+        }
     }
 }
 

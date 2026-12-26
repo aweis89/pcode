@@ -14,8 +14,8 @@ and vice versa.
 
 Pcode.app is written in Swift and AppKit on top of
 [Ghostty](https://ghostty.org/)'s terminal core. There is no Electron and no
-web view for your conversation (the only web view is the optional built-in
-browser).
+web view for your conversation (the [browser](browser.md) you share with
+the agent is a separate Chrome).
 
 - **Smooth native rendering:** crisp typography, syntax-highlighted code blocks,
   smooth text reveal, and a layout engine built so visible answer text never

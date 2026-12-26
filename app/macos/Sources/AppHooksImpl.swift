@@ -19,8 +19,6 @@ final class AppHooksImpl: NSObject, AppHooks {
         }
     }
 
-    /// As the default browser Pcode is also macOS's handler for HTML files,
-    /// which upstream would offer to execute. Pass them to the next browser.
     func configureMainMenu(_ menu: NSMenu) {
         AppMenu.configureMainMenu(menu)
         // Start Keep Awake unconditionally on launch so it restores in non-workspace mode too.

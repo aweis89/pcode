@@ -292,67 +292,6 @@ INFRA_FILES = {
 
 PROJECTS = {"acme-api": API_FILES, "acme-web": WEB_FILES, "acme-infra": INFRA_FILES}
 
-# The page the inspector's Browser tab shows, served from ROOT/site.
-SITE_INDEX = """\
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Acme Supply · Orders</title>
-<style>
-  body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; color: #1c2430;
-         background: #f5f7fb; }
-  header { background: #16213a; color: white; padding: 18px 32px; display: flex;
-           justify-content: space-between; align-items: center; }
-  header b { font-size: 18px; letter-spacing: .2px; }
-  header span { opacity: .7; font-size: 13px; }
-  main { max-width: 760px; margin: 28px auto; padding: 0 24px; }
-  h1 { font-size: 24px; margin: 0 0 4px; }
-  p.lead { color: #5b6677; margin: 0 0 20px; }
-  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 22px; }
-  .card { background: white; border-radius: 12px; padding: 14px 16px;
-          box-shadow: 0 1px 2px rgba(20, 30, 50, .08); }
-  .card small { color: #7a8596; display: block; }
-  .card strong { font-size: 22px; }
-  table { width: 100%; border-collapse: collapse; background: white; border-radius: 12px;
-          overflow: hidden; box-shadow: 0 1px 2px rgba(20, 30, 50, .08); }
-  th, td { text-align: left; padding: 10px 16px; border-bottom: 1px solid #eef1f6; }
-  th { font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: #7a8596; }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .pill { background: #e6f4ea; color: #1e7b3c; border-radius: 999px; padding: 2px 10px;
-          font-size: 12px; }
-  .pill.off { background: #fdf0d9; color: #9a6400; }
-  button { background: #2f6fed; color: white; border: 0; border-radius: 8px; padding: 9px 16px;
-           font: inherit; margin-top: 18px; }
-</style>
-</head>
-<body>
-<header><b>Acme Supply</b><span>Orders dashboard · staging</span></header>
-<main>
-  <h1>Orders</h1>
-  <p class="lead">Totals are computed by <code>acme.orders.total()</code>.</p>
-  <div class="cards">
-    <div class="card"><small>Orders today</small><strong>128</strong></div>
-    <div class="card"><small>Revenue</small><strong>$4,312.50</strong></div>
-    <div class="card"><small>With a discount</small><strong>37</strong></div>
-  </div>
-  <table>
-    <tr><th>Order</th><th>Items</th><th>Discount</th><th class="num">Total</th><th>Status</th></tr>
-    <tr><td>#1042</td><td>Enamel mug, Logo tee × 2</td><td>25%</td><td class="num">$30.00</td>
-        <td><span class="pill">Paid</span></td></tr>
-    <tr><td>#1041</td><td>Dad cap</td><td>—</td><td class="num">$18.00</td>
-        <td><span class="pill">Paid</span></td></tr>
-    <tr><td>#1040</td><td>Canvas tote × 4</td><td>10%</td><td class="num">$45.00</td>
-        <td><span class="pill off">Pending</span></td></tr>
-    <tr><td>#1039</td><td>Logo tee</td><td>—</td><td class="num">$15.00</td>
-        <td><span class="pill">Paid</span></td></tr>
-  </table>
-  <button>New order</button>
-</main>
-</body>
-</html>
-"""
-
 
 def git(path: Path, *args: str) -> None:
     identity = ["-c", "user.name=Demo", "-c", "user.email=demo@example.com"]
@@ -376,9 +315,6 @@ def reset_project(path: Path) -> None:
 
 
 def build() -> None:
-    """Create ROOT's projects and the demo web page. ROOT must not exist yet."""
+    """Create ROOT's projects. ROOT must not exist yet."""
     for name, files in PROJECTS.items():
         write_project(ROOT / name, files)
-    site = ROOT / "site"
-    site.mkdir(parents=True)
-    (site / "index.html").write_text(SITE_INDEX)

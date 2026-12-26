@@ -551,9 +551,7 @@ final class ProfileStore: ObservableObject {
     /// removed (`dev/webkit-browser.md`). They must not outlive the profile.
     static func removeOldBrowserData(_ id: UUID) {
         WKWebsiteDataStore.remove(forIdentifier: id) { _ in }
-        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
-              let bundleID = Bundle.main.bundleIdentifier else { return }
-        let history = support.appendingPathComponent(bundleID).appendingPathComponent("browser-history")
+        guard let history = OldBrowserData.folder?.appendingPathComponent("browser-history") else { return }
         for folder in [history, history.appendingPathComponent("agent")] {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString + ".json"))
         }
