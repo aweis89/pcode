@@ -257,6 +257,7 @@ struct WorkspaceView: View {
     @ObservedObject private var providerSetup = ProviderSetup.shared
     @ObservedObject private var extensions = ExtensionStore.shared
     @ObservedObject private var quickKeys = QuickKeysStore.shared
+    @ObservedObject private var memory = MemoryCenter.shared
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
     @State private var titleSpan: SessionTitles.Span?
@@ -276,7 +277,8 @@ struct WorkspaceView: View {
                 sidebarVisible: sidebar.visible, tabCount: workspace.tabs().count),
             trailing: windowWidth - WindowTitleBarMetrics.trailingClearance(
                 sessionVisible: true,
-                hasQuickKeys: quickKeys.showsHints))
+                hasQuickKeys: quickKeys.showsHints,
+                hasMemoryRequests: memory.showsButton(in: workspace)))
     }
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
@@ -566,6 +568,7 @@ struct WorkspaceView: View {
         .sheet(isPresented: $workspace.showingArchivedSessions) {
             ArchivedSessionsSheet(workspace: workspace)
         }
+        .sheet(isPresented: $workspace.showingMemory) { MemorySheet(workspace: workspace) }
     }
 
     private func detailPane(titlesInTitleBar: Bool) -> some View {

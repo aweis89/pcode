@@ -6,6 +6,22 @@ import Foundation
 // Unified named profiles: folders, AI provider logins, and browser identity.
 // Shared with the Python CLI at `<config_dir>/profiles.json` (see `src/pcode/profiles.py`).
 
+/// When agents may save a memory without asking (`pcode.profiles.MEMORY_SAVING`).
+enum MemorySaving: String, CaseIterable, Identifiable, Sendable {
+    case askGlobal = "ask_global"
+    case alwaysAsk = "always_ask"
+    case auto
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .askGlobal: "Ask before global ones"
+        case .alwaysAsk: "Always ask"
+        case .auto: "Save without asking"
+        }
+    }
+}
+
 /// One named identity: attached folders, AI logins, and browser data store.
 struct Profile: Codable, Equatable, Identifiable, Sendable {
     /// Fixed ID of the built-in Default profile (matches `BrowserProfile.defaultID`
@@ -17,6 +33,9 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
     var name: String
     var directories: [String] = []
     var fallbackModels: [String] = []
+    /// Off: this profile's global memory is the one all profiles share.
+    var ownMemory = false
+    var memorySaving = MemorySaving.askGlobal
 
     var isDefault: Bool { id == Self.defaultID }
 
@@ -25,6 +44,8 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
         case name
         case directories
         case fallbackModels = "fallback_models"
+        case ownMemory = "own_memory"
+        case memorySaving = "memory_saving"
     }
 
     init(
@@ -58,6 +79,11 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
             .compactMap(\.value)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        ownMemory = (try? container.decodeIfPresent(Bool.self, forKey: .ownMemory)) == true && !isDefault
+        // One a newer version wrote never saves more freely than was asked for.
+        memorySaving = container.contains(.memorySaving)
+            ? (try? container.decode(String.self, forKey: .memorySaving)).flatMap(MemorySaving.init) ?? .alwaysAsk
+            : .askGlobal
     }
 
     func encode(to encoder: Encoder) throws {
@@ -68,6 +94,8 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
         if !fallbackModels.isEmpty {
             try container.encode(fallbackModels, forKey: .fallbackModels)
         }
+        if ownMemory { try container.encode(true, forKey: .ownMemory) }
+        if memorySaving != .askGlobal { try container.encode(memorySaving.rawValue, forKey: .memorySaving) }
     }
 
 }
@@ -711,6 +739,20 @@ final class ProfileStore: ObservableObject {
             cfg.profiles[index].directories.removeAll {
                 ProfilesConfig.normalizedPath($0) == normalized
             }
+        }
+    }
+
+    func setOwnMemory(_ own: Bool, for profileID: UUID) {
+        update { cfg in
+            guard let index = cfg.profiles.firstIndex(where: { $0.id == profileID && !$0.isDefault }) else { return }
+            cfg.profiles[index].ownMemory = own
+        }
+    }
+
+    func setMemorySaving(_ saving: MemorySaving, for profileID: UUID) {
+        update { cfg in
+            guard let index = cfg.profiles.firstIndex(where: { $0.id == profileID }) else { return }
+            cfg.profiles[index].memorySaving = saving
         }
     }
 

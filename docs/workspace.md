@@ -30,6 +30,36 @@ The agent is also given a paths-only list of `.claude`, `.agents`, `.codex`, and
 
 `/extensions on ponytail` adds the [ponytail](https://github.com/DietrichGebert/ponytail) minimal-diff discipline ruleset to the main session's instructions (sub-agents do not inherit it). Use `/ponytail lite|full|ultra|off|status` to dial intensity (`full` is the default); the setting persists in `~/.config/ponytail/config.json` (overridable via `PONYTAIL_DEFAULT_MODE`) and applies on reload.
 
+## Memory shared between sessions (`/memory`)
+
+An agent that loses twenty minutes to a misleading error message knows better next time, but the next session doesn't. Memory passes the lesson on: agents save short notes about traps they hit, and later sessions start with a one-line list of the ones that apply to them, looking up the detail only when they need it.
+
+Use [`AGENTS.md`](#repository-instructions-agentsmd-claudemd) for rules you want followed. Memory is what agents noticed, so sessions treat it as background that may be wrong.
+
+| Where it applies | Who sees it | Saving it, by default |
+| --- | --- | --- |
+| **Project** | Every session in the repository, in any worktree | Saved right away, with an undo |
+| **Global** | Every session on this computer | Waits for your approval |
+
+A request never holds up the agent, which files it and carries on. In Pcode.app a **Memory** button appears in the title bar while something is waiting, and lights up when the session on screen is the one asking. In the terminal the request is printed with the command that approves it. Subagents, scheduled runs and folders you haven't trusted can only request.
+
+```text
+/memory                 # what applies here, and what is waiting
+/memory approve ID      # or decline ID
+/memory undo ID         # take back the last change to an entry, a deletion included
+/memory delete ID
+/memory add TEXT        # save a project note yourself
+```
+
+In the app, **Show Memory** in the command palette (⌘K) opens everything on this Mac, to search, edit or delete. Outside a session, `pcode memory` takes the same commands; it refuses them in a shell command an agent runs, so an agent can't approve its own request that way.
+
+Each [profile](app/settings.md#profiles-isolated-logins-secrets-and-mcp-per-folder) has two settings under **Settings > Profiles > Memory**:
+
+- **Global memory** is shared by all profiles unless you give one its own. That profile then neither sees nor adds to the shared one, which suits work you keep separate, such as a client's.
+- **When agents save** can be *Ask before global ones*, *Always ask* or *Save without asking*.
+
+Entries are plain Markdown files under `~/.local/state/pcode/memory/`, never inside your repository. Notes that look like credentials or like instructions aimed at a model are refused, and left out if they turn up in the folder another way. The check is pattern matching, and an agent with an unrestricted shell could still write these files itself, so glance at what gets saved. Earlier versions stay in `.history` for undo, so to erase something completely, delete it there too. To turn memory off, run `/extensions off memory`.
+
 ## Learning from a session (`/reflect`)
 
 When a session hits friction before succeeding, `/reflect` mines what happened and proposes exact diffs to your instructions, skills, or extensions so future sessions avoid the same mistake:

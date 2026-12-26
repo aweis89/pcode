@@ -73,7 +73,8 @@ CONDUCTOR_TOOLS = (
 # Project-session board mutations are fine in interactive `/btw`, but must not run
 # from headless side questions (`ask_host`, `/rename`) or `/summarize`.
 TASK_MUTATING_TOOLS = frozenset({"task_create", "task_update", "task_delete"})
-HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS | TASK_MUTATING_TOOLS
+MEMORY_MUTATING_TOOLS = frozenset({"memory_save", "memory_delete"})
+HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS | TASK_MUTATING_TOOLS | MEMORY_MUTATING_TOOLS
 NOTIFY_TOOLS = frozenset({"ask_user", "notify_user", "request_secret"})
 # A side answer is itself the message; the main transcript is not its to write in.
 REFUSED_TOOLS = (

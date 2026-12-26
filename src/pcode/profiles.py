@@ -47,6 +47,9 @@ CREDENTIAL_ENV_VARS = (
     MCP_CREDENTIALS_ENV,
 )
 
+# When agents may save a memory without asking (`pcode.memory`). The first is the default.
+MEMORY_SAVING = ("ask_global", "always_ask", "auto")
+
 AUTH_PROVIDERS = ("claude", "openai-codex", "antigravity")
 # Logins kept by a CLI for the whole machine: a profile can start one, not remove it.
 SHARED_LOGIN_PROVIDERS = ("grok", "google-cloud")
@@ -61,6 +64,9 @@ class Profile:
     name: str
     directories: list[str] = field(default_factory=list)
     fallback_models: list[str] = field(default_factory=list)
+    # Off: this profile's global memory is the one all profiles share. Default always shares.
+    own_memory: bool = False
+    memory_saving: str = MEMORY_SAVING[0]
 
     @property
     def is_default(self) -> bool:
@@ -74,6 +80,10 @@ class Profile:
         }
         if self.fallback_models:
             data["fallback_models"] = list(self.fallback_models)
+        if self.own_memory:
+            data["own_memory"] = True
+        if self.memory_saving != MEMORY_SAVING[0]:
+            data["memory_saving"] = self.memory_saving
         return data
 
     @classmethod
@@ -98,11 +108,16 @@ class Profile:
             for entry in raw_fallbacks:
                 if isinstance(entry, str) and entry.strip():
                     fallback_models.append(entry.strip())
+        saving = data.get("memory_saving")
+        if saving is not None and saving not in MEMORY_SAVING:
+            saving = "always_ask"  # Written by a newer version: never save more freely than asked.
         return cls(
             id=profile_id,
             name=name,
             directories=directories,
             fallback_models=fallback_models,
+            own_memory=data.get("own_memory") is True and profile_id != DEFAULT_PROFILE_ID,
+            memory_saving=saving or MEMORY_SAVING[0],
         )
 
 

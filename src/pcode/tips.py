@@ -75,6 +75,7 @@ TIPS: tuple[Tip, ...] = (
     Tip("", "Run `/sandbox on` to fence in my shell commands and file writes", "sandbox"),
     Tip("`/model` and `/effort` switch model or reasoning effort mid-turn"),
     Tip("`/reflect` turns this session's friction into AGENTS.md updates"),
+    Tip("`/memory` shows what earlier sessions learned here"),
     Tip("", "Run `/mcp` to connect your MCP servers", "mcp"),
     Tip("Ask me to write a pcode extension; `/reload` loads it live"),
 )

@@ -21,7 +21,7 @@ Saved keys are the same variables as **Settings > Profiles > Environment & Secre
 
 ## Profiles: isolated logins, secrets, and MCP per folder
 
-Profiles keep work, client, and personal setups completely separate inside one Pcode.app window. Each profile isolates its own AI provider logins, rate-limit backups, default model and provider order, MCP server sign-ins and defaults, environment variables and secrets, and [Conductor](conductor.md) conversations.
+Profiles keep work, client, and personal setups completely separate inside one Pcode.app window. Each profile isolates its own AI provider logins, rate-limit backups, default model and provider order, MCP server sign-ins and defaults, environment variables and secrets, whether it shares [global memory](../workspace.md#memory-shared-between-sessions-memory), and [Conductor](conductor.md) conversations.
 
 Profile rules live in `~/.config/pcode/profiles.json`, so Pcode.app and the `pcode` CLI share the exact same folder mappings and credentials.
 

@@ -470,7 +470,7 @@ enum NativeCommands {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", launch.command]
         var environment = ProcessInfo.processInfo.environment.filter { key, _ in
-            !key.hasPrefix("GHOSTTY_") && !["PCODE_EDITOR_ONLY", "PCODE_DOCK", "PCODE_NATIVE_TRANSCRIPT", "TERM_PROGRAM"].contains(key)
+            !key.hasPrefix("GHOSTTY_") && !["PCODE_AGENT_SHELL", "PCODE_EDITOR_ONLY", "PCODE_DOCK", "PCODE_NATIVE_TRANSCRIPT", "TERM_PROGRAM"].contains(key)
         }
         environment.merge(launch.env) { _, new in new }
         environment["PCODE_HUSH_LOGIN"] = "1"
