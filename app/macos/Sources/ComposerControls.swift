@@ -118,6 +118,8 @@ struct ComposerModelPillLabel: View {
     var needsAttention = false
     /// The provider whose logo stays once the row has no room for its name.
     var logoProvider: String?
+    /// The unshortened model id for hybrid logo lookup (falls back to `display.model`).
+    var logoModel: String?
 
     static let logoSize: CGFloat = 13
 
@@ -149,7 +151,10 @@ struct ComposerModelPillLabel: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
-            if showsLogo, let logo = (display.provider ?? logoProvider).flatMap(ProviderLogo.init(provider:)) {
+            if showsLogo,
+               let provider = display.provider ?? logoProvider,
+               let logo = ProviderLogo(provider: provider, model: logoModel ?? display.model)
+            {
                 LiveProviderLogo(
                     logo: logo, size: Self.logoSize, isDark: isDark, activity: activity,
                     needsAttention: needsAttention)
@@ -911,6 +916,7 @@ struct ComposerModelPill: View {
         if let display {
             let phase = session.composerStatus.phase
             let isRunning = session.isTurnRunning && !session.state.isOnlyMCPWork
+            let activeModel = servedModel.isEmpty ? model : servedModel
             let label = ComposerModelPillLabel(
                 display: layout.modelDisplay(display),
                 isFallback: !rateLimitFallbackFrom.isEmpty || !servedModel.isEmpty,
@@ -920,7 +926,8 @@ struct ComposerModelPill: View {
                 activity: LiveProviderLogo.activity(
                     phase: phase, isRunning: isRunning, headingInView: heading.isInView),
                 needsAttention: isRunning && ActivityState.isAttention(phase),
-                logoProvider: display.provider
+                logoProvider: display.provider,
+                logoModel: SessionMetadataDisplay.splitModel(activeModel).name
             )
             .frame(maxWidth: layout.tier == .compact ? ComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = NativeSessionPaneContent.modelPillTooltip(
