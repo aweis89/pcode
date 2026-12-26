@@ -162,6 +162,8 @@ final class ComposerSession: ObservableObject {
     @Published var comparedModels: [String] = []
     /// Start a comparison with the first message; returns whether it was taken.
     var onCompare: ((String) -> Bool)?
+    /// Open an empty new session in this one's project, and return its composer.
+    var onNewSession: (() -> ComposerSession?)?
     /// Send the draft to every running session (`sendDraftToEveryone`); false outside the grid.
     var onSendToEveryone: (() -> Bool)?
     var heldNotices = Set<AnyCancellable>()

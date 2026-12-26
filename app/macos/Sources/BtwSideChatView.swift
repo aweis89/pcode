@@ -433,6 +433,13 @@ struct BtwSideChatCard: View {
             Divider()
 
             Button {
+                session.referenceBtwInNewSession(model.thread)
+            } label: {
+                Label("Reference in new session", systemImage: "square.and.pencil")
+            }
+            .disabled(!hasSettledAnswer)
+
+            Button {
                 session.copyBtwAnswer(model.thread)
             } label: {
                 Label("Copy latest answer", systemImage: "doc.on.doc")

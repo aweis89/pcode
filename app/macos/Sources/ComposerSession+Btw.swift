@@ -282,6 +282,34 @@ extension ComposerSession {
         showToast("Copied side answer.")
     }
 
+    /// Open a new session with a reference to `thread` in its draft, under an empty line
+    /// for the request. Nothing is sent.
+    func referenceBtwInNewSession(_ thread: String) {
+        guard let reference = Self.btwReference(
+            to: asideList.compactMap(AsideState.init(json:)).filter { $0.thread == thread },
+            sessionID: state.sessionID)
+        else { return showToast("This side thread isn't saved yet.") }
+        guard let composer = onNewSession?() else { return }
+        // Asked for first: `replaceText` does nothing before the editor is made.
+        let textView = composer.editor.textView
+        composer.replaceText(with: "\n\n" + reference)
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        composer.focus()
+    }
+
+    /// Where another session finds a side thread: its saved turns, for `read_session`. A
+    /// quoted line, where the host looks for no `$model` or `+effort` in the question.
+    /// Nil until the thread has an answer in a saved session.
+    static func btwReference(to asides: [AsideState], sessionID: String) -> String? {
+        let turns = asides.filter {
+            !$0.isRunning && !$0.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !sessionID.isEmpty, let first = asides.first, !turns.isEmpty else { return nil }
+        let ids = turns.map { "`\($0.id)`" }.joined(separator: ", ")
+        return "> Side thread “\(BtwDrawerContent.excerpt(first.question))” from session `\(sessionID)`. "
+            + "Read it first with `read_session`, \(turns.count == 1 ? "turn" : "turns in order") \(ids)."
+    }
+
     /// A host `query` for the side thread; surfaces any refusal inline and restores `text`.
     private func askHostBtw(
         _ name: String,

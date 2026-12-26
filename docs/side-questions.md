@@ -148,6 +148,14 @@ bring it back in two ways:
   on since the thread opened. Otherwise the thread stays saved as a branch you
   can switch to from [`/tree`](conversation-tree.md).
 
+### Use it in a new session
+
+In Pcode.app, choose **Reference in new session** from the drawer's `⋯` menu to
+take a side thread somewhere fresh. It opens a new session in the same project
+with a pointer to the thread in the composer. Type your request above it and
+send: the new session's agent reads the thread from the saved session. The
+original conversation and its side thread stay as they are.
+
 ### Saved with the session
 
 Every settled side thread is saved as a `btw:` branch in the

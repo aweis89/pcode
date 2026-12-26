@@ -4293,6 +4293,11 @@ final class Workspace: ObservableObject {
             guard let owner, let pane else { return false }
             return MainActor.assumeIsolated { owner.presentation(for: pane).startComparison(from: pane, prompt: prompt) }
         }
+        session.onNewSession = { [weak owner = serviceOwner, weak pane] in
+            guard let owner, let pane else { return nil }
+            let workspace = owner.presentation(for: pane)
+            return workspace.newSession(directory: workspace.projectPath(for: pane), reuseDraft: false)?.composer
+        }
         session.onCloseRequested = { [weak owner = serviceOwner, weak pane] in
             guard let owner, let pane else { return }
             owner.close(pane)

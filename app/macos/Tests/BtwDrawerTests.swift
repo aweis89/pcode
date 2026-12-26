@@ -228,6 +228,39 @@ struct BtwDrawerTests {
     }
 
     @MainActor
+    @Test func referenceGoesInANewSessionsDraftUnsent() {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: "saved-1", launchHostID: "deadbeef", existingHostID: "deadbeef")
+        let fresh = Self.openSession()
+        defer { session.stop(); fresh.stop() }
+        session.asideOrder = ["a1", "b1", "a2"]
+        session.asides = [
+            "a1": Self.stateJSON(["id": "a1", "thread": "t1", "question": "Why $openai:gpt-5?\nMore", "answer": "So."]),
+            "b1": Self.stateJSON(["id": "b1", "thread": "t2", "question": "Other?", "answer": "No."]),
+            "a2": Self.stateJSON(["id": "a2", "thread": "t1", "question": "And?", "answer": "Then."]),
+        ]
+        session.onNewSession = { fresh }
+        session.referenceBtwInNewSession("t1")
+        #expect(fresh.editor.textView.string == "\n\n> Side thread “Why $openai:gpt-5?” from session `saved-1`. "
+            + "Read it first with `read_session`, turns in order `a1`, `a2`.")
+        #expect(fresh.editor.textView.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(!fresh.hasSentInput)
+    }
+
+    @Test func referenceNeedsASavedAnswer() throws {
+        let answered = try #require(AsideState(json: Self.stateJSON(["id": "a", "answer": "Yes."])))
+        let running = try #require(AsideState(json: Self.stateJSON(["id": "b", "status": "running", "answer": "Par"])))
+        let empty = try #require(AsideState(json: Self.stateJSON(["id": "c", "status": "failed", "answer": ""])))
+        #expect(ComposerSession.btwReference(to: [answered], sessionID: "") == nil)
+        #expect(ComposerSession.btwReference(to: [], sessionID: "s") == nil)
+        #expect(ComposerSession.btwReference(to: [running, empty], sessionID: "s") == nil)
+        let reference = try #require(
+            ComposerSession.btwReference(to: [answered, empty, running], sessionID: "s"))
+        #expect(reference.hasSuffix("`read_session`, turn `a`."))
+    }
+
+    @MainActor
     @Test func sideInputClosesOnlyTheSideChat() {
         let session = Self.openSession(asides: [Self.answered])
         defer { session.stop() }

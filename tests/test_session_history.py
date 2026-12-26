@@ -287,6 +287,20 @@ def test_compaction_preserves_recall_and_ancestor_context(tmp_path, root):
     assert "bounded queue" in read["context"][0]["text"]
 
 
+def test_side_thread_turns_are_read_by_id(tmp_path, root):
+    """Pcode.app's "Reference in new session" points another session at these."""
+    side = {"aside": True, "side": {"thread": "side-1"}, "parent_id": "run-a"}
+    records = turn() + [
+        {"kind": "turn_started", "run_id": "side-1", "prompt": "Why suspend?", **side},
+        {"kind": "Message", "run_id": "side-1", "markdown": "Redraws raced."},
+        {"kind": "turn_completed", "run_id": "side-1", "side_status": "answered"},
+    ]
+    save(root, tmp_path, records=records)
+    text = History(tmp_path, root).read("session-a", "side-1")["text"]
+    assert "Why suspend?" in text
+    assert "Redraws raced." in text
+
+
 def test_inactive_branch_and_failed_turn_are_labelled(tmp_path, root):
     records = (
         turn()
