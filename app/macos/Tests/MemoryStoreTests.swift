@@ -64,6 +64,19 @@ struct MemoryStoreTests {
         #expect(found.first?.scope == .project("/work/repo"))
     }
 
+    @Test @MainActor func requestsAlreadyWaitingAtLaunchShowAtOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("global")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "---\ntitle: Trap\nstatus: pending\n---\n"
+            .write(to: folder.appendingPathComponent("a1.md"), atomically: true, encoding: .utf8)
+        let center = MemoryCenter(root: root)
+        // The watcher's own poll is 20 seconds.
+        for _ in 0..<100 where center.pending.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(center.pending.map(\.title) == ["Trap"])
+    }
+
     @Test func sheetGroupsByScopeAndTellsSameNamedProjectsApart() {
         let entries = [
             Self.entry("a1", "Zeta", scope: .project("/one/repo")),

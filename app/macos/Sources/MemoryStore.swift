@@ -149,6 +149,8 @@ final class MemoryCenter: ObservableObject {
                 guard let self, self.entries != all else { return }
                 self.entries = all
             }
+        // Read what is there now, not on the watcher's first poll.
+        watcher.setProjects([])
     }
 
     var pending: [MemoryEntry] { entries.filter { $0.status == .pending } }
