@@ -42,13 +42,6 @@ struct ModelEffortHost<Content: View>: View {
                 auto: session.state.auto,
                 interactive: interactive, aboveEditor: aboveEditor))
         }
-        .onChange(of: activeModel) { old, new in
-            guard interactive, !old.isEmpty, !new.isEmpty, new != AutoPickInfo.spec else { return }
-            let parts = SessionMetadataDisplay.splitModel(new)
-            let provider = parts.provider.map { ComposerCompaction.providerLabel($0) + " · " } ?? ""
-            let auto = session.state.auto == nil ? "" : "Auto picked "
-            session.showToast(auto + provider + NativeSessionPaneContent.modelLabel(parts.name), seconds: 2)
-        }
     }
 }
 

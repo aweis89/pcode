@@ -127,7 +127,8 @@ TRANSCRIPT_OBSERVER_CALLS = frozenset(
 
 # View calls never kept for a terminal attaching later: its welcome carries the
 # current value instead (`plan`), so replaying old ones would only repeat it.
-UNBUFFERED = frozenset({"plan_changed"})
+# A banner is over by then.
+UNBUFFERED = frozenset({"plan_changed", "flash"})
 
 # View calls that change what the conversation is, so a terminal attaching
 # later reads it from the journal instead of from the buffer.

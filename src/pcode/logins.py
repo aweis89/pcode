@@ -340,7 +340,7 @@ class Logins:
         try:
             key = await self.view.read_secret(f"{shown} ({profile}) API key", "API key: ", detail)
         except asyncio.CancelledError:
-            self.view.note(f"{shown} ({profile}) sign-in cancelled.")
+            self.view.flash(f"{shown} ({profile}) sign-in cancelled.")
             raise
         if key is None:
             self.view.note(f"{shown} ({profile}) sign-in cancelled.")
@@ -398,7 +398,7 @@ class Logins:
             )
             return True
         except asyncio.CancelledError:
-            self.view.note("Claude sign-in cancelled.")
+            self.view.flash("Claude sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))
@@ -425,7 +425,7 @@ class Logins:
             self.view.note("Signed in to Google Cloud (credentials stay with gcloud).")
             return True
         except asyncio.CancelledError:
-            self.view.note("Google Cloud sign-in cancelled.")
+            self.view.flash("Google Cloud sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))
@@ -468,19 +468,12 @@ class Logins:
                 changed_provider="openai-codex", changed_profile=profile
             )
             if profile is not None:
-                self.view.note(
-                    f"Signed in to OpenAI Codex profile '{profile}'. Credentials are stored in "
-                    f"{target_path} (owner-only) and refreshed automatically; "
-                    f"/logout openai-codex@{profile} removes them."
-                )
+                self.view.note(f"Signed in to OpenAI Codex profile '{profile}'.")
             else:
-                self.view.note(
-                    f"Signed in to OpenAI Codex. Credentials are stored in {target_path} "
-                    "(owner-only) and refreshed automatically; /logout openai-codex removes them."
-                )
+                self.view.note("Signed in to OpenAI Codex.")
             return True
         except asyncio.CancelledError:
-            self.view.note("OpenAI Codex sign-in cancelled.")
+            self.view.flash("OpenAI Codex sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))
@@ -542,7 +535,7 @@ class Logins:
             )
             return True
         except asyncio.CancelledError:
-            self.view.note("Antigravity sign-in cancelled.")
+            self.view.flash("Antigravity sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))
@@ -562,7 +555,7 @@ class Logins:
         try:
             await grok_login(self.view.note)
         except asyncio.CancelledError:
-            self.view.note("Grok Build sign-in cancelled.")
+            self.view.flash("Grok Build sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))

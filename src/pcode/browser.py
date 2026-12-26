@@ -1210,7 +1210,7 @@ class BrowserState:
                         f"{name} exited at startup (code {self.process.returncode})."
                     )
                 if await self._answering():
-                    return f"Started {name} ({executable}) with profile {profile}."
+                    return f"Opened {name}. The agent can use whatever you sign in to there."
                 await asyncio.sleep(0.2)
             raise RuntimeError(
                 f"{name} did not open its debugging port within {CHROME_START_SECONDS}s."
@@ -1272,14 +1272,13 @@ class BrowserState:
             page = self.session.page if self.launched else None
             return "on, live in Pcode.app" + (f", at {page.url}" if page is not None else "")
         if self.cdp_url is None:
-            how = "Playwright's Chromium (no Chrome found; Google sign-in will refuse it)"
+            how = "Playwright's Chromium (no Chrome found)"
         elif self.attached:
-            how = f"attached to your browser at {self.cdp_url}"
+            how = "attached to yours"
         else:
-            executable, profile = self._launches or ("Chrome", profile_dir())
-            how = f"own {Path(executable).name} on {self.cdp_url}, profile {profile}" + (
-                "" if self.process is not None and self.process.poll() is None else " (not started)"
-            )
+            how = Path(self._launches[0] if self._launches else "Chrome").name
+            if self.window_gone:
+                how += " (closed)"
         page = self.session.page if self.launched else None
         return f"on, {how}" + (f", at {page.url}" if page is not None else "")
 

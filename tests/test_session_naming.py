@@ -390,7 +390,7 @@ def test_a_typed_name_new_conversation_ctrl_c_or_exit_stops_the_request(tmp_path
         elif how == "ctrl-c":
             # No turn is running, so this is what Ctrl+C stops.
             app.controller.cancel()
-            assert notes == ["Stopped asking the model for a name."]
+            assert flashed[-1] == "Stopped asking the model for a name."
         else:
             await app.controller.names.stop_naming()
             assert task.done()

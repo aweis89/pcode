@@ -120,7 +120,7 @@ class SessionHosts:
                 )
                 return
             if entry.id == current:
-                self.transcript.note("This terminal is already showing that session.")
+                self.transcript.flash("This terminal is already showing that session.")
                 return
             await self.attach_host(entry)
             return
@@ -160,7 +160,7 @@ class SessionHosts:
         elif action == "stop":
             await self.stop_other_host(entry)
         elif entry.id == current:
-            self.transcript.note("This terminal is already showing that session.")
+            self.transcript.flash("This terminal is already showing that session.")
         else:
             await self.attach_host(entry)
 
@@ -181,7 +181,7 @@ class SessionHosts:
 
         running = [entry for entry in list_hosts() if entry.session_id == identity]
         if identity == active_id:
-            self.transcript.note("This session is already active.")
+            self.transcript.flash("This session is already active.")
         elif running:
             # Shown where it runs: resuming the saved session would continue a copy.
             await self._attach(running[0])
@@ -576,4 +576,4 @@ class SessionHosts:
         if own is not None and any(entry.id == own for entry in stale):
             await self.restart_host()
         elif not others:
-            self.transcript.note("Every session host already runs the pcode installed now.")
+            self.transcript.flash("Every session host already runs the pcode installed now.")

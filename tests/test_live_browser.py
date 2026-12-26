@@ -1183,7 +1183,7 @@ async def test_a_window_takes_over_once_it_is_open(controller, window):
     state = controller.state
     assert await controller.set_live_browser(False, "https://a.example/") == {"ok": True}
     assert window.opened == ["https://a.example/"] and window.closed == ["live"]
-    assert state.live is None and state.enabled and "own chrome" in state.describe()
+    assert state.live is None and state.enabled and "chrome" in state.describe()
     assert controller.reloads == 2  # The agent's tools drive the window now.
     refused = await controller.set_live_browser(False, "file:///etc/passwd")
     assert "isn't open" in refused["error"]

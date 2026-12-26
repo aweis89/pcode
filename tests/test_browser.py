@@ -147,7 +147,7 @@ def test_launch_turns_on_and_starts_chrome(tmp_path, fresh_state, monkeypatch):
     assert fresh_state.enabled and reloads == [1]
     # `open()` ran, so the session exists before the reload re-imports the extension.
     assert started and fresh_state.session is not None
-    assert ("info", "Started Chrome.") in notices
+    assert ("flash", "Started Chrome.") in notices
     # The port nothing answers on surfaces as a notice, not a crash.
     assert notices[-1][0] == "error"
 
@@ -515,7 +515,7 @@ def test_attach_joins_a_running_chrome_and_never_launches(fresh_state, monkeypat
     assert fresh_state.attached and fresh_state.cdp_url == "http://127.0.0.1:9222"
     assert asyncio.run(fresh_state.ensure_chrome()) == ""
     assert fresh_state.process is None
-    assert "attached to your browser" in fresh_state.describe()
+    assert "attached to yours" in fresh_state.describe()
     asyncio.run(fresh_state.close())
     assert not fresh_state.attach
 

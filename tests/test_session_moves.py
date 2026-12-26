@@ -1043,14 +1043,14 @@ def test_a_move_whose_replay_fails_still_runs_the_turn_in_the_host_once(play):
     play(scenario)
 
 
-def test_a_move_asked_for_once_idle_that_fails_is_not_retried_and_loses_nothing(play):
+def test_a_move_asked_for_once_idle_that_fails_is_not_retried_and_loses_nothing(play, banners):
     """`/new PROMPT` moves this session once idle: one try, then it stays here."""
 
     async def scenario(stage):
         app = await stage.open()
         await stage.mid_turn()
         await stage.type("/new look elsewhere")
-        await stage.seen("moves into a background host once it is idle")
+        await stage.until(lambda: any("keeps running in the background" in b for b in banners))
         assert flags(app) == {"host_when_idle"} and previous_of(app)[0] == "cccc3333"
         stage.spawn_error = OSError("no room for a host")
         stage.script.release("hang on")

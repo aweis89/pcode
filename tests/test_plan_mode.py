@@ -15,7 +15,10 @@ class FakeAPI:
         self.workspace = workspace
         self.is_worker = False
         self.notes = []
-        self.ui = SimpleNamespace(notify=lambda text, level="info": self.notes.append(text))
+        self.ui = SimpleNamespace(
+            notify=lambda text, level="info": self.notes.append(text),
+            flash=lambda text: self.notes.append(text),
+        )
         self.commands = {}
         self.tools = {}
         self.hooks = SimpleNamespace(
@@ -109,7 +112,9 @@ def test_a_marker_left_by_vault_plans_is_ignored(tmp_path):
 
 def test_plan_accepts_a_topic_beside_its_fixed_arguments(tmp_path):
     notes = []
-    ui = SimpleNamespace(notify=lambda text, level="info": notes.append(text))
+    ui = SimpleNamespace(
+        notify=lambda text, level="info": notes.append(text), flash=lambda text: notes.append(text)
+    )
     api = ExtensionAPI("plan_mode", tmp_path, ui=ui, session_dir=tmp_path / "sessions")
     plan_mode.setup(api)
     registry = CommandRegistry()

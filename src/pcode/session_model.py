@@ -183,7 +183,7 @@ class SessionModel:
         self._auto = chosen
         self._choice = Choice(chosen.model)
         self.view.session_changed()
-        self.view.note(f"{self._note(chosen.model)} Change it for this session with /model.")
+        self._tell(self._note(chosen.model))
 
     def expand_team(self) -> None:
         """Expand the team a session starts on, before its agent is built.
@@ -263,7 +263,7 @@ class SessionModel:
         if self._auto is None:
             return
         try:
-            await self.activate(AUTO, fresh=True)
+            await self.activate(AUTO)
         except Exception as error:  # noqa: BLE001 - the model in use still works.
             self.view.warning(
                 f"Auto could not pick again, so this stays on {self.model}: {error_message(error)}"
@@ -294,12 +294,12 @@ class SessionModel:
                 else f"The request in flight finishes on {previous}; the next one uses {chosen}."
             )
 
-    async def activate(self, model: str, *, save: bool = False, fresh: bool = False) -> None:
+    async def activate(self, model: str, *, save: bool = False) -> None:
         """Run the conversation on `model` from its next request.
 
         A `team:NAME` runs it on the team's lead and makes the team the
         session's; any other model drops the team. `auto` runs it on the model
-        Auto picks now. `fresh` says the conversation is empty, for the note.
+        Auto picks now.
         """
         from pcode.auto_model import is_auto, pick
         from pcode.live import AgentRuntime
@@ -366,8 +366,7 @@ class SessionModel:
             saving=factory is not None, starting=starting, recovering=recovering
         )
         self.view.session_changed()
-        note = f"{self._note(model)} {self._scope(save)}"
-        self.view.note(note if fresh else f"{note} Continuing the current conversation.")
+        self._tell(f"{self._note(model)} {self._scope(save)}")
         controller.show_startup_context()
         controller.warn_without_credentials()
 
@@ -391,11 +390,11 @@ class SessionModel:
             self.save_default()
         if was_fallback or changed or save:
             self.view.session_changed()
-            self.view.note(f"{self._note(self.model)} {self._scope(save)}")
+            self._tell(f"{self._note(self.model)} {self._scope(save)}")
         elif auto is not None:
-            self.view.note(self._note(self.model))
+            self._tell(self._note(self.model))
         else:
-            self.view.note(f"Already using {team.spec if team else self.model}.")
+            self.view.flash(f"Already using {team.spec if team else self.model}.")
 
     def _record(self, choice: Choice) -> None:
         """Write `choice` to the session's manifest, which is left as it was if that fails."""
@@ -434,6 +433,11 @@ class SessionModel:
         self.controller.persist_defaults(**updates)
         with suppress(OSError, ValueError):
             self.controller.effort.save_default()
+
+    def _tell(self, text: str) -> None:
+        """Confirm the user's own pick in passing, but keep why Auto made one."""
+        show = self.view.flash if self._auto is None else self.view.note
+        show(text)
 
     def _note(self, model: str) -> str:
         if self._auto is not None:

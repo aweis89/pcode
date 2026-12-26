@@ -1736,7 +1736,7 @@ def spawning(tmp_path: Path, loop, hosts: list) -> callable:
 
 
 @pytest.mark.in_process("moves a session running in this terminal; hosted, there is none")
-def test_a_fork_made_mid_turn_moves_this_session_into_a_host_once_idle(tmp_path, host_dir):
+def test_a_fork_made_mid_turn_moves_this_session_into_a_host_once_idle(tmp_path, host_dir, banners):
     """`/fork PROMPT` mid-turn: both run, and switching between them stops neither."""
 
     async def run():
@@ -1763,7 +1763,9 @@ def test_a_fork_made_mid_turn_moves_this_session_into_a_host_once_idle(tmp_path,
                     await until(lambda: "hang here" in script.gates)
                     pipe.send_text("/fork go\r")
                     await seen("working on it in the background")
-                    await seen("This session moves into a background host")
+                    await until(
+                        lambda: any("keeps running in the background" in b for b in banners)
+                    )
                     # Mid-turn it stays here: a turn cannot move.
                     assert not app.hosted and app.activity.busy
                     pipe.send_text("\x1e")
@@ -4900,7 +4902,7 @@ def test_controller_manage_worker_direct_actions():
         runtime=SimpleNamespace(
             agent=SimpleNamespace(root_capability=SimpleNamespace(capabilities=(cap,)))
         ),
-        view=SimpleNamespace(note=notes.append),
+        view=SimpleNamespace(note=notes.append, flash=notes.append),
     )
 
     # Message a running worker directly

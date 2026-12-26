@@ -35,7 +35,7 @@ from pcode.ui import create_prompt
         ),
     ],
 )
-def test_enable_login_is_immediate_cancellable_and_gates_prompts(outcome):
+def test_enable_login_is_immediate_cancellable_and_gates_prompts(banners, outcome):
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -185,7 +185,7 @@ def test_enable_login_is_immediate_cancellable_and_gates_prompts(outcome):
                     if outcome in {"success", "burst"}:
                         assert calls == ["queued question"]
                         assert "remote" in runtime.mcp.enabled
-                        assert "enabled for this conversation" in output.getvalue()
+                        assert "MCP 'remote' enabled." in output.getvalue()
                     else:
                         assert calls == []
                         assert runtime.mcp.enabled == {}
@@ -204,12 +204,12 @@ def test_enable_login_is_immediate_cancellable_and_gates_prompts(outcome):
                     if not task.done():
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
-        assert "No model request is made" in " ".join(output.getvalue().split())
+        assert any("Enabling MCP 'remote'" in text for text in banners)
 
     asyncio.run(run())
 
 
-def test_default_servers_enable_at_startup_and_new_without_a_browser():
+def test_default_servers_enable_at_startup_and_new_without_a_browser(banners):
     from pcode.mcp_oauth import SignInRequired
 
     path = config_path()
@@ -323,9 +323,7 @@ def test_default_servers_enable_at_startup_and_new_without_a_browser():
                     await wait_for(lambda: not app.activity.busy)
                     assert sorted(runtime.mcp.enabled) == ["local", "remote"]
                     pipe.send_text("/mcp logout remote\r")
-                    await wait_for(
-                        lambda: "signed out and disabled" in " ".join(output.getvalue().split())
-                    )
+                    await wait_for(lambda: any("signed out here" in text for text in banners))
                     await wait_for(lambda: not app.activity.busy)
                     assert ("forget", "remote") in calls
                     assert sorted(runtime.mcp.enabled) == ["local"]

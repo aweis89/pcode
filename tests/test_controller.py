@@ -198,6 +198,9 @@ class Session:
     def note(self, text: str) -> None:
         self.shown.append(("note", text))
 
+    def flash(self, text: str) -> None:
+        self.shown.append(("flash", text))
+
     def warning(self, text: str) -> None:
         self.shown.append(("warning", text))
 
@@ -334,7 +337,7 @@ def test_cancel_stops_work_then_side_questions_then_just_says_so():
 
         session = Session(asides=2)
         session.controller.cancel()
-        assert session.shown == [("note", "Stopped 2 side question(s).")]
+        assert session.shown == [("flash", "Stopped 2 side question(s).")]
 
         session = Session()
         session.activity.busy = True

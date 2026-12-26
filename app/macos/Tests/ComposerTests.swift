@@ -2036,6 +2036,18 @@ struct ComposerTests {
     }
 
     @MainActor
+    @Test func aConfirmationFromTheHostShowsAsABanner() {
+        let session = ComposerSession(
+            directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe0001", existingHostID: "cafe0001")
+        session.receive("flash", ["Plan mode off."], [:])
+        #expect(session.toast == "Plan mode off.")
+        #expect(ComposerSession.handledNotifications.contains("flash"))  // Or the host never sends it.
+        #expect(ComposerSession.readingTime("Copied.") == 3)
+        #expect(ComposerSession.readingTime(String(repeating: "a", count: 90)) == 6)
+        #expect(ComposerSession.readingTime(String(repeating: "a", count: 900)) == 8)
+    }
+
+    @MainActor
     @Test func sessionPaneSurfacesAuthFailureReasonAndClearsOnConversationReset() {
         let dir = FileManager.default.temporaryDirectory.path
         let session = ComposerSession(

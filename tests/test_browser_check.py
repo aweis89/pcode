@@ -84,13 +84,13 @@ def test_nothing_is_left_when_the_browser_writes_on(monkeypatch, tmp_path):
     def late(folder, **options):
         remove(folder, **options)
         tries.append(folder)
-        if len(tries) < 3:  # A helper puts its file back.
+        if len(tries) in (1, 3):  # A helper puts its file back, even once it was gone.
             os.mkdir(folder)
 
     monkeypatch.setattr(browser_check.shutil, "rmtree", late)
     with browser_check._scratch():
         pass
-    assert len(tries) == 3 and not list(tmp_path.iterdir())
+    assert len(tries) > 3 and not list(tmp_path.iterdir())
 
 
 def test_what_settings_reads(monkeypatch, tmp_path, capsys):

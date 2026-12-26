@@ -67,7 +67,10 @@ class FakeAPI:
         self.id = "ext.manager"
         self.is_worker = False
         self.notes = []
-        self.ui = SimpleNamespace(notify=lambda text, level="info": self.notes.append(text))
+        self.ui = SimpleNamespace(
+            notify=lambda text, level="info": self.notes.append(text),
+            flash=lambda text: self.notes.append(text),
+        )
         self.commands = {}
         self.capabilities = []
         self.hooks = SimpleNamespace(
@@ -622,7 +625,9 @@ def test_command_turns_legacy_manager_mode_on_and_off(api, tmp_path):
 
 def test_command_registers_with_free_text(tmp_path):
     notes = []
-    ui = SimpleNamespace(notify=lambda text, level="info": notes.append(text))
+    ui = SimpleNamespace(
+        notify=lambda text, level="info": notes.append(text), flash=lambda text: notes.append(text)
+    )
     real = ExtensionAPI("manager", tmp_path, ui=ui, session_dir=tmp_path / "sessions")
     manager.setup(real)
     registry = CommandRegistry()
@@ -751,7 +756,7 @@ def test_tools_build_into_an_agent(tmp_path):
     from pydantic_ai import Agent
     from pydantic_ai.models.test import TestModel
 
-    ui = SimpleNamespace(notify=lambda text, level="info": None)
+    ui = SimpleNamespace(notify=lambda text, level="info": None, flash=lambda text: None)
     real = ExtensionAPI("manager", Path(tmp_path), ui=ui, session_dir=tmp_path / "sessions")
     manager.setup(real)
     agent = Agent(TestModel(call_tools=[]), capabilities=real.capabilities())

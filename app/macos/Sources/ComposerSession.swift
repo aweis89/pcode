@@ -1265,7 +1265,7 @@ final class ComposerSession: ObservableObject {
     /// the `switch` below.
     static let handledNotifications: Set<String> = [
         "state", "session_state", "plan_changed", "aside_changed", "aside_answered",
-        "conversation_reset", "host_closed", "session_ended",
+        "conversation_reset", "host_closed", "session_ended", "flash",
     ]
 
     func receive(_ method: String, _ args: [Any], _ kwargs: [String: Any]) {
@@ -1281,6 +1281,8 @@ final class ComposerSession: ObservableObject {
                 dropUnechoedPrompts()
                 agentsPolicyRefreshToken &+= 1
             }
+        case "flash":
+            if let text = args.first as? String, !text.isEmpty { showToast(text) }
         case "session_state":
             guard let session = args.first as? [String: Any] else { return }
             applySessionState(session)
@@ -2224,13 +2226,17 @@ final class ComposerSession: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, delay), execute: work)
     }
 
-    func showToast(_ text: String, seconds: TimeInterval = 3) {
+    /// A brief confirmation above the composer. Left alone, it stays as long as it takes to read.
+    func showToast(_ text: String, seconds: TimeInterval? = nil) {
+        let seconds = seconds ?? Self.readingTime(text)
         toastWork?.cancel()
         toast = text
         let work = DispatchWorkItem { [weak self] in self?.toast = nil }
         toastWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
+
+    static func readingTime(_ text: String) -> TimeInterval { min(max(3, Double(text.count) / 15), 8) }
 
     /// Give the composer the keyboard, now or as soon as it is mounted.
     func focus() {

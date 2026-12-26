@@ -205,7 +205,7 @@ def test_the_command_sets_lists_and_clears_the_models(tmp_path, monkeypatch):
         assert subagent_models() == ["a:x", "b:y"]
         assert controller.reload_requested
         await controller.reload_extensions()
-        assert "Sub-agent models: a:x, b:y. Reloading." in output.getvalue()
+        assert "Sub-agent models: a:x, b:y." in output.getvalue()
 
         # A name that does not resolve is refused, and nothing is saved.
         await controller.run_command("/subagents a:x nope:z")

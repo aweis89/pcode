@@ -97,7 +97,7 @@ class AgentsCommands:
                 self.view.warning(eff.blocked_reason)
         from pcode.session_model import scope
 
-        self.view.note(f"Workers: {workers}. {scope(saved)}")
+        self.view.flash(f"Workers: {workers}. {scope(saved)}")
 
     def _show_model(self) -> None:
         """Show current worker model policy, effective target, and options."""
@@ -176,16 +176,13 @@ class AgentsCommands:
             if len(tokens) != 1:
                 raise ValueError(AGENTS_USAGE)
             self._change(usage=action)
-            self.view.note(
-                f"Sub-agents for this session: {action}. "
-                "Use /agents inherit to follow global settings."
-            )
+            self.view.flash(f"Sub-agents for this session: {action}.")
             return
         if action == "inherit":
             if len(tokens) != 1:
                 raise ValueError("Usage: /agents inherit")
             eff = self._change(usage=None)
-            self.view.note(f"Sub-agents for this session: inherit (effective: {eff.usage}).")
+            self.view.flash(f"Sub-agents for this session: inherit (effective: {eff.usage}).")
             return
         if action not in ("model", "effort"):
             raise ValueError(AGENTS_USAGE)

@@ -79,7 +79,7 @@ class ModelCommands:
             if self.session_model.auto is not None:
                 # Only the default changes: picking again could move this conversation.
                 self.session_model.save_default()
-                self.view.note(
+                self.view.flash(
                     f"New sessions start on Auto. This one stays on {self.session_model.model}."
                 )
                 return
@@ -145,11 +145,11 @@ class ModelCommands:
             await self.session_model.switch(AUTO, save=bool(rest))
         elif action == "off" and not rest:
             if self.session_model.auto is None:
-                self.view.note("Auto is not choosing this session's model.")
+                self.view.flash("Auto is not choosing this session's model.")
                 return
             self.session_model.leave_auto()
             self.view.session_changed()
-            self.view.note(f"Staying on {self.session_model.model}. This session only.")
+            self.view.flash(f"Staying on {self.session_model.model}. This session only.")
         elif action == "order" and rest:
             order = "" if rest == ["default"] else ",".join(rest)
             SETTINGS["auto_model_order"].validate("auto_model_order", order)
@@ -240,7 +240,7 @@ class ModelCommands:
             name = tokens[1].removeprefix(TEAM_PREFIX)
             team = save_team(name, tokens[2], tokens[3])
             self.forget_suggestions()
-            self.view.note(f"Saved model team {team.spec}: {team.lead} -> {team.worker}.")
+            self.view.flash(f"Saved model team {team.spec}: {team.lead} -> {team.worker}.")
             # The session on this team takes the new definition now; others
             # take it when they pick the team again.
             if (
@@ -268,13 +268,13 @@ class ModelCommands:
             removed = remove_team(name)
             self.forget_suggestions()
             if not removed:
-                self.view.note(f"No model team named {TEAM_PREFIX}{name}.")
+                self.view.flash(f"No model team named {TEAM_PREFIX}{name}.")
                 return
             note = f"Removed model team {TEAM_PREFIX}{name}."
             if self.session_model.team is not None and self.session_model.team.name == name:
                 note += " This session keeps it until you pick another model."
             self.view.session_changed()
-            self.view.note(note)
+            self.view.flash(note)
             return
         if action == "use":
             if len(tokens) != 2:
@@ -286,12 +286,12 @@ class ModelCommands:
             if len(tokens) != 1:
                 raise ValueError("Usage: /team off")
             if self.session_model.team is None:
-                self.view.note("No model team is active.")
+                self.view.flash("No model team is active.")
                 return
             left = self.session_model.team
             self.session_model.leave_team()
             self.view.session_changed()
-            self.view.note(f"Left team {left.spec}; staying on {self.session_model.model}.")
+            self.view.flash(f"Left team {left.spec}; staying on {self.session_model.model}.")
             return
         raise ValueError(
             "Usage: /team [list | add NAME LEAD WORKER | show NAME | remove NAME | use NAME | off]"
@@ -365,13 +365,13 @@ class ModelCommands:
                 if len(tokens) != 2:
                     raise ValueError("Usage: /chain backup clear")
                 set_profile_fallback_models(profile_id, [])
-                self.view.note(f"Cleared rate-limit backups for profile {profile_label}.")
+                self.view.flash(f"Cleared rate-limit backups for profile {profile_label}.")
                 return
             models = tokens[2:] if sub == "set" else tokens[1:]
             if not models:
                 raise ValueError("Usage: /chain backup [set MODEL1 [MODEL2 ...] | clear]")
             saved = set_profile_fallback_models(profile_id, models)
-            self.view.note(
+            self.view.flash(
                 f"Saved rate-limit backups for profile {profile_label}: {' -> '.join(saved)}."
             )
             return
@@ -383,7 +383,7 @@ class ModelCommands:
             saved = save_chain(name, models)
             self.forget_suggestions()
             self.session_model.refresh()
-            self.view.note(f"Saved fallback chain {CHAIN_PREFIX}{name}: {' -> '.join(saved)}.")
+            self.view.flash(f"Saved fallback chain {CHAIN_PREFIX}{name}: {' -> '.join(saved)}.")
             return
         if action == "show":
             if len(tokens) != 2:
@@ -410,9 +410,9 @@ class ModelCommands:
             removed = remove_chain(name)
             self.forget_suggestions()
             if removed:
-                self.view.note(f"Removed fallback chain {CHAIN_PREFIX}{name}.")
+                self.view.flash(f"Removed fallback chain {CHAIN_PREFIX}{name}.")
             else:
-                self.view.note(f"No fallback chain named {CHAIN_PREFIX}{name}.")
+                self.view.flash(f"No fallback chain named {CHAIN_PREFIX}{name}.")
             return
         raise ValueError(
             "Usage: /chain [list | add NAME MODEL1 MODEL2 ... | show NAME | remove NAME | "

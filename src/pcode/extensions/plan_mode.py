@@ -102,24 +102,19 @@ def setup(pcode) -> None:
         current = active()
         if argument == "off":
             if current is None:
-                pcode.ui.notify("Plan mode is already off.")
+                pcode.ui.flash("Plan mode is already off.")
                 return
             marker.unlink(missing_ok=True)
-            pcode.ui.notify(f"Plan mode off. The plan stays in {relative(current)}.")
+            pcode.ui.flash(f"Plan mode off. The plan stays in {relative(current)}.")
             return
         if argument == "status":
-            pcode.ui.notify(
-                f"Plan mode on: {relative(current)}" if current else "Plan mode is off."
-            )
+            pcode.ui.flash(f"Plan mode on: {relative(current)}" if current else "Plan mode is off.")
             return
         slug = topic_slug(argument) if argument else (current or latest() or "plan")
         start(slug)
         verb = "Resuming" if (plans / f"{slug}.md").exists() else "Planning in"
-        ask = "Say" if argument else "Describe the change; say"
-        pcode.ui.notify(
-            f"Plan mode on. {verb} {relative(slug)}. {ask} 'go ahead' "
-            "(or just answer its questions) when the plan looks right."
-        )
+        ask = "Say" if argument else "Describe the change, then say"
+        pcode.ui.flash(f"{verb} {relative(slug)}. {ask} 'go ahead' when it looks right.")
         # The text is the request itself, so it goes to the model now rather
         # than making the user send it again.
         return argument or None
@@ -147,7 +142,7 @@ def setup(pcode) -> None:
         if current is None:
             return "Plan mode was not on; carry on."
         marker.unlink(missing_ok=True)
-        pcode.ui.notify("Plan approved; plan mode off.")
+        pcode.ui.flash("Plan approved; plan mode off.")
         return (
             f"Plan mode off. Implement the plan in {relative(current)} now, "
             "tracking progress with write_plan, and update the file if the plan changes."

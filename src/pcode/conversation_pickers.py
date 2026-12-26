@@ -230,7 +230,7 @@ class ConversationPickers:
             links = conversation_links(tree) if has_tree else []
             message_links = conversation_links(tree, include_tools=False) if has_tree else []
         if not links:
-            self.transcript.note(
+            self.transcript.flash(
                 "No links in this side thread yet."
                 if thread
                 else "No links in this conversation yet."
@@ -286,7 +286,7 @@ class ConversationPickers:
             tree = thread_tree(thread)
         history = answers(tree) if tree is not None else []
         if not history:
-            self.transcript.note("No response to copy yet.")
+            self.transcript.flash("No response to copy yet.")
             return
         choices = history[0].snippets()
         choice = choices[0]
@@ -318,7 +318,7 @@ class ConversationPickers:
         session = self._prompt()
         tree = getattr(self.runtime, "tree", None)
         if tree is None or not tree.nodes:
-            self.transcript.note("No conversation turns yet. Send a message to start a tree.")
+            self.transcript.flash("No conversation turns yet. Send a message to start a tree.")
             return
         # Reading the tree is safe at any time; switching context is not, because
         # a running turn owns the history it would be replaced with. Browse now,

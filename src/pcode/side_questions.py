@@ -292,7 +292,7 @@ class SideQuestions:
     def cancel(self) -> int:
         """Stop the running side questions and summaries alone; a running turn carries on."""
         if stopped := self.asides.cancel():
-            self.view.note(f"Stopped {stopped} side question(s).")
+            self.view.flash(f"Stopped {stopped} side question(s).")
         return stopped + self.cancel_summaries()
 
     def _send_waiting(self, thread: str, waiting: list[tuple[str, str]]) -> None:
@@ -529,9 +529,7 @@ class SideQuestions:
             self.view.user(strip_controls(node.prompt))
             self.view.show_events((Message(strip_controls(node.response)),))
         count = f"{len(steps)} side question{'s' if len(steps) > 1 else ''}"
-        self.view.note(
-            f"Merged {count} into the conversation, which continues from the last answer."
-        )
+        self.view.flash(f"Merged {count} into the conversation.")
         self.view.session_changed()
 
     def start_summary(self, request) -> None:
@@ -542,9 +540,7 @@ class SideQuestions:
         as steering once it is ready (see `summarize_thread`).
         """
         follows = self.check_bridge(request.thread, "summary")
-        self.view.note(
-            "Summarizing the side thread; the summary goes to the model when it is ready."
-        )
+        self.view.flash("Summarizing the side thread for the model.")
         self._track_summary(self.summarize_thread(follows, request.instructions))
 
     def _track_summary(self, work) -> None:
@@ -553,7 +549,7 @@ class SideQuestions:
         def finished(task):
             self._summaries.discard(task)
             if task.cancelled():
-                self.view.note("Side thread summary stopped; nothing was sent.")
+                self.view.flash("Side thread summary stopped; nothing was sent.")
             elif (error := task.exception()) is not None:
                 self.view.error(error_message(error), title="Side thread summary failed")
 

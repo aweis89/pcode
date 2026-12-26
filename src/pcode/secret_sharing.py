@@ -197,7 +197,7 @@ async def run_command(view, argument: str) -> None:
         case ["forget", name]:
             if not STORE.forget(name):
                 raise ValueError(f"No shared secret named {name}.")
-            view.note(f"{name} forgotten. Commands already running keep their copy.")
+            view.flash(f"{name} forgotten, except by commands already running.")
             return
         case [name, *hosts]:
             # A value typed here would be in the prompt history: never echo it back.

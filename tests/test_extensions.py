@@ -355,7 +355,6 @@ def test_reload_rebuilds_the_agent_and_commands(tmp_path, monkeypatch):
         assert "ext.greeter" in ids
         text = output.getvalue()
         assert "Reloaded 1 extension" in text
-        assert "rebuilds the prompt cache" in text
 
         # Removing the file and reloading drops its command and capability.
         (user_extension_dir() / "greeter.py").unlink()
@@ -369,7 +368,7 @@ def test_reload_rebuilds_the_agent_and_commands(tmp_path, monkeypatch):
 
 
 @pytest.mark.in_process("stubs the controller's reload_extensions to record when it runs")
-def test_extension_reload_asked_mid_turn_waits_for_the_turn_to_end():
+def test_extension_reload_asked_mid_turn_waits_for_the_turn_to_end(banners):
     """`/browser attach` mid-turn: no refusal, and the agent is swapped between turns."""
     from unittest.mock import patch
 
@@ -435,10 +434,32 @@ def test_extension_reload_asked_mid_turn_waits_for_the_turn_to_end():
                     if not task.done():
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
-        assert output.getvalue().count("Extensions reload once the running work finishes.") == 1
+        assert output.getvalue().count("Takes effect when the agent finishes.") == 1
+        assert banners == []  # Where the extension's own confirmation goes.
         assert "unavailable while working" not in output.getvalue()
 
     asyncio.run(run())
+
+
+def test_only_a_typed_reload_is_confirmed_as_one(tmp_path):
+    """What else reloads says what it did, which "Reloaded" would replace."""
+    output = StringIO()
+    app = PreviewApp(console=Console(file=output), workspace=tmp_path, model="test")
+
+    async def scenario():
+        await app._initialize_runtime()
+        write_extension(user_extension_dir(), "broken", "raise RuntimeError('oops')")
+        for command in ("/subagents claude:claude-haiku-5-5", "/reload"):
+            assert "Reloaded" not in output.getvalue()
+            await app.controller.run_command(command)
+            await app.controller.reload_extensions()
+        assert "Reloaded" in output.getvalue()
+        await app.controller.reload_extensions()  # As the browser does: nothing new to say.
+        # A broken extension is news once, and again when asked.
+        assert output.getvalue().count("Extension broken") == 2
+        app.runtime.close()
+
+    asyncio.run(scenario())
 
 
 def test_disabled_extension_is_listed_but_not_imported(tmp_path):
@@ -492,7 +513,7 @@ def test_extensions_command_toggles_and_reloads(tmp_path, monkeypatch):
         assert name_list("extensions_off") == {"greeter"}
         await app.controller.reload_extensions()
         assert app.registry.find("/hello") is None
-        assert "Reloaded 0 extensions, 1 off" in output.getvalue()
+        assert "Reloaded" not in output.getvalue()  # Turning it off said enough.
         assert app.controller.extension_arguments() == ("list", "on greeter")
 
         app.handle("/extensions on greeter")
