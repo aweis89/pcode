@@ -4,12 +4,9 @@ Pcode.app reports what the user does (`gui_control`); the `gui_*` tools wait for
 took over, and say here when a wait ended early. The model hears about it at its next
 request, as it does of finished jobs. If it stopped because of the take-over, the hand-back
 starts the turn that carries on.
+
+Imported at startup, so without the agent stack: see `app_control_notes` for its other half.
 """
-
-from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import UserPromptPart
-
-from pcode.steering import run_request
 
 # The `source` the turn a hand-back started is journaled under: pcode wrote its prompt.
 HANDBACK_SOURCE = "handback"
@@ -87,10 +84,3 @@ class AppControl:
 
 
 CONTROL = AppControl()
-
-
-class AppControlNotes(AbstractCapability):
-    async def before_model_request(self, ctx, request_context):
-        if (note := CONTROL.take_note()) is not None:
-            run_request(ctx, request_context).parts.append(UserPromptPart(note))
-        return request_context

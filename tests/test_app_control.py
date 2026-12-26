@@ -9,7 +9,8 @@ from pydantic_ai.models.function import FunctionModel
 
 from pcode import app_control, gui_sandbox
 from pcode.app import PreviewApp
-from pcode.app_control import HANDBACK_SOURCE, RETURNED, TAKEN, USED, AppControl, AppControlNotes
+from pcode.app_control import HANDBACK_SOURCE, RETURNED, TAKEN, USED, AppControl
+from pcode.app_control_notes import AppControlNotes
 from pcode.ext import ExtensionUI
 from pcode.gui_sandbox import gui_sandbox_capability
 from pcode.steering import Steering
