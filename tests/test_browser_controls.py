@@ -20,13 +20,29 @@ FORM = """
 <div id=app></div><a id=away href="data:text/html,<input type=checkbox id=away>Gone">Leave</a>
 <ul id=rows><li><label><input type=checkbox class=row
   onclick="this.closest('li').remove()"> One</label>
-<li><label><input type=checkbox class=row> Two</label></ul>
+<li><label><input type=checkbox class=row> One</label></ul>
+<label><input type=checkbox id=reused
+  onclick="this.nextSibling.data = 'Next'; return false">First</label>
+<input id=card name=cardnumber value=4111111111111>
+<button id=late role=switch aria-checked=false
+  onclick="setTimeout(() => this.setAttribute('aria-checked', 'true'), 500)">Wifi</button>
+<div id=soon></div>
+<ul id=todo><li>Milk <input type=checkbox aria-label=Done onclick="this.closest('li').remove()">
+<li>Eggs <input type=checkbox aria-label=Done></ul>
+<button id=follow aria-pressed=false
+  onclick="this.innerText = 'Follow Bob'; this.ariaPressed = 'true'">Follow Ann</button>
+<div id=combo role=combobox aria-expanded=false onclick="this.ariaExpanded = 'true'">
+  <span contenteditable>5555CARD</span></div>
 <script>
   const draw = (on) => {
     app.innerHTML = `<label><input type=checkbox id=again ${on ? 'checked' : ''}> Weekly</label>`;
     again.onchange = () => draw(again.checked);
   };
   draw(false);
+  setTimeout(() => {
+    soon.innerHTML = `<p><input type=checkbox aria-label=A onclick="this.closest('p').remove()"></p>
+      <p><input type=checkbox aria-label=B checked></p>`;
+  }, 100);
   document.body.append(Object.assign(document.createElement('x-box'), {}));
   const root = document.querySelector('x-box').attachShadow({ mode: 'open' });
   root.innerHTML = '<label><input type=checkbox id=deep> In a shadow</label>';
@@ -57,22 +73,30 @@ def test_replies_say_what_became_of_the_control():
                 (tools.click("#keep"), '[The checkbox "Remember me" is now checked.]'),
                 (tools.click("text=Remember me"), '"Remember me" is now not checked.]'),
                 (tools.click(spot), '"Remember me" is now checked.]'),
-                (tools.click("#stuck"), '[The checkbox "Terms" is still not checked'),
+                (tools.click("#stuck"), '[The checkbox "Terms" is not checked, as before'),
                 (tools.type_text("#mail", "ann@example.com"), '"Email" holds what you typed.]'),
-                (tools.press_key("x", "#mail"), '"Email" now holds "'),
+                (tools.press_key("x", "#mail"), '"Email" has changed'),
                 (tools.type_text("#mail", "ann"), "the browser calls it invalid"),
                 (tools.type_text("#mail", ""), '[The field "Email" is empty.]'),
-                (tools.type_text("#pass", "hunter22"), '[The field "Password" is filled in.]'),
-                (tools.select_option("#land", ["Chad"]), '"Country" now holds "Chad".]'),
+                (
+                    tools.type_text("#pass", "hunter22"),
+                    '[The field "Password" holds what you typed.]',
+                ),
+                (tools.select_option("#land", ["Chad"]), '"Country" is now "Chad".]'),
                 (tools.click("#menu"), '[The button "More" is now expanded.]'),
                 (tools.click("#again"), '[The checkbox "Weekly" is now checked.]'),  # Drawn anew.
+                (tools.click("#late"), '[The switch "Wifi" is now checked.]'),
+                (tools.press_key("1", "#card"), '[The field "cardnumber" has changed.]'),
                 (tools.click("#deep"), '[The checkbox "In a shadow" is now checked.]'),
             ]:
                 text = await reply
                 assert said in text, text
-                assert "hunter22" not in text
-            # The next row takes this one's place: nothing is claimed about it.
-            assert "[The checkbox" not in await tools.click(".row")
+                assert "hunter22" not in text and "4111" not in text
+            # Another row takes this one's place, or its element: nothing is claimed about it.
+            for row in (".row", "#reused", "#soon input", "#todo li:first-child input", "#follow"):
+                text = await tools.click(row)
+                assert "[The checkbox" not in text and "[The button" not in text, (row, text)
+            assert "[The combobox is now expanded.]" in await tools.click("#combo")
             assert "[The checkbox" not in await tools.click("#away")
             await browser.close()
 
@@ -81,5 +105,5 @@ def test_replies_say_what_became_of_the_control():
 
 @pytest.mark.parametrize("action", ["click", "press_key"])
 def test_an_untouched_field_is_not_mentioned(action):
-    field = {"kind": "field", "name": "City", "states": {}, "value": "Lima"}
+    field = {"kind": "field", "name": "City", "states": {}, "value": "Lima", "invalid": False}
     assert describe(action, field, field, typed=None) == ""

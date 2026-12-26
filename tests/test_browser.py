@@ -862,6 +862,7 @@ def _toolset_on(fresh_state, page):
 def _fake_page(**overrides):
     quiet = {"on": lambda *_: None, "remove_listener": lambda *_: None}
     quiet["query_selector"] = AsyncMock(return_value=None)
+    quiet["locator"] = lambda _: SimpleNamespace(count=AsyncMock(return_value=0))
     page = SimpleNamespace(**{"url": "https://x/doc", "frames": [], **quiet, **overrides})
     page.frames = page.frames or [page]  # The main frame alone: no child frames.
     return page

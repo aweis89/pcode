@@ -29,6 +29,20 @@ question ("Delete this?"), it appears over the page and the agent waits for your
 One the agent sets off is dismissed, and the agent is told, so it can accept it on a
 second try.
 
+## Point at what's wrong
+
+Click the crosshair in the toolbar, then the broken part of the page. A draft lands in the
+composer for you to finish ("this is getting clipped") and send. With it go:
+
+- the element and a screenshot of it, with password and card fields shown as dots and other
+  sites' frames left out
+- the page's last few errors and failed requests, without address queries or tokens
+- on a dev server on your Mac, the component and source file, when React, Vue, Svelte or
+  Astro says which
+
+Look the draft and its screenshot over before sending: anything else on that part of the page
+is in them.
+
 ## Use a browser other than Chrome
 
 If your employer manages Chrome on your Mac, its extensions run in the browser too, and

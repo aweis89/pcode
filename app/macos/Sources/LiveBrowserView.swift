@@ -50,8 +50,8 @@ private struct LiveBrowserView: View {
             LiveBrowserToolbar(browser: browser, pane: pane)
                 .padding(.trailing, hasTabs ? 0 : PanelControls.width)
             if browser.isAsking { request.transition(.opacity) }
-            if let managed = browser.managed { managedNotice(managed) }
-            if browser.offersToSave, !browser.isAsking { saveOffer }
+            if browser.status == .live, let managed = browser.managed { managedNotice(managed) }
+            if browser.status == .live, browser.offersToSave, !browser.isAsking { saveOffer }
             ZStack {
                 LiveSurfaceHost(surface: browser.surface)
                 if browser.showsStartPage { LiveBrowserStartPage(browser: browser, project: pane.directory) }

@@ -22,9 +22,9 @@ from pcode import live_browser, live_browser_logins, live_chrome, live_passkeys
 from pcode.browser import BrowserState
 from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 from pcode.live_browser_logins import ProjectLogins
-from pcode.notifications import load_attention, message_arrived
+from pcode.notifications import load_attention, message_arrived, message_sent
 from pcode.preferences import preferences_path, save_preferences
-from pcode.steering import Steering, message_sent
+from pcode.steering import Steering
 from pcode.worker_channel import WorkerHandle, bind_worker, unbind_worker
 
 # Starts like Chrome does: it says where it listens, then stays up.

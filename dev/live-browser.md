@@ -40,7 +40,7 @@ key. Only the question of who may drive goes through the host.
   and retries a plain protocol error until the tool times out.
 - `browser_request_human` also ends when the user sends a message: it may be the answer. A
   sub-agent has no steering, so its wait counts messages sent to the session
-  (`steering.messages_sent`) and watches its own inbox.
+  (`notifications.messages_sent`) and watches its own inbox.
 - An action the user cut into stays refused until it has unwound, even if they hand
   back first.
 - Scrolling and hovering while the agent is acting do nothing, so watching is safe.
@@ -88,6 +88,14 @@ to open one profile twice, so every live browser starts on a copy.
 The app offers to save after a sign-in it can only guess at (`watchForSignIn`): the user
 pressed Return or clicked with a password filled in, and the page then stopped asking for one.
 Only whether a password field has text is read, never the text.
+
+## Pointing at an element
+
+`LiveBrowserPoint` gathers what goes in the draft. `Log.enable` and `Runtime.enable` make
+Chrome repeat what the page has logged since it loaded, so they are on only for that moment:
+sites can tell when `Runtime` stays enabled. React, Vue and Svelte leave an element's source
+on objects only the page's own scripts see, so that part is read there, and is believed only
+where it looks like a path or a component's name.
 
 ## Managed browsers
 
