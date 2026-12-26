@@ -54,6 +54,12 @@ async def test_an_agent_that_is_not_held_off_is_caught(browser, monkeypatch):
     assert "while the user was driving" in await browser_check.check(browser())
 
 
+def _running(pid: int) -> bool:
+    """Not one that has ended and only waits for its parent, or a busy init, to notice."""
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return state.stdout.strip()[:1] not in ("", "Z")
+
+
 def test_a_stopped_check_takes_its_browser_with_it(browser, tmp_path):
     environment = os.environ | {"TMPDIR": str(tmp_path), "PCODE_BROWSER_CHROME": browser()}
     command = "import sys; from pcode.browser_check import main; main(['--json'])"
@@ -64,8 +70,10 @@ def test_a_stopped_check_takes_its_browser_with_it(browser, tmp_path):
     chrome = json.loads(owners[0].read_text())["chrome"]
     checking.terminate()
     checking.wait(20)
-    with pytest.raises(ProcessLookupError):
-        os.kill(chrome, 0)
+    deadline = time.monotonic() + 10
+    while (running := _running(chrome)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not running
     assert not list(tmp_path.glob("pcode-check-*"))
 
 
