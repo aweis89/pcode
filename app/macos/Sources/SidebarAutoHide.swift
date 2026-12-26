@@ -81,6 +81,14 @@ final class SidebarAutoHide: ObservableObject {
         }
     }
 
+    /// A popover hangs off the sidebar, which would take it along if it hid.
+    var isShowingPopover = false {
+        didSet {
+            guard oldValue != isShowingPopover else { return }
+            if isShowingPopover { cancelHide() } else { scheduleHideIfPointerOutside() }
+        }
+    }
+
     /// True while the user is dragging a sidebar project folder to reorder it.
     var isDraggingFolder = false {
         didSet {
@@ -209,6 +217,7 @@ final class SidebarAutoHide: ObservableObject {
         isResizing = false
         isDropTargeted = false
         isDraggingFolder = false
+        isShowingPopover = false
         revealed = false
         dividerFocused = false
     }
@@ -220,6 +229,7 @@ final class SidebarAutoHide: ObservableObject {
             && !dividerFocused
             && !isDropTargeted
             && !isDraggingFolder
+            && !isShowingPopover
             && menuTrackingDepth == 0
             && host?.window?.attachedSheet == nil
     }

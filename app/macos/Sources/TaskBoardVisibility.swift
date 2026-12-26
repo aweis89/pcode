@@ -1,8 +1,8 @@
 import AppKit
 import Combine
 
-/// The `task_board` preference (on by default; `pcode config set task_board off` or
-/// Settings > General > Task Board). Off hides the board's entry points (title-bar button,
+/// The `task_board` preference (off until the Board extension is added: `ExtensionStore`, or
+/// `pcode config set task_board on`). Off hides the board's entry points (title-bar button,
 /// menu items, `⌥⌘B`/`⇧⌘T`, the sidebar Backlog section, `/todo`); the feature code itself
 /// stays unfenced. The retired `experimental` key that used to gate it is ignored.
 @MainActor
@@ -27,7 +27,7 @@ final class TaskBoardVisibility: ObservableObject {
     }
 
     nonisolated static func enabled(preferences: [String: Any]) -> Bool {
-        (preferences[key] as? String) != "off"
+        (preferences[key] as? String) == "on"
     }
 
     func reload() {

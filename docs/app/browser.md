@@ -1,6 +1,6 @@
 # The built-in browser
 
-Choose **Browser** at the top of the sidebar (`⌥⌘G`) to see this Space's tabs, including pages connected to sessions in its projects. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
+Press `⌥⌘G`, or [add Browser to the sidebar](sessions.md#work-side-by-side) and click its tab, to see this Space's tabs, including pages connected to sessions in its projects. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
 
 ## One field for tabs, history, the web, and the agent
 

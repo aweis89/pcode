@@ -115,7 +115,7 @@ enum SettingsSearch {
         static func login(_ provider: String) -> String { "profiles.login.\(provider)" }
         /// Prefixes of the anchors above, which pane source spells as interpolations.
         static let dynamicPrefixes = [
-            "shortcuts.", "transcript.autoExpand.", "languageServers.", "profiles.login.",
+            "shortcuts.", "transcript.autoExpand.", "languageServers.", "profiles.login.", "extensions.",
         ]
     }
 
@@ -128,8 +128,6 @@ enum SettingsSearch {
                 Entry(.general, "general.sandbox", "Sandbox new sessions", in: "Sessions",
                       ["sandbox", "seatbelt", "isolation", "isolate", "restrict writes", "credentials", "security",
                        "safe mode", "composer toolbar"]),
-                Entry(.general, "general.taskBoard", "Show the Task Board", in: "Sessions",
-                      ["tasks", "kanban", "backlog", "todo", "board"]),
                 Entry(.general, "general.menuBar", "Show in menu bar", in: "Sessions",
                       ["menu bar", "status item", "menubar", "running", "waiting", "approve"]),
                 Entry(.general, "general.doneAfter", "Move to Done after", in: "Sessions",
@@ -262,6 +260,11 @@ enum SettingsSearch {
                 }
             }
             return rows
+        case .extensions:
+            return AppExtension.allCases.map { item in
+                Entry(.extensions, item.settingsAnchor, item.title, in: "Built-in",
+                      ["add", "extension", "plugin"] + item.keywords)
+            }
         case .profiles:
             var rows: [Entry] = [
                 Entry(.profiles, "profiles.profile", "Editing profile", in: "Profile",
@@ -386,6 +389,7 @@ extension SettingsPane {
         case .profiles: ["accounts", "logins", "mcp", "environment", "secrets", "folders"]
         case .agents: ["workers", "sub-agents", "subagents", "delegation", "worker models", "limits", "quota",
                        "usage", "model teams", "advanced", "gui sandbox"]
+        case .extensions: ["plugins", "add-ons", "pages", "sidebar"]
         case .browser: ["web", "tabs", "links", "content blocking", "search engine", "extensions"]
         case .notifications: ["alerts", "banners", "sounds", "badge"]
         case .languageServers: ["lsp", "completions", "go to definition"]
