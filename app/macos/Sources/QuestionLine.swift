@@ -1,0 +1,343 @@
+import AppKit
+import SwiftUI
+
+/// Which question the global shortcut works: the one in the session in front of the user, or
+/// else the one in the floating panel. It is only taken from other apps while there is one.
+@MainActor
+final class QuestionShortcut: ObservableObject {
+    static let shared = QuestionShortcut()
+
+    /// The event whose card in its own session has the shortcut.
+    @Published private(set) var sessionCard: String?
+    private var toggleCard: (() -> Void)?
+    var panelWaiting = false { didSet { update() } }
+
+    func claim(_ id: String, toggle: @escaping () -> Void) {
+        toggleCard = toggle
+        if sessionCard != id { sessionCard = id }
+        update()
+    }
+
+    func release(_ id: String) {
+        guard sessionCard == id else { return }
+        sessionCard = nil
+        toggleCard = nil
+        update()
+    }
+
+    func press() {
+        if let toggleCard { toggleCard() } else { QuestionPanel.shared.toggle() }
+    }
+
+    private func update() {
+        GlobalHotkeys.shared.questionWaiting = panelWaiting || sessionCard != nil
+    }
+}
+
+extension QuestionDraft.Key {
+    /// A key held down, which must not answer the questions after this one.
+    @MainActor
+    static func isHeldDown(_ event: NSEvent) -> Bool {
+        event.isARepeat && !(123...126).contains(event.keyCode)
+    }
+
+    @MainActor
+    init?(_ event: NSEvent) {
+        switch event.keyCode {
+        case 126: self = .up
+        case 125: self = .down
+        case 123: self = .left
+        case 124: self = .right
+        case 36, 76: self = .enter
+        default:
+            if event.charactersIgnoringModifiers?.lowercased() == "s" {
+                self = .skip
+                return
+            }
+            guard let digit = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return nil }
+            self = .digit(digit)
+        }
+    }
+}
+
+// MARK: What a folded question shows, wherever it is
+
+/// The symbol, the short header as a tag, and the question, cut to one line.
+struct QuestionSummary: View {
+    let event: SessionAttention
+    var hidden = false
+
+    var body: some View {
+        let asked = event.asks.first
+        HStack(spacing: 8) {
+            Image(systemName: event.symbolName).font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(event.tintColor).accessibilityHidden(true)
+            if !hidden, let header = asked?.header, !header.isEmpty {
+                Text(verbatim: header)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(event.tintColor)
+                    .padding(.horizontal, 7).padding(.vertical, 2.5)
+                    .background(event.tintColor.opacity(0.16), in: Capsule())
+                    .lineLimit(1).fixedSize()
+            }
+            Text(verbatim: hidden ? "Pcode has a question" : asked?.question ?? event.message)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1).truncationMode(.tail)
+        }
+    }
+}
+
+/// The shortcut's keycap, if it works here, and the chevron: what folds and unfolds a question.
+struct QuestionFoldMark: View {
+    let open: Bool
+    let shortcut: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let shortcut {
+                QuickKeycap(key: shortcut, size: .small).accessibilityLabel("Shortcut \(shortcut)")
+            }
+            Image(systemName: open ? "chevron.up" : "chevron.down")
+                .font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
+                .frame(width: 16, height: 22).accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// The keys that work in the open card right now, or the one that turns them on.
+struct QuestionKeyHints: View {
+    @ObservedObject var draft: QuestionDraft
+    let hidden: Bool
+    let held: Bool
+    let typing: Bool
+    let shortcut: String?
+    var escape = "Later"
+
+    private var hints: [(key: String, label: String)] {
+        guard held else { return shortcut.map { [($0, "Answer with the keyboard")] } ?? [] }
+        let later = ("esc", escape)
+        if hidden { return [("↩", "Show"), later] }
+        // Return picks the highlighted answer, or moves on once there is one.
+        let next = draft.highlighted != nil && !typing
+            ? [("↩", "Choose")] : draft.canAdvance ? [("↩", draft.buttonTitle)] : []
+        if typing { return next + [later] }
+        let count = min(draft.current.options.count, 9)
+        var hints: [(String, String)] = []
+        if count > 0 { hints = [(count > 1 ? "1–\(count)" : "1", "Pick"), ("↑↓", "Move")] }
+        if draft.questions.count > 1 { hints.append(("←→", "Step")) }
+        return hints + [("⇥", "Type")] + next + [later]
+    }
+
+    var body: some View {
+        if !hints.isEmpty {
+            HStack(spacing: 12) {
+                ForEach(hints, id: \.key) { hint in
+                    HStack(spacing: 5) {
+                        QuickKeycap(key: hint.key, size: .small)
+                        Text(hint.label).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .fixedSize()
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+// MARK: In the session
+
+/// The question a session is waiting on. It folds to one line, so the transcript above can be
+/// read before answering.
+struct SessionQuestionCard: View {
+    let event: SessionAttention
+    let maxHeight: CGFloat
+    let composer: ComposerSession
+    let dismiss: () -> Void
+    @ObservedObject var draft: QuestionDraft
+    @ObservedObject var watcher: NotificationWatcher
+    @ObservedObject private var hotkeys = GlobalHotkeys.shared
+    @ObservedObject private var shortcuts = QuestionShortcut.shared
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @State private var keys = QuestionKeyCatcher.Handle()
+    @State private var held = false
+    @State private var typing = false
+
+    private var viewed: Bool { watcher.viewedSessionID == event.sessionID }
+    private var shortcut: String? {
+        shortcuts.sessionCard == event.id ? hotkeys.questionShortcut?.label : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // The same height either way, so the mouse that folded it can unfold it.
+            header.frame(height: 38)
+            if !draft.folded { details.padding(.bottom, 12) }
+        }
+        .padding(.horizontal, 14)
+        .background(QuestionKeyCatcher(handle: keys, focused: $held, key: handle))
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(surfaceColors.background)
+                .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 3))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(event.tintColor.opacity(draft.folded ? 0.6 : 0.35), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question from the agent")
+        .onChange(of: viewed, initial: true) { _, viewed in
+            if viewed {
+                QuestionShortcut.shared.claim(event.id, toggle: toggle)
+            } else {
+                QuestionShortcut.shared.release(event.id)
+            }
+        }
+        .onDisappear {
+            QuestionShortcut.shared.release(event.id)
+            // Answered, or gone some other way: the next thing typed is a message.
+            whenNothingHasTheKeyboard(in: composer.textView?.window) { composer.focus() }
+        }
+        .onChange(of: draft.step) {
+            // The field that was typed in went with its question.
+            typing = false
+            whenNothingHasTheKeyboard(in: composer.textView?.window) { keys.focus() }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Button { draft.folded ? open() : fold() } label: {
+                HStack(spacing: 8) {
+                    if draft.folded {
+                        QuestionSummary(event: event)
+                    } else {
+                        Image(systemName: event.symbolName).font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(event.tintColor).accessibilityHidden(true)
+                        Text(draft.questions.count > 1 ? "Questions" : "Question")
+                            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    QuestionFoldMark(open: !draft.folded, shortcut: shortcut)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(draft.folded ? "Open the question" : "Fold to one line and read on")
+            .accessibilityHint(draft.folded ? "Opens the answers" : "Folds to one line")
+            Button {
+                if held || typing { composer.focus() }
+                dismiss()
+            } label: {
+                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary).frame(width: 20, height: 20).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss without answering")
+            .accessibilityLabel("Dismiss question")
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let context = event.questionContext {
+                Text(verbatim: context)
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            QuestionForm(
+                draft: draft, maxAnswersHeight: maxHeight, keysLive: held, typeRequests: keys.typeRequests,
+                typingChanged: { typing = $0 }, submitted: keys.focus)
+            QuestionKeyHints(
+                draft: draft, hidden: false, held: held || typing, typing: typing, shortcut: shortcut, escape: "Fold")
+        }
+        .onExitCommand(perform: fold)
+    }
+
+    /// The shortcut: open it, then put the keyboard on it, then fold it.
+    private func toggle() {
+        if draft.folded || !(held || typing) { open() } else { fold() }
+    }
+
+    private func open() {
+        draft.folded = false
+        keys.focus()
+    }
+
+    private func fold() {
+        let hadKeyboard = held || typing
+        draft.folded = true
+        typing = false
+        if hadKeyboard { composer.focus() }
+    }
+
+    /// AppKit gives the keyboard to the window itself once the view that had it is gone.
+    private func whenNothingHasTheKeyboard(in window: NSWindow?, _ focus: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                if let window, window.firstResponder === window, composer.textView?.window === window { focus() }
+            }
+        }
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else { return false }
+        if QuestionDraft.Key.isHeldDown(event) { return true }
+        switch event.keyCode {
+        case 53: fold()
+        case 48: keys.typeRequests += 1
+        default: return QuestionDraft.Key(event).map(draft.handle) ?? false
+        }
+        return true
+    }
+}
+
+/// Takes the keyboard for a question in a session, whose window has other things to type in.
+struct QuestionKeyCatcher: NSViewRepresentable {
+    @MainActor @Observable
+    final class Handle {
+        @ObservationIgnored fileprivate weak var view: Catcher?
+        /// Bumped to move the cursor to the card's own text field.
+        var typeRequests = 0
+
+        func focus() { view?.window?.makeFirstResponder(view) }
+    }
+
+    final class Catcher: NSView {
+        var focusChanged: (Bool) -> Void = { _ in }
+        var key: (NSEvent) -> Bool = { _ in false }
+
+        override var acceptsFirstResponder: Bool { true }
+        /// Only the shortcut and a click on the card put the keyboard here.
+        override var canBecomeKeyView: Bool { false }
+
+        override func becomeFirstResponder() -> Bool {
+            focusChanged(true)
+            return true
+        }
+
+        override func resignFirstResponder() -> Bool {
+            focusChanged(false)
+            return true
+        }
+
+        override func keyDown(with event: NSEvent) {
+            if !key(event) { super.keyDown(with: event) }
+        }
+    }
+
+    let handle: Handle
+    @Binding var focused: Bool
+    let key: (NSEvent) -> Bool
+
+    func makeNSView(context: Context) -> Catcher {
+        let view = Catcher()
+        handle.view = view
+        return view
+    }
+
+    func updateNSView(_ view: Catcher, context: Context) {
+        view.key = key
+        view.focusChanged = { focused = $0 }
+    }
+}

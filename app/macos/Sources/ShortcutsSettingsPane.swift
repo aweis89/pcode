@@ -17,7 +17,7 @@ struct ShortcutsSettingsPane: View {
 
     private enum Recorder: Hashable {
         case action(ShortcutAction)
-        case global(WorkspaceSurface)
+        case global(GlobalAction)
     }
 
     var body: some View {
@@ -38,18 +38,19 @@ struct ShortcutsSettingsPane: View {
                 Section { noConflicts }
             }
             if filter == .all { QuickKeysSettings() }
-            let spaces = visibleSpaces
-            // They open workspace spaces, which only exist in workspace mode.
-            if WorkspaceMode.enabled, !spaces.isEmpty {
+            let globalActions = visibleGlobals
+            // Spaces and the question panel only exist in workspace mode.
+            if WorkspaceMode.enabled, !globalActions.isEmpty {
                 Section {
-                    ForEach(spaces, id: \.self) { space in
-                        globalRow(space)
+                    ForEach(globalActions, id: \.self) { action in
+                        globalRow(action)
                     }
                 } header: {
                     Text("Global")
                 } footer: {
-                    Text("These work from any app, bringing Pcode forward on that page. "
-                        + "They need two of ⌘, ⌥ and ⌃, and take priority over the same keys in other apps.")
+                    Text("These work from any app. The Show shortcuts bring Pcode forward on that page. "
+                        + "Answer Question opens the question at the top of the screen, and is only taken while one is waiting. "
+                        + "All need two of ⌘, ⌥ and ⌃, and take priority over the same keys in other apps.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -101,8 +102,8 @@ struct ShortcutsSettingsPane: View {
         return count == 0 ? "Conflicts" : "Conflicts (\(count))"
     }
 
-    private var visibleSpaces: [WorkspaceSurface] {
-        filter == .conflicts ? warnings.flaggedSpaces : WorkspaceSurface.allCases
+    private var visibleGlobals: [GlobalAction] {
+        filter == .conflicts ? warnings.flaggedGlobals : GlobalAction.allCases
     }
 
     private var visibleActions: [ShortcutAction] {
@@ -138,22 +139,22 @@ struct ShortcutsSettingsPane: View {
             set: { recording = $0 ? recorder : (recording == recorder ? nil : recording) })
     }
 
-    private func globalRow(_ space: WorkspaceSurface) -> some View {
-        let bound = globals.hotkey(for: space) != nil
+    private func globalRow(_ action: GlobalAction) -> some View {
+        let bound = globals.hotkey(for: action) != nil
         return LabeledContent {
             HStack(spacing: 6) {
                 ShortcutRecorder(
-                    shortcut: globals.hotkey(for: space)?.shortcut,
-                    isRecording: binding(.global(space)),
+                    shortcut: globals.hotkey(for: action)?.shortcut,
+                    isRecording: binding(.global(action)),
                     onRecord: { shortcut, keyCode in
-                        guard let shortcut, let keyCode else { return globals.set(nil, for: space) }
+                        guard let shortcut, let keyCode else { return globals.set(nil, for: action) }
                         let hotkey = GlobalHotkey(shortcut: shortcut, keyCode: keyCode)
                         guard hotkey.isSafe else { return NSSound.beep() }
-                        globals.set(hotkey, for: space)
+                        globals.set(hotkey, for: action)
                     })
                 // Same slot as the other rows' reset button, so the keycaps line up.
                 Button {
-                    globals.set(nil, for: space)
+                    globals.set(nil, for: action)
                 } label: {
                     Image(systemName: "xmark.circle")
                 }
@@ -163,13 +164,13 @@ struct ShortcutsSettingsPane: View {
                 .disabled(!bound)
             }
         } label: {
-            SettingLabel("Show \(space.rawValue.capitalized)", detail: globalWarning(for: space), detailColor: .orange)
+            SettingLabel(action.title, detail: globalWarning(for: action), detailColor: .orange)
         }
-        .settingsAnchor(SettingsSearch.Anchor.globalShortcut(space))
+        .settingsAnchor(SettingsSearch.Anchor.globalShortcut(action))
     }
 
-    private func globalWarning(for space: WorkspaceSurface) -> String? {
-        warnings.warning(for: space)
+    private func globalWarning(for action: GlobalAction) -> String? {
+        warnings.warning(for: action)
     }
 
     private func row(_ action: ShortcutAction) -> some View {
@@ -223,18 +224,18 @@ struct ShortcutWarnings {
         self.menuTitle = menuTitle ?? { store.foreignMenuItemTitle(for: $0) }
     }
 
-    func warning(for space: WorkspaceSurface) -> String? {
-        guard let hotkey = globals.hotkey(for: space) else { return nil }
-        let clashes = globals.conflicts(for: space)
+    func warning(for global: GlobalAction) -> String? {
+        guard let hotkey = globals.hotkey(for: global) else { return nil }
+        let clashes = globals.conflicts(for: global)
         if !clashes.isEmpty {
-            return "Also used by Show " + clashes.map { $0.rawValue.capitalized }.joined(separator: ", ")
+            return "Also used by " + clashes.map(\.title).joined(separator: ", ")
         }
-        if globals.failed.contains(space) {
+        if globals.failed.contains(global) {
             return "macOS refused it; another app may already use it"
         }
         // The matching Show action does the same thing, so sharing its keys is fine.
         let actions = ShortcutAction.allCases.filter {
-            $0 != space.showAction && store.shortcut(for: $0) == hotkey.shortcut
+            $0 != global.inAppAction && store.shortcut(for: $0) == hotkey.shortcut
         }
         if !actions.isEmpty {
             return "Replaces " + actions.map(\.title).joined(separator: ", ") + " in Pcode"
@@ -251,10 +252,10 @@ struct ShortcutWarnings {
             return "Also used by " + clashes.map(\.title).joined(separator: ", ")
         }
         guard let shortcut = store.shortcut(for: action) else { return nil }
-        if let space = WorkspaceSurface.allCases.first(where: {
-            $0.showAction != action && globals.hotkey(for: $0)?.shortcut == shortcut
+        if let global = GlobalAction.allCases.first(where: {
+            $0.inAppAction != action && globals.hotkey(for: $0)?.shortcut == shortcut
         }) {
-            return "Taken by the global Show \(space.rawValue.capitalized) shortcut"
+            return "Taken by the global \(global.title) shortcut"
         }
         if let title = menuTitle(shortcut) {
             return "Also the menu shortcut for \(title)"
@@ -262,15 +263,15 @@ struct ShortcutWarnings {
         return nil
     }
 
-    var flaggedSpaces: [WorkspaceSurface] {
-        includesGlobals ? WorkspaceSurface.allCases.filter { warning(for: $0) != nil } : []
+    var flaggedGlobals: [GlobalAction] {
+        includesGlobals ? GlobalAction.allCases.filter { warning(for: $0) != nil } : []
     }
 
     var flaggedActions: [ShortcutAction] {
         ShortcutAction.allCases.filter { warning(for: $0) != nil }
     }
 
-    var count: Int { flaggedSpaces.count + flaggedActions.count }
+    var count: Int { flaggedGlobals.count + flaggedActions.count }
 }
 
 /// A keycap button that, once clicked, records the next chord typed.

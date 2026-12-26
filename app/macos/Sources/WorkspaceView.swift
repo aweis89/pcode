@@ -257,9 +257,12 @@ struct WorkspaceView: View {
     @ObservedObject private var providerSetup = ProviderSetup.shared
     @ObservedObject private var extensions = ExtensionStore.shared
     @ObservedObject private var quickKeys = QuickKeysStore.shared
+    @ObservedObject private var memory = MemoryCenter.shared
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
     @State private var titleSpan: SessionTitles.Span?
+    /// Where the content card starts, for the title bar above it.
+    @State private var cardMinX: CGFloat = 0
 
     /// Room for the focused session's controls beside the names, folded.
     private var titleControlsAllowance: CGFloat {
@@ -276,7 +279,8 @@ struct WorkspaceView: View {
                 sidebarVisible: sidebar.visible, tabCount: workspace.tabs().count),
             trailing: windowWidth - WindowTitleBarMetrics.trailingClearance(
                 sessionVisible: true,
-                hasQuickKeys: quickKeys.showsHints))
+                hasQuickKeys: quickKeys.showsHints,
+                hasMemoryRequests: memory.showsButton(in: workspace)))
     }
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
@@ -285,7 +289,7 @@ struct WorkspaceView: View {
     var body: some View {
         let titles = titleSpan.flatMap { workspace.sessionTitles(in: $0, controls: titleControlsAllowance) }
         VStack(spacing: 0) {
-            WindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan)
+            WindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan, cardMinX: cardMinX)
                 .background {
                     // Its own anchor: one view can't present two `.sheet(item:)`s.
                     Color.clear.sheet(
@@ -326,6 +330,7 @@ struct WorkspaceView: View {
                         detailPane(titlesInTitleBar: titles != nil)
                             .onChange(of: titleSpan(windowWidth: totalWidth, detailMinX: detailLeadingInset),
                                       initial: true) { _, span in titleSpan = span }
+                            .onChange(of: detailLeadingInset, initial: true) { _, inset in cardMinX = inset }
                             .environment(\.pcodeDetailCovered, searchFloats)
                             .modifier(SwipeNavigationTransition(workspace: workspace))
                             .padding(.trailing, ChromeStyle.panelOuterInset)
@@ -339,6 +344,10 @@ struct WorkspaceView: View {
                                         conductorVisible: workspace.conductor.isDockedVisible
                                     )
                                 }
+                                ContinueFailedOffer(workspace: workspace)
+                                    // Below the running grid's message field.
+                                    .padding(.top, workspace.runningGrid == nil ? 10 : 52)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                                 if WorkspaceController.existing?.workspace === workspace {
                                     InAppNotificationOverlay(watcher: workspace.resources.attention.notificationWatcher)
                                         .padding(.trailing, ChromeStyle.panelOuterInset)
@@ -566,6 +575,7 @@ struct WorkspaceView: View {
         .sheet(isPresented: $workspace.showingArchivedSessions) {
             ArchivedSessionsSheet(workspace: workspace)
         }
+        .sheet(isPresented: $workspace.showingMemory) { MemorySheet(workspace: workspace) }
     }
 
     private func detailPane(titlesInTitleBar: Bool) -> some View {

@@ -53,7 +53,6 @@ final class Workspace: ObservableObject {
             if selected != oldValue {
                 pendingSplit = []
                 sessionSplit.select(selected)
-                sidebarList.holdSelectionInToDo()
             }
         }
     }
@@ -67,6 +66,7 @@ final class Workspace: ObservableObject {
     /// Every running session at once, over the split, while it is open (`RunningGrid`).
     @Published var runningGrid: RunningGrid?
     @MainActor lazy var everyoneMessage = EveryoneMessage()
+    @MainActor lazy var failedOffer = FailedSessionsOffer()
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
     @MainActor lazy var forkSpotlight = ForkSpotlight()
     /// The saved sessions a split is waiting on while their old hosts exit.
@@ -157,6 +157,7 @@ final class Workspace: ObservableObject {
     }
     /// Whether the Archived Sessions sheet is up.
     @Published var showingArchivedSessions = false
+    @Published var showingMemory = false
     /// Live background hosts not currently open in a pane, published only when the detached subset changes.
     private(set) var detachedHostStatuses: [String: HostStatus] {
         get { resources.detachedHostStatuses }
@@ -436,9 +437,6 @@ final class Workspace: ObservableObject {
         sidebarList.rowsWillMove = { [weak self] in
             self?.peek.clearHoverAndUnpinned()
             MainActor.assumeIsolated { self?.forkSpotlight.clear() }
-        }
-        sidebarList.toDoStarted = { [weak self] in
-            for workspace in self?.presentations ?? [] { workspace.sidebarList.holdSelectionInToDo() }
         }
         // Other views still observe the whole workspace.
         sidebarList.objectWillChange.sink { [weak self] _ in
@@ -1475,14 +1473,6 @@ final class Workspace: ObservableObject {
             }
         } else {
             resources.readState.restoreWarning(id)
-        }
-        if sidebarList.selectedRowKey == row.key { sidebarList.releasePosition() }
-        for workspace in presentations {
-            if done {
-                workspace.sidebarList.releaseFromToDo(row.key)
-            } else {
-                workspace.sidebarList.holdInToDo(row.key)
-            }
         }
         resources.sessionHistory.setDone(
             done, sessionID: id, needsAction: reviewItems[id]?.snapshot.status.needsAction == true)
@@ -3352,7 +3342,7 @@ final class Workspace: ObservableObject {
     /// The session area's size, measured by the view.
     var detailSize: CGSize = .zero
 
-    private func adopt(_ pane: SessionPane) {
+    func adopt(_ pane: SessionPane) {
         // The creating presentation may disappear before the first turn. Bind
         // callbacks to the long-lived owner and resolve UI targets at delivery.
         if let sharedOwner { return sharedOwner.adopt(pane) }
@@ -3435,8 +3425,7 @@ final class Workspace: ObservableObject {
             // Work resumes here, even if this turn is stopped before it counts. Commands such
             // as `/rename` aren't work. Peek may be what sent it, so leave Peek open.
             if isPrompt {
-                self.sidebarList.holdInToDo(key)
-                if let id = pane.sessionID, self.resources.sessionHistory.doneMarks[id]?.done == true {
+                if let id = pane.sessionID, self.rowFacts.isMarkedDoneOrQuiet(id, row: .pane(pane)) {
                     self.resources.sessionHistory.setDone(false, sessionID: id)
                 }
                 // Typed under the question, this is its answer, even when it joins a running turn.
@@ -3519,11 +3508,12 @@ final class Workspace: ObservableObject {
         if let old, carried { readState.forgetUnread(old) }
         if carried || pane.sessionID.map(readState.unseenIDs.contains) == true {
             markUnseen(pane)
-            if pane.id == selected { restartDwell() }
         } else if pane.unseen {
             pane.unseen = false
             sidebarList.objectWillChange.send()
         }
+        // Another session is in front now, read or not.
+        if pane.id == selected { restartDwell() }
     }
 
     /// The window became key or came on screen: the session it shows starts being read.
@@ -3544,6 +3534,7 @@ final class Workspace: ObservableObject {
     /// then is what the user has seen of it.
     func windowStoppedViewing() {
         cancelDwell()
+        MainActor.assumeIsolated { resources.attention.notificationWatcher.stoppedViewing() }
         guard let pane = selectedPane else { return }
         recordLastSeen(pane)
         if !pane.unseen, pane.unreadBoundary != nil {
@@ -3563,8 +3554,10 @@ final class Workspace: ObservableObject {
     /// next-session shortcuts never reads it.
     private func restartDwell() {
         cancelDwell()
-        guard let pane = selectedPane, isViewed(pane) else { return }
         let notificationWatcher = resources.attention.notificationWatcher
+        MainActor.assumeIsolated { notificationWatcher.stoppedViewing() }
+        guard let pane = selectedPane, isViewed(pane) else { return }
+        MainActor.assumeIsolated { notificationWatcher.viewing(sessionID: pane.sessionID ?? "") }
         if !pane.unseen {
             guard let id = pane.sessionID, notificationWatcher.isViewingSession?(id) == true,
                   notificationWatcher.history.contains(where: {

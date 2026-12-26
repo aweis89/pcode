@@ -78,7 +78,7 @@ struct AskedQuestionTests {
         #expect(sent.texts.count == 1)
     }
 
-    @Test func severalQuestionsStepThroughAndWaitForTheButton() async {
+    @Test func aPickAnyAnswerWaitsForTheButton() async {
         let (draft, sent) = draft([store, checks])
         draft.pick(0)
         #expect(draft.step == 1)
@@ -87,7 +87,7 @@ struct AskedQuestionTests {
         draft.pick(0)
         draft.pick(1)
         draft.pick(1)
-        #expect(!draft.continues)
+        #expect(draft.buttonTitle == "Done")
         #expect(sent.texts.isEmpty)
         draft.advance()
         await settle(draft)
@@ -98,15 +98,43 @@ struct AskedQuestionTests {
         let (draft, sent) = draft([store, checks])
         draft.show(1)
         draft.pick(0)
-        #expect(draft.continues)
+        #expect(draft.buttonTitle == "Next")
         draft.advance()
         #expect(draft.step == 0)
-        // The last open question: answering it stays put, ready to send.
+        // The last open question: answering it sends them all.
         draft.pick(1)
-        #expect(draft.step == 0)
-        draft.advance()
         await settle(draft)
         #expect(sent.texts == ["Which store? → Postgres\nWhich checks? → Lint"])
+    }
+
+    @Test func skippingLeavesItToTheAgent() async {
+        let (one, sentOne) = draft([store])
+        #expect(one.buttonTitle == "Skip")
+        one.pressButton()
+        await settle(one)
+        #expect(sentOne.texts == [QuestionDraft.skipped])
+
+        let (two, sentTwo) = draft([store, checks])
+        #expect(two.handle(.skip))
+        #expect(two.step == 1)
+        #expect(sentTwo.texts.isEmpty)
+        two.pick(1)
+        // Ticked answers are not thrown away by the skip key.
+        #expect(!two.handle(.skip))
+        two.pressButton()
+        await settle(two)
+        #expect(sentTwo.texts == ["Which store? → \(QuestionDraft.skipped)\nWhich checks? → Tests"])
+    }
+
+    @Test func aSkippedPartCanStillBeAnswered() async {
+        let (draft, sent) = draft([store, checks])
+        draft.skip()
+        draft.show(0)
+        draft.pick(0)
+        #expect(draft.step == 1)
+        draft.skip()
+        await settle(draft)
+        #expect(sent.texts == ["Which store? → SQLite\nWhich checks? → \(QuestionDraft.skipped)"])
     }
 
     @Test func typedWordsReplaceAPickButAddToAPickAny() {
@@ -131,7 +159,8 @@ struct AskedQuestionTests {
         await settle(draft)
         #expect(draft.phase == .failed)
         #expect(draft.answer.typed == "Neither")
-        draft.advance()
+        #expect(draft.buttonTitle == "Try Again")
+        draft.pressButton()
         await settle(draft)
         #expect(sent.texts == ["Neither", "Neither"])
     }
@@ -194,11 +223,11 @@ struct AskedQuestionTests {
     @Test func removingAnotherQuestionKeepsTheOneBeingRead() {
         let watcher = watcher()
         for id in ["a", "b", "c"] { watcher.deliver(event(id), isAppActive: false) }
-        watcher.stepPanelQuestion(by: 1)
+        watcher.showPanelQuestion(id: "b")
         #expect(watcher.panelQuestion?.id == "b")
         watcher.resolve(sessionID: "s-a")
         #expect(watcher.panelQuestion?.id == "b")
-        watcher.stepPanelQuestion(by: 5)
+        watcher.showPanelQuestion(id: "gone")
         #expect(watcher.panelQuestion?.id == "b")
         watcher.closeCard(id: "b")
         #expect(watcher.panelQuestion?.id == "c")
@@ -206,6 +235,167 @@ struct AskedQuestionTests {
         #expect(watcher.panelDepartures == 1)
         // Put away, not answered.
         #expect(!watcher.resolvedIDs.contains("b"))
+    }
+
+    @Test func aQuestionLeftUnansweredInItsSessionComesBackQuietly() {
+        let watcher = watcher()
+        var viewed = "s-a"
+        var sounds = 0
+        watcher.playQuestionSound = { sounds += 1 }
+        watcher.isViewingSession = { $0 == viewed }
+        watcher.deliver(event("a"), isAppActive: true)
+        #expect(watcher.panelQuestions.isEmpty)
+        viewed = "s-other"
+        watcher.viewing(sessionID: "s-other")
+        #expect(watcher.panelQuestions.map(\.id) == ["a"])
+        #expect(sounds == 0 && watcher.panelArrivals == 0)
+        // Back in the session, whose own card shows it.
+        viewed = "s-a"
+        watcher.viewing(sessionID: "s-a")
+        #expect(watcher.panelQuestions.isEmpty)
+        // Answered there: nothing left to come back to.
+        watcher.resolve(sessionID: "s-a")
+        watcher.viewing(sessionID: "s-other")
+        #expect(watcher.panelQuestions.isEmpty)
+    }
+
+    @Test func aQuestionPutAwayStaysAway() {
+        let watcher = watcher()
+        watcher.isViewingSession = { _ in false }
+        watcher.deliver(event("a"), isAppActive: false)
+        watcher.closeCard(id: "a")
+        watcher.viewing(sessionID: "s-a")
+        watcher.viewing(sessionID: "s-other")
+        #expect(watcher.panelQuestions.isEmpty)
+    }
+
+    /// Snoozed while its session was in front, then put away when the reminder brought it back.
+    @Test func aRemindedQuestionIsForgottenOnceSetDown() {
+        let watcher = watcher()
+        var viewed = "s-a"
+        watcher.isViewingSession = { $0 == viewed }
+        let asked = event("a")
+        watcher.deliver(asked, isAppActive: true)
+        watcher.snooze(asked, minutes: 0)
+        viewed = "s-other"
+        watcher.viewing(sessionID: "s-other")
+        #expect(watcher.panelQuestions.isEmpty)
+    }
+
+    @Test func openingTheSessionKeepsTheQuestionForLater() {
+        let watcher = watcher()
+        watcher.deliver(event("a"), isAppActive: false)
+        watcher.open(watcher.panelQuestions[0])
+        #expect(watcher.panelQuestions.isEmpty)
+        watcher.viewing(sessionID: "s-a")
+        #expect(watcher.panelQuestions.isEmpty)
+        watcher.viewing(sessionID: "")
+        #expect(watcher.panelQuestions.map(\.id) == ["a"])
+    }
+
+    // MARK: Folding and the stack
+
+    private func settle(_ disclosure: QuestionDisclosure, at state: QuestionDisclosure.State) async {
+        for _ in 0..<400 where disclosure.state != state { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test func theMouseOpensItOnlyWhileItRestsThere() async {
+        let disclosure = QuestionDisclosure(dwell: .milliseconds(10), linger: .milliseconds(10))
+        disclosure.pointer(inside: true)
+        #expect(disclosure.state == .line)
+        await settle(disclosure, at: .peek)
+        #expect(disclosure.state == .peek)
+        #expect(!disclosure.keysLive)
+        disclosure.pointer(inside: false)
+        await settle(disclosure, at: .line)
+        #expect(disclosure.state == .line)
+    }
+
+    @Test func crossingItOpensNothing() async {
+        let disclosure = QuestionDisclosure(dwell: .milliseconds(40), linger: .zero)
+        disclosure.pointer(inside: true)
+        disclosure.pointer(inside: false)
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(disclosure.state == .line)
+    }
+
+    @Test func aPressOnTheLineIsNotOvertakenByTheMouseResting() async {
+        let disclosure = QuestionDisclosure(dwell: .milliseconds(20), linger: .zero)
+        disclosure.pointer(inside: true)
+        disclosure.pressed()
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(disclosure.state == .line)
+        disclosure.hold()
+        #expect(disclosure.state == .held)
+    }
+
+    @Test func heldOpenItOutlivesTheMouseAndTakesKeys() async {
+        let disclosure = QuestionDisclosure(dwell: .milliseconds(5), linger: .zero)
+        disclosure.pointer(inside: true)
+        disclosure.hold()
+        disclosure.pointer(inside: false)
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(disclosure.state == .held)
+        #expect(disclosure.keysLive)
+        disclosure.typing = true
+        #expect(!disclosure.keysLive)
+        disclosure.fold()
+        #expect(disclosure.state == .line)
+        #expect(!disclosure.typing)
+    }
+
+    @Test func switchingKeepsEachQuestionsLetterAndDraft() {
+        let watcher = watcher()
+        for id in ["a", "b", "c"] { watcher.deliver(event(id, questions: [store]), isAppActive: false) }
+        let first = watcher.panelQuestions[0]
+        watcher.draft(for: first).type("Half an ans")
+        #expect(QuestionStack.others(watcher).listed.map(\.key) == ["b", "c"])
+        let disclosure = QuestionDisclosure()
+        disclosure.hold()
+        disclosure.choose("b", in: watcher)
+        #expect(watcher.panelQuestion?.id == "b")
+        #expect(disclosure.state == .held)
+        #expect(watcher.panelDepartures == 0)
+        #expect(QuestionStack.others(watcher).listed.map(\.key) == ["a", "c"])
+        disclosure.choose("a", in: watcher)
+        #expect(watcher.draft(for: watcher.panelQuestion!).answer.typed == "Half an ans")
+    }
+
+    @Test func theShortcutPrefersTheQuestionInFront() {
+        let shortcut = QuestionShortcut()
+        var toggles = 0
+        shortcut.claim("a") { toggles += 1 }
+        #expect(shortcut.sessionCard == "a")
+        shortcut.press()
+        #expect(toggles == 1)
+        // A card going away late doesn't take the shortcut from the one that has it now.
+        shortcut.claim("b") {}
+        shortcut.release("a")
+        #expect(shortcut.sessionCard == "b")
+        shortcut.release("b")
+        #expect(shortcut.sessionCard == nil)
+    }
+
+    @Test func whatIsViewedFollowsTheWindowInFront() {
+        let watcher = watcher()
+        var viewed: String? = "s-a"
+        watcher.isViewingSession = { $0 == viewed }
+        watcher.viewing(sessionID: "s-a")
+        #expect(watcher.viewedSessionID == "s-a")
+        // Another window going to the back leaves this one in front.
+        watcher.stoppedViewing()
+        #expect(watcher.viewedSessionID == "s-a")
+        viewed = nil
+        watcher.stoppedViewing()
+        #expect(watcher.viewedSessionID == nil)
+    }
+
+    @Test func aLongStackIsCutShort() {
+        let watcher = watcher()
+        for index in 0..<30 { watcher.deliver(event("q\(index)"), isAppActive: false) }
+        let stack = QuestionStack.others(watcher)
+        #expect(stack.listed.count == QuestionStack.limit)
+        #expect(stack.listed.count + stack.more == 29)
     }
 
     @Test func aNewerQuestionFromTheSameSessionReplacesTheOldOne() {

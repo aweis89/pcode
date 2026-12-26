@@ -60,9 +60,10 @@ enum WindowTitleBarMetrics {
     static func trailingClearance(
         sessionVisible: Bool,
         restoresSplit: Bool = false,
-        hasQuickKeys: Bool = false
+        hasQuickKeys: Bool = false,
+        hasMemoryRequests: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(1 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 1 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
+        let toggles = CGFloat(1 + (hasQuickKeys ? 1 : 0) + (hasMemoryRequests ? 1 : 0) + (sessionVisible ? 1 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
         return trailingInset + toggles
     }
 
@@ -87,7 +88,7 @@ enum WindowTitleBarMetrics {
 
 /// Custom opaque top title bar that sits in the window's traffic-light strip
 /// (`.fullSizeContentView` + hidden system title, no NSToolbar / no glass).
-/// Uses a three-zone layout: project/worktree pill on the left, centered active
+/// Uses a three-zone layout: project/worktree pill over the content card's left edge, centered active
 /// session title + activity indicator, and session controls and the panel switcher on the right.
 struct WindowTitleBar: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
@@ -96,10 +97,13 @@ struct WindowTitleBar: View {
     /// Set while the window is split and each session's name fits above it.
     let titles: SessionTitles?
     let titleSpan: SessionTitles.Span?
+    /// The content card's left edge, which the project lines up with.
+    let cardMinX: CGFloat
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
     @ObservedObject private var extensions = ExtensionStore.shared
     @ObservedObject private var quickKeys = QuickKeysStore.shared
+    @ObservedObject private var memory = MemoryCenter.shared
     @Environment(\.controlActiveState) private var controlActiveState
     @AppStorage(NotificationSettings.badgeKey) private var showBadge = true
     @AppStorage(WorkspaceSurface.orderKey) private var surfaceOrder = ""
@@ -147,7 +151,8 @@ struct WindowTitleBar: View {
         WindowTitleBarMetrics.trailingClearance(
             sessionVisible: sessionVisible,
             restoresSplit: restoresSplit,
-            hasQuickKeys: quickKeys.showsHints
+            hasQuickKeys: quickKeys.showsHints,
+            hasMemoryRequests: memory.showsButton(in: workspace)
         )
     }
 
@@ -183,7 +188,8 @@ struct WindowTitleBar: View {
                     } else {
                         ActiveSessionTitleContent(
                             pane: pane, workspace: workspace, usageStore: workspace.usageStore,
-                            leadingClearance: leading, trailingClearance: trailing)
+                            leadingClearance: leading, trailingClearance: trailing,
+                            leadingAlignment: max(0, cardMinX - leading))
                             .id(pane.id)
                     }
                 } else {
@@ -230,6 +236,7 @@ struct WindowTitleBar: View {
                     ) { workspace.toggleMaximize(workspace.focusedPane) }
                 }
                 if quickKeys.showsHints { QuickKeysButton(workspace: workspace) }
+                if memory.showsButton(in: workspace) { MemoryButton(workspace: workspace) }
                 // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
                 NotificationBell(watcher: workspace.resources.attention.notificationWatcher, workspace: workspace)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
@@ -524,6 +531,18 @@ enum TitleBarGeometry {
     /// A longer title truncates rather than costing the controls their labels.
     static let labelledTitleCap: CGFloat = 300
 
+    /// How far in the leading zone starts: `wanted`, less whatever the zones need of it. A very
+    /// long title counts only up to its cap, so that renaming a session doesn't move the
+    /// project, and the panel tabs become icons sooner for it.
+    static func leadingOffset(
+        wanted: CGFloat, availableWidth: CGFloat, leadingIdeal: CGFloat, centerIdeal: CGFloat,
+        trailingIdeal: CGFloat, spacing: CGFloat = 12
+    ) -> CGFloat {
+        let zones = [leadingIdeal, min(centerIdeal, labelledTitleCap), trailingIdeal].filter { $0 > 0 }
+        let needed = zones.reduce(0, +) + CGFloat(max(0, zones.count - 1)) * spacing
+        return max(0, min(wanted, availableWidth - needed))
+    }
+
     /// Whether the trailing controls can spell themselves out: only with room to spare, so
     /// labels never shorten the project or title. `trailingIdeal` is the width without
     /// labels and `labelWidth` what they add, so the answer doesn't depend on whether
@@ -601,6 +620,8 @@ private struct TitleBarLayout: Layout {
     var spacing: CGFloat = 12
     var showsLabels = false
     var labelWidth: CGFloat = 0
+    /// How far in the leading zone would like to start, where there is room.
+    var leadingAlignment: CGFloat = 0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let sizes = subviews.prefix(3).map { $0.sizeThatFits(.unspecified) }
@@ -625,9 +646,17 @@ private struct TitleBarLayout: Layout {
         let leadingMinWidth = leading.sizeThatFits(.zero).width
         let trailingMinWidth = trailing.sizeThatFits(.zero).width
 
+        // Judged without the labels, so their coming and going never moves the project.
+        let unlabelledTrailing = trailingSize.width - (showsLabels ? labelWidth : 0)
+        let offset = TitleBarGeometry.leadingOffset(
+            wanted: leadingAlignment, availableWidth: bounds.width, leadingIdeal: leadingSize.width,
+            centerIdeal: centerSize.width, trailingIdeal: unlabelledTrailing, spacing: spacing)
+        let minX = bounds.minX + offset
+        let width = bounds.width - offset
+
         let p = TitleBarGeometry.resolve(
-            availableWidth: bounds.width,
-            leadingInset: leadingInset,
+            availableWidth: width,
+            leadingInset: leadingInset + offset,
             trailingInset: trailingInset,
             leadingIdeal: leadingSize.width,
             centerIdeal: centerSize.width,
@@ -640,27 +669,27 @@ private struct TitleBarLayout: Layout {
         )
 
         leading.place(
-            at: CGPoint(x: bounds.minX + p.leadingX, y: bounds.midY),
+            at: CGPoint(x: minX + p.leadingX, y: bounds.midY),
             anchor: .leading,
             proposal: ProposedViewSize(width: p.leadingWidth, height: bounds.height)
         )
         center.place(
-            at: CGPoint(x: bounds.minX + p.centerX + p.centerWidth / 2, y: bounds.midY),
+            at: CGPoint(x: minX + p.centerX + p.centerWidth / 2, y: bounds.midY),
             anchor: .center,
             proposal: ProposedViewSize(width: p.centerWidth, height: bounds.height)
         )
         trailing.place(
-            at: CGPoint(x: bounds.minX + p.trailingX + p.trailingWidth, y: bounds.midY),
+            at: CGPoint(x: minX + p.trailingX + p.trailingWidth, y: bounds.midY),
             anchor: .trailing,
             proposal: ProposedViewSize(width: p.trailingWidth, height: bounds.height)
         )
 
         guard subviews.count > 3 else { return }
         let fits = TitleBarGeometry.fitsLabels(
-            availableWidth: bounds.width,
+            availableWidth: width,
             leadingIdeal: leadingSize.width,
             centerIdeal: centerSize.width,
-            trailingIdeal: trailingSize.width - (showsLabels ? labelWidth : 0),
+            trailingIdeal: unlabelledTrailing,
             labelWidth: labelWidth,
             spacing: spacing
         )
@@ -675,6 +704,7 @@ struct LabellingTitleBar<Zones: View>: View {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
     var trailingReserve: CGFloat = 0
+    var leadingAlignment: CGFloat = 0
     /// Exactly three views: leading, center, trailing.
     @ViewBuilder let zones: () -> Zones
     @State private var showsLabels = false
@@ -686,7 +716,8 @@ struct LabellingTitleBar<Zones: View>: View {
             trailingInset: trailingInset,
             trailingReserve: trailingReserve,
             showsLabels: showsLabels,
-            labelWidth: labelWidth
+            labelWidth: labelWidth,
+            leadingAlignment: leadingAlignment
         ) {
             zones()
             Color.clear
@@ -1116,6 +1147,8 @@ private struct ActiveSessionTitleContent: View {
     @Environment(\.controlActiveState) private var controlActiveState
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
+    /// From `leadingClearance` to the content card's edge.
+    var leadingAlignment: CGFloat = 0
     /// Set when the sessions' names sit above their columns (`SessionTitleStrip`): only the
     /// controls draw here.
     var controlsOnly = false
@@ -1123,6 +1156,22 @@ private struct ActiveSessionTitleContent: View {
     @AppStorage(ModelPlacement.key) private var placement = ModelPlacement.aboveEditor
     @State private var wasRunning = false
     @State private var usageClock = Date()
+    @StateObject private var checkout = CheckoutWatch()
+    @ObservedObject private var watch: WorkWatch
+
+    init(
+        pane: SessionPane, workspace: Workspace, usageStore: UsageStore, leadingClearance: CGFloat,
+        trailingClearance: CGFloat, leadingAlignment: CGFloat = 0, controlsOnly: Bool = false
+    ) {
+        self.pane = pane
+        self.workspace = workspace
+        self.usageStore = usageStore
+        self.leadingClearance = leadingClearance
+        self.trailingClearance = trailingClearance
+        self.leadingAlignment = leadingAlignment
+        self.controlsOnly = controlsOnly
+        watch = pane.workWatch
+    }
 
     private static let usageRefreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
@@ -1142,6 +1191,13 @@ private struct ActiveSessionTitleContent: View {
         savedInfo?.worktreeName ?? pane.worktreeName
     }
 
+    /// A session in a worktree has its branch to itself. Any other runs in the project's own
+    /// checkout, whose branch can be switched. Conductor works on no branch.
+    private var ownsWorktree: Bool { !(worktreeName ?? "").isEmpty }
+    private var followsCheckout: Bool { !controlsOnly && !ownsWorktree && !pane.composer.isConductor }
+    private var branchLabel: String? { ownsWorktree ? worktreeName : followsCheckout ? checkout.branch : nil }
+    private var pullRequest: BranchPRs.Entry? { ownsWorktree ? watch.branchPR : checkout.pullRequest }
+
     private var projectPill: some View {
         HStack(spacing: 4.5) {
             Text(projectName)
@@ -1149,23 +1205,27 @@ private struct ActiveSessionTitleContent: View {
                 .foregroundStyle(.secondary.opacity(0.85))
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if let worktreeName, !worktreeName.isEmpty {
+                .allowsHitTesting(false)
+                // The stack would otherwise share its width out evenly, and cut a branch that fits.
+                .layoutPriority(1)
+            if let branchLabel {
                 Text("/")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
-                Text(worktreeName)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(.secondary.opacity(0.72))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .allowsHitTesting(false)
+                    .layoutPriority(1)
+                BranchMenuButton(
+                    name: branchLabel, canSwitch: !ownsWorktree, project: workspace.projectPath(for: pane),
+                    pullRequest: pullRequest, pane: pane, workspace: workspace)
+                    // Its padding is for the highlight, not to stand off the slash.
+                    .padding(.leading, -4)
             }
         }
         .padding(.horizontal, 4)
-        .allowsHitTesting(false)
     }
 
-    /// The project, then what the session changed in it. Without room for both, the project's
-    /// name shortens before the status does.
+    /// The project, its branch's pull request, then what the session changed. Without room for
+    /// all, the branch's name shortens first, then the link goes: the changes' card has it too.
     private var leadingCluster: some View {
         HStack(spacing: 6) {
             projectPill
@@ -1174,8 +1234,15 @@ private struct ActiveSessionTitleContent: View {
                 .clipped()
             // A split's names carry their own, each above its column.
             if !workspace.namesPanes {
+                if let entry = pullRequest, let pr = entry.pr {
+                    ViewThatFits(in: .horizontal) {
+                        BranchPRLink(pr: pr, checkedAt: entry.checkedAt, showsStatus: !ownsWorktree)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .layoutPriority(0.5)
+                }
                 SteadyIdealWidth(minIdeal: 170) {
-                    WorkTitleStatus(pane: pane, workspace: workspace)
+                    WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
                 }
                 .layoutPriority(1)
             }
@@ -1250,7 +1317,8 @@ private struct ActiveSessionTitleContent: View {
                 leadingInset: leadingClearance,
                 trailingInset: trailingClearance,
                 trailingReserve: controls
-                    ? WindowTitleBarMetrics.minControlsWidth(modelInTitleBar: placement == .titleBar) : 0
+                    ? WindowTitleBarMetrics.minControlsWidth(modelInTitleBar: placement == .titleBar) : 0,
+                leadingAlignment: leadingAlignment
             ) {
                 leadingCluster
                     .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
@@ -1281,6 +1349,14 @@ private struct ActiveSessionTitleContent: View {
         Group { zones }
         .padding(.leading, leadingClearance)
         .padding(.trailing, trailingClearance)
+        .task(id: followsCheckout ? [workspace.projectPath(for: pane), pane.workDirectory] : []) {
+            guard followsCheckout else { return }
+            await checkout.follow(project: workspace.projectPath(for: pane), directory: pane.workDirectory)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pcodeBranchChanged)) { _ in
+            guard followsCheckout else { return }
+            Task { await checkout.look(at: pane.workDirectory) }
+        }
         .onAppear {
             wasRunning = pane.activity == .running
             usageClock = Date()

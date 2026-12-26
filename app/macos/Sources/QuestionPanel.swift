@@ -4,14 +4,17 @@ import SwiftUI
 
 /// Questions from any session, at the top of the screen and over whatever app is in front.
 ///
+/// A question arrives as one line, so it covers little of what is being read. Resting the mouse
+/// on it opens the card for as long as the mouse stays; a click or the global shortcut keeps it
+/// open. Others waiting are stacked behind the line, and listed under the open card.
+///
 /// It never takes the keyboard by itself, so nothing typed into another app can answer a
-/// question. A click in it does take the keyboard, without bringing Pcode forward, and
-/// putting it away gives the keyboard back. One card shows at a time, and a question that
-/// arrives meanwhile waits behind it instead of replacing what is being read.
+/// question. A click in it or the shortcut does, without bringing Pcode forward, and folding it
+/// or putting the question away gives the keyboard back.
 @MainActor
 final class QuestionPanel {
     static let shared = QuestionPanel()
-    static let width: CGFloat = 460
+    static let width: CGFloat = 480
     /// Clear room around the card for its shadow.
     static let margin: CGFloat = 28
 
@@ -32,7 +35,9 @@ final class QuestionPanel {
             .sink { [weak self, weak watcher] _ in
                 MainActor.assumeIsolated {
                     guard let self, let watcher else { return }
-                    if watcher.panelQuestions.isEmpty { self.hide() } else { self.show(watcher) }
+                    let waiting = !watcher.panelQuestions.isEmpty
+                    if waiting { self.show(watcher) } else { self.hide() }
+                    QuestionShortcut.shared.panelWaiting = waiting
                 }
             }
             .store(in: &subscriptions)
@@ -41,6 +46,12 @@ final class QuestionPanel {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.panel?.releaseKeyboard() } }
             .store(in: &subscriptions)
+    }
+
+    /// The global shortcut: open the question with the keyboard on it, or fold it again.
+    func toggle() {
+        guard let panel, panel.isVisible else { return }
+        panel.toggle()
     }
 
     private func show(_ watcher: NotificationWatcher) {
@@ -77,9 +88,8 @@ final class QuestionPanel {
 
     private final class Panel: NSPanel {
         private let watcher: NotificationWatcher
-        /// Whether the reader clicked in the panel for the question it shows. Until then keys
-        /// answer nothing, even if the panel is still the key window from the last one.
-        private var engaged = false
+        private let disclosure = QuestionDisclosure()
+        private var disclosing: AnyCancellable?
         var anchor: NSScreen? { didSet { place(height: frame.height) } }
 
         init(watcher: NotificationWatcher) {
@@ -98,11 +108,32 @@ final class QuestionPanel {
             title = "Question from Pcode"
             setAccessibilitySubrole(.floatingWindow)
             let host = Host(rootView: AnyView(
-                QuestionPanelView(watcher: watcher) { [weak self] height in self?.place(height: height) }
+                QuestionPanelView(watcher: watcher, disclosure: disclosure) { [weak self] height in self?.place(height: height) }
                     .pcodePalette()))
             // Sized by `place`, which keeps the top edge where it is as the card grows.
             host.sizingOptions = []
+            host.pointer = { [weak self] inside in self?.disclosure.pointer(inside: inside) }
             contentView = host
+            disclosing = disclosure.$state.removeDuplicates().dropFirst().sink { [weak self] state in
+                MainActor.assumeIsolated { self?.disclosed(state) }
+            }
+        }
+
+        private func disclosed(_ state: QuestionDisclosure.State) {
+            switch state {
+            case .line: handBackKeyboard()
+            case .peek: break
+            case .held: if !isKeyWindow { makeKeyAndOrderFront(nil) }
+            }
+        }
+
+        func toggle() {
+            guard disclosure.state != .held else { return disclosure.fold() }
+            // Asking for it by name is asking to see it, as clicking Show Question is.
+            watcher.revealedQuestionID = watcher.panelQuestion?.id
+            disclosure.hold()
+            // Becoming key puts the cursor in the text field, where numbers would be typed.
+            makeFirstResponder(nil)
         }
 
         override var canBecomeKey: Bool { true }
@@ -113,8 +144,11 @@ final class QuestionPanel {
             let screen = NSScreen.screens.first { $0 == anchor } ?? NSScreen.main
             guard let visible = screen?.visibleFrame else { return }
             let top = visible.maxY - 8 + QuestionPanel.margin
+            // In the corner it is out of the way of text, open or not.
+            let centered = UserDefaults.standard.bool(forKey: NotificationSettings.questionsCenteredKey)
+            let x = centered ? visible.midX - frame.width / 2 : visible.maxX - 8 + QuestionPanel.margin - frame.width
             setFrame(
-                NSRect(x: (visible.midX - frame.width / 2).rounded(), y: top - height, width: frame.width, height: height),
+                NSRect(x: x.rounded(), y: top - height, width: frame.width, height: height),
                 display: true)
         }
 
@@ -128,9 +162,19 @@ final class QuestionPanel {
             }
         }
 
-        /// The question clicked in is gone. Whoever types next is typing in their own app.
+        /// The question on show is gone. Whoever types next is typing in their own app.
         func releaseKeyboard() {
-            engaged = false
+            disclosure.reset()
+            handBackKeyboard()
+        }
+
+        /// A click in another window has already taken the keyboard, and is back to reading there.
+        override func resignKey() {
+            super.resignKey()
+            if disclosure.state == .held { disclosure.fold() }
+        }
+
+        private func handBackKeyboard() {
             guard isKeyWindow else { return }
             // Ordering out is what hands the keyboard back; `resignKey` only tells this window.
             orderOut(nil)
@@ -138,13 +182,15 @@ final class QuestionPanel {
         }
 
         override func sendEvent(_ event: NSEvent) {
-            if event.type == .leftMouseDown { engaged = true }
+            if event.type == .leftMouseDown { disclosure.pressed() }
             if event.type == .keyDown, handleKey(event) { return }
             super.sendEvent(event)
+            // A click that opened nothing, on a line still sliding in, must not keep the keyboard.
+            if event.type == .leftMouseUp, disclosure.state == .line { handBackKeyboard() }
         }
 
         private func handleKey(_ event: NSEvent) -> Bool {
-            guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+            guard event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
                   let question = watcher.panelQuestion else { return false }
             let editor = firstResponder as? NSTextView
             if editor?.hasMarkedText() == true { return false }
@@ -152,54 +198,192 @@ final class QuestionPanel {
                 watcher.closeCard(id: question.id)
                 return true
             }
-            guard engaged, editor == nil,
-                  NotificationSettings().previews || watcher.revealedQuestionID == question.id,
-                  let key = Self.key(for: event) else { return false }
-            return watcher.draft(for: question).handle(key)
-        }
-
-        private static func key(for event: NSEvent) -> QuestionDraft.Key? {
-            switch event.keyCode {
-            case 126: return .up
-            case 125: return .down
-            case 123: return .left
-            case 124: return .right
-            case 36, 76: return .enter
-            default: return event.charactersIgnoringModifiers.flatMap { Int($0) }.map { .digit($0) }
+            guard disclosure.state == .held, editor == nil else { return false }
+            if QuestionDraft.Key.isHeldDown(event) { return true }
+            if let other = event.charactersIgnoringModifiers.flatMap({ letter in
+                QuestionStack.others(watcher).listed.first { $0.key == letter.lowercased() }
+            }) {
+                disclosure.choose(other.event.id, in: watcher)
+                return true
             }
+            guard let key = QuestionDraft.Key(event) else { return false }
+            guard NotificationSettings().previews || watcher.revealedQuestionID == question.id else {
+                if key == .enter { watcher.revealedQuestionID = question.id }
+                return key == .enter
+            }
+            return watcher.draft(for: question).handle(key)
         }
     }
 
     /// The panel is rarely key, and the first click should still land.
     private final class Host: NSHostingView<AnyView> {
+        var pointer: (Bool) -> Void = { _ in }
+        private var tracking: NSTrackingArea?
+
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            guard tracking == nil else { return }
+            // `activeAlways`: another app is usually the one in front.
+            let area = NSTrackingArea(
+                rect: .zero, options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self)
+            addTrackingArea(area)
+            tracking = area
+        }
+
+        // Only a move opens it, not a line sliding in under a mouse at rest.
+        override func mouseMoved(with event: NSEvent) {
+            super.mouseMoved(with: event)
+            let margin = QuestionPanel.margin
+            pointer(bounds.insetBy(dx: margin, dy: margin).contains(convert(event.locationInWindow, from: nil)))
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            super.mouseExited(with: event)
+            // SwiftUI's own areas, one per hoverable row, report here too.
+            if event.trackingArea === tracking { pointer(false) }
+        }
+    }
+}
+
+/// How much of the waiting question shows.
+@MainActor
+final class QuestionDisclosure: ObservableObject {
+    enum State {
+        /// One line.
+        case line
+        /// The card, for as long as the mouse rests on it.
+        case peek
+        /// The card, with the keyboard, until it is folded or left for another window.
+        case held
+    }
+
+    @Published private(set) var state = State.line
+    /// The cursor is in the card's text field, so keys are words rather than picks.
+    @Published var typing = false
+    /// The question the reader switched to, which needs none of an arriving one's caution.
+    private(set) var chosenID: String?
+
+    private let dwell: Duration
+    private let linger: Duration
+    private var inside = false
+    private var pending: Task<Void, Never>?
+
+    /// `dwell`: rest this long to open, so crossing it on the way to the menu bar doesn't.
+    /// `linger`: how long it survives the mouse slipping off.
+    init(dwell: Duration = .milliseconds(180), linger: Duration = .milliseconds(350)) {
+        self.dwell = dwell
+        self.linger = linger
+    }
+
+    var keysLive: Bool { state == .held && !typing }
+
+    func pointer(inside: Bool) {
+        guard inside != self.inside else { return }
+        self.inside = inside
+        pending?.cancel()
+        let (from, to, delay) = inside ? (State.line, State.peek, dwell) : (State.peek, State.line, linger)
+        guard state == from else { return }
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.state == from else { return }
+            self.move(to: to)
+        }
+    }
+
+    func hold() { move(to: .held) }
+
+    /// A press on the open card keeps it open. One on the line is a click under way, and opening
+    /// just then would take away the button it is on.
+    func pressed() {
+        pending?.cancel()
+        if state == .peek { hold() }
+    }
+
+    /// Back to one line. A mouse still on it has to leave before it opens the card again.
+    func fold() { move(to: .line) }
+
+    /// Another question takes the place of the one that was open, as a line of its own.
+    func reset() {
+        inside = false
+        chosenID = nil
+        fold()
+    }
+
+    func choose(_ id: String, in watcher: NotificationWatcher) {
+        chosenID = id
+        typing = false
+        watcher.showPanelQuestion(id: id)
+    }
+
+    private func move(to state: State) {
+        pending?.cancel()
+        if state == .line { typing = false }
+        guard state != self.state else { return }
+        withAnimation(Motion.disclosure(reduceMotion: Motion.appKitReduceMotion)) { self.state = state }
+    }
+}
+
+/// The questions waiting besides the one on show, each with the letter that switches to it.
+/// A letter belongs to a place in the queue, so switching back and forth doesn't move it.
+@MainActor
+enum QuestionStack {
+    static let limit = 4
+
+    struct Item: Identifiable {
+        let key: String
+        let event: SessionAttention
+        var id: String { event.id }
+    }
+
+    static func others(_ watcher: NotificationWatcher) -> (listed: [Item], more: Int) {
+        let current = watcher.panelQuestion?.id
+        let all = zip("abcdefghijklmnopqrstuvwxyz", watcher.panelQuestions)
+            .map { Item(key: String($0), event: $1) }
+            .filter { $0.event.id != current }
+        let listed = Array(all.prefix(limit))
+        return (listed, max(watcher.panelQuestions.count - 1 - listed.count, 0))
     }
 }
 
 struct QuestionPanelView: View {
     /// A card sliding in under a click meant for something else must not take it as an answer.
     static let armDelay: Duration = .milliseconds(400)
+    static let lineHeight: CGFloat = 40
 
     @ObservedObject var watcher: NotificationWatcher
+    @ObservedObject var disclosure: QuestionDisclosure
     let resize: (CGFloat) -> Void
+    @ObservedObject private var hotkeys = GlobalHotkeys.shared
+    @ObservedObject private var keys = QuestionShortcut.shared
     @AppStorage(NotificationSettings.previewsKey) private var previews = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shownID: String?
     @State private var armedID: String?
+    @State private var glows = 0
+
+    /// None while the shortcut belongs to the question in the session in front.
+    private var shortcut: String? { keys.sessionCard == nil ? hotkeys.questionShortcut?.label : nil }
+    private var open: Bool { disclosure.state != .line }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 6) {
             if let event = watcher.panelQuestion {
                 card(event)
                     .id(event.id)
-                    .offset(y: shownID == event.id || reduceMotion ? 0 : -14)
+                    // Out from under the menu bar.
+                    .offset(y: shownID == event.id || reduceMotion ? 0 : -Self.lineHeight - 8)
                     .opacity(shownID == event.id ? 1 : 0)
                     .allowsHitTesting(armedID == event.id)
+                if open { others }
             }
         }
         // Not the card's own `task` or `onDisappear`: handing the keyboard back orders the panel
         // out for a moment, which ends both while the card stays.
         .onChange(of: watcher.panelQuestion?.id, initial: true) { _, id in arrive(id) }
+        .onChange(of: watcher.panelArrivals, initial: true) { _, count in if count > 0 { glows += 1 } }
         .padding(QuestionPanel.margin)
         .frame(width: QuestionPanel.width + QuestionPanel.margin * 2)
         .fixedSize(horizontal: false, vertical: true)
@@ -212,6 +396,11 @@ struct QuestionPanelView: View {
     private func arrive(_ id: String?) {
         armedID = nil
         guard let id else { return shownID = nil }
+        if disclosure.chosenID == id {
+            shownID = id
+            armedID = id
+            return
+        }
         withAnimation(.snappy(duration: Motion.scaled(0.28))) { shownID = id }
         Task { @MainActor in
             try? await Task.sleep(for: Self.armDelay)
@@ -219,10 +408,137 @@ struct QuestionPanelView: View {
         }
     }
 
+    private func isHidden(_ event: SessionAttention) -> Bool {
+        !previews && watcher.revealedQuestionID != event.id
+    }
+
+    // MARK: The card, folded or open
+
     private func card(_ event: SessionAttention) -> some View {
-        let hidden = !previews && watcher.revealedQuestionID != event.id
-        return VStack(alignment: .leading, spacing: 10) {
-            header(event, hidden: hidden)
+        let hidden = isHidden(event)
+        return VStack(alignment: .leading, spacing: 0) {
+            // The same height either way, so what the mouse is on stays under it.
+            Group {
+                if open { header(event, hidden: hidden) } else { line(event, hidden: hidden) }
+            }
+            .frame(height: Self.lineHeight)
+            if open {
+                details(event, hidden: hidden).padding(.bottom, 12).transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 12)
+        .background { surface(tint: open ? 0.04 : 0.16) }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.pcodeAttention.opacity(open ? 0.45 : 0.8), lineWidth: 1.5))
+        .background { if !open { stackEdges } }
+        .padding(.bottom, open ? 0 : CGFloat(edgeCount) * 5)
+        .background { glow }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question from Pcode")
+    }
+
+    private func surface(tint: Double) -> some View {
+        shape.fill(.regularMaterial).overlay(shape.fill(Color.pcodeAttention.opacity(tint)))
+    }
+
+    /// Lights up twice as a question comes in, which one line alone could let you miss.
+    private var glow: some View {
+        shape.fill(Color.black.opacity(0.001))
+            .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
+            .overlay {
+                shape.stroke(Color.pcodeAttention, lineWidth: 5).blur(radius: 7)
+                    .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? 0 : glows) { view, light in
+                        view.opacity(light)
+                    } keyframes: { _ in
+                        CubicKeyframe(1, duration: 0.35)
+                        CubicKeyframe(0.15, duration: 0.45)
+                        CubicKeyframe(1, duration: 0.45)
+                        CubicKeyframe(0, duration: 0.9)
+                    }
+            }
+    }
+
+    private var edgeCount: Int { min(watcher.panelQuestions.count - 1, 2) }
+
+    /// The lower edges of the questions behind this one.
+    private var stackEdges: some View {
+        ZStack {
+            ForEach((1...2).reversed(), id: \.self) { depth in
+                if depth <= edgeCount {
+                    surface(tint: 0.1)
+                        .overlay(shape.strokeBorder(Color.pcodeAttention.opacity(0.6)))
+                        .padding(.horizontal, CGFloat(depth) * 10)
+                        .offset(y: CGFloat(depth) * 5)
+                }
+            }
+        }
+        // The line in front is translucent, and they would show through it.
+        .mask { OutsideShape(shape: shape).fill(style: FillStyle(eoFill: true)) }
+        .accessibilityHidden(true)
+    }
+
+    private func line(_ event: SessionAttention, hidden: Bool) -> some View {
+        let waiting = watcher.panelQuestions.count - 1
+        return HStack(spacing: 8) {
+            Button { disclosure.hold() } label: {
+                HStack(spacing: 8) {
+                    QuestionSummary(event: event, hidden: hidden)
+                    Spacer(minLength: 4)
+                    if waiting > 0 {
+                        Text("+\(waiting)").font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .help("\(waiting) more waiting")
+                            .accessibilityLabel("\(waiting) more waiting")
+                    }
+                    QuestionFoldMark(open: false, shortcut: shortcut)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(hidden ? "Open the question" : source(event))
+            .accessibilityHint("Opens the answers")
+            closeButton(event)
+        }
+    }
+
+    private func closeButton(_ event: SessionAttention) -> some View {
+        Button { watcher.closeCard(id: event.id) } label: {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                .frame(width: 22, height: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Answer later. It stays in the Inbox.")
+        .accessibilityLabel("Answer later")
+    }
+
+    private func source(_ event: SessionAttention) -> String {
+        let label = watcher.sessionLabel?(event.sessionID)
+        return event.cardSource(project: label?.project, sessionTitle: label?.title)
+    }
+
+    private func header(_ event: SessionAttention, hidden: Bool) -> some View {
+        let source = source(event)
+        return HStack(spacing: 8) {
+            Image(systemName: event.symbolName).font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(event.tintColor)
+                .accessibilityHidden(true)
+            Text(verbatim: hidden ? "Pcode has a question" : source)
+                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).help(hidden ? "" : source)
+            Spacer(minLength: 4)
+            Button { disclosure.fold() } label: {
+                QuestionFoldMark(open: true, shortcut: shortcut)
+            }
+            .buttonStyle(.plain)
+            .help("Fold to one line")
+            .accessibilityLabel("Fold to one line")
+            closeButton(event)
+        }
+    }
+
+    private func details(_ event: SessionAttention, hidden: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             if hidden {
                 Button("Show Question") { watcher.revealedQuestionID = event.id }
             } else {
@@ -231,56 +547,15 @@ struct QuestionPanelView: View {
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                QuestionForm(draft: watcher.draft(for: event), maxAnswersHeight: 380)
+                QuestionForm(
+                    draft: watcher.draft(for: event), maxAnswersHeight: 380, keysLive: disclosure.keysLive,
+                    typingChanged: { disclosure.typing = $0 })
             }
             footer(event)
+            QuestionKeyHints(
+                draft: watcher.draft(for: event), hidden: hidden, held: disclosure.state == .held,
+                typing: disclosure.typing, shortcut: shortcut)
         }
-        .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.13)))
-        .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Question from Pcode")
-    }
-
-    private func header(_ event: SessionAttention, hidden: Bool) -> some View {
-        let label = watcher.sessionLabel?(event.sessionID)
-        let source = event.cardSource(project: label?.project, sessionTitle: label?.title)
-        return HStack(spacing: 7) {
-            Image(systemName: event.symbolName).font(.system(size: 13)).foregroundStyle(event.tintColor)
-                .accessibilityHidden(true)
-            Text(verbatim: hidden ? "Pcode has a question" : source)
-                .lineLimit(1).truncationMode(.middle).help(hidden ? "" : source)
-            Spacer(minLength: 8)
-            if watcher.panelQuestions.count > 1 { pager }
-            Button { watcher.closeCard(id: event.id) } label: {
-                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                    .frame(width: 22, height: 22).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Answer later (Esc). It stays in the Inbox.")
-            .accessibilityLabel("Answer later")
-        }
-        .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
-    }
-
-    private var pager: some View {
-        let index = watcher.panelQuestions.firstIndex { $0.id == watcher.panelQuestion?.id } ?? 0
-        return HStack(spacing: 1) {
-            step("chevron.left", "Previous question", by: -1, disabled: index == 0)
-            Text("\(index + 1) of \(watcher.panelQuestions.count)").monospacedDigit()
-            step("chevron.right", "Next question", by: 1, disabled: index == watcher.panelQuestions.count - 1)
-        }
-    }
-
-    private func step(_ symbol: String, _ label: String, by offset: Int, disabled: Bool) -> some View {
-        Button { watcher.stepPanelQuestion(by: offset) } label: {
-            Image(systemName: symbol).font(.system(size: 9.5, weight: .bold))
-                .frame(width: 20, height: 22).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.35 : 1)
-        .help(label).accessibilityLabel(label)
     }
 
     private func footer(_ event: SessionAttention) -> some View {
@@ -302,5 +577,50 @@ struct QuestionPanelView: View {
         .buttonStyle(.plain)
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(.secondary)
+    }
+
+    // MARK: The rest of the stack
+
+    private var others: some View {
+        let stack = QuestionStack.others(watcher)
+        return VStack(spacing: 5) {
+            ForEach(stack.listed) { item in
+                Button { disclosure.choose(item.event.id, in: watcher) } label: {
+                    HStack(spacing: 8) {
+                        QuestionSummary(event: item.event, hidden: isHidden(item.event))
+                        Spacer(minLength: 4)
+                        if disclosure.keysLive {
+                            QuickKeycap(key: item.key, size: .small, highlighted: true).accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background { surface(tint: 0.08) }
+                    .overlay(shape.strokeBorder(Color.pcodeAttention.opacity(0.35)))
+                    .contentShape(shape)
+                }
+                .buttonStyle(.plain)
+                .help(isHidden(item.event) ? "Switch to this question" : source(item.event))
+                .accessibilityHint("Switches to this question")
+            }
+            if stack.more > 0 {
+                Text("\(stack.more) more waiting")
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(.regularMaterial, in: Capsule())
+            }
+        }
+        .transition(.opacity)
+    }
+}
+
+/// Everything around `shape`, filled even-odd.
+private struct OutsideShape<Inner: Shape>: Shape {
+    let shape: Inner
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect.insetBy(dx: -40, dy: -40))
+        path.addPath(shape.path(in: rect))
+        return path
     }
 }

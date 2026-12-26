@@ -273,6 +273,8 @@ private struct SidebarSessionList: View, Equatable {
     @AppStorage("PCodeSidebarDoneCollapsed") private var doneCollapsed = true
     @AppStorage("PCodeSidebarDoneHeight") private var doneCustomHeight: Double = 0
     @State private var layoutHeight: CGFloat = 0
+    /// `RunningFooter.revealedRowKey`, forgotten when another session is selected.
+    @State private var revealedRunningKey: String?
     @State private var heightCache = SidebarHeightCache()
 
     init(workspace: Workspace, folderDrag: SidebarFolderDragState, spaceEditor: Binding<SpaceDraft?>,
@@ -468,6 +470,9 @@ private struct SidebarSessionList: View, Equatable {
                         DispatchQueue.main.async { proxy.scrollTo(SidebarScrollTarget.selectedRowID) }
                     }
                 }
+                .onChange(of: list.selectedRowKey) { _, key in
+                    if key != revealedRunningKey { revealedRunningKey = nil }
+                }
                 // Following a fork link is asking where the relative is.
                 .onChange(of: list.revealSelectionSignal) { _, _ in
                     if list.groupMode == .todo, !list.unreadFilterOn, let key = list.selectedRowKey,
@@ -531,7 +536,8 @@ private struct SidebarSessionList: View, Equatable {
             running.contains { $0.entries.contains { $0.row.key == key } } ? key : nil
         }
         return RunningFooter(
-            count: liveCount, selectedRowKey: selectedRunningKey, workspace: workspace,
+            count: liveCount, selectedRowKey: selectedRunningKey, revealedRowKey: $revealedRunningKey,
+            workspace: workspace,
             showsOverflowLine: doneCollapsed
         ) {
             SidebarAgeClock { now in
@@ -552,8 +558,10 @@ private struct SidebarSessionList: View, Equatable {
         hasRunningTray: Bool
     ) -> some View {
         let archived = resources.sessionHistory.archivedHistory.count
+        let facts = workspace.rowFacts
         return DoneFooter(
             count: (done.first?.liveCount ?? 0) + list.olderCount,
+            unread: done.reduce(0) { $0 + $1.entries.count { facts.isUnread($0.row) } },
             hasRunningTray: hasRunningTray,
             revealSignal: list.revealSelectionSignal,
             collapsed: $doneCollapsed,

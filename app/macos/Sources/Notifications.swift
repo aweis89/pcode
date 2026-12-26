@@ -359,6 +359,13 @@ final class NotificationWatcher: ObservableObject {
     /// Questions waiting in the floating panel (`QuestionPanel`), oldest first.
     @Published private(set) var panelQuestions: [SessionAttention] = []
     @Published private var panelQuestionID: String?
+    /// Counts the questions that arrived in the panel wanting notice, unlike ones coming back to it.
+    @Published private(set) var panelArrivals = 0
+    /// Questions left unanswered in a session the user has seen them in. They go back in the
+    /// panel once another session is in front.
+    private var setAside: [SessionAttention] = []
+    /// The session in front of the user, in the window they are in.
+    @Published private(set) var viewedSessionID: String?
     /// Counts the times the question in the panel left it, answered or put away.
     @Published private(set) var panelDepartures = 0
     /// Uncovered by the reader while previews are off.
@@ -480,10 +487,46 @@ final class NotificationWatcher: ObservableObject {
     }
 
     @MainActor
-    func stepPanelQuestion(by offset: Int) {
-        guard let index = panelQuestions.firstIndex(where: { $0.id == panelQuestion?.id }),
-              panelQuestions.indices.contains(index + offset) else { return }
-        panelQuestionID = panelQuestions[index + offset].id
+    func showPanelQuestion(id: String) {
+        guard panelQuestions.contains(where: { $0.id == id }) else { return }
+        panelQuestionID = id
+    }
+
+    /// `sessionID` is the session in front now ("" for one that hasn't started). Its question
+    /// needs no line in the panel, and one left behind elsewhere gets its line back, quietly.
+    @MainActor
+    func viewing(sessionID: String) {
+        if viewedSessionID != sessionID { viewedSessionID = sessionID }
+        // An unread one keeps its line until it has been in view long enough to be read.
+        setAsidePanelQuestions { $0.sessionID == sessionID && readIDs.contains($0.id) }
+        let back = setAside.filter { $0.sessionID != sessionID }
+        guard !back.isEmpty else { return }
+        setAside.removeAll { $0.sessionID != sessionID }
+        guard settings.questionPanel else { return }
+        panelQuestions += back.filter { event in
+            settings.allows(event.kind) && !resolvedIDs.contains(event.id) && reminders[event.id] == nil
+                && !panelQuestions.contains { $0.id == event.id }
+        }
+    }
+
+    /// A window stopped showing what it did, which may leave nothing in front.
+    @MainActor
+    func stoppedViewing() {
+        guard let id = viewedSessionID, isViewingSession?(id) != true else { return }
+        viewedSessionID = nil
+    }
+
+    @MainActor
+    private func setAsidePanelQuestions(where shown: (SessionAttention) -> Bool) {
+        let leaving = panelQuestions.filter(shown)
+        dropPanelQuestions(where: shown)
+        leaving.forEach(setAsideQuestion)
+    }
+
+    @MainActor
+    private func setAsideQuestion(_ event: SessionAttention) {
+        setAside.removeAll { $0.id == event.id }
+        setAside.append(event)
     }
 
     @MainActor
@@ -557,12 +600,17 @@ final class NotificationWatcher: ObservableObject {
             escalationCandidates.remove(event.id)
         }
         // Its own card is in front of them now, with the same draft.
-        dropPanelQuestions { $0.sessionID == sessionID }
+        if isViewingSession?(sessionID) == true {
+            setAsidePanelQuestions { $0.sessionID == sessionID }
+        } else {
+            dropPanelQuestions { $0.sessionID == sessionID }
+        }
     }
 
     @MainActor
     func closeCard(id: String) {
         escalationCandidates.remove(id)
+        setAside.removeAll { $0.id == id }
         dismissToast(id: id)
     }
 
@@ -603,8 +651,11 @@ final class NotificationWatcher: ObservableObject {
         let preferences = settings
         if event.kind == "question" && preferences.questionPanel {
             // One surface for a question whichever app is in front, so no toast or alert too.
-            guard !viewed, !panelQuestions.contains(where: { $0.id == event.id }) else { return }
+            guard !panelQuestions.contains(where: { $0.id == event.id }) else { return }
+            guard !viewed else { return setAsideQuestion(event) }
+            setAside.removeAll { $0.id == event.id }
             panelQuestions.append(event)
+            panelArrivals += 1
             if preferences.sounds { playQuestionSound() }
             return
         }
@@ -635,6 +686,9 @@ final class NotificationWatcher: ObservableObject {
         readIDs.insert(event.id)
         dismissToast(id: event.id)
         native.remove(event)
+        if event.kind == "question", !resolvedIDs.contains(event.id) {
+            setAsideQuestion(event)
+        }
         onOpenSession?(event)
     }
 
@@ -670,6 +724,7 @@ final class NotificationWatcher: ObservableObject {
             resolvedIDs.insert(event.id)
             readIDs.insert(event.id)
             reminders.removeValue(forKey: event.id)?.cancel()
+            setAside.removeAll { $0.id == event.id }
             native.remove(event)
             if !replyingIDs.contains(event.id) { dismissToast(id: event.id) }
         }

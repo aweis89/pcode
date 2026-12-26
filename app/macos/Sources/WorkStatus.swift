@@ -6,6 +6,19 @@ import SwiftUI
 // title bar, beside the name above a split's column, and in Peek's header. Clicking it opens
 // the details.
 
+/// GitHub's own pull request icons (Octicons), in the asset catalog: SF Symbols has none like them.
+enum GitHubSymbol {
+    static let pullRequest = "GitHub/git-pull-request"
+    static let merge = "GitHub/git-merge"
+}
+
+extension Image {
+    /// A `GitHubSymbol`, else an SF Symbol. Both take their size from the font; GitHub's have one weight.
+    init(symbol: String) {
+        if symbol.hasPrefix("GitHub/") { self.init(symbol) } else { self.init(systemName: symbol) }
+    }
+}
+
 /// The changes and pull request at a glance.
 struct WorkGlance: Equatable {
     struct Status: Equatable {
@@ -80,6 +93,23 @@ struct WorkGlance: Equatable {
         return hours < 48 ? "\(hours)h ago" : "\(hours / 24)d ago"
     }
 
+    static func status(of pr: BranchPR, checkedAt: Date?, now: Date = Date()) -> Status {
+        let work = pr.snapshot
+        return status(of: SessionResults.PullRequest(
+            number: pr.number, title: pr.title, url: work.prURL, status: nil, state: pr.state, isDraft: pr.isDraft,
+            checksLabel: work.checksLabel, reviewLabel: work.githubReviewLabel, checkedAt: checkedAt), now: now)
+    }
+
+    /// Without the pull request's number, where a link beside it says `number` already.
+    func omittingNumber(_ number: Int?) -> Self {
+        guard let number, let status, status.text.hasPrefix("#\(number) ") else { return self }
+        var glance = self
+        glance.status = Status(
+            text: String(status.text.dropFirst("#\(number) ".count)), symbol: status.symbol, tone: status.tone,
+            help: status.help)
+        return glance
+    }
+
     private static func status(of pr: SessionResults.PullRequest, now: Date) -> Status {
         var status = currentStatus(of: pr)
         if pr.state != .merged, pr.state != .closed, let age = age(pr.checkedAt, now: now) {
@@ -94,7 +124,7 @@ struct WorkGlance: Equatable {
         let help = [pr.title, pr.checksLabel, pr.reviewLabel].filter { !$0.isEmpty }.joined(separator: "\n")
         switch pr.state {
         case .merged:
-            return Status(text: "\(number) Merged", symbol: "arrow.triangle.merge", tone: .good, help: help)
+            return Status(text: "\(number) Merged", symbol: GitHubSymbol.merge, tone: .good, help: help)
         case .closed:
             return Status(text: "\(number) Closed", symbol: "xmark.circle", tone: .neutral, help: help)
         case .open, nil:
@@ -112,7 +142,7 @@ struct WorkGlance: Equatable {
         if checks.contains("passed") || checks.contains("success") {
             return Status(text: "\(number) Checks", symbol: "checkmark.circle.fill", tone: .good, help: help)
         }
-        return Status(text: "\(number) Open", symbol: "arrow.triangle.pull", tone: .neutral, help: help)
+        return Status(text: "\(number) Open", symbol: GitHubSymbol.pullRequest, tone: .neutral, help: help)
     }
 
     private static func status(of merge: MergeState) -> Status {
@@ -124,7 +154,7 @@ struct WorkGlance: Equatable {
         case .merged(_, let pushed):
             return pushed == false
                 ? Status(text: "Not pushed", symbol: "arrow.up.circle", tone: .attention, help: merge.detail)
-                : Status(text: "Merged", symbol: "arrow.triangle.merge", tone: .good, help: merge.detail)
+                : Status(text: "Merged", symbol: GitHubSymbol.merge, tone: .good, help: merge.detail)
         }
     }
 
@@ -679,7 +709,7 @@ struct WorkStatusButton<Details: View>: View {
             }
             if let status = glance.status {
                 HStack(spacing: 3) {
-                    Image(systemName: status.symbol).font(.system(size: 9.5, weight: .semibold))
+                    Image(symbol: status.symbol).font(.system(size: 9.5, weight: .semibold))
                     if showsText { Text(status.text) }
                 }
                 .foregroundStyle(status.tone.tint)
@@ -687,7 +717,7 @@ struct WorkStatusButton<Details: View>: View {
             }
             if glance.otherPullRequests > 0 {
                 HStack(spacing: 2) {
-                    Image(systemName: "arrow.triangle.pull").font(.system(size: 9.5, weight: .semibold))
+                    Image(symbol: GitHubSymbol.pullRequest).font(.system(size: 9.5, weight: .semibold))
                     if let count = glance.otherPullRequestsText { Text(verbatim: count) }
                 }
                 .foregroundStyle(.secondary)
@@ -729,15 +759,18 @@ struct WorkTitleStatus: View {
     /// In Peek there is no Inspector to open files in.
     var inPeek = false
     var showsWords = true
+    /// The pull request a link beside this names.
+    var linkedPullRequest: Int?
     var onShow: (() -> Void)?
     @ObservedObject private var watch: WorkWatch
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     init(
         pane: SessionPane, workspace: Workspace, inPeek: Bool = false, showsWords: Bool = true,
-        onShow: (() -> Void)? = nil
+        linkedPullRequest: Int? = nil, onShow: (() -> Void)? = nil
     ) {
         self.showsWords = showsWords
+        self.linkedPullRequest = linkedPullRequest
         self.pane = pane
         self.workspace = workspace
         self.inPeek = inPeek
@@ -746,7 +779,7 @@ struct WorkTitleStatus: View {
     }
 
     var body: some View {
-        WorkStatusButton(glance: watch.glance, showsWords: showsWords, onShow: onShow) { close in
+        WorkStatusButton(glance: watch.glance?.omittingNumber(linkedPullRequest), showsWords: showsWords, onShow: onShow) { close in
             WorkDetails {
                 PaneResultView(
                     pane: pane, workspace: workspace, scope: .work, theme: .make(for: surfaceColors),
