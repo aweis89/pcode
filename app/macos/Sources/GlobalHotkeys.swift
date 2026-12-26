@@ -52,11 +52,11 @@ enum GlobalAction: Hashable, CaseIterable {
         }
     }
 
-    /// Return, because it is the same physical key on every layout.
+    /// Return, because it is the same physical key on every layout. ⌃⌘Return is Merge & Complete.
     var defaultHotkey: GlobalHotkey? {
         switch self {
         case .space: nil
-        case .question: GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, [.command, .control]), keyCode: 36)
+        case .question: GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, [.command, .option]), keyCode: 36)
         }
     }
 
@@ -159,7 +159,7 @@ final class GlobalHotkeys: ObservableObject {
         var refused: Set<GlobalAction> = []
         // Two actions on one chord: only the first registers, and the UI flags the clash.
         var taken: Set<[UInt32]> = []
-        for action in GlobalAction.allCases where action != .question || questionWaiting {
+        for action in GlobalAction.allCases {
             guard let hotkey = hotkeys[action], taken.insert(hotkey.binding).inserted else { continue }
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(
@@ -167,7 +167,16 @@ final class GlobalHotkeys: ObservableObject {
                 EventHotKeyID(signature: Self.signature, id: Self.id(for: action)),
                 // Exclusive, so a chord another app already holds fails here and Settings says so.
                 GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &ref)
-            if status == noErr, let ref { refs[action] = ref } else { refused.insert(action) }
+            guard status == noErr, let ref else {
+                refused.insert(action)
+                continue
+            }
+            if action == .question, !questionWaiting {
+                // Only tried, so Settings can say it is taken before a question finds out.
+                UnregisterEventHotKey(ref)
+            } else {
+                refs[action] = ref
+            }
         }
         failed = refused
     }

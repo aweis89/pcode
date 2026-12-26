@@ -74,7 +74,7 @@ same keys in every other app; Settings warns you if macOS refuses one because
 another app already holds it. Reusing a surface's
 own in-app shortcut (`⌃⌘1` for Sessions, say) is fine.
 
-**Answer Question** (`⌃⌘Return`) is there too. It opens the
+**Answer Question** (`⌥⌘Return`) is there too. It opens the
 [question that is waiting](sessions.md#answering-questions) and folds it again, and other apps keep those keys whenever no question is waiting.
 
 ## Navigation and gestures

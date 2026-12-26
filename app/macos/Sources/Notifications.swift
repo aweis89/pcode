@@ -520,7 +520,13 @@ final class NotificationWatcher: ObservableObject {
     private func setAsidePanelQuestions(where shown: (SessionAttention) -> Bool) {
         let leaving = panelQuestions.filter(shown)
         dropPanelQuestions(where: shown)
-        setAside += leaving
+        leaving.forEach(setAsideQuestion)
+    }
+
+    @MainActor
+    private func setAsideQuestion(_ event: SessionAttention) {
+        setAside.removeAll { $0.id == event.id }
+        setAside.append(event)
     }
 
     @MainActor
@@ -604,6 +610,7 @@ final class NotificationWatcher: ObservableObject {
     @MainActor
     func closeCard(id: String) {
         escalationCandidates.remove(id)
+        setAside.removeAll { $0.id == id }
         dismissToast(id: id)
     }
 
@@ -645,7 +652,8 @@ final class NotificationWatcher: ObservableObject {
         if event.kind == "question" && preferences.questionPanel {
             // One surface for a question whichever app is in front, so no toast or alert too.
             guard !panelQuestions.contains(where: { $0.id == event.id }) else { return }
-            guard !viewed else { return setAside.append(event) }
+            guard !viewed else { return setAsideQuestion(event) }
+            setAside.removeAll { $0.id == event.id }
             panelQuestions.append(event)
             panelArrivals += 1
             if preferences.sounds { playQuestionSound() }
@@ -679,8 +687,7 @@ final class NotificationWatcher: ObservableObject {
         dismissToast(id: event.id)
         native.remove(event)
         if event.kind == "question", !resolvedIDs.contains(event.id) {
-            setAside.removeAll { $0.id == event.id }
-            setAside.append(event)
+            setAsideQuestion(event)
         }
         onOpenSession?(event)
     }

@@ -182,9 +182,16 @@ struct SessionQuestionCard: View {
                 QuestionShortcut.shared.release(event.id)
             }
         }
-        .onDisappear { QuestionShortcut.shared.release(event.id) }
-        // Answered: the next thing typed is a message.
-        .onChange(of: draft.phase) { _, phase in if phase == .sent, held || typing { composer.focus() } }
+        .onDisappear {
+            QuestionShortcut.shared.release(event.id)
+            // Answered, or gone some other way: the next thing typed is a message.
+            whenNothingHasTheKeyboard(in: composer.textView?.window) { composer.focus() }
+        }
+        .onChange(of: draft.step) {
+            // The field that was typed in went with its question.
+            typing = false
+            whenNothingHasTheKeyboard(in: composer.textView?.window) { keys.focus() }
+        }
     }
 
     private var header: some View {
@@ -230,7 +237,7 @@ struct SessionQuestionCard: View {
             }
             QuestionForm(
                 draft: draft, maxAnswersHeight: maxHeight, keysLive: held, typeRequests: keys.typeRequests,
-                typingChanged: { typing = $0 })
+                typingChanged: { typing = $0 }, submitted: keys.focus)
             QuestionKeyHints(
                 draft: draft, hidden: false, held: held || typing, typing: typing, shortcut: shortcut, escape: "Fold")
         }
@@ -252,6 +259,15 @@ struct SessionQuestionCard: View {
         draft.folded = true
         typing = false
         if hadKeyboard { composer.focus() }
+    }
+
+    /// AppKit gives the keyboard to the window itself once the view that had it is gone.
+    private func whenNothingHasTheKeyboard(in window: NSWindow?, _ focus: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                if let window, window.firstResponder === window, composer.textView?.window === window { focus() }
+            }
+        }
     }
 
     private func handle(_ event: NSEvent) -> Bool {

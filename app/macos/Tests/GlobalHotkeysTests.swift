@@ -31,7 +31,7 @@ struct GlobalHotkeysTests {
     @Test func theQuestionHotkeyHasADefaultThatCanBeRemoved() {
         let defaults = freshDefaults()
         let hotkeys = GlobalHotkeys(defaults: defaults, live: false)
-        #expect(hotkeys.hotkey(for: .question)?.shortcut.label == "⌃⌘↩")
+        #expect(hotkeys.hotkey(for: .question)?.shortcut.label == "⌥⌘↩")
         #expect(hotkeys.hotkey(for: .question)?.isSafe == true)
         hotkeys.set(nil, for: .question)
         #expect(GlobalHotkeys(defaults: defaults, live: false).hotkey(for: .question) == nil)
@@ -69,7 +69,7 @@ struct GlobalHotkeysTests {
     /// Carbon binds the physical key, so Return and keypad Enter don't clash.
     @Test func conflictsCompareKeyCodes() {
         let hotkeys = GlobalHotkeys(defaults: freshDefaults(), live: false)
-        let mods: NSEvent.ModifierFlags = [.command, .option]
+        let mods: NSEvent.ModifierFlags = [.command, .control]
         hotkeys.set(GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, mods), keyCode: 36), for: .space(.board))
         hotkeys.set(GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, mods), keyCode: 76), for: .space(.terminal))
         #expect(hotkeys.conflicts(for: .space(.board)).isEmpty)

@@ -182,7 +182,7 @@ final class QuestionPanel {
         }
 
         override func sendEvent(_ event: NSEvent) {
-            if event.type == .leftMouseDown, disclosure.state == .peek { disclosure.hold() }
+            if event.type == .leftMouseDown { disclosure.pressed() }
             if event.type == .keyDown, handleKey(event) { return }
             super.sendEvent(event)
             // A click that opened nothing, on a line still sliding in, must not keep the keyboard.
@@ -292,6 +292,13 @@ final class QuestionDisclosure: ObservableObject {
     }
 
     func hold() { move(to: .held) }
+
+    /// A press on the open card keeps it open. One on the line is a click under way, and opening
+    /// just then would take away the button it is on.
+    func pressed() {
+        pending?.cancel()
+        if state == .peek { hold() }
+    }
 
     /// Back to one line. A mouse still on it has to leave before it opens the card again.
     func fold() { move(to: .line) }

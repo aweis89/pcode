@@ -198,6 +198,8 @@ struct QuestionForm: View {
     /// Each change puts the cursor in the text field.
     var typeRequests = 0
     var typingChanged: (Bool) -> Void = { _ in }
+    /// Return was pressed in the text field, which may be gone with its question a moment later.
+    var submitted: () -> Void = {}
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var answersHeight: CGFloat = 1
@@ -302,7 +304,12 @@ struct QuestionForm: View {
                 .focused($typing)
                 .onChange(of: typing) { _, typing in typingChanged(typing) }
                 .onChange(of: typeRequests) { typing = true }
-                .onSubmit { draft.advance() }
+                .onSubmit {
+                    // Or the next question's field takes over, and its numbers can't be pressed.
+                    typing = false
+                    draft.advance()
+                    submitted()
+                }
                 .accessibilityLabel("Your own answer")
         }
         .padding(.horizontal, 10).padding(.vertical, 8)

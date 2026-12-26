@@ -240,6 +240,19 @@ struct AskedQuestionTests {
         #expect(watcher.panelQuestions.isEmpty)
     }
 
+    /// Snoozed while its session was in front, then put away when the reminder brought it back.
+    @Test func aRemindedQuestionIsForgottenOnceSetDown() {
+        let watcher = watcher()
+        var viewed = "s-a"
+        watcher.isViewingSession = { $0 == viewed }
+        let asked = event("a")
+        watcher.deliver(asked, isAppActive: true)
+        watcher.snooze(asked, minutes: 0)
+        viewed = "s-other"
+        watcher.viewing(sessionID: "s-other")
+        #expect(watcher.panelQuestions.isEmpty)
+    }
+
     @Test func openingTheSessionKeepsTheQuestionForLater() {
         let watcher = watcher()
         watcher.deliver(event("a"), isAppActive: false)
@@ -275,6 +288,16 @@ struct AskedQuestionTests {
         disclosure.pointer(inside: false)
         try? await Task.sleep(for: .milliseconds(120))
         #expect(disclosure.state == .line)
+    }
+
+    @Test func aPressOnTheLineIsNotOvertakenByTheMouseResting() async {
+        let disclosure = QuestionDisclosure(dwell: .milliseconds(20), linger: .zero)
+        disclosure.pointer(inside: true)
+        disclosure.pressed()
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(disclosure.state == .line)
+        disclosure.hold()
+        #expect(disclosure.state == .held)
     }
 
     @Test func heldOpenItOutlivesTheMouseAndTakesKeys() async {

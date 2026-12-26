@@ -3519,11 +3519,12 @@ final class Workspace: ObservableObject {
         if let old, carried { readState.forgetUnread(old) }
         if carried || pane.sessionID.map(readState.unseenIDs.contains) == true {
             markUnseen(pane)
-            if pane.id == selected { restartDwell() }
         } else if pane.unseen {
             pane.unseen = false
             sidebarList.objectWillChange.send()
         }
+        // Another session is in front now, read or not.
+        if pane.id == selected { restartDwell() }
     }
 
     /// The window became key or came on screen: the session it shows starts being read.
