@@ -100,10 +100,14 @@ to open one profile twice, so every live browser starts on a copy.
   place, and is put back at the next start if a host died between the two. Cancelling waits
   for the copying thread to stop before its files are deleted.
 - Copies are claimed with an `owner.json` from the start, so a dead host's are swept.
-- A site that is always saved is a host in `<name>.sites`. `save_site` swaps the cookies sent to
-  that host (its own and its parent domains') into a copy of the *saved* profile, holding the lock
-  throughout, so sessions saving different sites don't undo each other. It is cookies only: one
-  site's `localStorage` can't be put in without opening its pages.
+- A site that is always saved is a host listed in the profile's `pcode-sites.json`. `save_site`
+  writes the cookies sent to that host (its own and its parent domains') into a copy of the *saved*
+  profile, holding the lock throughout, so sessions saving different sites don't undo each other.
+  It never deletes a cookie: one this browser lacks may be a sibling site's, or the login itself
+  when the sign-in was misjudged. Cookies only: one site's `localStorage` can't be put in without
+  opening its pages.
+- Known limit: a site that names its signed-out session like its login has it overwritten when a
+  sign-in is misjudged. The user signs in again.
 - Only a sign-in the user makes in the app triggers it, on the host the page ends up at. There is
   no guess at whether a login still works, nothing for a single sign-on's own host, and no save on
   close. Keep it that way until a real site needs more.

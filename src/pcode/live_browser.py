@@ -33,7 +33,7 @@ from typing import Any
 
 from pcode import live_browser_rest, live_chrome, live_passkeys
 from pcode.browser import _free_port
-from pcode.live_browser_logins import ProjectLogins
+from pcode.live_browser_logins import FORGOTTEN, ProjectLogins
 
 _log = logging.getLogger(__name__)
 
@@ -582,9 +582,7 @@ class LiveBrowser:
                     await logins.stop_saving(site)
                 elif update and not logins.saved:
                     # The user was told nothing about what a first save means.
-                    error = (
-                        "They were forgotten in another session. Choose Save Logins to start again."
-                    )
+                    error = FORGOTTEN
                 elif not self.chrome_url:
                     error = "The browser isn't running."
                 elif action == "save":
@@ -596,6 +594,7 @@ class LiveBrowser:
                         self.chrome_url,
                         self._executable,
                         add=action == "add",
+                        update=update,
                     )
             except Exception as failure:  # noqa: BLE001 - shown in the browser.
                 error = str(failure) or type(failure).__name__

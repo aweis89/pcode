@@ -68,12 +68,11 @@ class _Site(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         if self.path == "/sign-in":
             self.send_header("Set-Cookie", "signed=in; Max-Age=86400; Path=/; HttpOnly")
-        if self.path == "/switch":  # To an account kept under another name.
-            self.send_header("Set-Cookie", "signed=; Max-Age=0; Path=/; HttpOnly")
-            self.send_header("Set-Cookie", "switched=in; Max-Age=86400; Path=/; HttpOnly")
+        if self.path == "/switch":
+            self.send_header("Set-Cookie", "signed=other; Max-Age=86400; Path=/; HttpOnly")
         self.end_headers()
         cookies = self.headers.get("Cookie", "")
-        said = {"signed=in": "Signed in", "switched=in": "Switched"}
+        said = {"signed=in": "Signed in", "signed=other": "Switched"}
         title = " and ".join(text for cookie, text in said.items() if cookie in cookies)
         self.wfile.write(f"<title>{title or 'Signed out'}</title>".encode())
 
@@ -233,7 +232,7 @@ async def _keeps_one_site(app: str, workspace: Path) -> None:
             live = session.live
             assert live.logins is not None
             await live.logins.save_site(
-                host, live.profile, live.chrome_url, live._executable, add=add
+                host, live.profile, live.chrome_url, live._executable, add=add, update=False
             )
 
         async with _Session(app, workspace) as session:
@@ -250,7 +249,7 @@ async def _keeps_one_site(app: str, workspace: Path) -> None:
             await save(second, "localhost", add=False)
         async with _Session(app, workspace) as session:
             if await titles(session, site, other) != ["Signed in", "Switched"]:
-                raise Failed("Saving one site's login disturbed another's, or kept its old one.")
+                raise Failed("Saving one site's login disturbed another's, or wasn't kept.")
 
 
 Report = Callable[[str, str], None]

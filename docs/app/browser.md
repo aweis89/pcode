@@ -78,12 +78,14 @@ again each time you sign in to it there, so an expired login is replaced without
 
 - **Save Logins** in the **…** menu saves every site you're signed in to, once. Use it for
   sites that share a sign-in page with others, and for those where **Always Save** isn't
-  enough: it keeps only a site's cookies. Later, choose **Update Saved Logins**.
+  enough: it keeps only a site's cookies. Later, choose **Update Saved Logins**. It replaces
+  everything saved before, so sites you aren't signed in to in that browser are lost.
 - Nothing else is ever saved. **Sites Always Saved** in the same menu lists the sites, and
   takes them off.
 - Your passwords are never saved. You type them, or paste them, yourself.
 - Each browser works on its own copy, so sessions don't disturb each other.
-- **The agent can act as you** on every saved site, in every later session of that project.
+- **The agent can act as you** on every saved site, in every later session of that project,
+  and on others that share its login: saving one Google site can cover the rest.
   Save only what it should have.
 - **Forget Saved Logins** deletes them and the list of sites. Browsers already open stay signed in until they close.
 

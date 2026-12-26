@@ -126,7 +126,7 @@ private struct LiveBrowserView: View {
             text: !site.isEmpty ? "Signed in to \(site)? Stay signed in to it in \(project), saved each time you sign in." : saved ? "Signed in? Add it to the logins saved for \(project)." : "Signed in? Stay signed in the next time you open a browser in \(project)."
         ) {
             Button("Not Now") { browser.declineToSave() }
-            Button(!site.isEmpty ? "Always Save This Site" : saved ? "Update Logins" : "Save Logins…") { browser.askToSaveLogins(always: site) }
+            Button(!site.isEmpty ? "Always Save This Site" : saved ? "Update Logins…" : "Save Logins…") { browser.askToSaveLogins(always: site) }
                 .buttonStyle(.borderedProminent)
         }
     }
@@ -372,13 +372,13 @@ private struct LiveBrowserToolbar: View {
         ) {
             Button(browser.siteToSave.isEmpty ? "Save Logins" : "Always Save") { browser.saveLogins() }
         } message: {
-            Text(!browser.siteToSave.isEmpty ? "New browsers in this project start signed in to this site, and the agent can act as you on it. It is saved again each time you sign in." : "New browsers in this project start signed in to every site you're signed in to here, and the agent can act as you on them. Later sign-ins aren't saved until you save again.")
+            Text(!browser.siteToSave.isEmpty ? "New browsers in this project start signed in to this site, and the agent can act as you on it, and on any other site that shares its login. It is saved again each time you sign in." : "New browsers in this project start signed in to every site you're signed in to here, and the agent can act as you on them. This replaces everything saved before, so sites you aren't signed in to here are lost.")
         }
     }
 
     private func loginItems(_ logins: LiveBrowser.Logins) -> some View {
         Section(logins.saved ? "New browsers in \(logins.project) start signed in" : "New browsers in \(logins.project) start signed out") {
-            Button(logins.saved ? "Update Saved Logins" : "Save Logins…") { browser.askToSaveLogins() }
+            Button(logins.saved ? "Update Saved Logins…" : "Save Logins…") { browser.askToSaveLogins() }
             let site = browser.siteToAdd
             if !site.isEmpty { Button("Always Save \(site)") { browser.askToSaveLogins(always: site) } }
             if let sites = logins.sites, !sites.isEmpty {

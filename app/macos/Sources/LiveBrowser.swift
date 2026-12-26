@@ -15,10 +15,10 @@ final class LiveBrowser: ObservableObject {
         var url: String
         var opener: String?
 
-        /// The host its logins are saved under, or "" when it isn't a website.
+        /// The host its logins are saved under, spelled as its cookies spell it, or "" when it isn't a website.
         var site: String {
             guard let parts = URLComponents(string: url), ["http", "https"].contains(parts.scheme?.lowercased()) else { return "" }
-            return parts.host?.lowercased() ?? ""
+            return parts.encodedHost?.lowercased() ?? ""
         }
 
         var isBlank: Bool { url.isEmpty || url == "about:blank" || url.hasPrefix("chrome://newtab") }
@@ -131,6 +131,8 @@ final class LiveBrowser: ObservableObject {
     /// Where that was, or "" when only everything can be saved.
     @Published private(set) var siteOffered = ""
     private var declinedToSave = false
+    /// A sign-in noticed while logins were being saved, to see to after.
+    private var signedInMeanwhile: String?
     /// The tab a password was sent from, until it is known whether it was accepted.
     private var signingInOn: String?
     @Published private(set) var managed: Managed?
@@ -601,6 +603,10 @@ final class LiveBrowser: ObservableObject {
             show(Notice(
                 action: message["action"] as? String ?? "", site: message["site"] as? String ?? "",
                 error: message["error"] as? String ?? "", project: logins?.project ?? "this project"))
+            if let site = signedInMeanwhile {
+                signedInMeanwhile = nil
+                signedIn(to: site)
+            }
         case "taken":
             guard message["id"] as? Int == takes else { return }
             takePending = false
@@ -663,9 +669,10 @@ final class LiveBrowser: ObservableObject {
     // MARK: Saved logins
 
     /// The first save is when the agent first gets to act as the user later on: they confirm it.
+    /// And always for everything, which may be far more than the sites they agreed to before.
     func askToSaveLogins(always site: String = "") {
         siteToSave = site
-        if logins?.saved == true { saveLogins() } else { confirmingSave = true }
+        if !site.isEmpty, logins?.saved == true { saveLogins() } else { confirmingSave = true }
     }
 
     func saveLogins() {  // The host refuses an update of none.
@@ -714,7 +721,8 @@ final class LiveBrowser: ObservableObject {
     }
 
     func signedIn(to site: String = "") {
-        guard let logins, !changingLogins else { return }
+        guard let logins else { return }
+        guard !changingLogins else { return signedInMeanwhile = site }
         if logins.sites?.contains(site) == true { return changeLogins("refresh_site", site: site) }
         guard !declinedToSave else { return }
         siteOffered = logins.sites == nil ? "" : site

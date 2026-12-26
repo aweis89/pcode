@@ -87,6 +87,12 @@ import Testing
         #expect(!browser.offersToSave && browser.changingLogins)
         browser.heardFromHost(["type": "logins", "action": "refresh", "site": "github.com", "error": ""])
         #expect(!browser.changingLogins && browser.notice?.text.contains("github.com") == true)
+        browser.askToSaveLogins()  // Agreeing to one site wasn't agreeing to all.
+        #expect(browser.confirmingSave && browser.siteToSave.isEmpty && !browser.changingLogins)
+        browser.saveLogins()
+        browser.signedIn(to: "github.com")
+        browser.heardFromHost(["type": "logins", "action": "save", "error": ""])
+        #expect(browser.changingLogins)  // The sign-in during that save has its turn.
     }
 
     @Test func aHostTooOldForSitesOffersToSaveEverything() throws {
@@ -101,6 +107,7 @@ import Testing
     @Test func onlyAWebsiteHasASite() {
         func site(_ url: String) -> String { LiveBrowser.Page(id: "1", title: "", url: url).site }
         #expect(site("https://GitHub.com/login?x=1") == "github.com")
+        #expect(site("https://xn--bcher-kva.example/") == "xn--bcher-kva.example")
         #expect(site("http://localhost:3000/") == "localhost")
         #expect(site("about:blank").isEmpty && site("chrome://newtab/").isEmpty && site("file:///a").isEmpty)
     }

@@ -510,10 +510,10 @@ async def test_forgetting_wins_over_a_save_under_way(logins):
 async def test_the_app_adds_refreshes_and_drops_a_site(fake_chrome, monkeypatch, tmp_path):
     asked = []
 
-    async def save_site(self, site, *_, add):
+    async def save_site(self, site, *_, add, update):
         asked.append((site, add))
         self.path.mkdir(parents=True, exist_ok=True)
-        self._set_sites({site})
+        (self.path / live_browser_logins.SITES).write_text(json.dumps([site]))
 
     monkeypatch.setattr(ProjectLogins, "save_site", save_site)
     live = LiveBrowser(tmp_path)
@@ -566,16 +566,13 @@ def one_site(logins, monkeypatch):
     async def write(draft, cookies):
         (Path(draft) / "written").write_text(json.dumps(cookies))
 
-    async def expire(url, cookies):
-        pass
-
     monkeypatch.setattr(live_browser_logins, "_cookies", cookies)
     monkeypatch.setattr(live_browser_logins, "_finishing", finishing)
     monkeypatch.setattr(live_browser_logins, "_write_cookies", write)
-    monkeypatch.setattr(live_browser_logins, "_expire_cookies", expire)
 
-    def save(site, *, add):
-        return logins.save_site(site, live_browser.live_root() / "x", "ws://live", "", add=add)
+    def save(site, *, add, update=False):
+        profile = live_browser.live_root() / "x"
+        return logins.save_site(site, profile, "ws://live", "", add=add, update=update)
 
     save.held = held
     return save
@@ -595,7 +592,19 @@ async def test_a_site_is_saved_again_only_while_it_is_listed(logins, one_site):
     assert logins.sites == [] and not logins.saved
     with pytest.raises(RuntimeError, match="off the list"):
         await one_site("shop.com", add=False)
+    with pytest.raises(RuntimeError, match="forgotten"):  # Decided once it has the lock.
+        await one_site("shop.com", add=True, update=True)
     assert not logins.saved and not list(live_browser.live_root().iterdir())
+
+
+async def test_saving_everything_keeps_the_list_of_sites_as_it_is_now(logins, one_site):
+    await one_site("shop.com", add=True)
+    draft = live_browser.live_root() / "draft"
+    draft.mkdir()
+    (draft / live_browser_logins.SITES).write_text('["dropped.com"]')  # From when it started.
+    stop = threading.Event()
+    logins._keep(draft, logins._token(stop), stop)
+    assert logins.sites == ["shop.com"]
 
 
 async def test_a_site_with_nothing_lasting_to_keep_is_not_listed(logins, one_site):
@@ -632,7 +641,7 @@ async def test_an_update_of_forgotten_logins_asks_first(fake_chrome, tmp_path):
             await viewer.send(json.dumps({"type": "save_logins", "update": True}))
             while (reply := json.loads(await viewer.recv()))["type"] != "logins":
                 pass
-        assert "Save Logins" in reply["error"] and not live.logins.saved
+        assert "forgotten" in reply["error"] and not live.logins.saved
     finally:
         await live.close()
 

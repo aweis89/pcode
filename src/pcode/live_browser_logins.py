@@ -2,7 +2,7 @@
 
 A Chrome profile kept per project, shared by its worktrees. Chrome won't open one profile
 twice, so each live browser starts on a copy, and only **Save Logins** writes one back, or
-signing in to a site the user chose to always save, which replaces that site's cookies alone:
+signing in to a site the user chose to always save, which writes that site's cookies alone:
 sessions can't disturb each other, and nothing is kept that the user didn't ask to keep.
 """
 
@@ -44,7 +44,11 @@ _LEFT_OUT = shutil.ignore_patterns(
 )
 # Chrome writes a page's localStorage 5 s late, and some sites keep the login there.
 SETTLE_SECONDS = 6.0
+# In the saved profile, so that whatever deletes the logins deletes it: the hosts to save again
+# at each sign-in.
+SITES = "pcode-sites.json"
 LOCK_SECONDS = 30.0
+FORGOTTEN = "They were forgotten in another session. Choose what to save again."
 # What `Storage.setCookies` takes of what `Storage.getCookies` gives.
 COOKIE_FIELDS = (
     "name",
@@ -72,7 +76,6 @@ class ProjectLogins:
 
     - `<name>.lock`: held while the profile is read or replaced. It contains a token that
       changes when the logins are forgotten, so a save already under way can't undo that.
-    - `<name>.sites`: the hosts whose logins are saved whenever the user signs in, a JSON list.
     - `<name>.*.old`: the profile being replaced, put back if the replacement never came.
     - `<name>.*.gone`: one being deleted.
     """
@@ -98,19 +101,11 @@ class ProjectLogins:
 
     @property
     def sites(self) -> list[str]:
+        """The hosts saved whenever the user signs in to them."""
         try:
-            return json.loads(self._sites_path.read_text())
+            return json.loads((self.path / SITES).read_text())
         except OSError, ValueError:
             return []
-
-    @property
-    def _sites_path(self) -> Path:
-        return self.path.with_suffix(".sites")
-
-    def _set_sites(self, sites: set[str]) -> None:
-        draft = self._sites_path.with_suffix(".sites-draft")
-        draft.write_text(json.dumps(sorted(sites)))
-        draft.replace(self._sites_path)
 
     async def copy_to(self, profile: Path) -> None:
         """Start `profile`, which doesn't exist yet, from the saved one, if there is one."""
@@ -141,7 +136,6 @@ class ProjectLogins:
             lock.truncate()
             lock.write(secrets.token_hex(8))
             lock.flush()
-            self._sites_path.unlink(missing_ok=True)
             for profile in (*self._beside("old"), *([self.path] if self.saved else [])):
                 profile.rename(self._aside("gone"))
             self._tidy()
@@ -164,12 +158,15 @@ class ProjectLogins:
             shutil.rmtree(draft, ignore_errors=True)
 
     async def save_site(
-        self, site: str, profile: Path, chrome_url: str, executable: str, *, add: bool
+        self, site: str, profile: Path, chrome_url: str, executable: str, *, add: bool, update: bool
     ) -> None:
-        """Replace what is saved of `site`'s cookies with those of the Chrome at `chrome_url`.
+        """Write `site`'s cookies in the Chrome at `chrome_url` over those saved.
 
-        The lock is held throughout, so two sessions saving different sites both succeed.
-        `add` also puts it on the list; otherwise it must still be there.
+        Saved ones this Chrome doesn't have stay: they may be another site's of the same
+        domain, or the login itself if the user isn't signed in here after all. The lock is
+        held throughout, so two sessions saving different sites both succeed. `add` also puts
+        it on the list; otherwise it must still be there. `update`: the user thinks there are
+        saved logins, so was told nothing about what a first save means.
         """
         cookies = [c for c in await _cookies(chrome_url) if _sent_to(site, c)]
         if all(c.get("session") for c in cookies):
@@ -177,16 +174,14 @@ class ProjectLogins:
         draft = _draft(profile)
         lock = await _in_thread(self._hold)
         try:
+            if update and not self.saved:
+                raise RuntimeError(FORGOTTEN)
             if not add and site not in self.sites:
                 raise RuntimeError(f"{site} was taken off the list in another session.")
             await _in_thread(self._copy_saved, draft)
             async with _finishing(executable, draft) as url:
-                old = [c for c in await _cookies(url) if _sent_to(site, c)]
-                await _expire_cookies(url, old)
                 await _write_cookies(url, cookies)
-            await _in_thread(self._replace, draft)
-            if add:
-                self._set_sites({*self.sites, site})
+            await _in_thread(self._replace, draft, {*self.sites, site})
         finally:
             lock.close()
             shutil.rmtree(draft, ignore_errors=True)
@@ -197,7 +192,10 @@ class ProjectLogins:
 
     def _stop_saving(self, site: str, stop: threading.Event) -> None:
         with self._locked(stop):
-            self._set_sites({*self.sites} - {site})
+            if self.saved:
+                changed = self.path.with_suffix(".sites-draft")
+                changed.write_text(json.dumps(sorted({*self.sites} - {site})))
+                changed.replace(self.path / SITES)
 
     def _copy_saved(self, draft: Path, stop: threading.Event) -> None:
         self._tidy()
@@ -213,12 +211,14 @@ class ProjectLogins:
         with self._locked(stop) as lock:
             if lock.read() != token:
                 raise RuntimeError("They were forgotten in another session meanwhile.")
-            self._replace(draft, stop)
+            self._replace(draft, {*self.sites}, stop)
 
-    def _replace(self, draft: Path, _stop: threading.Event) -> None:
+    def _replace(self, draft: Path, sites: set[str], _stop: threading.Event) -> None:
         """Put `draft` in place of the saved profile. The caller holds the lock."""
-        for name in ("owner.json", "DevToolsActivePort", live_chrome.LOG):
+        for name in ("owner.json", "DevToolsActivePort", live_chrome.LOG, SITES):
             (draft / name).unlink(missing_ok=True)
+        if sites:
+            (draft / SITES).write_text(json.dumps(sorted(sites)))
         self._tidy()
         old = self._aside("old")
         if self.saved:
@@ -359,13 +359,6 @@ def _sent_to(site: str, cookie: dict) -> bool:
     """Whether a browser sends `cookie` to the host `site`: its own, or a parent domain's."""
     domain = cookie["domain"]
     return site == domain.removeprefix(".") or (domain.startswith(".") and site.endswith(domain))
-
-
-async def _expire_cookies(chrome_url: str, cookies: list[dict]) -> None:
-    """Delete them. CDP can't name one to delete without a page, but a past date does it."""
-    gone = [{f: c[f] for f in COOKIE_FIELDS if f in c} | {"expires": 1} for c in cookies]
-    commands = [("Storage.setCookies", {"cookies": [cookie]}) for cookie in gone]
-    await ask(chrome_url, *commands, strict=False)
 
 
 async def _write_cookies(chrome_url: str, cookies: list[dict]) -> None:
