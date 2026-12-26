@@ -312,7 +312,10 @@ final class AppHooksImpl: NSObject, AppHooks {
         }
         let params = (args["params"] as? [String: Any]) ?? [:]
         MainActor.assumeIsolated {
-            if action == "live_open" { return finish(pane.openLiveBrowser(params)) }
+            if action == "live_open" || action == "live_request" {
+                guard let run = pane.composer.onBrowserAction else { return finish(["ok": false]) }
+                return run(action, params, finish)
+            }
             if action == "live_choose", let index = params["index"] as? Int, let x = params["x"] as? Double, let y = params["y"] as? Double {
                 pane.liveBrowser?.choose(index, at: CGPoint(x: x, y: y))
                 return finish(["ok": true])

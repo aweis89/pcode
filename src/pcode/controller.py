@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from filelock import Timeout
 
-from pcode import agent_policy, claude_notices
+from pcode import agent_policy, claude_notices, secret_sharing, stale_retry
 from pcode.activity import BusySource
 from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
@@ -74,7 +74,7 @@ from pcode.preferences import (
 )
 from pcode.queue_holds import Hold, HoldKind, QueueHolds
 from pcode.rpc import transportable
-from pcode.running_turn import RunningTurn, Stop, Turns
+from pcode.running_turn import RESENT_MODES, RunningTurn, Stop, Turns, interrupted_turn
 from pcode.runtime import CommandOutput, JobFinished, RunStatus, TextDelta, ToolSummary
 from pcode.session_effort import SessionEffort
 from pcode.session_model import SessionModel
@@ -175,10 +175,6 @@ def runs_in_terminal(text: str) -> bool:
     return name in TERMINAL_COMMANDS or background_prompt(text) is not None or bare_agents(text)
 
 
-# Queue modes of a message the user typed for the model: one a move stopped
-# before its turn was journaled goes back in the queue rather than being lost.
-RESENT_MODES = frozenset({"queue", "steering", "interrupt"})
-
 WORKTREE_ACTIONS = {
     "status": "Branch, mainline, and what is unmerged",
     "merge": "Merge the mainline into this branch, then fast-forward the mainline",
@@ -259,11 +255,14 @@ QUERIES = {
 
 
 # Commands that change the conversation itself, refused while a turn runs or
-# prompts wait (bar /compact and /continue sent while idle, which go first).
+# prompts wait (bar /compact and /continue sent while idle, which go first, and
+# /continue sent while only MCP servers are being changed, which waits for them).
 # /login is not among them: sent while working, it waits beside the turn.
 IDLE_COMMANDS = frozenset(
     {"/continue", "/retry", "/new", "/delete", "/resume", "/logout", "/compact"}
 )
+
+CONTINUE_COMMANDS = frozenset({"/continue", "/retry"})
 
 # Session commands that can recover from a failed startup: picking a model that
 # builds starts the agent the bad one could not, and signing in is often the fix.
@@ -338,6 +337,9 @@ class SessionView(Protocol):
     def turn_event(self, event) -> None: ...
     def turn_retry(self, text: str) -> None: ...
     def turn_ended(self) -> None: ...
+    # A turn failed on code changed since this process started: True if a new
+    # process is about to take the session over and try it again.
+    def restart_to_retry(self) -> bool: ...
     def finish_text(self) -> None: ...
     def show_output(self, event) -> None: ...
     def drop_output(self, call_id: str) -> None: ...
@@ -378,6 +380,9 @@ class SessionView(Protocol):
     async def choose_model(self, values, providers, current: str | None) -> str | None: ...
     async def read_asides(self, thread: str | None = None): ...
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None: ...
+    # A secret for the agent to use by name; the dicts are described in `pcode.secret_sharing`.
+    async def share_secret(self, request: dict) -> dict | None: ...
+    def dismiss_secret(self, token: str) -> None: ...
     async def mcp_confirm(self, server: str, message: str, token: str = "") -> str: ...
     def mcp_dismiss(self, token: str) -> None: ...
 
@@ -428,16 +433,6 @@ def delivered_job(event) -> str | None:
     ):
         return event.detail.partition(" ")[0]
     return None
-
-
-def interrupted_turn(runtime) -> bool:
-    """Whether the conversation's last turn stopped short of completing (cancelled, or cut off)."""
-    tree = getattr(runtime, "tree", None)
-    nodes = getattr(tree, "nodes", None)
-    if not isinstance(nodes, dict) or not tree.active:
-        return False
-    node = nodes.get(tree.active)
-    return node is not None and node.kind == "turn" and node.status in ("cancelled", "interrupted")
 
 
 class SessionController:
@@ -941,6 +936,14 @@ class SessionController:
                 free_arguments=True,
                 argument_provider=self.profile_env_arguments,
                 group="Model",
+            ),
+            Command(
+                "/secret",
+                "Share a secret the agent can use but not see: NAME [HOST ...] / forget NAME",
+                self.secret,
+                free_arguments=True,
+                argument_provider=secret_sharing.command_arguments,
+                group="Session",
             ),
             Command(
                 "/jobs",
@@ -1886,7 +1889,9 @@ class SessionController:
         to release with `resume_here`, also after an error here.
         """
         self.hold_for_move()
-        self.turns.to_continue = False
+        # A turn that failed for `restart_to_retry` has nothing left to stop.
+        failed = self.turns.current if self.turns.current and self.turns.current.retry else None
+        self.turns.to_continue = failed is not None
         if self.compact_task is not None and not self.compact_task.done():
             self.view.note("Waiting for compaction to finish before moving.")
             await asyncio.wait({self.compact_task})
@@ -1913,7 +1918,7 @@ class SessionController:
         # waiting on a reload (`apply_pending_reload`) is put back, not started.
         await self.turns.settled()
         if self.turns.to_continue:
-            self.turns.to_continue = self._continues(turn)
+            self.turns.to_continue = self._continues(turn or failed)
         self.side_questions.cancel()  # Summaries too.
         work = [
             task for task in (self.mcp_servers.task, self.logins.task) if task and not task.done()
@@ -1953,13 +1958,14 @@ class SessionController:
         self.mcp_servers.start_waiting_defaults()
         self.refresh_busy()
 
-    def continue_interrupted(self) -> bool:
+    def continue_interrupted(self, *, failed: bool = False) -> bool:
         """`/continue` the turn a move or restart stopped, ahead of anything queued.
 
         Only a turn that did stop short: one that completed meanwhile is left
-        alone, where `/continue` would answer it a second time.
+        alone, where `/continue` would answer it a second time. `failed` is for
+        one whose failure the restart was for (`restart_to_retry`).
         """
-        if not interrupted_turn(self.runtime):
+        if not interrupted_turn(self.runtime, failed=failed):
             return False
         try:
             self.continue_turn("", before_queue=True)
@@ -2038,11 +2044,16 @@ class SessionController:
         """
         name = text.split(maxsplit=1)[0]
         before_queue = name in MODEL_COMMANDS and idle and not self.working()
+        if name in CONTINUE_COMMANDS and self._only_mcp_working():
+            # It queues, as a prompt does, until the servers are ready.
+            before_queue = idle or not self.activity.queued
         # `/new PROMPT` leaves this conversation alone, and bare `/agents` opens
         # the terminal's worker viewer, so neither runs on the session controller.
         background = background_prompt(text) is not None
         terminal_only = background or bare_agents(text)
-        if (
+        if name in CONTINUE_COMMANDS and self._about_to_continue():
+            pass  # Sent twice, as by a second click: once is what was meant.
+        elif (
             name in IDLE_COMMANDS
             and (self.activity.busy or self.activity.queued)
             and not before_queue
@@ -2071,6 +2082,20 @@ class SessionController:
                 self.view.command_finished()
         await self.follow_up(tag)
         self.view.session_changed()
+
+    def _about_to_continue(self) -> bool:
+        """Whether a `/continue` already waits, or was taken and has yet to begin."""
+        turn = self.turns.current
+        return any(message.mode == "continue" for message in self.queue.waiting) or (
+            self.turns.starting and turn.stop is None and turn.message.mode == "continue"
+        )
+
+    def _only_mcp_working(self) -> bool:
+        """Whether MCP servers being changed are all that runs."""
+        running = [task for task in self.tasks() if not task.done()]
+        return running == [self.mcp_servers.task] and not (
+            self.turns.starting or self.command_jobs.running
+        )
 
     async def follow_up(self, tag=None) -> None:
         """Do what the command just handled asked for once its handler returned."""
@@ -2457,7 +2482,11 @@ class SessionController:
         # default so the next Ctrl+C-free cancellation cannot kill a command.
         self.set_cancel_policy("detach")
         await self.session_model.adopt_failover(generation)
-        outcome = "cancelled" if cancelled else "failed" if failure else "done"
+        # Not a `$MODEL` turn, which would go on with the conversation's own model.
+        may_retry = failure is not None and chosen is None and not provider_wake
+        retrying = may_retry and stale_retry.retry_elsewhere(self, failure)
+        # Moving to another process, it reads as any turn a restart stops does.
+        outcome = "cancelled" if cancelled or retrying else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
         self.activity.turn_outcome = outcome
         if failure is not None:
@@ -2480,6 +2509,9 @@ class SessionController:
                     + ", ".join(f"[{job.id}] {job.label()}" for job in running[:3])
                     + ". Use /jobs to list or stop them."
                 )
+        elif retrying:
+            self.turns.ask_to_stop(Stop.MOVE)  # Keeps the queue, for the next process.
+            self.view.warning(stale_retry.NOTICE)
         elif failure:
             from pcode.diagnostics import stale_install
 
@@ -2488,7 +2520,7 @@ class SessionController:
             )
             if hint := stale_install():
                 self.view.warning(hint)
-        if (cancelled or failure) and runtime.session:
+        if (cancelled or failure) and not retrying and runtime.session:
             # A cancel is something the user asked for, so it has nothing worth
             # pointing at. Name the traceback file rather than the directory it
             # sits in: the frames are the point of looking.
@@ -2973,6 +3005,9 @@ class SessionController:
         # environment was fixed when the session started.
         profile_secrets.apply(profile_id)
         self.view.note(f"{done}. Shell commands see the change from the next session.")
+
+    async def secret(self, argument: str) -> None:
+        await secret_sharing.run_command(self.view, argument)
 
     # --- Preferences the session saves (model, effort, autocompact) ---
 
@@ -3523,6 +3558,7 @@ class SessionController:
             browser_action=getattr(self.view, "browser_action", None),
             gui_action=getattr(self.view, "gui_action", None),
             confirm=getattr(self.view, "confirm", None),
+            share_secret=getattr(self.view, "share_secret", None),
             workspace_action=(
                 getattr(self.view, "workspace_action", None) if self.conductor_mode else None
             ),

@@ -85,8 +85,11 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
     var isActionable: Bool { isPersistentAttention || kind == "approval" || kind == "failed" }
 
     var isPersistentAttention: Bool {
-        kind == "question" || kind == "blocked" || kind == "incomplete"
+        [Self.handover, "question", "blocked", "incomplete"].contains(kind)
     }
+
+    /// The agent waits for the user in its live browser (`browser_request_human`).
+    static let handover = "handover"
 
     /// The questions to put to the user, one or more for a `question`.
     var asks: [AskedQuestion] {
@@ -113,6 +116,7 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
     static func label(forKind kind: String) -> String {
         switch kind {
         case "question": return "Question"
+        case handover: return "Your turn"
         case "blocked": return "Blocked"
         case "incomplete": return "Incomplete"
         case "info": return "Notice"
@@ -126,6 +130,7 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
     static func symbolName(forKind kind: String) -> String {
         switch kind {
         case "question": return "questionmark.circle.fill"
+        case handover: return "hand.point.up.left.fill"
         case "blocked": return "hand.raised.fill"
         case "incomplete": return "exclamationmark.triangle.fill"
         case "info": return "bell.fill"
@@ -138,7 +143,7 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
 
     static func tintColor(forKind kind: String) -> Color {
         switch kind {
-        case "question": return .pcodeAttention
+        case "question", handover: return .pcodeAttention
         case "blocked": return .pcodeError
         case "incomplete": return .yellow
         case "info": return .accentColor
@@ -564,6 +569,8 @@ final class NotificationWatcher: ObservableObject {
     @MainActor
     func deliver(_ event: SessionAttention, isAppActive: Bool? = nil) {
         guard !history.contains(where: { $0.id == event.id }) else { return }
+        // Over before it got here, and nothing would take it down again.
+        if event.kind == SessionAttention.handover, SessionAttention.load(sessionID: event.sessionID)?.id != event.id { return }
         if event.isPersistentAttention && !event.sessionID.isEmpty {
             // Only one attention.json can be current. Old suggestions must not answer a new question.
             if let old = history.first(where: { $0.sessionID == event.sessionID && $0.isPersistentAttention }) {
@@ -842,15 +849,19 @@ struct SessionAttentionHost: View {
            let attention = attentionStore.event(for: sid),
            attention.kind != "question"  // Above the composer: `SessionQuestionHost`.
         {
-            SessionAttentionBanner(
-                attention: attention,
-                onSelectOption: { option in
-                    Task { _ = await attentionStore.notificationWatcher.reply(attention, answer: option, inline: true) }
-                },
-                onDismiss: {
-                    if attentionStore.event(for: sid)?.id == attention.id { attentionStore.dismiss(sid) }
-                }
-            )
+            if attention.kind == SessionAttention.handover {
+                LiveHandoverBanner(inspector: pane.inspectorState, reason: attention.message) { pane.showLiveBrowser() }
+            } else {
+                SessionAttentionBanner(
+                    attention: attention,
+                    onSelectOption: { option in
+                        Task { _ = await attentionStore.notificationWatcher.reply(attention, answer: option, inline: true) }
+                    },
+                    onDismiss: {
+                        if attentionStore.event(for: sid)?.id == attention.id { attentionStore.dismiss(sid) }
+                    }
+                )
+            }
         }
     }
 }

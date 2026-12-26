@@ -18,25 +18,36 @@ class SecretPrompt:
         prompt: str = "Secret: ",
         *,
         detail: str = "",
+        allow_empty: bool = False,
+        can_save: bool = False,
         input=None,
         output=None,
         style=None,
     ) -> None:
         self.field = TextArea(height=1, prompt=prompt, multiline=False, password=True)
+        # Whether to also keep the value in the profile; toggled with Ctrl+S when offered.
+        self.save = False
         keys = KeyBindings()
         shortcuts = self.shortcuts = PrefixKeys()
         shortcuts.set_help(
             lambda: [
                 ("Paste / Type", "Enter value (masked; never saved to history or drafts)"),
                 ("Enter", "Submit"),
+                *([("Ctrl+S", "Also save to this profile")] if can_save else []),
                 ("Esc / Ctrl+C", "Cancel"),
             ]
         )
 
         @keys.add("enter", eager=True)
         def accept(event):
-            if self.field.text.strip():
+            if allow_empty or self.field.text.strip():
                 event.app.exit(result=self.field.text)
+
+        if can_save:
+
+            @keys.add("c-s", eager=True)
+            def toggle_save(event):
+                self.save = not self.save
 
         @keys.add("escape", eager=True)
         @keys.add("c-c")
@@ -47,6 +58,13 @@ class SecretPrompt:
         if detail:
             body.append(Label(detail, dont_extend_height=True))
         body.append(self.field)
+        if can_save:
+            body.append(
+                Label(
+                    lambda: f"[{'x' if self.save else ' '}] Save to this profile (Ctrl+S)",
+                    dont_extend_height=True,
+                )
+            )
         dialog = Dialog(
             title=title,
             body=HSplit([HSplit(body, padding=1), popup_bar(shortcuts, "secret", gap=True)]),

@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from pcode.conversation_tree import ConversationTree, TurnNode, side_record
 from pcode.diagnostics import error_report, redact, versions
+from pcode.notifications import forget_hand_over
 from pcode.session_ids import is_session_selector
 
 
@@ -516,6 +517,17 @@ pre-compaction history for a run, which `history_at` takes from the tree.
 """
 
 
+def session_title(root: Path, identity: str) -> str:
+    """What a session is called where it is listed, or nothing if it can't be read."""
+    if not identity:
+        return ""
+    try:
+        info = read_info(root / identity)
+        return info.name or info.title or first_prompt(info, root) or ""
+    except SessionError, OSError, ValueError:
+        return ""
+
+
 def resolve_session(selector: str, root: Path | None = None, workspace: Path | None = None) -> Path:
     """Resolve an ID/prefix, or the newest session, optionally scoped to a workspace."""
     root = root or session_root()
@@ -847,6 +859,7 @@ class SavedSession(SessionJournal):
         except Timeout:
             raise SessionBusy("This session is already open in another process.") from None
         try:
+            forget_hand_over(directory)
             if os.stat in os.supports_dir_fd:
                 self._dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             for name in ("steps.sqlite3", "transcript.jsonl", "session.json"):

@@ -12,7 +12,10 @@ from rich.console import Console
 from pcode.app import PreviewApp
 from pcode.diagnostics import transient
 from pcode.live import AgentRuntime
+from pcode.message_queue import COMMAND_MODE
 from pcode.preferences import save_preferences
+from pcode.queue_holds import HoldKind
+from pcode.running_turn import Stop
 from pcode.sessions import SessionError
 
 
@@ -642,3 +645,106 @@ def test_host_client_kwargs_strip_continuation_metadata_for_older_terminals():
     raw = {"echo": True, "continuation": True, "continue_kind": "checkpoint"}
     assert _client_kwargs("turn_started", raw) == {"echo": True}
     assert _client_kwargs("note", raw) is raw
+
+
+def continuing_controller(output):
+    app = PreviewApp(
+        model="test:local",
+        runtime=StubRuntime(["earlier turn"]),
+        console=Console(file=output, width=200),
+    )
+    app.controller.view.after_command = lambda tag=None: asyncio.sleep(0)  # No editor to flush.
+    app.controller.running = True
+    app.controller.open_queue()
+    return app.controller
+
+
+async def run_commands(controller):
+    """Run the session's command loop until nothing it was sent is left to run."""
+    consumer = asyncio.create_task(controller.consume_commands())
+    try:
+        async with asyncio.timeout(5):
+            await controller.holds.until_free(HoldKind.COMMAND)
+    finally:
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+
+
+@pytest.mark.parametrize("name", ["/continue", "/retry"])
+def test_continue_waits_for_mcp_servers_rather_than_being_refused(name):
+    async def go():
+        output = StringIO()
+        controller = continuing_controller(output)
+        ready = asyncio.Event()
+        controller.mcp_servers.start_task("docs", ready.wait(), status="Enabling", cancelled="")
+        assert controller.activity.busy
+        controller.command(name)
+        await run_commands(controller)
+        assert controller.activity.queued_modes == ["continue"]
+        assert controller.activity.prompt_state == "running"
+        assert controller.holds.held(HoldKind.MCP)  # Its turn does not start yet.
+        ready.set()
+        async with asyncio.timeout(5):
+            await controller.queue.message_ready()
+        assert controller.activity.queued_modes == ["continue"]
+        assert "unavailable" not in output.getvalue()
+
+    asyncio.run(go())
+
+
+def test_continue_sent_twice_continues_once_without_a_warning():
+    async def go():
+        output = StringIO()
+        controller = continuing_controller(output)
+        controller.command("/continue")
+        controller.command("/continue")
+        await run_commands(controller)
+        assert controller.activity.queued_modes == ["continue"]
+        # Taken for its turn, which has yet to begin (a reload may hold it up).
+        controller.turns.take(controller.queue.take())
+        controller.refresh_busy()
+        controller.command("/continue")
+        await run_commands(controller)
+        assert controller.activity.queued_modes == []
+        assert "unavailable" not in output.getvalue()
+
+    asyncio.run(go())
+
+
+def test_continue_after_one_stopped_before_it_began_is_not_taken_for_a_repeat():
+    async def go():
+        controller = continuing_controller(StringIO())
+        controller.command("/continue")
+        await run_commands(controller)
+        controller.turns.take(controller.queue.take())
+        controller.turns.ask_to_stop(Stop.CTRL_C)
+        assert not controller._about_to_continue()
+
+    asyncio.run(go())
+
+
+def test_continue_yet_to_start_goes_along_when_the_session_moves():
+    async def go():
+        controller = continuing_controller(StringIO())
+        controller.command("/continue")
+        await run_commands(controller)
+        assert controller.queue.take_typed() == [("/continue", COMMAND_MODE)]
+
+    asyncio.run(go())
+
+
+def test_continue_is_still_refused_while_a_turn_runs():
+    async def go():
+        output = StringIO()
+        controller = continuing_controller(output)
+        controller.queue.put("hello", "queue")
+        controller.turns.take(controller.queue.take())
+        work = controller.turns.run(asyncio.sleep(60))
+        controller.refresh_busy()
+        controller.command("/continue")
+        await run_commands(controller)
+        work.cancel()
+        assert controller.activity.queued_modes == []
+        assert "/continue is unavailable while working" in output.getvalue()
+
+    asyncio.run(go())

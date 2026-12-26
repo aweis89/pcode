@@ -145,7 +145,8 @@ struct MotionTests {
                 + 2 * TranscriptDocumentView.horizontalPadding,
             NativeSessionPaneContent.cardWidth(for: typography)
                 + 2 * NativeSessionPaneContent.horizontalPadding)
-        let minimum = active + ChromeStyle.panelChannelWidth + PeekOverlay.minimumCardWidth
+        let inset = PeekPlacement.drawerInset
+        let minimum = active + inset + ChromeStyle.panelChannelWidth + PeekOverlay.minimumCardWidth
         let session = PeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
                                       turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
         func layout(_ target: PeekTarget?, _ width: CGFloat, reserve: CGFloat = 0, allowed: Bool = true,
@@ -179,13 +180,11 @@ struct MotionTests {
             let over = layout(session, width + 300, reserve: 300, covers: true)
             let drawer = over.drawerWidth ?? 0
             #expect(!over.isBeside)
-            #expect(drawer >= min(width, PeekOverlay.minimumCardWidth))
-            #expect(drawer <= width)
-            // The edge hangs past the drawer, so it needs panel left to draw on.
-            #expect(over.drawerFillsPanel || width - drawer >= 2 * ChromeStyle.panelCornerRadius)
-            if drawer == width { #expect(over.drawerFillsPanel) }
-            if width >= PeekOverlay.minimumCardWidth + PeekOverlay.cardSideInset {
-                #expect(width - drawer >= PeekOverlay.cardSideInset)
+            #expect(drawer >= min(width - 2 * inset, PeekOverlay.minimumCardWidth))
+            // The panel shows on both sides of the drawer at any width.
+            #expect(drawer <= width - 2 * inset)
+            if width >= inset + PeekOverlay.minimumCardWidth + PeekOverlay.cardSideInset {
+                #expect(width - inset - drawer >= PeekOverlay.cardSideInset)
             }
             #expect(over.leadingReserve == max(0, floor(width - active)))
             #expect(layout(session, width, covers: true, shifts: false).leadingReserve == 0)
@@ -215,7 +214,7 @@ struct MotionTests {
         let promotion = controller.promoteToActive(paneID: paneID, sessionID: "sess-live-1")
         let insets = PeekRevealOverlay.startInsets(
             containerWidth: 980, detailWidth: 1600, drawerWidth: promotion?.placement.drawerWidth)
-        #expect(insets == EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 360))
+        #expect(insets == EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 352))
         #expect(promotion != nil)
         #expect(promotion?.paneID == paneID)
         #expect(promotion?.sessionID == "sess-live-1")

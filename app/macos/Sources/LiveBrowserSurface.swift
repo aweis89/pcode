@@ -6,7 +6,8 @@ import AppKit
 final class LiveBrowserSurface: NSView, LiveSurface {
     weak var browser: LiveBrowser?
     private let picture = CALayer()
-    private let pointer = LiveBrowserPointer()
+    /// The agent's cursor and what it is using, over the page.
+    let agent = LiveAgentOverlay()
     private var wantsKeyboard = false
     private var shortcuts: Any?
     /// The ones watching for shortcuts, for the debug socket's keys.
@@ -34,7 +35,7 @@ final class LiveBrowserSurface: NSView, LiveSurface {
         picture.anchorPoint = .zero
         picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(picture)
-        layer?.addSublayer(pointer)
+        layer?.addSublayer(agent)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Live browser page")
@@ -56,6 +57,7 @@ final class LiveBrowserSurface: NSView, LiveSurface {
     override func layout() {
         super.layout()
         picture.frame = bounds
+        agent.frame = bounds
         fit()
     }
 
@@ -82,9 +84,6 @@ final class LiveBrowserSurface: NSView, LiveSurface {
     func takeKeyboard() {
         wantsKeyboard = window?.makeFirstResponder(self) != true
     }
-
-    func showPointer(at point: CGPoint, pressed: Bool) { pointer.move(to: point, pressed: pressed) }
-    func hidePointer() { pointer.hide() }
 
     /// What a browser does with these keys, while the page or its address has the keyboard.
     func pageShortcut(_ event: NSEvent) -> Bool {
@@ -331,78 +330,6 @@ enum LiveBrowserShortcut: Equatable {
             self = .previousTab
         default: return nil
         }
-    }
-}
-
-/// Where the agent's mouse is, gliding between its clicks so they can be followed.
-final class LiveBrowserPointer: CALayer {
-    private let arrow = CAShapeLayer()
-    private var hiding: DispatchWorkItem?
-
-    override init() {
-        super.init()
-        let path = CGMutablePath()  // Tip at the origin, y down as in the page.
-        path.addLines(between: [
-            .zero, CGPoint(x: 0, y: 17), CGPoint(x: 4.5, y: 13), CGPoint(x: 11.5, y: 12.5),
-        ])
-        path.closeSubpath()
-        arrow.path = path
-        arrow.fillColor = NSColor.controlAccentColor.cgColor
-        arrow.strokeColor = NSColor.white.cgColor
-        arrow.lineWidth = 1.5
-        arrow.lineJoin = .round
-        arrow.shadowOpacity = 0.35
-        arrow.shadowRadius = 2
-        arrow.shadowOffset = CGSize(width: 0, height: 1)
-        addSublayer(arrow)
-        opacity = 0
-        zPosition = 1
-    }
-
-    override init(layer: Any) { super.init(layer: layer) }
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    func move(to point: CGPoint, pressed: Bool) {
-        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        CATransaction.begin()
-        // Appears in place, then glides.
-        CATransaction.setAnimationDuration(opacity == 0 || still ? 0 : 0.18)
-        position = point
-        CATransaction.commit()
-        opacity = 1
-        if pressed, !still { ripple() }
-        hiding?.cancel()
-        let hide = DispatchWorkItem { [weak self] in self?.hide() }
-        hiding = hide
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: hide)
-    }
-
-    func hide() {
-        hiding?.cancel()
-        opacity = 0
-    }
-
-    private func ripple() {
-        let ring = CAShapeLayer()
-        ring.path = CGPath(ellipseIn: CGRect(x: -14, y: -14, width: 28, height: 28), transform: nil)
-        ring.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.25).cgColor
-        ring.strokeColor = NSColor.controlAccentColor.cgColor
-        ring.lineWidth = 1.5
-        ring.opacity = 0
-        insertSublayer(ring, below: arrow)
-        let grow = CABasicAnimation(keyPath: "transform.scale")
-        grow.fromValue = 0.2
-        grow.toValue = 1.3
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        let both = CAAnimationGroup()
-        both.animations = [grow, fade]
-        both.duration = 0.45
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
-        ring.add(both, forKey: "ripple")
-        CATransaction.commit()
     }
 }
 

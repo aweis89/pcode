@@ -82,6 +82,7 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
         "sandbox (bundled): tools, hooks, /allow-writes",
         "schedules (bundled): tools",
         "session_history (bundled): tools",
+        "share_secret (bundled): tools",
         "tasks (bundled): tools",
         "web_research (bundled): tools",
         "work (bundled): tools, hooks, /work, /add-work-type, /work-from-session",

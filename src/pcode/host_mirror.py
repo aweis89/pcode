@@ -31,6 +31,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from pcode.session_secrets import STORE
+
 # Bytes of one append-only file sent per flush; the rest follows next flush.
 CHUNK = 4 * 1024 * 1024
 # Bytes in one delta, across all files: one notification stays far below the
@@ -185,6 +187,8 @@ class MirrorSource:
             if end == 0 and len(data) == limit and files:
                 return
             data = data[:end] if end or len(data) < limit else data
+        if path.name == "output.log" and STORE.active:
+            data = _masked(data)
         if not data and not replace:
             return
         self._seen[key] = seen
@@ -252,6 +256,17 @@ class MirrorSink:
 
     def remove(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
+
+
+def _masked(data: bytes) -> bytes:
+    """A job log's bytes without shared secrets. The host's own copy is cleaned when the
+    job ends, which this mirror, sending only what was appended, would never see."""
+    redactor = STORE.redactor
+    data = redactor.mask(data)
+    text = data.decode("utf-8", errors="replace")
+    # Half a value stays for the next delta, where the rest of it is.
+    held = text[len(text) - redactor.trailing_fragment(text) :].encode()
+    return data[: len(data) - len(held)] if len(held) >= 4 else data
 
 
 def _encode(data: bytes) -> str:

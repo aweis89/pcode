@@ -91,6 +91,8 @@ def start(executable: str, profile: Path, agent: str | None) -> subprocess.Popen
         f"--user-data-dir={profile}",
         "--no-first-run",
         "--no-default-browser-check",
+        # Playwright never sees a page come back from it, and waits a minute for one.
+        "--disable-back-forward-cache",
         "--log-level=3",  # Hidden, it repeats display errors for as long as it runs.
         "--window-size=1280,900",
         # Frames stream at the scale Chrome starts with, not a page's own setting.

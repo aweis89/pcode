@@ -1217,7 +1217,7 @@ private struct TurnFailureNotice: View {
 
     var body: some View {
         let resolution = workspace.statusResolution(for: .pane(pane))
-        if resolution.activity == .failed {
+        if resolution.activity == .failed, !session.continueWaiting {
             let authProvider = session.state.failedAuthProvider
             if !authProvider.isEmpty {
                 ComposerNotice(
@@ -1229,7 +1229,7 @@ private struct TurnFailureNotice: View {
                             session.sendSessionCommand(
                                 AuthFailurePresentation.loginCommand(for: authProvider))
                         }),
-                        ("Continue", { session.sendSessionCommand("/continue") }),
+                        ("Continue", { session.continueFailedTurn() }),
                         ("Dismiss", {
                             workspace.setErrorAcknowledged(true, row: .pane(pane))
                         }),
@@ -1241,7 +1241,7 @@ private struct TurnFailureNotice: View {
                     detail: "Continue from the last checkpoint, send a new message, or dismiss this alert.",
                     isError: true,
                     actions: [
-                        ("Continue", { session.sendSessionCommand("/continue") }),
+                        ("Continue", { session.continueFailedTurn() }),
                         ("Dismiss", { workspace.setErrorAcknowledged(true, row: .pane(pane)) }),
                     ])
                     .padding(.vertical, verticalPadding)

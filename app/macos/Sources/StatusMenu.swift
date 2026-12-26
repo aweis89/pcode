@@ -237,6 +237,12 @@ private struct StatusMenuRow: View {
             } else if let question = item.question {
                 if question.kind == "question", let watcher = store.watcher {
                     QuestionForm(draft: watcher.draft(for: question), maxAnswersHeight: 260).id(question.id)
+                } else if question.kind == SessionAttention.handover {
+                    Button("Show Browser") {
+                        close()
+                        store.open(item)
+                    }
+                    .controlSize(.small)
                 } else {
                     StatusMenuReply(question: question, store: store).id(question.id)
                 }

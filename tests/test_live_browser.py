@@ -22,7 +22,9 @@ from pcode import live_browser, live_browser_logins, live_chrome, live_passkeys
 from pcode.browser import BrowserState
 from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 from pcode.live_browser_logins import ProjectLogins
+from pcode.notifications import load_attention, message_arrived
 from pcode.preferences import preferences_path, save_preferences
+from pcode.steering import Steering
 
 # Starts like Chrome does: it says where it listens, then stays up.
 FAKE_CHROME = """#!/bin/sh
@@ -649,6 +651,7 @@ async def test_chrome_does_not_say_it_is_hidden_or_automated(fake_chrome, tmp_pa
         await live.close()
     assert "Chrome/159.0.0.0 Safari" in arguments and "HeadlessChrome" not in arguments
     assert "--remote-debugging-port=" in arguments
+    assert "--disable-back-forward-cache" in arguments  # Or going back never returns.
     assert "--remote-debugging-port=0\n" not in arguments  # Chrome calls that automation.
 
 
@@ -798,8 +801,15 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
 
     ui = ExtensionUI(lambda text, level: None, lambda: None, browser_action=browser_action)
 
+    sessions = tmp_path / "sessions"
+    (sessions / "s1").mkdir(parents=True)
+
+    def flagged():
+        flag = load_attention(sessions, "s1")
+        return flag and (flag.kind, flag.message)
+
     def load():
-        loaded = load_extensions(tmp_path, ui)
+        loaded = load_extensions(tmp_path, ui, session_dir=sessions)
         return next(e for e in loaded.extensions if e.name == "browser")
 
     load().commands[0].handler("live")
@@ -814,21 +824,25 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
     tools = capability.get_toolset().toolsets[0].tools
     assert "browser_open" not in tools
 
+    ctx = SimpleNamespace(capabilities={}, tool_call_id="1", conversation_id="s1")
     try:
-        waiting = asyncio.create_task(tools["browser_request_human"].function("Sign in"))
+        waiting = asyncio.create_task(tools["browser_request_human"].function(ctx, "Sign in"))
         while not asked or asked[-1][0] != "live_request":
             assert not waiting.done()
             await asyncio.sleep(0.01)
         action, params = asked[-1]
         assert (action, params["reveal"]) == ("live_request", True)
         assert params["control"] == state.live.control_url
+        assert flagged() == ("handover", "Sign in")
+        message_arrived(sessions, "s1")  # Nobody signed in by that; the wait settles it.
         async with connect(params["control"]) as viewer:
-            assert not waiting.done()
+            assert not waiting.done() and flagged()
             await viewer.send(json.dumps({"type": "release"}))
             assert "handed the browser back" in await asyncio.wait_for(waiting, 2)
+        assert flagged() is None
 
         # Quitting the browser from the app wins over the agent's request, and stays quit.
-        waiting = asyncio.create_task(tools["browser_request_human"].function("Sign in"))
+        waiting = asyncio.create_task(tools["browser_request_human"].function(ctx, "Sign in"))
         await asyncio.sleep(0.2)
         state.enabled = False
         await state.live.cancel_request()
@@ -838,8 +852,30 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
             await capability.before_tool_execute(None, call=None, tool_def=call, args={})
         state.enabled = True
 
+        # A message is for the agent now, not after a hand-back that may never come.
+        sent: list[str] = []
+        steering = Steering(lambda: sent, lambda: bool(sent))
+        steered = SimpleNamespace(capabilities={"steering": steering}, tool_call_id="1")
+        # Taken just before: other tools' results wait for this one, and still don't end it.
+        monkeypatch.setattr("pcode.steering.holding_back_results", lambda ctx: True)
+        waiting = asyncio.create_task(tools["browser_request_human"].function(steered, "Sign in"))
+        await asyncio.sleep(0.2)
+        assert not waiting.done()
+        sent.append("use the address in my profile")
+        assert "A message arrived" in await asyncio.wait_for(waiting, 3)
+        assert not state.live.control.held and steering.has_messages()
+
+        # Hidden or not, the user is shown the agent's first use of the browser, and only that.
+        async with connect(state.live.control_url):
+            await asyncio.sleep(0.05)
+            asked.clear()
+            call = SimpleNamespace(name="click")
+            for _ in range(2):
+                await capability.before_tool_execute(None, call=None, tool_def=call, args={})
+            assert [(action, params["reveal"]) for action, params in asked] == [("live_open", True)]
+
         # Chrome dying mid-request ends the wait: nobody could press Hand Back.
-        waiting = asyncio.create_task(tools["browser_request_human"].function("Sign in"))
+        waiting = asyncio.create_task(tools["browser_request_human"].function(ctx, "Sign in"))
         await asyncio.sleep(0.2)
         assert not waiting.done()
         running = False
@@ -863,6 +899,11 @@ async def test_the_app_hears_an_offered_tab_and_shows_the_agents_mouse(rig):
             "pressed": True,
         }
         assert live.control.offered == "tab-2"
+        await live.begin_action("navigate", "example.com")
+        doing = json.loads(await asyncio.wait_for(viewer.recv(), 2))["action"]
+        assert doing == {"name": "navigate", "detail": "example.com"}
+        await live.end_action()
+        assert json.loads(await asyncio.wait_for(viewer.recv(), 2))["action"] is None
 
 
 class Tab:

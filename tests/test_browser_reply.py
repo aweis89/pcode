@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from pcode import browser_reply
 from pcode.browser_reply import Watch, changes, timeout_reason
@@ -131,3 +132,56 @@ def test_a_click_that_worked_is_not_reported_as_failed():
     said = 'Page.inner_text: Timeout 700ms exceeded.\nCall log:\n  - waiting for locator("body")'
     assert browser_reply.done_but_unread(said)
     assert not browser_reply.done_but_unread(FOUND)
+
+
+async def _opened(texts, script=None, seconds=5.0):
+    """What `drawn` makes of a page whose reads give `texts` in turn, the last one for good."""
+
+    async def read():
+        return texts.pop(0) if len(texts) > 1 else texts[0]
+
+    async def evaluate(_):
+        return True if script is None else await script()
+
+    page = SimpleNamespace(evaluate=evaluate)
+    start = time.monotonic()
+    said, _ = await browser_reply.drawn(page, read, Watch(page, True), seconds)
+    return said, time.monotonic() - start
+
+
+def test_a_page_that_draws_itself_late_is_waited_for():
+    async def none():
+        return False
+
+    late = ["", " \n", "Home", "Home\nRecords"]
+    assert asyncio.run(_opened(late))[0] == "Home\nRecords"
+    said, took = asyncio.run(_opened([""], none))  # An image, or a blank tab.
+    assert said == browser_reply.EMPTY and took < 0.5
+    # Its only script drew it and removed itself between the read and the look for scripts.
+    assert asyncio.run(_opened(["", "Drawn"], none))[0] == "Drawn"
+    said, took = asyncio.run(_opened([""], seconds=0.5))
+    assert said == browser_reply.EMPTY and took < 1
+
+
+def test_a_page_on_its_way_elsewhere_or_frozen_is_not_an_error():
+    async def redirected():
+        raise PlaywrightError("Page.evaluate: Execution context was destroyed")
+
+    async def frozen():
+        await asyncio.Event().wait()
+
+    assert asyncio.run(_opened(["", "Welcome"], redirected))[0] == "Welcome"
+    said, took = asyncio.run(_opened([""], frozen, seconds=0.5))
+    assert said == browser_reply.EMPTY and took < 1
+
+
+def test_only_keys_that_type_nothing_are_shown():
+    for key in ("Enter", "Shift+Tab", "Control+a", "ControlOrMeta+Shift+k", "Alt+ArrowLeft", "F5"):
+        assert browser_reply.named_key(key) == key
+    typed = (
+        "a 7 + Shift+P KeyH Shift+KeyH Digit1 Numpad4 Alt+s Control+Alt+q hunter2 pass+Enter Space"
+    )
+    for key in ["", *typed.split()]:
+        assert browser_reply.named_key(key) == ""
+    assert browser_reply.site("https://me:pw@example.com/a?t=1") == "example.com"
+    assert browser_reply.site("http://[") == ""

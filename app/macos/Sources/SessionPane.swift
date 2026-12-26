@@ -71,6 +71,7 @@ final class SessionPane: ObservableObject, Identifiable {
             liveBrowser?.close()
             let browser = LiveBrowser(chrome: chrome, control: control)
             browser.onPicked = { [weak self] draft in self?.composer.insert(draft) }
+            browser.onHandedBack = { [weak self] in MainActor.assumeIsolated { self?.onLiveHandedBack?() } }
             browser.onLastTabClosed = { [weak self] in self?.quitLiveBrowser() }
             liveBrowserPrompts = composer.$state.map(\.busy).removeDuplicates().filter { $0 }
                 .sink { [weak browser] _ in MainActor.assumeIsolated { browser?.offerShownTab() } }
@@ -270,6 +271,8 @@ final class SessionPane: ObservableObject, Identifiable {
     /// so selecting it reveals the waiting tab in Browser.
     var pendingBrowserReveal = false
     /// Called when an agent browser action wants the session's browser surfaced in Browser.
+    /// The agent no longer waits for the user in the live browser.
+    var onLiveHandedBack: (@MainActor () -> Void)?
     var onBrowserActionReveal: (@MainActor (_ isRequestHuman: Bool) -> Void)?
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
     var debugActivityTimer: Timer?
