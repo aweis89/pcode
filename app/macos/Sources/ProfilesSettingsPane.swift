@@ -179,9 +179,6 @@ struct ProfilesSettingsPane: View {
         }
     }
 
-        }
-    }
-
     // MARK: Actions
 
     private func addProfile() {
