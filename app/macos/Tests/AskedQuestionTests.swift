@@ -344,6 +344,37 @@ struct AskedQuestionTests {
         #expect(!disclosure.typing)
     }
 
+    @Test func answeringGoesOnToTheNextQuestion() async {
+        let watcher = watcher()
+        watcher.onSendReply = { _, _, _ in true }
+        for id in ["a", "b", "c"] { watcher.deliver(event(id, questions: [store]), isAppActive: false) }
+        let draft = watcher.draft(for: watcher.panelQuestions[0])
+        draft.pick(0)
+        await settle(draft)
+        watcher.dismissToast(id: "a")
+        #expect(watcher.panelQuestion?.id == "b")
+        #expect(watcher.lastDepartureAnswered)
+        // Put away, which is not a wish to see the next one.
+        watcher.closeCard(id: "b")
+        #expect(!watcher.lastDepartureAnswered)
+    }
+
+    @Test func onlyAnOpenCardStaysOpenForTheNextQuestion() async {
+        let disclosure = QuestionDisclosure()
+        #expect(!disclosure.goOn(answered: true, more: true))
+        disclosure.hold()
+        disclosure.typing = true
+        #expect(!disclosure.goOn(answered: false, more: true))
+        #expect(!disclosure.goOn(answered: true, more: false))
+        #expect(disclosure.goOn(answered: true, more: true))
+        #expect(disclosure.state == .held)
+        #expect(disclosure.keysLive)
+        // A key already on its way was not meant for the new question.
+        #expect(!disclosure.isArmed)
+        try? await Task.sleep(for: QuestionPanelView.armDelay + .milliseconds(50))
+        #expect(disclosure.isArmed)
+    }
+
     @Test func switchingKeepsEachQuestionsLetterAndDraft() {
         let watcher = watcher()
         for id in ["a", "b", "c"] { watcher.deliver(event(id, questions: [store]), isAppActive: false) }

@@ -368,6 +368,8 @@ final class NotificationWatcher: ObservableObject {
     @Published private(set) var viewedSessionID: String?
     /// Counts the times the question in the panel left it, answered or put away.
     @Published private(set) var panelDepartures = 0
+    /// Whether the last to leave was answered, rather than put away or settled elsewhere.
+    private(set) var lastDepartureAnswered = false
     /// Uncovered by the reader while previews are off.
     @Published var revealedQuestionID: String?
     var playQuestionSound: @MainActor () -> Void = { NSSound(named: "Glass")?.play() }
@@ -536,7 +538,10 @@ final class NotificationWatcher: ObservableObject {
         let index = panelQuestions.firstIndex { $0.id == panelQuestion?.id } ?? 0
         let before = panelQuestions[..<index].filter { !gone($0) }.count
         let left = panelQuestions.filter { !gone($0) }
-        if let current = panelQuestion, gone(current) { panelDepartures += 1 }
+        if let current = panelQuestion, gone(current) {
+            lastDepartureAnswered = drafts[current.id]?.phase == .sent
+            panelDepartures += 1
+        }
         panelQuestionID = left.isEmpty ? nil : left[min(before, left.count - 1)].id
         panelQuestions = left
     }
@@ -711,7 +716,9 @@ final class NotificationWatcher: ObservableObject {
         guard await onSendReply(event, text, inline) else { return false }
         resolve(sessionID: event.sessionID, id: event.id)
         if (activeToasts + panelQuestions).contains(where: { $0.id == event.id }) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.dismissToast(id: event.id) }
+            // Long enough to see "Sent", and shorter when another question is next.
+            let linger = panelQuestions.count > 1 ? 0.6 : 1.2
+            DispatchQueue.main.asyncAfter(deadline: .now() + linger) { [weak self] in self?.dismissToast(id: event.id) }
         }
         return true
     }
