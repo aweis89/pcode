@@ -7,7 +7,6 @@ struct GeneralSettingsPane: View {
     @ObservedObject private var modelAccess: ModelAccess = .shared
     @ObservedObject private var keepAwake: KeepAwake = .shared
     @ObservedObject private var profileStore = ProfileStore.shared
-    @ObservedObject private var taskBoard = TaskBoardVisibility.shared
 
     @State private var sandboxDefaultOn: Bool = SandboxState.fromPreferences().defaultEnabled
     @State private var doneAfterDays: Int = HistoryStore.savedDoneAfterDays
@@ -28,12 +27,6 @@ struct GeneralSettingsPane: View {
                             + "change it); each session can switch it in the composer toolbar.")
                 }
                 .settingsAnchor("general.sandbox")
-                Toggle(isOn: Binding(get: { taskBoard.enabled }, set: { taskBoard.set($0) })) {
-                    SettingLabel(
-                        "Show the Task Board",
-                        detail: ShortcutAction.toggleBoard.help("The board") + ", its Backlog section in the sidebar, and /todo.")
-                }
-                .settingsAnchor("general.taskBoard")
                 Toggle(isOn: $menuBarItem) {
                     SettingLabel(
                         "Show in menu bar",
@@ -203,7 +196,6 @@ struct GeneralSettingsPane: View {
         let loadedProfile = Conductor.loadProfileID()
         conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? Profile.defaultID
         conductorModelChoices = Self.modelChoices(profileID: conductorProfileID)
-        taskBoard.reload()
     }
 
     private func saveConductorModel(_ raw: String) {

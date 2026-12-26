@@ -12,15 +12,11 @@ struct ChromeTests {
                 let visible = Layout.sidebarVisible(autoHide: autoHide, revealed: revealed)
                 let collapsed = autoHide && !revealed
                 #expect(visible != collapsed)
-                for board in [false, true] {
-                    let width = Layout.compactWidth(sidebarVisible: visible, boardEnabled: board)
-                    let spaces = WorkspaceSurface.available(boardEnabled: board)
-                    let expected: [WorkspaceSurface] = board
-                        ? [.sessions, .browser, .board, .terminal]
-                        : [.sessions, .browser, .terminal]
-                    #expect(spaces == expected)
-                    let buttons = Layout.toggleWidth * CGFloat(spaces.count)
-                    #expect(width == (collapsed ? buttons + Layout.dividerWidth : 0))
+                for count in 1...4 {
+                    let width = Layout.compactWidth(sidebarVisible: visible, tabCount: count)
+                    let buttons = Layout.toggleWidth * CGFloat(count)
+                    // Sessions alone has nothing to switch to, so its tab isn't drawn.
+                    #expect(width == (collapsed && count > 1 ? buttons + Layout.dividerWidth : 0))
                 }
             }
         }

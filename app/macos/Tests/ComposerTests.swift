@@ -725,11 +725,11 @@ struct ComposerTests {
     }
 
     @Test func taskBoardFlag() {
-        #expect(TaskBoardVisibility.enabled(preferences: [:]))  // On by default.
+        #expect(!TaskBoardVisibility.enabled(preferences: [:]))  // Off until the extension is added.
         #expect(!TaskBoardVisibility.enabled(preferences: ["task_board": "off"]))
         #expect(TaskBoardVisibility.enabled(preferences: ["task_board": "on"]))
-        // The retired `experimental` gate no longer hides the board.
-        #expect(TaskBoardVisibility.enabled(preferences: ["experimental": "off"]))
+        // The retired `experimental` gate no longer affects the board.
+        #expect(!TaskBoardVisibility.enabled(preferences: ["experimental": "on"]))
     }
 
     @Test func preferencesPathFollowsPcode() {

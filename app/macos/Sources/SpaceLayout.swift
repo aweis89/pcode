@@ -6,11 +6,16 @@ enum WorkspaceSurface: String, CaseIterable, Codable {
     /// The user's tab order (drag a tab icon to change it), as comma-separated raw values.
     static let orderKey = "PCodeSurfaceOrder"
 
-    /// Tabs in display order, which is also the sidebar swipe order.
+    /// Tabs in display order, which is also the sidebar swipe order: Sessions, the extensions
+    /// the user added, and anything else that is open, so there is always a way back from it.
     static func available(
-        boardEnabled: Bool, order: String = UserDefaults.standard.string(forKey: orderKey) ?? ""
+        added: Set<AppExtension>, open: SpaceLayout,
+        order: String = UserDefaults.standard.string(forKey: orderKey) ?? ""
     ) -> [Self] {
-        ordered(order).filter { boardEnabled || $0 != .board }
+        ordered(order).filter { surface in
+            guard let item = AppExtension(surface) else { return true }
+            return added.contains(item) || open.contains(surface)
+        }
     }
 
     /// Saved ids this version doesn't know drop out; surfaces added since append in declaration order.
@@ -161,12 +166,13 @@ struct SpaceLayout: Equatable {
         activate(.terminal)
     }
 
-    func reopen(boardEnabled: Bool) -> WorkspaceSurface {
+    /// What a split toggle shows beside `focused`: its last neighbour, else `fallback`.
+    func reopen(boardEnabled: Bool, fallback: WorkspaceSurface = .browser) -> WorkspaceSurface {
         if let previous, boardEnabled || (previous.0 != .board && previous.1 != .board) {
             if previous.0 == focused { return previous.1 }
             if previous.1 == focused { return previous.0 }
         }
-        return focused == .sessions ? .browser : .sessions
+        return focused == .sessions ? fallback : .sessions
     }
     var reopenOnLeft: Bool { previous?.1 == focused }
 
@@ -200,6 +206,13 @@ extension SpaceLayout: Codable {
 }
 
 extension Workspace {
+    /// This window's tabs, in `WorkspaceSurface.available` order.
+    @MainActor func tabs(
+        order: String = UserDefaults.standard.string(forKey: WorkspaceSurface.orderKey) ?? ""
+    ) -> [WorkspaceSurface] {
+        WorkspaceSurface.available(added: ExtensionStore.shared.added, open: spaceLayout, order: order)
+    }
+
     @MainActor func activateSurface(_ space: WorkspaceSurface) {
         guard space != spaceLayout.focused else { return }
         switch space {
@@ -233,7 +246,9 @@ extension Workspace {
         if spaceLayout.maximized { spaceLayout.maximize() }
         else if spaceLayout.isSplit { closeOtherSpace() }
         else {
-            let partner = spaceLayout.reopen(boardEnabled: TaskBoardVisibility.shared.enabled)
+            let partner = spaceLayout.reopen(
+                boardEnabled: TaskBoardVisibility.shared.enabled,
+                fallback: tabs().first { $0 != .sessions } ?? .browser)
             splitWith(partner, onLeft: spaceLayout.reopenOnLeft)
         }
     }
