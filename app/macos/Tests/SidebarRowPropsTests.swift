@@ -535,6 +535,49 @@ struct SidebarRowPropsTests {
         #expect(toggled == 1)
     }
 
+    /// To Do's checkmark sits at the end of the second line and takes only the clicks there:
+    /// the title above it runs the full width and still opens the session.
+    @Test(.timeLimit(.minutes(1)))
+    func doneButtonTakesClicksOnTheSecondLineOnly() {
+        var selected = 0
+        var done = 0
+        let size = NSSize(width: 240, height: 60)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(
+            rootView: SessionRow(
+                title: "Session", folderName: "project", activity: .idle, flatSection: .todo,
+                onSelect: { selected += 1 }, doneAction: .markDone, onDone: { done += 1 }
+            ) { EmptyView() }
+                .frame(width: size.width, height: size.height, alignment: .bottom))
+        window.orderBack(nil)
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        func click(x: CGFloat, y: CGFloat) {
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+                else { return }
+                window.sendEvent(event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+
+        // From the bottom: 5.5pt of padding, then the 16pt second line.
+        click(x: 225, y: 13)
+        #expect(done == 1)
+        #expect(selected == 0)
+
+        click(x: 225, y: 33)
+        #expect(done == 1)
+        #expect(selected == 1)
+    }
+
     @Test func stateDescriptionIncludesTrafficHelp() {
         let value = SessionRow<EmptyView>.stateDescription(
             unread: true, activity: .running, trafficHelp: "Sent message to worker")

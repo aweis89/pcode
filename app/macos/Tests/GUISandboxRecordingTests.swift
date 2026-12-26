@@ -169,9 +169,25 @@ struct GUISandboxRecordingTests {
         again.isMuted = true
         for _ in 0..<200 where again.currentTime().seconds < 0.9 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(again.currentTime().seconds >= 0.9)
+        // One is heard at a time, whichever button started it.
+        let other = try #require(MediaPlayer(file))
+        other.isMuted = true
+        other.play()
+        for _ in 0..<200 where again.rate != 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(again.rate == 0 && other.rate != 0)
+        other.leave()
         // Off screen it stops.
         button.removeFromSuperview()
         #expect(button.player == nil)
+        // A new cut under the same name starts from its beginning.
+        try #require(MediaPlayer(file)).leave(at: CMTime(seconds: 1, preferredTimescale: 600))
+        let kept = try #require(MediaPlayer(file))
+        for _ in 0..<200 where kept.currentTime().seconds < 0.9 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(kept.currentTime().seconds >= 0.9)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: file.path)
+        let recut = try #require(MediaPlayer(file))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(recut.currentTime() == .zero)
     }
 
     @Test func aFakeVideoIsUnavailable() throws {
