@@ -9,6 +9,17 @@ enum ProviderLogo: String, CaseIterable {
     /// Not `claude`: a global gitignore for `CLAUDE.*` would silently drop `claude.imageset`.
     case claude = "claude-code"
 
+    /// Non-provider pseudo-ids in the model picker that have their own SF Symbol.
+    private static let nonProviders: Set<Substring> = [
+        "team", "chain", Substring(AutoPickInfo.spec), Substring(ModelPickerWorkers.sameID),
+    ]
+
+    /// Bundled logos whose provider routes models from multiple families (unlike first-party
+    /// and subscription providers, which keep their own logo so billing/quota stay distinct).
+    private var isMultiModelProvider: Bool {
+        self == .ollama || self == .openrouter
+    }
+
     /// `id` is a model spec's provider, with or without its account (`claude@work`).
     /// Nil for a provider without a bundled logo.
     init?(provider id: String) {
@@ -23,6 +34,94 @@ enum ProviderLogo: String, CaseIterable {
         case "openrouter": self = .openrouter
         default: return nil
         }
+    }
+
+    /// Hybrid lookup for a `provider:model` pair: first-party and subscription providers
+    /// keep their own logo, while multi-model routers, clouds and local servers show the
+    /// model family's logo when recognized and fall back to the provider's logo.
+    init?(provider id: String, model: String?) {
+        let base = id.prefix(while: { $0 != "@" })
+        if Self.nonProviders.contains(base) { return nil }
+        let own = Self(provider: id)
+        if let own, !own.isMultiModelProvider {
+            self = own
+            return
+        }
+        if let model, let family = Self(model: model) {
+            self = family
+            return
+        }
+        guard let own else { return nil }
+        self = own
+    }
+
+    /// Infers a bundled model-family logo from a raw model ID across gateway (`vendor/model`),
+    /// Bedrock (`us.anthropic.claude-...`), Snowflake (`openai-gpt-...`), tagged (`gemma3:27b`),
+    /// and bare (`gpt-4o`) forms.
+    init?(model id: String) {
+        let raw = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !raw.isEmpty else { return nil }
+
+        let slashes = raw.split(separator: "/")
+        if let vendor = slashes.dropLast().last, let logo = Self.vendorFamily(vendor) {
+            self = logo
+            return
+        }
+
+        let leaf = slashes.last ?? Substring(raw)
+        let name = leaf.prefix(while: { $0 != ":" })
+        let dotParts = name.split(separator: ".")
+        if dotParts.count >= 2 {
+            for prefix in dotParts.dropLast() {
+                if let logo = Self.vendorFamily(prefix) {
+                    self = logo
+                    return
+                }
+            }
+        }
+
+        if Self.matchesPrefix(name, "claude") || Self.matchesPrefix(name, "anthropic") {
+            self = .claude
+        } else if Self.matchesPrefix(name, "openai")
+            || Self.matchesPrefix(name, "gpt", allowDigit: true)
+            || Self.matchesPrefix(name, "chatgpt")
+            || Self.matchesPrefix(name, "codex")
+            || Self.matchesPrefix(name, "o1")
+            || Self.matchesPrefix(name, "o3")
+            || Self.matchesPrefix(name, "o4")
+        {
+            self = .openai
+        } else if Self.matchesPrefix(name, "google")
+            || Self.matchesPrefix(name, "gemini", allowDigit: true)
+            || Self.matchesPrefix(name, "gemma", allowDigit: true)
+        {
+            self = .google
+        } else if Self.matchesPrefix(name, "grok", allowDigit: true)
+            || Self.matchesPrefix(name, "xai")
+            || Self.matchesPrefix(name, "x-ai")
+        {
+            self = .grok
+        } else {
+            return nil
+        }
+    }
+
+    private static func vendorFamily(_ vendor: Substring) -> Self? {
+        switch vendor {
+        case "anthropic": .claude
+        case "openai": .openai
+        case "google": .google
+        case "x-ai", "xai": .grok
+        default: nil
+        }
+    }
+
+    private static func matchesPrefix(_ name: Substring, _ prefix: String, allowDigit: Bool = false) -> Bool {
+        guard name.hasPrefix(prefix) else { return false }
+        let rest = name.dropFirst(prefix.count)
+        guard let next = rest.first else { return true }
+        return next == "-" || next == "_" || next == "." || next == " "
+            || (allowDigit && next.isASCII && next.isNumber)
     }
 
     var assetName: String { "Providers/\(rawValue)" }
@@ -43,14 +142,16 @@ struct ProviderLogoView: View {
     }
 }
 
-/// A model picker row's leading icon: the provider's logo, or a symbol of the same width
-/// for a team, a chain, "Same as lead" or a provider without one, so the names stay aligned.
+/// A model picker row's leading icon: the provider's or model family's logo, or a symbol
+/// of the same width for a team, a chain, "Same as lead" or an unrecognized model, so the
+/// names stay aligned.
 struct ModelRowIcon: View {
     let provider: String
+    var model: String?
 
     var body: some View {
         Group {
-            if let logo = ProviderLogo(provider: provider) {
+            if let logo = ProviderLogo(provider: provider, model: model) {
                 ProviderLogoView(logo: logo, size: 15)
             } else {
                 Image(systemName: Self.symbol(provider))

@@ -50,8 +50,10 @@ struct ClosedSessionComposerTray: View {
     static func toolbarContent(
         seed: SessionSeed, modelDisplay: ComposerModelPillDisplay?, effortLabel: String?
     ) -> ComposerToolbarLayout.Content {
-        ComposerToolbarLayout.Content(
+        let activeModel = seed.servedModel.isEmpty ? seed.model : seed.servedModel
+        return ComposerToolbarLayout.Content(
             model: modelDisplay,
+            logoModel: SessionMetadataDisplay.splitModel(activeModel).name,
             isFallback: !seed.rateLimitFallbackFrom.isEmpty || !seed.servedModel.isEmpty,
             effort: effortLabel,
             context: seed.context.isEmpty ? "" : NativeSessionPaneContent.contextLabel(seed.context),
@@ -171,6 +173,7 @@ struct ClosedSessionComposerTray: View {
                 let isFallback = !seed.rateLimitFallbackFrom.isEmpty || !seed.servedModel.isEmpty
                 let team = seed.team
                 let effort = layout.effortLabel(effortLabel)
+                let activeModel = seed.servedModel.isEmpty ? seed.model : seed.servedModel
                 Button { onWake(.openModelPicker) } label: {
                     ComposerModelPillLabel(
                         display: layout.modelDisplay(modelDisplay),
@@ -179,7 +182,8 @@ struct ClosedSessionComposerTray: View {
                         isDark: theme.isDark,
                         aboveEditor: true,
                         showsLogo: layout.showsLogo,
-                        effort: effort
+                        effort: effort,
+                        logoModel: SessionMetadataDisplay.splitModel(activeModel).name
                     )
                     .frame(
                         maxWidth: layout.tier == .compact
