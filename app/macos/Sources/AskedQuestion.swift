@@ -83,6 +83,8 @@ final class QuestionDraft: ObservableObject {
     /// The option the arrow keys are on.
     @Published private(set) var highlighted: Int?
     @Published private(set) var phase = Phase.answering
+    /// Folded to one line in its session, to read what led to it.
+    @Published var folded = false
     private let deliver: @MainActor (String) async -> Bool
 
     init(_ questions: [AskedQuestion], deliver: @escaping @MainActor (String) async -> Bool) {
@@ -191,6 +193,10 @@ struct QuestionForm: View {
     @ObservedObject var draft: QuestionDraft
     /// Room the answers may take before they scroll.
     var maxAnswersHeight: CGFloat = 320
+    /// Whether number keys pick an answer right now, which its numbers then show.
+    var keysLive = false
+    /// Each change puts the cursor in the text field.
+    var typeRequests = 0
     var typingChanged: (Bool) -> Void = { _ in }
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -216,7 +222,7 @@ struct QuestionForm: View {
                             QuestionOptionRow(
                                 number: index + 1, option: option, multiSelect: draft.current.multiSelect,
                                 picked: draft.answer.picked.contains(index), highlighted: draft.highlighted == index,
-                                sent: draft.phase == .sent
+                                sent: draft.phase == .sent, keyLive: keysLive && !draft.isBusy
                             ) {
                                 if !Self.isSecondClick { draft.pick(index) }
                             }
@@ -295,6 +301,7 @@ struct QuestionForm: View {
                 .lineLimit(1...5)
                 .focused($typing)
                 .onChange(of: typing) { _, typing in typingChanged(typing) }
+                .onChange(of: typeRequests) { typing = true }
                 .onSubmit { draft.advance() }
                 .accessibilityLabel("Your own answer")
         }
@@ -356,6 +363,7 @@ private struct QuestionOptionRow: View {
     let picked: Bool
     let highlighted: Bool
     let sent: Bool
+    let keyLive: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -419,7 +427,9 @@ private struct QuestionOptionRow: View {
         // Square for pick-any, round for pick-one, as checkboxes and radio buttons are.
         let shape = RoundedRectangle(cornerRadius: multiSelect ? 5 : 10, style: .continuous)
         return Group {
-            if picked {
+            if keyLive && !picked && number <= 9 {
+                QuickKeycap(key: "\(number)", size: .small, highlighted: true)
+            } else if picked {
                 Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold))
                     .foregroundStyle(Color.pcodeOnAccent)
             } else {
@@ -428,7 +438,8 @@ private struct QuestionOptionRow: View {
             }
         }
         .frame(width: 20, height: 20)
-        .background(picked ? Color.accentColor : Color.primary.opacity(0.07), in: shape)
+        .background(
+            picked ? Color.accentColor : Color.primary.opacity(keyLive && number <= 9 ? 0 : 0.07), in: shape)
         .accessibilityHidden(true)
     }
 }
@@ -438,7 +449,6 @@ private struct QuestionOptionRow: View {
 struct SessionQuestionHost: View {
     @ObservedObject private var attentionStore: SessionAttentionStore
     @ObservedObject var pane: SessionPane
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let maxHeight: CGFloat
     let verticalPadding: CGFloat
 
@@ -451,44 +461,12 @@ struct SessionQuestionHost: View {
 
     var body: some View {
         if let id = pane.sessionID, let event = attentionStore.event(for: id), event.kind == "question" {
-            card(event).id(event.id).padding(.vertical, verticalPadding)
+            let watcher = attentionStore.notificationWatcher
+            SessionQuestionCard(
+                event: event, maxHeight: maxHeight, composer: pane.composer,
+                dismiss: { attentionStore.dismiss(event.sessionID) },
+                draft: watcher.draft(for: event), watcher: watcher)
+                .id(event.id).padding(.vertical, verticalPadding)
         }
-    }
-
-    private func card(_ event: SessionAttention) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: event.symbolName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(event.tintColor)
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 8) {
-                if let context = event.questionContext {
-                    Text(verbatim: context)
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                QuestionForm(
-                    draft: attentionStore.notificationWatcher.draft(for: event),
-                    maxAnswersHeight: maxHeight)
-            }
-            Button { attentionStore.dismiss(event.sessionID) } label: {
-                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary).frame(width: 20, height: 20).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss without answering")
-            .accessibilityLabel("Dismiss question")
-        }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(surfaceColors.background)
-                .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 3))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(event.tintColor.opacity(0.35), lineWidth: 1))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Question from the agent")
     }
 }

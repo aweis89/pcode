@@ -108,7 +108,7 @@ enum SettingsSearch {
     /// Anchors built from a live list, shared by the index and the pane that draws the row.
     enum Anchor {
         static func shortcut(_ action: ShortcutAction) -> String { "shortcuts.\(action.rawValue)" }
-        static func globalShortcut(_ space: WorkspaceSurface) -> String { "shortcuts.global.\(space.rawValue)" }
+        static func globalShortcut(_ action: GlobalAction) -> String { "shortcuts.global.\(action.id)" }
         static func quickKeys(_ setting: String) -> String { "shortcuts.quickKeys.\(setting)" }
         static func autoExpand(_ category: AutoExpand) -> String { "transcript.autoExpand.\(category.rawValue)" }
         static func languageServer(_ id: String) -> String { "languageServers.\(id)" }
@@ -259,8 +259,8 @@ enum SettingsSearch {
             ]
             // Global hotkeys open workspace spaces, so the pane lists them only in workspace mode.
             if WorkspaceMode.enabled {
-                rows += WorkspaceSurface.allCases.map { space in
-                    Entry(.shortcuts, Anchor.globalShortcut(space), "Show \(space.rawValue.capitalized)", in: "Global",
+                rows += GlobalAction.allCases.map { action in
+                    Entry(.shortcuts, Anchor.globalShortcut(action), action.title, in: "Global",
                           shortcutWords + ["global", "system-wide", "any app"])
                 }
             }
@@ -324,6 +324,8 @@ enum SettingsSearch {
                       ["banners", "alerts", "in-app"]),
                 Entry(.notifications, "notifications.questionPanel", "Show questions over any app",
                       ["question", "ask", "answer", "popup", "floating", "global"]),
+                Entry(.notifications, "notifications.questionPosition", "Question position",
+                      ["question", "top right", "top center", "corner", "position"]),
                 Entry(.notifications, "notifications.native", "Send macOS notifications",
                       ["system notifications", "notification center", "alerts"]),
                 Entry(.notifications, "notifications.backgroundOnly", "Only when Pcode is in the background",

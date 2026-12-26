@@ -68,11 +68,14 @@ are left and `Esc` clears it.
 
 Settings › Keyboard Shortcuts › Global lets you give Sessions, Board,
 and Terminal each a shortcut that works from any app. Press it and Pcode comes to the
-front on that surface. None are set by default. Each needs two of `⌘`, `⌥` and
+front on that surface. None of those are set by default. Each needs two of `⌘`, `⌥` and
 `⌃`, so it can't take over a standard key like `⌘C`. A global shortcut beats the
 same keys in every other app; Settings warns you if macOS refuses one because
 another app already holds it. Reusing a surface's
 own in-app shortcut (`⌃⌘1` for Sessions, say) is fine.
+
+**Answer Question** (`⌃⌘Return`) is there too. It opens the
+[question that is waiting](sessions.md#answering-questions) and folds it again, and other apps keep those keys whenever no question is waiting.
 
 ## Navigation and gestures
 

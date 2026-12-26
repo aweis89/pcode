@@ -3544,6 +3544,7 @@ final class Workspace: ObservableObject {
     /// then is what the user has seen of it.
     func windowStoppedViewing() {
         cancelDwell()
+        MainActor.assumeIsolated { resources.attention.notificationWatcher.stoppedViewing() }
         guard let pane = selectedPane else { return }
         recordLastSeen(pane)
         if !pane.unseen, pane.unreadBoundary != nil {
@@ -3563,8 +3564,10 @@ final class Workspace: ObservableObject {
     /// next-session shortcuts never reads it.
     private func restartDwell() {
         cancelDwell()
-        guard let pane = selectedPane, isViewed(pane) else { return }
         let notificationWatcher = resources.attention.notificationWatcher
+        MainActor.assumeIsolated { notificationWatcher.stoppedViewing() }
+        guard let pane = selectedPane, isViewed(pane) else { return }
+        MainActor.assumeIsolated { notificationWatcher.viewing(sessionID: pane.sessionID ?? "") }
         if !pane.unseen {
             guard let id = pane.sessionID, notificationWatcher.isViewingSession?(id) == true,
                   notificationWatcher.history.contains(where: {

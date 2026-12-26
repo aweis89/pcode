@@ -9,6 +9,7 @@ struct NotificationSettings: Sendable {
     static let inAppKey = "PCodeNotificationInApp"
     static let nativeKey = "PCodeNotificationNative"
     static let questionPanelKey = "PCodeNotificationQuestionPanel"
+    static let questionsCenteredKey = "PCodeNotificationQuestionsCentered"
     static let backgroundOnlyKey = "PCodeNotificationBackgroundOnly"
     static let soundsKey = "PCodeNotificationSounds"
     static let badgeKey = "PCodeNotificationBadge"
@@ -83,6 +84,7 @@ struct NotificationSettingsPane: View {
     @AppStorage(Settings.inAppKey) private var inApp = true
     @AppStorage(Settings.nativeKey) private var native = Settings().native
     @AppStorage(Settings.questionPanelKey) private var questionPanel = true
+    @AppStorage(Settings.questionsCenteredKey) private var questionsCentered = false
     @AppStorage(Settings.backgroundOnlyKey) private var backgroundOnly = Settings().backgroundOnly
     @AppStorage(Settings.soundsKey) private var sounds = true
     @AppStorage(Settings.badgeKey) private var badge = true
@@ -104,8 +106,15 @@ struct NotificationSettingsPane: View {
                 Toggle("Show questions over any app", isOn: $questionPanel)
                     .disabled(!questions)
                     .settingsAnchor("notifications.questionPanel")
+                Picker("Position", selection: $questionsCentered) {
+                    Text("Top right").tag(false)
+                    Text("Top center").tag(true)
+                }
+                .padding(.leading, 18)
+                .disabled(!questions || !questionPanel)
+                .settingsAnchor("notifications.questionPosition")
             } footer: {
-                Text("A question from any session appears at the top of the screen, where you can answer it without opening Pcode. Turn this off to get cards and macOS alerts instead.")
+                Text("A question from any session drops down as one line at the top of the screen. Point at it to answer without opening Pcode. Turn this off to get cards and macOS alerts instead.")
             }
             Section {
                 Toggle("Show in-app notifications", isOn: $inApp)

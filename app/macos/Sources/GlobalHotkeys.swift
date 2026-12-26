@@ -28,33 +28,81 @@ struct GlobalHotkey: Codable, Equatable {
     }
 }
 
-/// Settings › Keyboard Shortcuts › Global: one hotkey per workspace space that
-/// works from any app, bringing Pcode forward on that space (the same route as
-/// `pcode://space/<name>`). Saved in `UserDefaults["PCodeGlobalHotkeys"]` as
-/// `{space: hotkey}`; none are bound by default. Registered with Carbon's
+/// What a global hotkey does.
+enum GlobalAction: Hashable, CaseIterable {
+    /// Bring Pcode forward on a space, the same route as `pcode://space/<name>`.
+    case space(WorkspaceSurface)
+    /// Open the waiting question, or fold it again (`QuestionShortcut`).
+    case question
+
+    static let allCases = WorkspaceSurface.allCases.map(Self.space) + [.question]
+
+    /// Its key in the saved hotkeys.
+    var id: String {
+        switch self {
+        case .space(let space): space.rawValue
+        case .question: "question"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .space(let space): "Show \(space.rawValue.capitalized)"
+        case .question: "Answer Question"
+        }
+    }
+
+    /// Return, because it is the same physical key on every layout.
+    var defaultHotkey: GlobalHotkey? {
+        switch self {
+        case .space: nil
+        case .question: GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, [.command, .control]), keyCode: 36)
+        }
+    }
+
+    /// The in-app shortcut that does the same thing, so may share its keys.
+    var inAppAction: ShortcutAction? {
+        if case .space(let space) = self { space.showAction } else { nil }
+    }
+}
+
+/// Settings › Keyboard Shortcuts › Global: hotkeys that work from any app. Saved in
+/// `UserDefaults["PCodeGlobalHotkeys"]` as `{action: hotkey}`. Registered with Carbon's
 /// `RegisterEventHotKey`, which needs no Accessibility permission.
 @MainActor
 final class GlobalHotkeys: ObservableObject {
     static let shared = GlobalHotkeys()
     static let defaultsKey = "PCodeGlobalHotkeys"
+    /// Actions whose default hotkey the user removed.
+    static let removedKey = "PCodeGlobalHotkeysRemoved"
     nonisolated private static let signature: OSType = 0x5043_4F44  // 'PCOD'
 
-    @Published private(set) var hotkeys: [WorkspaceSurface: GlobalHotkey] = [:]
-    /// Spaces whose hotkey macOS refused, usually because another app holds it.
-    @Published private(set) var failed: Set<WorkspaceSurface> = []
+    @Published private(set) var hotkeys: [GlobalAction: GlobalHotkey] = [:]
+    /// Actions whose hotkey macOS refused, usually because another app holds it.
+    @Published private(set) var failed: Set<GlobalAction> = []
+
+    /// The keys that open the waiting question right now: nil when macOS refused them.
+    @Published private(set) var questionShortcut: Shortcut?
+    /// Its hotkey is only taken from other apps while there is a question to open.
+    var questionWaiting = false {
+        didSet { if questionWaiting != oldValue { apply() } }
+    }
 
     private let defaults: UserDefaults
     /// False in tests: persistence only, no system-wide registration.
     private let live: Bool
-    private var refs: [WorkspaceSurface: EventHotKeyRef] = [:]
+    private var refs: [GlobalAction: EventHotKeyRef] = [:]
     /// While a Settings recorder listens: a registered hotkey would take its keys first.
     var suspended = false {
         didSet { if suspended != oldValue { apply() } }
     }
     private var handler: EventHandlerRef?
-    /// Overridable for tests; by default opens the space like its URL does.
-    var onPress: (WorkspaceSurface) -> Void = { space in
-        SystemURLHandler.shared.open(URL(string: "pcode://space/\(space.rawValue)")!)
+    /// Overridable for tests.
+    var onPress: (GlobalAction) -> Void = { action in
+        switch action {
+        case .space(let space): SystemURLHandler.shared.open(URL(string: "pcode://space/\(space.rawValue)")!)
+        case .question: QuestionShortcut.shared.press()
+        }
     }
 
     init(defaults: UserDefaults = .standard, live: Bool = true) {
@@ -63,19 +111,19 @@ final class GlobalHotkeys: ObservableObject {
         hotkeys = Self.load(from: defaults)
     }
 
-    func hotkey(for space: WorkspaceSurface) -> GlobalHotkey? { hotkeys[space] }
+    func hotkey(for action: GlobalAction) -> GlobalHotkey? { hotkeys[action] }
 
-    /// Bind `space` to `hotkey` (nil unbinds it) and register the change at once.
-    func set(_ hotkey: GlobalHotkey?, for space: WorkspaceSurface) {
-        hotkeys[space] = hotkey
+    /// Bind `action` to `hotkey` (nil unbinds it) and register the change at once.
+    func set(_ hotkey: GlobalHotkey?, for action: GlobalAction) {
+        hotkeys[action] = hotkey
         save()
         apply()
     }
 
-    /// Spaces other than `space` bound to the same chord.
-    func conflicts(for space: WorkspaceSurface) -> [WorkspaceSurface] {
-        guard let mine = hotkeys[space] else { return [] }
-        return WorkspaceSurface.allCases.filter { $0 != space && hotkeys[$0]?.binding == mine.binding }
+    /// Actions other than `action` bound to the same chord.
+    func conflicts(for action: GlobalAction) -> [GlobalAction] {
+        guard let mine = hotkeys[action] else { return [] }
+        return GlobalAction.allCases.filter { $0 != action && hotkeys[$0]?.binding == mine.binding }
     }
 
     /// Install the Carbon handler and register the saved hotkeys. Called at launch.
@@ -90,10 +138,10 @@ final class GlobalHotkeys: ObservableObject {
                     event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                     nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
                 guard status == noErr, id.signature == GlobalHotkeys.signature,
-                      let space = GlobalHotkeys.space(forID: id.id)
+                      let action = GlobalHotkeys.action(forID: id.id)
                 else { return OSStatus(eventNotHandledErr) }
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { GlobalHotkeys.shared.onPress(space) }
+                    MainActor.assumeIsolated { GlobalHotkeys.shared.onPress(action) }
                 }
                 return noErr
             }, 1, &spec, nil, &handler)
@@ -101,51 +149,59 @@ final class GlobalHotkeys: ObservableObject {
         apply()
     }
 
-    /// Re-register everything: simpler than diffing three hotkeys.
+    /// Re-register everything: simpler than diffing a handful of hotkeys.
     private func apply() {
         guard live, handler != nil else { return }
         for ref in refs.values { UnregisterEventHotKey(ref) }
         refs = [:]
+        defer { questionShortcut = refs[.question] == nil ? nil : hotkeys[.question]?.shortcut }
         guard !suspended else { return }
-        var refused: Set<WorkspaceSurface> = []
-        // Two spaces on one chord: only the first registers, and the UI flags the clash.
+        var refused: Set<GlobalAction> = []
+        // Two actions on one chord: only the first registers, and the UI flags the clash.
         var taken: Set<[UInt32]> = []
-        for space in WorkspaceSurface.allCases {
-            guard let hotkey = hotkeys[space], taken.insert(hotkey.binding).inserted else { continue }
+        for action in GlobalAction.allCases where action != .question || questionWaiting {
+            guard let hotkey = hotkeys[action], taken.insert(hotkey.binding).inserted else { continue }
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(
                 UInt32(hotkey.keyCode), hotkey.carbonModifiers,
-                EventHotKeyID(signature: Self.signature, id: Self.id(for: space)),
+                EventHotKeyID(signature: Self.signature, id: Self.id(for: action)),
                 // Exclusive, so a chord another app already holds fails here and Settings says so.
                 GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &ref)
-            if status == noErr, let ref { refs[space] = ref } else { refused.insert(space) }
+            if status == noErr, let ref { refs[action] = ref } else { refused.insert(action) }
         }
         failed = refused
     }
 
-    nonisolated static func id(for space: WorkspaceSurface) -> UInt32 {
-        UInt32(WorkspaceSurface.allCases.firstIndex(of: space)! + 1)
+    nonisolated static func id(for action: GlobalAction) -> UInt32 {
+        UInt32(GlobalAction.allCases.firstIndex(of: action)! + 1)
     }
 
-    nonisolated static func space(forID id: UInt32) -> WorkspaceSurface? {
+    nonisolated static func action(forID id: UInt32) -> GlobalAction? {
         let index = Int(id) - 1
-        return WorkspaceSurface.allCases.indices.contains(index) ? WorkspaceSurface.allCases[index] : nil
+        return GlobalAction.allCases.indices.contains(index) ? GlobalAction.allCases[index] : nil
     }
 
     private func save() {
-        let raw = Dictionary(uniqueKeysWithValues: hotkeys.map { ($0.key.rawValue, $0.value) })
+        let raw = Dictionary(uniqueKeysWithValues: hotkeys.map { ($0.key.id, $0.value) })
         if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: Self.defaultsKey) }
+        defaults.set(
+            GlobalAction.allCases.filter { $0.defaultHotkey != nil && hotkeys[$0] == nil }.map(\.id),
+            forKey: Self.removedKey)
     }
 
-    static func load(from defaults: UserDefaults) -> [WorkspaceSurface: GlobalHotkey] {
-        guard let data = defaults.data(forKey: defaultsKey),
-              let raw = try? JSONDecoder().decode([String: GlobalHotkey].self, from: data)
-        else { return [:] }
-        var result: [WorkspaceSurface: GlobalHotkey] = [:]
-        for (id, hotkey) in raw {
-            // Unknown spaces come from another build; hand-edited chords must still be safe.
-            guard let space = WorkspaceSurface(rawValue: id), hotkey.shortcut.isUsable, hotkey.isSafe else { continue }
-            result[space] = hotkey
+    static func load(from defaults: UserDefaults) -> [GlobalAction: GlobalHotkey] {
+        let saved = defaults.data(forKey: defaultsKey)
+            .flatMap { try? JSONDecoder().decode([String: GlobalHotkey].self, from: $0) } ?? [:]
+        let removed = defaults.stringArray(forKey: removedKey) ?? []
+        var result: [GlobalAction: GlobalHotkey] = [:]
+        // Ids it doesn't know come from another build.
+        for action in GlobalAction.allCases {
+            // Hand-edited chords must still be safe.
+            if let hotkey = saved[action.id], hotkey.shortcut.isUsable, hotkey.isSafe {
+                result[action] = hotkey
+            } else if !removed.contains(action.id) {
+                result[action] = action.defaultHotkey
+            }
         }
         return result
     }
