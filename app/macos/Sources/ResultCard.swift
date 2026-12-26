@@ -180,7 +180,7 @@ struct ResultCard: View {
                             .lineLimit(2)
                         // Which request that was: the answer below replies to an earlier one.
                         ForEach(results.unanswered.suffix(3)) { question in
-                            Text(verbatim: ConversationTurnNode.singleLineExcerpt(question.prompt, limit: 300))
+                            Text(verbatim: ConversationTurnNode.singleLineExcerpt(PromptImages.excerpt(question.prompt), limit: 300))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)

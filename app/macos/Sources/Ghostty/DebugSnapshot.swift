@@ -53,6 +53,13 @@ enum DebugSnapshot {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         draw(root, in: ctx, flipped: false, terminals: &drawn)
+        // The large view and Quick Look sit over the content view, not in it.
+        if let preview = WorkspacePreview.active(in: window), let layer = preview.layer {
+            ctx.saveGState()
+            ctx.translateBy(x: preview.frame.minX, y: preview.frame.minY)
+            draw(layer, in: ctx, flipped: false, terminals: &drawn)
+            ctx.restoreGState()
+        }
         // Child windows (floating cards, dropdowns) over the window, where they sit on screen.
         let origin = window.convertToScreen(content.frame).origin
         for child in window.childWindows ?? [] where child.isVisible {

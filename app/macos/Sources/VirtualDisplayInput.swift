@@ -69,13 +69,14 @@ enum GUIInput {
     }
 
     /// Positive `dy` scrolls the content down (toward the end), as a trackpad swipe up does.
-    static func scroll(at point: CGPoint, pid: pid_t, dx: Int, dy: Int) {
+    static func scroll(at point: CGPoint, pid: pid_t, dx: Int, dy: Int, flags: CGEventFlags = []) {
         let clamp = { (value: Int) in Int32(max(-4000, min(4000, value))) }
         let event = CGEvent(
             scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
             wheel1: -clamp(dy), wheel2: -clamp(dx), wheel3: 0
         )
         event?.location = point
+        event?.flags = flags
         address(event, at: point, pid: pid)
         post(event, to: pid)
     }
@@ -91,6 +92,7 @@ enum GUIInput {
             let chunk = Array(units[index..<end])
             for down in [true, false] {
                 let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+                event?.flags = []
                 chunk.withUnsafeBufferPointer { buffer in
                     event?.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
                 }
@@ -108,8 +110,11 @@ enum GUIInput {
         }
     }
 
-    private static func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton, pid: pid_t) -> CGEvent? {
+    /// Without modifiers unless given some: a new event starts with whatever the user is holding
+    /// on the keyboard right now, and their ⌃ would make the agent's click a right click.
+    static func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton, pid: pid_t) -> CGEvent? {
         let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+        event?.flags = []
         address(event, at: point, pid: pid)
         return event
     }

@@ -130,7 +130,7 @@ extension TranscriptItem.Kind {
     /// Row kinds that make up an answer the reader may be reading.
     var isAnswerText: Bool {
         switch self {
-        case .prose, .codeBlock, .table, .narration: return true
+        case .prose, .codeBlock, .figure, .table, .narration: return true
         default: return false
         }
     }

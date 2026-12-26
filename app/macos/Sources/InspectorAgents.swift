@@ -558,7 +558,8 @@ final class InspectorAgentsStore: ObservableObject {
             _,
             _,
             _,
-            _
+            _,
+            let picture
         ):
             var changed = false
             let isTrackedAgent = !callID.isEmpty && recordsByID[callID] != nil
@@ -600,7 +601,7 @@ final class InspectorAgentsStore: ObservableObject {
                     .toolSummary(
                         callID: callID, parentCallID: "", name: name, detail: detail, command: command,
                         failed: failed, elapsedSeconds: elapsedSeconds, error: error, result: result,
-                        isBackgroundJob: isBackgroundJob, exitCode: exitCode),
+                        isBackgroundJob: isBackgroundJob, exitCode: exitCode, picture: picture),
                     callID: callID, agentID: resolvedParent, replayingHistory: replayingHistory)
             }
 

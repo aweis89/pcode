@@ -285,6 +285,8 @@ final class ComposerSession: ObservableObject {
     @Published private(set) var draftMode: ComposerDraftMode = .normal
     /// Transcript text the next message asks about, shown above the editor.
     @Published var quotes: [ComposerQuote] = []
+    /// The pictures the draft names, shown above the editor.
+    @Published var draftImages: [PromptImages.Reference] = []
     /// The sent prompt being changed in the editor, if any (`PromptEdit.swift`).
     @Published var promptEdit: PromptEdit?
     /// The user has sent something from this composer: a prompt, a `!command`, or a
@@ -2374,6 +2376,8 @@ final class ComposerSession: ObservableObject {
         let carriesQuotes = !quotes.isEmpty && Self.canCarryQuotes(text, catalog: completion.catalog)
         isSubmitting = true
         let message = carriesQuotes ? ComposerQuote.prompt(text, about: quotes) : text
+        // Before it shows in the transcript, which asks which pictures came with it.
+        PromptImages.noteSent(text)
         let edit = promptEdit
         let sent = edit.map { submitEdit(message, $0, interrupt: interrupt) } ?? submit(message, interrupt: interrupt)
         isSubmitting = false

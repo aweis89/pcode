@@ -401,6 +401,9 @@ struct NativeSessionPaneContent: View {
                     if workerID == nil, !hideComposer, !session.quotes.isEmpty {
                         ComposerQuoteList(session: session, accent: Color(nsColor: theme.accent))
                     }
+                    if workerID == nil, !hideComposer, !session.draftImages.isEmpty {
+                        ComposerImageStrip(session: session)
+                    }
                     let ownsModel = !hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
                     let parts = ComposerPlacement(
                         style: style, scale: controlScale, buttonsFit: style.buttonsInToolbar(cardWidth: cardWidth),

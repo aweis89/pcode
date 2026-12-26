@@ -334,8 +334,145 @@ final class ComposerTextView: NSTextView {
         return super.performDragOperation(sender)
     }
 
+    // MARK: Pictures
+
+    /// The pictures the draft names, each drawn as one pill over its path. Always those of the
+    /// text as it is: AppKit moves the caret and lays out text before `didChangeText`.
+    var images: [PromptImages.Reference] {
+        if let parsed { return parsed }
+        let found = PromptImages.references(in: string)
+        parsed = found
+        return found
+    }
+    /// Kept until the characters change, since every paragraph laid out asks.
+    private var parsed: [PromptImages.Reference]?
+    /// As last reported and drawn.
+    private var shownImages: [PromptImages.Reference] = []
+    private var edits: NSObjectProtocol?
+
+    /// Called once the view has its text storage.
+    func trackImages() {
+        edits = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.willProcessEditingNotification, object: textStorage, queue: nil
+        ) { [weak self] note in
+            guard (note.object as? NSTextStorage)?.editedMask.contains(.editedCharacters) == true else { return }
+            self?.parsed = nil
+        }
+    }
+
+    deinit { edits.map(NotificationCenter.default.removeObserver) }
+
+    var onImagesChange: (([PromptImages.Reference]) -> Void)?
+    var imageAccent = NSColor.controlAccentColor {
+        didSet { if imageAccent != oldValue { redrawImages(images) } }
+    }
+
+    /// Read the draft's pictures again. An edit in one line can renumber the others.
+    private func updateImages() {
+        let old = shownImages
+        // A file can appear or go between edits; the pills and the thumbnails must agree.
+        parsed = nil
+        shownImages = images
+        guard shownImages != old else { return }
+        // The old places too: one may have stopped being a picture without being edited.
+        if shownImages.map(\.file) != old.map(\.file) { redrawImages(old + shownImages) }
+        onImagesChange?(shownImages)
+    }
+
+    func redrawImages(_ references: [PromptImages.Reference]) {
+        guard let storage = textStorage, let content = textContentStorage else { return }
+        content.performEditingTransaction {
+            storage.beginEditing()
+            for image in references where NSMaxRange(image.range) <= storage.length {
+                storage.edited(.editedAttributes, range: image.range, changeInLength: 0)
+            }
+            storage.endEditing()
+        }
+    }
+
+    private func image(holding location: Int) -> PromptImages.Reference? {
+        images.first { $0.range.location < location && location < NSMaxRange($0.range) }
+    }
+
+    /// `range` with a picture's path taken whole or not at all: it is one thing on screen.
+    private func aroundImages(_ range: NSRange) -> NSRange {
+        guard !images.isEmpty else { return range }
+        if range.length == 0 {
+            guard let image = image(holding: range.location) else { return range }
+            let before = selectedRange().location
+            let start = image.range.location, end = NSMaxRange(image.range)
+            let goesOn = before <= start || (before < end && range.location - start > end - range.location)
+            return NSRange(location: goesOn ? end : start, length: 0)
+        }
+        let start = image(holding: range.location)?.range.location ?? range.location
+        let end = image(holding: NSMaxRange(range)).map { NSMaxRange($0.range) } ?? NSMaxRange(range)
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// Keep words typed against a picture apart from its path, or they would become part of it.
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let words = (string as? NSAttributedString)?.string ?? string as? String ?? ""
+        let caret = selectedRange()
+        guard replacementRange.location == NSNotFound || replacementRange == caret, caret.length == 0,
+              !hasMarkedText(), let first = words.first, let last = words.last else {
+            return super.insertText(string, replacementRange: replacementRange)
+        }
+        if !last.isWhitespace, images.contains(where: { $0.range.location == caret.location }) {
+            super.insertText(words + " ", replacementRange: replacementRange)
+            setSelectedRange(NSRange(location: selectedRange().location - 1, length: 0))
+        } else if first.isLetter || first.isNumber || first == "/",
+                  images.contains(where: { NSMaxRange($0.range) == caret.location }) {
+            super.insertText(" " + words, replacementRange: replacementRange)
+        } else {
+            super.insertText(string, replacementRange: replacementRange)
+        }
+    }
+
+    /// Delete the picture beside the caret whole. False when there is none.
+    private func deleteImage(before: Bool) -> Bool {
+        let caret = selectedRange()
+        guard caret.length == 0, let image = images.first(where: {
+            (before ? NSMaxRange($0.range) : $0.range.location) == caret.location
+        }) else { return false }
+        removeImage(image.range)
+        return true
+    }
+
+    private func removeImage(_ range: NSRange) {
+        guard shouldChangeText(in: range, replacementString: "") else { return }
+        replaceCharacters(in: range, with: "")
+        didChangeText()
+    }
+
+    /// Take every mention of `file` out of the draft, with the space after it.
+    func removeImages(of file: URL) {
+        breakUndoCoalescing()
+        undoManager?.beginUndoGrouping()
+        for image in images.reversed() where image.file == file {
+            var range = image.range
+            let end = NSMaxRange(range)
+            if end < (string as NSString).length, (string as NSString).character(at: end) == 32 { range.length += 1 }
+            removeImage(range)
+        }
+        undoManager?.endUndoGrouping()
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        if !deleteImage(before: true) { super.deleteBackward(sender) }
+    }
+    override func deleteForward(_ sender: Any?) {
+        if !deleteImage(before: false) { super.deleteForward(sender) }
+    }
+    override func deleteWordBackward(_ sender: Any?) {
+        if !deleteImage(before: true) { super.deleteWordBackward(sender) }
+    }
+    override func deleteWordForward(_ sender: Any?) {
+        if !deleteImage(before: false) { super.deleteWordForward(sender) }
+    }
+
     override func didChangeText() {
         super.didChangeText()
+        updateImages()
         needsDisplay = true
         onTextChange?(string, selectedRange())
     }
@@ -346,6 +483,7 @@ final class ComposerTextView: NSTextView {
     override func setSelectedRanges(
         _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool
     ) {
+        let ranges = ranges.map { NSValue(range: aroundImages($0.rangeValue)) }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         if !stillSelecting { onCaretMove?() }
         if viShowsBlock { needsDisplay = true }
@@ -506,6 +644,9 @@ extension ComposerTextView: ViBuffer {
     }
 
     func viReplace(_ range: NSRange, with text: String) {
+        // Vi counts characters; a picture is one thing, changed whole or not at all.
+        let range = range.length > 0 ? aroundImages(range)
+            : NSRange(location: image(holding: range.location).map { NSMaxRange($0.range) } ?? range.location, length: 0)
         guard shouldChangeText(in: range, replacementString: text) else { return }
         replaceCharacters(in: range, with: text)
         didChangeText()
@@ -601,6 +742,8 @@ final class ComposerEditorView: NSScrollView {
         textView.setAccessibilityHelp(Self.newlineHint)
         textView.setAccessibilityLabel("Message")
         textView.configureVi(.load())
+        textView.textContentStorage?.delegate = self
+        textView.trackImages()
         documentView = textView
         // The clip bands (`tile()`) belong to the scroll view: let drops there reach the text.
         registerForDraggedTypes(textView.readablePasteboardTypes)
@@ -629,6 +772,7 @@ final class ComposerEditorView: NSScrollView {
         lastAccent = accent
         textView.textColor = foreground
         textView.insertionPointColor = accent
+        textView.imageAccent = accent
         textView.placeholderColor = foreground.withAlphaComponent(0.38)
         textView.typingAttributes[.foregroundColor] = foreground
         refreshCommandColor()
@@ -797,6 +941,30 @@ final class ComposerEditorView: NSScrollView {
 
     override func concludeDragOperation(_ sender: NSDraggingInfo?) {
         textView.concludeDragOperation(sender)
+    }
+}
+
+extension ComposerEditorView: NSTextContentStorageDelegate {
+    /// Show each picture's path as a pill. Only what is laid out changes, and it must stay as
+    /// long as the text it stands for: the pill, then characters with no width.
+    func textContentStorage(_ storage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
+        guard let text = storage.textStorage, NSMaxRange(range) <= text.length else { return nil }
+        let images = textView.images
+            .filter { NSLocationInRange($0.range.location, range) && NSMaxRange($0.range) <= NSMaxRange(range) }
+        guard !images.isEmpty else { return nil }
+        let shown = NSMutableAttributedString(attributedString: text.attributedSubstring(from: range))
+        let font = textView.font ?? .systemFont(ofSize: 13)
+        for image in images {
+            let pill = NSMutableAttributedString(
+                attachment: PromptImages.pill(image.label, font: font, accent: textView.imageAccent))
+            pill.addAttribute(.font, value: font, range: NSRange(location: 0, length: 1))
+            pill.append(NSAttributedString(
+                string: String(repeating: "\u{2060}", count: image.range.length - 1),
+                attributes: [.font: NSFont.systemFont(ofSize: 0.01), .foregroundColor: NSColor.clear]))
+            shown.replaceCharacters(
+                in: NSRange(location: image.range.location - range.location, length: image.range.length), with: pill)
+        }
+        return NSTextParagraph(attributedString: shown)
     }
 }
 

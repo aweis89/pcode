@@ -97,6 +97,8 @@ class ToolSummary:
     tool_kind: str = ""
     mcp_server: str = ""
     mcp_tool: str = ""
+    # Where the picture the tool showed the model is kept (`tool_pictures`), or "".
+    picture: str = ""
 
     def __post_init__(self) -> None:
         # Events also arrive decoded from a host or a journal; a bool or a

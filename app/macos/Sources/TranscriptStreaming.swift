@@ -167,6 +167,8 @@ struct RevealQueue {
         var featherMargin: CGFloat
         /// The row's text is still arriving, so reaching the end of it isn't completion.
         var isOpen = false
+        /// Times the slowest speed of a `.curtain`: a picture has nothing to read on the way down.
+        var pace: CGFloat = 1
         /// An open row's text has stopped arriving, so the soft edge moves off its last word too.
         var isPaused = false
 
@@ -217,7 +219,7 @@ struct RevealQueue {
 
     mutating func enqueue(
         itemID: String, style: Style, targetExtent: CGFloat, featherMargin: CGFloat = 48,
-        isOpen: Bool = false, progress: CGFloat = 0
+        isOpen: Bool = false, progress: CGFloat = 0, pace: CGFloat = 1
     ) {
         if entries.contains(where: { $0.itemID == itemID }) { return }
         let safeExtent = max(1, targetExtent)
@@ -229,7 +231,8 @@ struct RevealQueue {
             progress: progress,
             speed: 0,
             featherMargin: margin,
-            isOpen: isOpen))
+            isOpen: isOpen,
+            pace: pace))
     }
 
     /// The row's text is all there: run on to the end at the usual pace.
@@ -330,7 +333,7 @@ struct RevealQueue {
                     .filter { $0.style == .inkSweep }
                     .reduce(0) { $0 + max(0, ($1.targetExtent + $1.featherMargin) - $1.progress) }
             case .curtain:
-                minSpeed = 320.0 * mult
+                minSpeed = 320.0 * mult * head.pace
                 maxSpeed = 1400.0 * mult
                 catchUp = 0.9 / mult
                 backlog = entries

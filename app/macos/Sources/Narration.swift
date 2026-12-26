@@ -59,7 +59,7 @@ enum Narration {
     static func messageID(for item: TranscriptItem) -> String? {
         guard item.depth == 0 else { return nil }
         switch item.kind {
-        case .prose, .codeBlock, .table, .answerActions:
+        case .prose, .codeBlock, .figure, .table, .answerActions:
             break
         default:
             return nil

@@ -279,12 +279,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var nextDiffWriteIndex = 0
     private(set) var lastSkippedDisplayComparisons = 0
 
+    /// The scrollbar marks for `items`, once something asks.
+    var knownMarks: [TranscriptMark]?
     private(set) var items: [TranscriptItem] = [] {
         // No `oldValue`, so element edits stay in place.
         didSet {
             matchingDisplayPrefix = min(matchingDisplayPrefix, nextDiffWriteIndex)
             nextDiffWriteIndex = 0
             lastMountedState = nil
+            knownMarks = nil
             answerRuleRow = (false, nil)
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
         }
@@ -395,12 +398,24 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 turnFolds: .all)
         }
     }
-    /// The Find bar is up, which keeps finished work unfolded.
-    var isFinding = false {
+    /// The Find bar is up.
+    var isFinding = false { didSet { unfoldsForFind = isFinding && findScope == .everything } }
+
+    var findScope = FindScope.saved {
         didSet {
-            guard isFinding != oldValue, foldsFinishedWork else { return }
+            guard findScope != oldValue else { return }
+            find.contentWillChange()
+            find.contentDidChange()
+            unfoldsForFind = isFinding && findScope == .everything
+        }
+    }
+
+    /// Finished work is unfolded so Find can read it.
+    private var unfoldsForFind = false {
+        didSet {
+            guard unfoldsForFind != oldValue, foldsFinishedWork else { return }
             // Closing it leaves the turn the reader ended up in open.
-            isFinding ? syncProjectedItems(revealNewIDs: [], foldSnapshot: nil) : foldFinishedTurns()
+            unfoldsForFind ? syncProjectedItems(revealNewIDs: [], foldSnapshot: nil) : foldFinishedTurns()
         }
     }
 
@@ -572,6 +587,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
     /// The user scrolled (wheel, trackpad or the jump control) to the transcript's end.
     var onUserScrolledToEnd: (() -> Void)?
+    /// The reader is about to jump elsewhere in this transcript, for Back to return from.
+    var onWillJump: (() -> Void)?
     private var displayLink: CADisplayLink?
     /// True while `stepDisplayLink` scrolls the clip view itself. The glide remounts
     /// right after when the mounted range moved, so `prepareContent` skips its own pass,
@@ -672,7 +689,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 if current is HorizontalBlockScrollView {
                     return current
                 }
-                if current is AnswerPlayerView { return hit }
+                if current is AnswerPlayerView || current is TranscriptControl { return hit }
                 ancestor = current.superview
             }
         }
@@ -1051,6 +1068,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     func mountedRow(forItemID id: String) -> (any TranscriptRowHosting)? {
         mountedViews[id]
+    }
+
+    /// Whether `row` is waiting behind a curtain for its turn to be shown, or part way through
+    /// it. Not one whose words are swept in, which hides nothing else in the row.
+    func isUncovering(_ row: NSView) -> Bool {
+        mountedViews.contains { $0.value === row && reveals.state(of: $0.key)?.style == .curtain }
     }
 
     func item(withID id: String) -> TranscriptItem? {
@@ -1836,7 +1859,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         .init(
             groupTools: groupTools, showThinking: showThinking, demoteNotes: demoteNotes,
             autoExpand: autoExpand, foldsFinishedWork: foldsFinishedWork, foldsSections: foldsSections,
-            isFinding: isFinding)
+            isFinding: unfoldsForFind)
     }
 
     /// What folding decides from, as things stand now.
@@ -5225,6 +5248,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 selectedRange: localSel,
                 bandColumn: bandColumn,
                 promptText: item.promptSource == "event_group" ? "" : text,
+                images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
+                showsImages: !attributedCache.isMeasuringOffscreen,
+                onAskAbout: onAskAbout,
                 turnActions: actions,
                 siblingActions: siblings,
                 event: event,
@@ -5283,6 +5309,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 highlighter: highlighter,
                 documentView: self,
                 selectedRange: localSel)
+
+        case (let view as FigureRowView, .codeBlock(_, let code, _, _, _, _)):
+            guard let figure = item.figure else { return 0 }
+            return view.configure(
+                figure: figure,
+                sourceLength: (code as NSString).length,
+                sizes: figureSizes(figure, row: item.id),
+                width: width,
+                theme: theme,
+                draws: !attributedCache.isMeasuringOffscreen,
+                ask: onAskAbout)
 
         case (let view as TableBlockView, .table(let table)):
             let localSel = selection?.localRange(forItem: index, utf16Length: (table.plainText as NSString).length)
@@ -5441,6 +5478,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         shrinkHolds.readerResized(id)
         appliedStates.removeValue(forKey: id)
         mountViews(in: pcodeClipViewportRect)
+    }
+
+    /// A comparison's pictures as first measured, nil for one that can't be shown.
+    private func figureSizes(_ figure: TranscriptFigure, row: String) -> [CGSize?] {
+        guard case .comparison(let spec) = figure else { return [] }
+        return imagePreviews(spec.files, row: row).map { preview in
+            if case .size(let size) = preview.extent { return size }
+            return nil
+        }
     }
 
     /// Every file the answer around `row` shows, in order, for the large view to step through.
@@ -5670,6 +5716,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         case .prompt: return PromptRowView()
         case .prose: return ProseRowView()
         case .codeBlock: return CodeBlockView()
+        case .figure: return FigureRowView()
         case .table: return TableBlockView()
         case .tool: return ToolCardView()
         case .toolGroup: return ToolGroupCardView()
@@ -6502,6 +6549,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     theme: theme,
                     baseWeight: baseWeight,
                     inlineCodeFill: codePillFill))
+                PromptImages.label(out, of: trimmedText, color: theme.accent)
             }
         }
         attributedCache.store(out, for: id)

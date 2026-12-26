@@ -1,0 +1,238 @@
+import Charts
+import SwiftUI
+
+/// A chart in the app's own look. The model picks the numbers, never the colours or type.
+struct ChartFigure: View {
+    let spec: ChartSpec
+    let theme: TranscriptTheme
+    /// Bigger type in the large view.
+    var isLarge = false
+    /// The label under the pointer.
+    @State private var hovered: String?
+
+    /// In the transcript, whatever the data: a row must have its height before it is drawn.
+    static let height: CGFloat = 268
+
+    private var foreground: Color { Color(nsColor: theme.foreground) }
+    private var secondary: Color { Color(nsColor: theme.secondaryForeground) }
+    private var small: Font { .system(size: isLarge ? 13 : 11) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: liesDown ? 14 : 10) {
+            header
+            chart
+                .chartLegend(.hidden)
+                .chartForegroundStyleScale(domain: spec.series.map(\.name), range: colors)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(spec.summary)
+    }
+
+    // MARK: Heading and legend
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if !spec.title.isEmpty {
+                Text(spec.title)
+                    .font(.system(size: isLarge ? 17 : 13, weight: .semibold))
+                    .foregroundStyle(foreground)
+                    .lineLimit(1)
+            }
+            if !spec.unit.isEmpty {
+                Text(spec.unit).font(small).foregroundStyle(secondary)
+            }
+            Spacer(minLength: 12)
+            legend
+        }
+        // Reserved, so pointing at a bar moves nothing.
+        .frame(height: isLarge ? 24 : 18)
+    }
+
+    /// What the colours mean, or the values under the pointer.
+    private var legend: some View {
+        HStack(spacing: 12) {
+            if let hovered {
+                Text(hovered).font(small.weight(.semibold)).foregroundStyle(foreground).lineLimit(1)
+            }
+            if spec.series.count > 1 || hovered != nil {
+                ForEach(Array(spec.series.enumerated()), id: \.offset) { index, series in
+                    HStack(spacing: 5) {
+                        RoundedRectangle(cornerRadius: 2).fill(colors[index]).frame(width: 8, height: 8)
+                        if spec.series.count > 1 {
+                            Text(series.name).font(small).foregroundStyle(secondary).lineLimit(1)
+                        }
+                        if let row = hovered.flatMap(spec.labels.firstIndex(of:)) {
+                            Text(series.values[row].map(spec.spoken) ?? "none")
+                                .font(small.weight(.medium).monospacedDigit())
+                                .foregroundStyle(foreground)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// One accent for a single series. A before beside an after recedes, so the eye goes to
+    /// what changed; other series take colours that differ in lightness as well as hue.
+    private var colors: [Color] {
+        let accent = Color(nsColor: theme.accent)
+        let quiet = Color(nsColor: theme.secondaryForeground).opacity(0.45)
+        if spec.series.count == 2, ["before", "old", "baseline", "control", "base", "previous", "main", "master"]
+            .contains(spec.series[0].name.lowercased())
+        {
+            return [quiet, accent]
+        }
+        let others: [(dark: UInt32, light: UInt32)] = [
+            (0xF2B35E, 0xB86A0B), (0x5CC8B8, 0x0B7A6E), (0xEE8FB2, 0xB23A6B), (0x9FB4C8, 0x5B7186), (0xC9D86A, 0x6E7D12),
+        ]
+        return ([accent] + others.map { pair in
+            let hex = theme.isDark ? pair.dark : pair.light
+            return Color(
+                .sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255,
+                blue: Double(hex & 0xFF) / 255)
+        }).prefix(spec.series.count).map { $0 }
+    }
+
+    // MARK: Marks
+
+    private struct Point: Identifiable {
+        let id: Int
+        let label: String
+        let series: String
+        let value: Double
+    }
+
+    private var points: [Point] {
+        spec.series.enumerated().flatMap { column, series in
+            spec.labels.indices.compactMap { row in
+                series.values[row].map {
+                    Point(id: column * ChartSpec.maxLabels + row, label: spec.labels[row], series: series.name, value: $0)
+                }
+            }
+        }
+    }
+
+    /// Names too long to stand side by side read better down the left.
+    private var liesDown: Bool {
+        spec.shape == .bar && spec.labels.count <= 8 && spec.labels.reduce(0, { $0 + $1.count + 3 }) * 7 > 560
+    }
+
+    /// Numbers along the bottom keep their distances.
+    private var positions: [Double]? {
+        guard spec.shape == .line else { return nil }
+        let numbers = spec.labels.compactMap(ChartSpec.number)
+        return numbers.count == spec.labels.count && numbers.count > 1 ? numbers : nil
+    }
+
+    private var writesValues: Bool { spec.shape == .bar && spec.labels.count * spec.series.count <= 12 }
+
+    @ViewBuilder private var chart: some View {
+        if liesDown {
+            Chart(points) { point in
+                BarMark(x: .value(spec.unit, point.value), y: .value(spec.axis, point.label))
+                    .position(by: .value("Series", point.series))
+                    .foregroundStyle(by: .value("Series", point.series))
+                    .cornerRadius(3)
+                    .opacity(hovered == nil || hovered == point.label ? 1 : 0.4)
+                    .annotation(position: .trailing, spacing: 4) { if writesValues { value(point) } }
+            }
+            .chartYScale(domain: spec.labels)
+            .chartXAxis { valueAxis }
+            .chartYAxis { AxisMarks { AxisValueLabel().font(small).foregroundStyle(secondary) } }
+            .chartOverlay { proxy in
+                pointer { proxy.value(atY: $0.y, as: String.self) }
+            }
+        } else if spec.shape == .bar {
+            Chart(points) { point in
+                BarMark(x: .value(spec.axis, point.label), y: .value(spec.unit, point.value))
+                    .position(by: .value("Series", point.series))
+                    .foregroundStyle(by: .value("Series", point.series))
+                    .cornerRadius(3)
+                    .opacity(hovered == nil || hovered == point.label ? 1 : 0.4)
+                    .annotation(position: .top, spacing: 3) { if writesValues { value(point) } }
+            }
+            .chartXScale(domain: spec.labels)
+            .chartXAxis { labelAxis }
+            .chartYAxis { valueAxis }
+            .chartOverlay { proxy in
+                pointer { proxy.value(atX: $0.x, as: String.self) }
+            }
+        } else if let positions {
+            let place = Dictionary(zip(spec.labels, positions)) { first, _ in first }
+            Chart {
+                ForEach(points) { line($0, x: .value(spec.axis, place[$0.label] ?? 0)) }
+                if let x = hovered.flatMap({ place[$0] }) { rule(.value(spec.axis, x)) }
+            }
+            .chartXScale(domain: (positions.min() ?? 0)...(positions.max() ?? 1))
+            .chartXAxis { AxisMarks { AxisValueLabel().font(small).foregroundStyle(secondary) } }
+            .chartYAxis { valueAxis }
+            .chartOverlay { proxy in
+                pointer { point in
+                    proxy.value(atX: point.x, as: Double.self).flatMap { x in
+                        spec.labels.min { abs((place[$0] ?? 0) - x) < abs((place[$1] ?? 0) - x) }
+                    }
+                }
+            }
+        } else {
+            Chart {
+                ForEach(points) { line($0, x: .value(spec.axis, $0.label)) }
+                if let hovered { rule(.value(spec.axis, hovered)) }
+            }
+            .chartXScale(domain: spec.labels)
+            .chartXAxis { labelAxis }
+            .chartYAxis { valueAxis }
+            .chartOverlay { proxy in
+                pointer { proxy.value(atX: $0.x, as: String.self) }
+            }
+        }
+    }
+
+    @ChartContentBuilder private func line<X: Plottable>(_ point: Point, x: PlottableValue<X>) -> some ChartContent {
+        LineMark(x: x, y: .value(spec.unit, point.value))
+            .foregroundStyle(by: .value("Series", point.series))
+            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        if hovered == point.label || spec.labels.count <= 12 {
+            PointMark(x: x, y: .value(spec.unit, point.value))
+                .foregroundStyle(by: .value("Series", point.series))
+                .symbolSize(hovered == point.label ? 50 : 20)
+        }
+    }
+
+    private func rule<X: Plottable>(_ x: PlottableValue<X>) -> some ChartContent {
+        RuleMark(x: x).foregroundStyle(foreground.opacity(0.18)).lineStyle(StrokeStyle(lineWidth: 1))
+    }
+
+    private func value(_ point: Point) -> some View {
+        Text(point.value.formatted(.number.precision(.significantDigits(1...4))))
+            .font(.system(size: isLarge ? 12 : 10, weight: .medium).monospacedDigit())
+            .foregroundStyle(secondary)
+    }
+
+    // MARK: Axes
+
+    private var valueAxis: some AxisContent {
+        AxisMarks(values: .automatic(desiredCount: isLarge ? 6 : 4)) { _ in
+            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(foreground.opacity(0.14))
+            AxisValueLabel().font(small.monospacedDigit()).foregroundStyle(secondary)
+        }
+    }
+
+    /// Every label that fits; a long run shows every so many.
+    private var labelAxis: some AxisContent {
+        let step = max(1, Int((Double(spec.labels.count) / 12).rounded(.up)))
+        return AxisMarks(values: spec.labels.enumerated().filter { $0.offset % step == 0 }.map(\.element)) { _ in
+            AxisValueLabel().font(small).foregroundStyle(secondary)
+        }
+    }
+
+    private func pointer(_ label: @escaping (CGPoint) -> String?) -> some View {
+        Rectangle().fill(.clear).contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point): hovered = label(point)
+                case .ended: hovered = nil
+                }
+            }
+    }
+}

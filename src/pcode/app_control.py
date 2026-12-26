@@ -23,10 +23,23 @@ USED = (
     "[pcode] The user has used the GUI Sandbox apps themselves since you last did. Before you act "
     "there again, take a fresh look."
 )
+RECORDING_ENDED = (
+    " Your recording has ended, as taking over ends one. What it had is saved: `gui_record` with "
+    "`stop` collects it. Once the apps are yours again, record again if the video still needs it."
+)
 
 
 class AppControl:
     def __init__(self) -> None:
+        self.recorded(False)
+        self._clear()
+
+    def recorded(self, on: bool) -> None:
+        """The agent started a recording, or has collected it."""
+        self._recording = on
+        self._recording_ended = False  # By a take-over, and not yet told.
+
+    def _clear(self) -> None:
         self.held = False
         self._used = False  # Not yet told.
         self._told = False  # Once is enough until the agent acts there again.
@@ -44,6 +57,8 @@ class AppControl:
         self._used = True
         if event == "taken":
             self.held = True
+            self._recording_ended |= self._recording
+            self._recording = False
         elif event == "released":
             self.held = self._told = False
             self._returned, self._blocked = self._blocked, False
@@ -58,7 +73,7 @@ class AppControl:
 
     def looked(self) -> None:
         """The agent has seen the apps as they are now: there is nothing left to tell it."""
-        self.__init__()
+        self._clear()
 
     def settle(self) -> None:
         """The user stopped the agent: a hand-back starts nothing."""
@@ -70,7 +85,7 @@ class AppControl:
             return None
         self._returned = self._used = False
         self._told = True
-        return RETURNED
+        return self.with_recording(RETURNED)
 
     def take_note(self) -> str | None:
         """What the model should know at its next request, once."""
@@ -78,9 +93,21 @@ class AppControl:
             return note
         used, self._used = self._used, False
         if not used or self._told:
-            return None
+            note = self.with_recording("[pcode]")
+            return None if note == "[pcode]" else note
         self._told = True
-        return TAKEN if self.held else USED
+        return self.with_recording(TAKEN if self.held else USED)
+
+    def told(self) -> None:
+        """A tool's reply says what `take_note` would have."""
+        if self._used or self._returned:
+            self._told = True
+        self._used = self._returned = False
+
+    def with_recording(self, note: str) -> str:
+        """`note`, plus that the agent's recording ended when they took over, said once."""
+        ended, self._recording_ended = self._recording_ended, False
+        return note + RECORDING_ENDED if ended else note
 
 
 CONTROL = AppControl()
