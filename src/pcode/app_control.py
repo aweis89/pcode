@@ -16,11 +16,11 @@ HANDBACK_SOURCE = "handback"
 
 RETURNED = (
     "[pcode] The user handed the GUI Sandbox apps back. Take a fresh look (`gui_tree` or "
-    "`gui_screenshot`), then carry on with what was waiting for them."
+    "`gui_screenshot`), then carry on with what was waiting for them, if it is still wanted."
 )
 TAKEN = (
-    "[pcode] The user has taken over the GUI Sandbox apps. Your actions there wait until they "
-    "hand them back."
+    "[pcode] The user has taken over the GUI Sandbox apps. Don't stop to wait for them: a "
+    "`gui_*` call made now waits until they hand the apps back."
 )
 USED = (
     "[pcode] The user has used the GUI Sandbox apps themselves since you last did. Before you act "
@@ -37,25 +37,34 @@ class AppControl:
         self._returned = False  # It came.
 
     def report(self, event: str) -> None:
-        """What the app saw: the user `used` the apps, or they were `taken` or `released`."""
+        """What the app saw: the user `used` the apps, they were `taken` or `released`, or
+        they `closed` while taken."""
+        if event == "closed":
+            self.looked()
+            return
         if event not in ("used", "taken", "released"):
             raise ValueError(f"Unknown GUI Sandbox event: {event}")
         self._used = True
         if event == "taken":
             self.held = True
         elif event == "released":
-            self.held = False
+            self.held = self._told = False
             self._returned, self._blocked = self._blocked, False
 
     def gave_up_waiting(self) -> None:
-        self._blocked = self.held
+        """The agent was told the user has the apps, and will hear when they don't."""
+        self.held = self._blocked = True
 
     def acted(self) -> None:
-        """The agent did something in its apps, so it has seen them since."""
-        self._told = False
+        """The app let the agent do something, so nobody holds it."""
+        self.held = self._told = False
+
+    def looked(self) -> None:
+        """The agent has seen the apps as they are now: there is nothing left to tell it."""
+        self.__init__()
 
     def settle(self) -> None:
-        """The user stopped the agent or asked for something else: a hand-back starts nothing."""
+        """The user stopped the agent: a hand-back starts nothing."""
         self._blocked = self._returned = False
 
     def take_return(self) -> str | None:

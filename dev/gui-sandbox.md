@@ -89,9 +89,9 @@ passes the user's mouse and keys on. It shares `LiveStage.swift` with the
 - A tool refused with `paused` polls `status` until the user is done or sends a message
   (`gui_sandbox._call`). A look then goes ahead; a click or key does not, since it was meant
   for what the agent saw before.
-- App to host: `gui_control("used" | "taken" | "released")`, kept in `app_control.py`. The model
+- App to host: `gui_control("used" | "taken" | "released" | "closed")`, kept in `app_control.py`. The model
   hears of it at its next request. Hand Back starts a turn (`source: "handback"`) only if a
-  message had ended the agent's wait, and not after Stop or another request.
+  message had ended the agent's wait, and it hasn't looked at the app since. Stop cancels it.
 - Keys are copies of the real events. An input method composes in Pcode's window, not the
   app's, so composed text doesn't get through.
 
@@ -130,7 +130,7 @@ full access once.
 
 | action | params | success reply |
 | --- | --- | --- |
-| `status` | `{}` | `enabled, paused, accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
+| `status` | `{}` | `enabled, paused` (the user is using or has taken the apps), `held` (taken), `accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
 | `launch` | `target: str, args: [str]` | `pid, name, windows: int, message` |
 | `screenshot` | `{}` (only the session's own windows are captured) | `png_base64, width, height, message` |
 | `record` | `on: bool` (false collects the recording, even one that already ended) | `message`; when off also `path, seconds` |

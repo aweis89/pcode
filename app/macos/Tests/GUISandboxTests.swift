@@ -444,7 +444,10 @@ struct GUISandboxLifecycleTests {
         // The last app going takes Hand Back with it: nobody could end the wait.
         session.takenOver = true
         session.forget(.max)
-        #expect(!session.paused && !session.takenOver && heard == [.used, .taken, .released])
+        #expect(!session.paused && !session.takenOver && heard == [.used, .taken, .closed])
+        session.paused = true
+        session.paused = false
+        #expect(heard.suffix(2) == [.taken, .released])
     }
 
     @Test @MainActor func disabledSandboxRefusesEverythingButStatus() async {

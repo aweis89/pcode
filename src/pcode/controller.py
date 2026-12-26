@@ -2131,8 +2131,6 @@ class SessionController:
             else:
                 wake = mode == "wake"
                 provider_wake = mode == "provider_wake"
-                if not (wake or provider_wake):
-                    APP_CONTROL.settle()
                 if (
                     provider_wake
                     and not getattr(self.runtime, "has_provider_wake", lambda: False)()

@@ -139,6 +139,7 @@ final class GUISandbox: ObservableObject {
     func endSession(_ id: String) {
         uncollected[id] = nil
         guard let session = sessions.removeValue(forKey: id) else { return }
+        session.onUserControl = nil  // Its apps closing is not the user's doing.
         session.recorder?.finish()
         // Anything still waiting on the approval prompt gets no answer.
         let waiters = session.activationWaiters
@@ -258,6 +259,7 @@ final class GUISandbox: ObservableObject {
         if let refusal = await gate(action, session: session) { return refusal }
         if action == "close" { return await closeSaving(params, session: session) }
         // The user is clicking or typing in the app: act once they stop, as the live browser does.
+        let waits = session.userDriving
         for _ in 0..<200 where session.userDriving && !session.paused { try? await Task.sleep(for: .milliseconds(100)) }
         guard isLive(session) else { return Self.failure(.disabled, "The session closed or the GUI Sandbox was turned off.") }
         if session.userDriving, !session.paused {
@@ -267,6 +269,10 @@ final class GUISandbox: ObservableObject {
             return Self.failure(.paused, session.takenOver
                 ? "The user took the app over and is using it themselves."
                 : "The user paused the agent's GUI control.")
+        }
+        // Meant for what was there before they used it.
+        if waits, ["click", "type", "press", "scroll"].contains(action) {
+            return Self.failure(.paused, "The user has just used the app.")
         }
         session.agentActed()
         if action == "launch" { return await launch(params, session: session) }
@@ -306,6 +312,7 @@ final class GUISandbox: ObservableObject {
             "ok": true,
             "enabled": enabled,
             "paused": session.paused || session.userDriving,
+            "held": session.paused,
             "accessibility": Self.hasAccessibility,
             "screen_recording": VirtualDisplayCapture.hasScreenRecording,
             "display_active": display.isActive,

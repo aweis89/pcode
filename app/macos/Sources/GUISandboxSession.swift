@@ -41,7 +41,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         show()
     }
     /// What the user does with the apps, for the session's host to tell the agent.
-    enum UserControl: String { case used, taken, released }
+    enum UserControl: String { case used, taken, released, closed }
     var onUserControl: ((UserControl) -> Void)?
     /// The user brought the apps to their own display; the sweep leaves them there.
     @Published var takenOver = false
@@ -140,12 +140,21 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         // However the last app went, nothing is left to record.
         if apps.isEmpty {
             recorder?.finish(note: "The app is gone.")
-            // Hand Back went with it, and the agent would wait for that for ever.
-            takenOver = false
-            paused = false
+            endUserControl()
             // Still watching: closing the empty tab then says nothing about the next app.
             if isShown() { introduced = false }
         }
+    }
+
+    /// The last app went, and Hand Back with it: the agent would wait for that for ever.
+    private func endUserControl() {
+        guard paused else { return }
+        let report = onUserControl
+        onUserControl = nil  // Nobody handed anything back.
+        takenOver = false
+        paused = false
+        onUserControl = report
+        report?(.closed)
     }
 
     func isSimulator(_ pid: pid_t) -> Bool { allowlist.simulator == pid }

@@ -186,7 +186,7 @@ def test_failed_reply_comes_back_as_an_error_string():
         ({"code": "disabled"}, "Settings > Agents > GUI Sandbox"),
         ({"code": "not_allowed"}, "launched with `gui_launch`"),
         ({"code": "stale_ref"}, "`gui_tree` again"),
-        ({"code": "paused"}, "Try again"),
+        ({"code": "paused"}, "wait for them"),
         ({"code": "secure_field"}, "password fields"),
         ({"code": "no_app"}, "`gui_launch` first"),
         ({"code": "declined"}, "don't retry"),

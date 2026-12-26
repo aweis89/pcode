@@ -28,14 +28,14 @@ def control(monkeypatch):
 class App:
     """An app the user holds until `status` has been asked `polls` times."""
 
-    def __init__(self, polls: float) -> None:
-        self.polls = polls
+    def __init__(self, polls: float, held: bool = True) -> None:
+        self.polls, self.held = polls, held
         self.done: list[str] = []
 
     async def __call__(self, action, params=None):
         if action == "status":
             self.polls -= 1
-            return {"ok": True, "paused": self.polls > 0}
+            return {"ok": True, "paused": self.polls > 0, "held": self.held and self.polls > 0}
         if self.polls > 0:
             return {"ok": False, "code": "paused", "error": "The user took over."}
         self.done.append(action)
@@ -79,8 +79,7 @@ def test_a_hand_back_the_agent_was_not_waiting_for_starts_nothing(control):
 
 
 @pytest.mark.parametrize("released_first", [True, False])
-def test_a_stop_or_another_request_forgets_the_wait(control, released_first):
-    control.report("taken")
+def test_a_stop_forgets_the_wait(control, released_first):
     control.gave_up_waiting()
     if released_first:
         control.report("released")
@@ -92,13 +91,61 @@ def test_a_stop_or_another_request_forgets_the_wait(control, released_first):
     assert control.take_note() == USED
 
 
+def test_a_host_started_during_the_take_over_still_carries_on(control):
+    app = App(polls=float("inf"))  # It never heard `taken`.
+    assert "sent a message" in call(app, "gui_tree", pending=lambda: True)
+    control.report("released")
+    assert control.take_return() == RETURNED
+
+
+def test_no_hand_back_is_promised_when_the_user_only_clicked(control):
+    app = App(polls=float("inf"), held=False)
+    assert "yours again" in call(app, "gui_tree", pending=lambda: True)
+    control.report("used")
+    assert control.take_return() is None
+
+
+def test_having_looked_since_leaves_nothing_to_say(control):
+    control.gave_up_waiting()
+    control.report("released")
+    call(App(polls=0), "gui_tree")
+    assert control.take_return() is None and control.take_note() is None
+
+
+def test_a_click_is_not_a_look(control):
+    control.report("used")
+    call(App(polls=0), "gui_click", ref="@g1")
+    assert control.take_note() == USED
+
+
+def test_the_apps_closing_is_not_a_hand_back(control):
+    control.gave_up_waiting()
+    control.report("closed")
+    assert control.take_return() is None and control.take_note() is None
+
+
+@pytest.mark.parametrize(
+    ("status", "says"),
+    [
+        ({"ok": True}, "stop and wait for them"),  # An app from before it said who has them.
+        ({"ok": False, "code": "unavailable", "error": "No Pcode.app."}, "No Pcode.app."),
+    ],
+)
+def test_an_app_that_cannot_say_is_not_a_hand_back(control, status, says):
+    async def app(action, params=None):
+        return status if action == "status" else {"ok": False, "code": "paused", "error": "Theirs."}
+
+    assert says in call(app, "gui_tree")
+    assert says in call(app, "gui_click", ref="@g1")
+
+
 def test_use_is_mentioned_once_until_the_agent_acts_again(control):
     control.report("used")
     assert control.take_note() == USED
     control.report("used")
     assert control.take_note() is None
     control.acted()
-    assert control.take_note() is None  # It has looked since.
+    assert control.take_note() is None
     control.report("used")
     assert control.take_note() == USED
 

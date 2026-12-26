@@ -43,12 +43,17 @@ Clicks = Annotated[int, Field(ge=1, le=3)]
 
 # What acts on the app as the agent last saw it, so never after the user has had it.
 _INPUT = frozenset({"click", "type", "press", "scroll"})
+_LOOKS = frozenset({"tree", "screenshot"})
 _POLL_SECONDS = 0.5
 
 _STILL_THEIRS = (
     "Nothing was done: the user has taken over the app, and sent a message before handing it back. "
     "Do what the message says. If you need the app for it, tell them you are waiting for "
     "**Hand Back** and end your turn; you are told when they press it."
+)
+_MESSAGED = (
+    "Nothing was done: the user was using the app and sent a message. Do what it says. The app is "
+    "yours again; take a fresh look before you act there."
 )
 _HANDED_BACK = (
     "Nothing was done: the user was using the app, and has just let you have it back. Take a "
@@ -86,7 +91,7 @@ def format_gui_error(result: dict[str, Any]) -> str:
             "declined": "The user declined the GUI Sandbox for this session; don't retry.",
             "not_allowed": "Only apps launched with `gui_launch` in this session can be targeted.",
             "stale_ref": "Call `gui_tree` again for fresh refs.",
-            "paused": "Try again in a moment.",
+            "paused": "The user paused you or took over the app; stop and wait for them.",
             "secure_field": (
                 "Never type into password fields; ask the user to enter it themselves."
             ),
@@ -114,10 +119,11 @@ def gui_sandbox_capability(pcode: Any):
     from pydantic_ai import BinaryContent, RunContext, ToolReturn
     from pydantic_ai.capabilities import Capability
 
-    async def _handed_back() -> None:
+    async def _handed_back() -> dict[str, Any]:
         # `status` answers whoever has the app, and touches nothing (a `tree` replaces refs).
-        while (await pcode.ui.gui_action("status", {})).get("paused"):
+        while (status := await pcode.ui.gui_action("status", {})).get("paused"):
             await asyncio.sleep(_POLL_SECONDS)
+        return status
 
     async def _call(ctx, action: str, **params: Any) -> dict[str, Any] | str:
         """Send an action with unset params dropped; a failure comes back worded."""
@@ -126,16 +132,25 @@ def gui_sandbox_capability(pcode: Any):
         result = await pcode.ui.gui_action(action, sent)
         if result.get("code") == "paused":
             try:
-                await wait_unless_steered(ctx, _handed_back(), since=since)
+                status = await wait_unless_steered(ctx, _handed_back(), since=since)
             except WaitEnded:
+                if not (await pcode.ui.gui_action("status", {})).get("held"):
+                    return _MESSAGED
                 CONTROL.gave_up_waiting()
                 return _STILL_THEIRS
+            if not status.get("ok"):
+                return format_gui_error(status)
+            if "paused" not in status:  # An older app: there is no telling when they are done.
+                return format_gui_error(result)
             if action in _INPUT:
                 return _HANDED_BACK
             result = await pcode.ui.gui_action(action, sent)
         if not result.get("ok"):
             return format_gui_error(result)
-        CONTROL.acted()
+        if action in _LOOKS:
+            CONTROL.looked()
+        else:
+            CONTROL.acted()
         return result
 
     async def _message(ctx, action: str, default: str, **params: Any) -> str:

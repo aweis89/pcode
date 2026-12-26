@@ -1232,6 +1232,8 @@ class HostView:
                     error["error"] = str(exc)
                     continue
                 if isinstance(result, dict):
+                    if result.get("code") == error["code"]:
+                        continue  # A terminal, attached to the same session as the app.
                     return result
         return error
 
