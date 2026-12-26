@@ -72,6 +72,12 @@ Type in the bar across the top of the grid and press `Return` (or type in the fo
 
 It goes to every session at work, in every project and Space, including those without a tile. Each one reads it at its next step and carries on. Finished sessions don't get it, since a message would start them again. If some couldn't be reached, such as `pcode` running in a plain terminal, the bar says how many.
 
+### Continue all failed sessions
+
+When your internet drops, every running session can fail at once. As soon as two or more have failed, a button appears under the title bar: click **Continue All** and each one picks up from its last checkpoint, as if you had sent `/continue` in it. That covers every project and Space, including sessions that aren't open.
+
+Sessions that you dismissed or marked done, or that you haven't used for a few days, are left alone. So are open sessions that need you to sign in again. If some couldn't be reached, such as `pcode` open in a plain terminal, the message says how many. Click `×` to put the button away; it returns when more sessions fail.
+
 ## Compare models on the same question
 
 Ask two or three models the same thing and read each answer yourself, instead of trusting one of them to sum up the rest. It suits questions where a second opinion matters: a design choice, a stubborn bug, a review.

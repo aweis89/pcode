@@ -341,6 +341,10 @@ struct WorkspaceView: View {
                                         conductorVisible: workspace.conductor.isDockedVisible
                                     )
                                 }
+                                ContinueFailedOffer(workspace: workspace)
+                                    // Below the running grid's message field.
+                                    .padding(.top, workspace.runningGrid == nil ? 10 : 52)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                                 if WorkspaceController.existing?.workspace === workspace {
                                     InAppNotificationOverlay(watcher: workspace.resources.attention.notificationWatcher)
                                         .padding(.trailing, ChromeStyle.panelOuterInset)
