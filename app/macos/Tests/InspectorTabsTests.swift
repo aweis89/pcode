@@ -363,6 +363,23 @@ struct InspectorTabsTests {
         #expect(store.activeCount == 0)
     }
 
+    @Test(arguments: [nil, ContinuationKind.retry]) @MainActor
+    func aLaterTurnDoesNotFinishAnAgentItsHostDiedOn(continuation: ContinuationKind?) {
+        func delegate(_ id: String) -> HostEvent {
+            .toolStarted(callID: id, parentCallID: "", name: "delegate_task", detail: "Review",
+                         command: "", purpose: "Review")
+        }
+        let store = InspectorAgentsStore()
+        store.apply(.history([
+            .turnStarted(prompt: "First", isSide: false, runID: "a"), delegate("lost"),
+            .turnStarted(prompt: "Second", isSide: false, runID: "b", continuation: continuation),
+            delegate("background"), .turnEnded(status: .complete),
+        ]))
+        #expect(store.agent(for: "lost")?.status == .incomplete)
+        // A turn that did end settles its own, as background workers outlive it.
+        #expect(store.agent(for: "background")?.status == .completed)
+    }
+
     @Test @MainActor
     func agentActionPromptsUseComposerInsertion() {
         let withWorkerID = InspectorAgentItem(

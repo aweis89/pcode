@@ -442,6 +442,11 @@ final class InspectorAgentsStore: ObservableObject {
         switch event {
         case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
             guard !isSide else { return }
+            // Still open from a turn with no recorded end (its host died): settle it now, or
+            // this turn's end would settle it as its own.
+            if replayingHistory {
+                _ = settleActiveAgents(as: .incomplete, stream: .interrupted, now: now, replayingHistory: true)
+            }
             if continuation != nil, currentTurnIndex > 0 {
                 if !runID.isEmpty { currentTurnID = runID }
                 return
