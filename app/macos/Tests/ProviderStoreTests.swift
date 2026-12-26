@@ -122,7 +122,8 @@ struct ProviderStoreTests {
             let store = ProviderStore(runner: CLI().run)
             let choices: [[String: Any]] = [["model": "claude:x"], ["team": "duo"], ["auto_model": "on"]]
             for saved in choices {
-                #expect(!ProviderSetup(store: store, defaults: defaults, preferences: { saved }).isPresented)
+                let setup = ProviderSetup(store: store, defaults: defaults, preferences: { saved })
+                #expect(!setup.isPresented)
             }
             let fresh = ProviderSetup(store: store, defaults: defaults, preferences: { ["model": " ", "auto_model": "off"] })
             #expect(fresh.isPresented)
