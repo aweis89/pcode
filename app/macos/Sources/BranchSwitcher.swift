@@ -312,11 +312,18 @@ private struct BranchCard: View {
     let workspace: Workspace
     let close: () -> Void
 
-    private enum Work { case updating, switching }
+    private enum Work: Equatable { case updating, switching(String) }
+
+    @Environment(\.pcodeCardStyle) private var cardStyle
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var highlightNamespace
 
     @State private var query = ""
     @State private var branches: [GitBranch]?
-    @State private var focused = 0
+    @State private var focused: Int?
+    @State private var listHeight: CGFloat?
+    @State private var hoveredRow: Int?
+    @State private var pointer = CardPointer()
     @State private var hoveredAction: String?
     @State private var standing: BranchStanding?
     /// The pull request's base `standing` was read against. Updating uses that one, so it
@@ -356,9 +363,19 @@ private struct BranchCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let blocked { note(blocked, symbol: "pause.circle") }
-            if let done { note(done, symbol: "checkmark.circle", tint: .pcodeSuccess) }
-            if let error { note(error, symbol: "exclamationmark.triangle", tint: .pcodeError) }
+            CardHeader(icon: "arrow.triangle.branch", title: branch) {
+                if !canSwitch { CardBadge(text: "Worktree") }
+            }
+            .truncationMode(.middle)
+            .help(branch)
+            CardDivider()
+            if let blocked { callout(blocked, symbol: "pause.circle") }
+            if let done { callout(done, symbol: "checkmark.circle.fill", tint: .pcodeSuccess) }
+            if let error {
+                callout(
+                    error, symbol: "exclamationmark.triangle.fill", tint: .pcodeError,
+                    files: conflicts.isEmpty ? [] : conflicts)
+            }
             actions
             if canSwitch {
                 CardDivider()
@@ -366,7 +383,8 @@ private struct BranchCard: View {
             }
         }
         .padding(FloatingCard.padding)
-        .frame(width: 340)
+        .frame(width: canSwitch ? 308 : 280)
+        .onAppear { pointer.reset(to: NSEvent.mouseLocation) }
         .task { if canSwitch { await loadBranches() } }
         // Again once the pull request is known to be this branch's.
         .task(id: pullRequestBase) { await loadStanding() }
@@ -386,13 +404,17 @@ private struct BranchCard: View {
             if !conflicts.isEmpty {
                 action(
                     "Merge \(base) with Agent", symbol: "sparkles",
-                    detail: "\(conflicts.count) conflict\(conflicts.count == 1 ? "" : "s")", enabled: blocked == nil,
+                    badge: ("\(conflicts.count) conflict\(conflicts.count == 1 ? "" : "s")", .pcodeError),
+                    enabled: blocked == nil,
                     help: conflicts.joined(separator: "\n")
                 ) { ask(BranchPrompt.merge(branch: branch, base: base, files: conflicts)) }
             } else if standing == nil || !base.isEmpty {
                 action(
                     base.isEmpty ? "Update from Base" : branch == base ? "Pull Latest" : "Update from \(base)",
-                    symbol: "arrow.down.to.line", detail: updateDetail,
+                    symbol: "arrow.down.to.line",
+                    detail: updateDetail,
+                    badge: updateBadge,
+                    busy: work == .updating,
                     enabled: blocked == nil && work == nil && standing?.dirty == false && standingBase == pullRequestBase,
                     help: branch == base
                         ? "Fetch and fast-forward \(base)" : "Fetch, then merge \(base) into \(branch)",
@@ -400,12 +422,12 @@ private struct BranchCard: View {
             }
             if canCreatePullRequest {
                 action(
-                    "Create Pull Request with Agent", symbol: "arrow.triangle.pull", detail: "into \(base)",
+                    "Create Pull Request with Agent", symbol: GitHubSymbol.pullRequest, detail: "into \(base)",
                     enabled: blocked == nil && work == nil,
                     help: "The session's agent pushes \(branch) and writes the pull request"
                 ) { ask(BranchPrompt.pullRequest(branch: branch, base: base)) }
             }
-            action("Copy Branch Name", symbol: "doc.on.doc", detail: nil, enabled: true, help: branch) {
+            action("Copy Branch Name", symbol: "doc.on.doc", enabled: true, help: branch) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(branch, forType: .string)
                 close()
@@ -416,19 +438,33 @@ private struct BranchCard: View {
     private var updateDetail: String? {
         if work == .updating { return "Updating…" }
         guard let standing else { return nil }
-        if standing.dirty { return "Uncommitted changes" }
-        return standing.behind > 0 ? "\(standing.behind) behind" : nil
+        return standing.dirty ? "Uncommitted changes" : nil
+    }
+
+    private var updateBadge: (String, Color?)? {
+        guard work != .updating, let standing, !standing.dirty, standing.behind > 0 else { return nil }
+        return ("\(standing.behind) behind", nil)
     }
 
     private func action(
-        _ title: String, symbol: String, detail: String?, enabled: Bool, help: String, run: @escaping () -> Void
+        _ title: String, symbol: String, detail: String? = nil, badge: (String, Color?)? = nil,
+        busy: Bool = false, enabled: Bool, help: String, run: @escaping () -> Void
     ) -> some View {
         Button(action: run) {
             CardRow(highlighted: enabled && hoveredAction == title) {
-                Image(systemName: symbol).cardFont(.body).foregroundStyle(.secondary).frame(width: 16)
+                Group {
+                    if busy {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(symbol: symbol).cardFont(.body).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 14, alignment: .center)
                 Text(title).cardFont(.body).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                if let detail {
+                if let badge {
+                    CardBadge(text: badge.0, tint: badge.1)
+                } else if let detail {
                     Text(detail).cardFont(.detail).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -465,8 +501,7 @@ private struct BranchCard: View {
             case .failed(let message): error = message
             case .conflicts(let files):
                 conflicts = files
-                error = "Merging \(self.base) conflicts, so it was undone:\n" + files.prefix(5).joined(separator: "\n")
-                    + (files.count > 5 ? "\nand \(files.count - 5) more" : "")
+                error = "Merging \(self.base) conflicts, so it was undone:"
             }
             workspace.checkoutChanged(directory)
             standing = await BranchStanding.load(project: project, directory: directory, base: base) ?? standing
@@ -489,38 +524,59 @@ private struct BranchCard: View {
 
     @ViewBuilder private var switcher: some View {
         let matches = matches
-        PaletteSearchField(
+        let pickable = matches.map(canPick)
+        BranchSearchField(
             query: $query, placeholder: "Switch branch",
-            move: { focused = min(max(focused + $0, 0), max(matches.count - 1, 0)) },
-            submit: { _ in if matches.indices.contains(focused) { pick(matches[focused]) } },
+            move: { step in
+                hoveredRow = nil
+                focused = BranchCardSelection.nextFocusable(from: focused, step: step, pickable: pickable)
+            },
+            submit: {
+                let target = focused ?? (query.isEmpty ? nil : pickable.firstIndex(of: true))
+                if let target, matches.indices.contains(target), pickable[target] { pick(matches[target]) }
+            },
             cancel: close)
-            .onChange(of: query) { _, _ in focused = 0 }
+            .onChange(of: query) { _, next in
+                let latest = self.matches
+                focused = next.isEmpty ? nil : latest.indices.first { canPick(latest[$0]) }
+            }
         if blocked == nil {
             if uncommitted > 0 {
-                note(
+                callout(
                     "\(uncommitted) uncommitted file\(uncommitted == 1 ? "" : "s") will come along to the new branch.",
-                    symbol: "pencil.circle", tint: .pcodeAttention)
+                    symbol: "pencil.circle.fill", tint: .pcodeAttention)
             }
             if others > 0 {
-                note(
+                callout(
                     "\(others) other session\(others == 1 ? " shares" : "s share") this checkout and will switch too.",
                     symbol: "rectangle.stack")
             }
         }
         if branches != nil, matches.isEmpty {
-            Text("No branches found").cardFont(.body).foregroundStyle(.secondary).padding(.horizontal, 4)
-        }
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 1) {
-                    ForEach(Array(matches.enumerated()), id: \.element.id) { index, branch in
-                        row(branch, index: index)
+            Text("No branches found")
+                .cardFont(.detail)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+        } else if !matches.isEmpty {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(Array(matches.enumerated()), id: \.element.id) { index, branch in
+                            row(branch, index: index)
+                        }
+                    }
+                    .animation(Motion.selectionGlide(reduceMotion: reduceMotion), value: focused)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        let capped = min(height, 240)
+                        if capped > 0, capped != listHeight { listHeight = capped }
                     }
                 }
-            }
-            .frame(height: min(CGFloat(matches.count) * 27, 300))
-            .onChange(of: focused) { _, index in
-                if matches.indices.contains(index) { proxy.scrollTo(matches[index].id) }
+                .frame(height: min(240, listHeight ?? CGFloat(matches.count) * 28))
+                .onChange(of: focused) { _, index in
+                    guard let index, index != hoveredRow, matches.indices.contains(index) else { return }
+                    proxy.scrollTo(matches[index].id)
+                }
             }
         }
     }
@@ -528,19 +584,49 @@ private struct BranchCard: View {
     private func row(_ branch: GitBranch, index: Int) -> some View {
         let isCurrent = branch.name == name
         let elsewhere = isCurrent ? nil : branch.worktree
-        let detail = elsewhere.map { "in " + ($0 as NSString).lastPathComponent } ?? (branch.isRemote ? "origin" : nil)
-        return Button { pick(branch) } label: {
-            CardRow(highlighted: focused == index, current: isCurrent, showsCheck: true) {
-                Text(branch.name).cardFont(.body).lineLimit(1).truncationMode(.middle)
+        let pickable = canPick(branch)
+        let isSwitching = work == .switching(branch.name)
+        return Button {
+            if pickable { pick(branch) }
+        } label: {
+            CardRow(
+                highlighted: pickable && focused == index, current: isCurrent, showsCheck: true,
+                namespace: highlightNamespace
+            ) {
+                Text(branch.name)
+                    .cardFont(.body, weight: isCurrent ? .medium : .regular)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer(minLength: 4)
-                if let detail {
-                    Text(detail).cardFont(.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                if isSwitching {
+                    ProgressView().controlSize(.mini)
+                } else if let elsewhere {
+                    Text("in " + (elsewhere as NSString).lastPathComponent)
+                        .cardFont(.detail)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else if branch.isRemote {
+                    CardBadge(text: "origin")
                 }
             }
         }
         .buttonStyle(.plain)
-        .disabled(!canPick(branch))
-        .onHover { if $0 { focused = index } }
+        // Current stays crisp so it reads as active rather than unavailable; other unpickable rows dim.
+        .disabled(!pickable && !isCurrent)
+        .onContinuousHover { phase in
+            switch phase {
+            case .active:
+                guard pickable, pointer.moved(to: NSEvent.mouseLocation), focused != index else { return }
+                hoveredRow = index
+                focused = index
+            case .ended:
+                if hoveredRow == index {
+                    hoveredRow = nil
+                    if focused == index { focused = nil }
+                }
+            }
+        }
         .help(elsewhere.map { "\(branch.name)\nChecked out in \($0)" } ?? branch.name)
     }
 
@@ -551,7 +637,7 @@ private struct BranchCard: View {
     private func pick(_ branch: GitBranch) {
         guard check(), canPick(branch) else { return }
         let directory = directory
-        change(.switching) {
+        change(.switching(branch.name)) {
             guard await isFree() else {
                 error = "A session started working here, so the branch stayed."
                 return
@@ -568,13 +654,44 @@ private struct BranchCard: View {
 
     // MARK: Both
 
-    private func note(_ text: String, symbol: String, tint: Color = .secondary) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: symbol).foregroundStyle(tint)
-            Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    private func callout(
+        _ text: String, symbol: String, tint: Color? = nil, files: [String] = []
+    ) -> some View {
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: symbol)
+                .cardFont(.detail, weight: .medium)
+                .foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
+                .frame(width: 14, alignment: .center)
+                .padding(.top, 1.5)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(text)
+                    .cardFont(.detail)
+                    .foregroundStyle(tint == nil ? .secondary : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !files.isEmpty {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(files.prefix(5)), id: \.self) { file in
+                            Text(file)
+                                .cardFont(.mono)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        if files.count > 5 {
+                            Text("and \(files.count - 5) more")
+                                .cardFont(.detail)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
         }
-        .cardFont(.detail)
-        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
+                .fill(tint?.opacity(0.11) ?? cardStyle?.palette.field ?? Color.primary.opacity(0.06)))
     }
 
     private func loadBranches() async {
@@ -603,12 +720,153 @@ private struct BranchCard: View {
             : sharing.isWorking ? "A session is working in this checkout. Wait until it is done."
             : work == nil && GitHead.root(of: directory).map(BranchChanges.roots.contains) == true
                 ? "This branch is being changed." : nil
+        if blocked != nil, focused != nil { focused = nil }
         return blocked == nil
     }
 
     private func isFree() async -> Bool {
         await workspace.refreshSessions()
         return !workspace.sessions(sharing: directory).isWorking
+    }
+}
+
+/// Keyboard stepping across the branch list: skips the current branch and any out in a worktree.
+enum BranchCardSelection {
+    static func nextFocusable(from current: Int?, step: Int, pickable: [Bool]) -> Int? {
+        let indices = pickable.indices.filter { pickable[$0] }
+        guard !indices.isEmpty else { return nil }
+        guard let current else { return step >= 0 ? indices.first : indices.last }
+        if step > 0 { return indices.first { $0 > current } ?? indices.last }
+        if step < 0 { return indices.last { $0 < current } ?? indices.first }
+        return pickable.indices.contains(current) && pickable[current] ? current : indices.first
+    }
+}
+
+/// The card's search line, matching `NativePickerView`: a borderless AppKit field in the card's
+/// own body font and quiet field fill, routing arrows, Return and Esc to the list.
+private struct BranchSearchField: View {
+    @Binding var query: String
+    let placeholder: String
+    let move: (Int) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+    @Environment(\.pcodeCardStyle) private var cardStyle
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .cardFont(.detail, weight: .medium)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            ZStack(alignment: .leading) {
+                if query.isEmpty {
+                    Text(placeholder)
+                        .cardFont(.body)
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                BranchQueryField(query: $query, placeholder: placeholder, move: move, submit: submit, cancel: cancel)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .cardFont(.detail)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
+                .fill(cardStyle?.palette.field ?? Color.primary.opacity(0.06)))
+    }
+}
+
+private final class BranchTextField: NSTextField {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+}
+
+private struct BranchQueryField: NSViewRepresentable {
+    @Binding var query: String
+    let placeholder: String
+    let move: (Int) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> BranchTextField {
+        let field = BranchTextField()
+        field.delegate = context.coordinator
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.cell?.usesSingleLineMode = true
+        field.cell?.lineBreakMode = .byTruncatingTail
+        field.setAccessibilityPlaceholderValue(placeholder)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        style(field, context.environment.pcodeCardStyle, coordinator: context.coordinator)
+        return field
+    }
+
+    func updateNSView(_ field: BranchTextField, context: Context) {
+        context.coordinator.parent = self
+        style(field, context.environment.pcodeCardStyle, coordinator: context.coordinator)
+        if field.stringValue != query { field.stringValue = query }
+    }
+
+    private func style(_ field: NSTextField, _ style: CardStyle?, coordinator: Coordinator) {
+        let font = (style?.fonts ?? .current).nsFont(.body)
+        let color = style?.palette.foreground.nsColor ?? .labelColor
+        coordinator.caretColor = color
+        if field.font != font { field.font = font }
+        if field.textColor != color {
+            field.textColor = color
+            (field.currentEditor() as? NSTextView)?.insertionPointColor = color
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: BranchQueryField
+        var caretColor: NSColor = .labelColor
+
+        init(_ parent: BranchQueryField) { self.parent = parent }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            (field.currentEditor() as? NSTextView)?.insertionPointColor = caretColor
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            parent.query = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.moveUp(_:)): parent.move(-1)
+            case #selector(NSResponder.moveDown(_:)): parent.move(1)
+            case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)),
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                parent.submit()
+            case #selector(NSResponder.cancelOperation(_:)): parent.cancel()
+            default: return false
+            }
+            return true
+        }
     }
 }
 
@@ -638,16 +896,24 @@ struct BranchPRLink: View {
             Button { NSWorkspace.shared.open(url) } label: {
                 HStack(spacing: 3) {
                     if showsStatus {
-                        Image(systemName: status.symbol).foregroundStyle(status.tone.tint)
+                        Image(symbol: status.symbol)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(status.tone.tint)
                     }
                     Text(verbatim: "#\(pr.number)").underline(hovered)
-                    Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .semibold)).opacity(0.7)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .opacity(hovered ? 0.9 : 0.65)
                 }
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundStyle(hovered ? .primary : .secondary)
                 .fixedSize()
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 5)
                 .frame(height: 19)
+                .background {
+                    RoundedRectangle(cornerRadius: ChromeStyle.titleBarCornerRadius, style: .continuous)
+                        .fill(Color.primary.opacity(hovered ? 0.08 : 0))
+                }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

@@ -1199,7 +1199,7 @@ private struct ActiveSessionTitleContent: View {
     private var pullRequest: BranchPRs.Entry? { ownsWorktree ? watch.branchPR : checkout.pullRequest }
 
     private var projectPill: some View {
-        HStack(spacing: 4.5) {
+        HStack(spacing: 5) {
             Text(projectName)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary.opacity(0.85))
@@ -1217,11 +1217,12 @@ private struct ActiveSessionTitleContent: View {
                 BranchMenuButton(
                     name: branchLabel, canSwitch: !ownsWorktree, project: workspace.projectPath(for: pane),
                     pullRequest: pullRequest, pane: pane, workspace: workspace)
-                    // Its padding is for the highlight, not to stand off the slash.
-                    .padding(.leading, -4)
+                    // Pull text close to the slash without letting its highlight pill collide with it.
+                    .padding(.leading, -2)
             }
         }
-        .padding(.horizontal, 4)
+        .padding(.leading, 4)
+        .padding(.trailing, branchLabel == nil ? 4 : 0)
     }
 
     /// The project, its branch's pull request, then what the session changed. Without room for

@@ -157,4 +157,16 @@ struct BranchSwitcherTests {
         #expect(offset(684) == 40)
         #expect(offset(600) == 0)
     }
+
+    @Test func keyboardSelectionSkipsCurrentAndWorktreeBranches() {
+        let pickable = [false, true, false, true, false]
+        #expect(BranchCardSelection.nextFocusable(from: nil, step: 1, pickable: pickable) == 1)
+        #expect(BranchCardSelection.nextFocusable(from: nil, step: -1, pickable: pickable) == 3)
+        #expect(BranchCardSelection.nextFocusable(from: 1, step: 1, pickable: pickable) == 3)
+        #expect(BranchCardSelection.nextFocusable(from: 3, step: 1, pickable: pickable) == 3)
+        #expect(BranchCardSelection.nextFocusable(from: 3, step: -1, pickable: pickable) == 1)
+        #expect(BranchCardSelection.nextFocusable(from: 1, step: -1, pickable: pickable) == 1)
+        #expect(BranchCardSelection.nextFocusable(from: nil, step: 1, pickable: [false, false]) == nil)
+        #expect(BranchCardSelection.nextFocusable(from: nil, step: 1, pickable: []) == nil)
+    }
 }
