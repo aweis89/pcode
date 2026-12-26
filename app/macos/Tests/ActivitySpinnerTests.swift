@@ -374,13 +374,13 @@ struct ActivitySpinnerTests {
         host.teardown()
     }
 
-    @Test func spinnerStylesAreTheMorphingSetPlusShimmerArc() {
+    @Test func spinnerStylesAreTheMorphingSetPlusArc() {
         #expect(
             ActivitySpinnerStyle.allCases == [
-                .adaptive, .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe, .shimmerArc,
+                .adaptive, .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe, .arc,
             ]
         )
-        #expect(ActivitySpinnerStyle.allCases.filter { !$0.morphs } == [.shimmerArc])
+        #expect(ActivitySpinnerStyle.allCases.filter { !$0.morphs } == [.arc])
         // Canvas-drawn styles are the six morphing canvas designs.
         #expect(
             ActivitySpinnerStyle.allCases.filter { $0.canvasDraw != nil } == [

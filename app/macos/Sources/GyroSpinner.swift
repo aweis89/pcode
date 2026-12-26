@@ -507,7 +507,8 @@ enum ActivitySpinnerStyle: String, CaseIterable {
     case glyphs = "glyphs"
     case harmonicMatrix = "harmonic-matrix"
     case astrolabe = "astrolabe"
-    case shimmerArc = "shimmer+arc"
+    /// Its saved name is from when the phase text shimmered.
+    case arc = "shimmer+arc"
 
     var label: String {
         switch self {
@@ -518,7 +519,7 @@ enum ActivitySpinnerStyle: String, CaseIterable {
         case .glyphs: return "Glyphs"
         case .harmonicMatrix: return "Harmonic Matrix"
         case .astrolabe: return "Astrolabe"
-        case .shimmerArc: return "Shimmer + Arc"
+        case .arc: return "Arc"
         }
     }
 
@@ -533,7 +534,7 @@ enum ActivitySpinnerStyle: String, CaseIterable {
 
     /// Whether the spinner reshapes itself per activity state (and shifts to
     /// amber on retries), rather than looking the same all turn.
-    var morphs: Bool { self != .shimmerArc }
+    var morphs: Bool { self != .arc }
 
     /// The canvas design behind the style, for those `CanvasMorphSpinner` draws.
     var canvasDraw: SpinDraw? {
@@ -544,12 +545,12 @@ enum ActivitySpinnerStyle: String, CaseIterable {
         case .glyphs: return GlyphsSpinner.draw
         case .harmonicMatrix: return HarmonicMatrixSpinner.draw
         case .astrolabe: return AstrolabeSpinner.draw
-        case .adaptive, .shimmerArc: return nil
+        case .adaptive, .arc: return nil
         }
     }
 }
 
-/// Clean 12pt tapered arc spinner for pairing with shimmering phase text.
+/// Clean 12pt tapered arc spinner for pairing with the phase text.
 /// Spun by Core Animation over a cached `CGImage` so no SwiftUI ticks or offscreen masks run.
 struct MinimalArcSpinner: View {
     let primary: Color
@@ -719,7 +720,7 @@ private final class MinimalArcNSView: NSView {
     }
 }
 
-/// The live phase's name, with a sheen passing over it.
+/// The live phase's name, slowly breathing while it runs.
 struct PhaseText: View {
     let text: String
     let font: NSFont
@@ -736,20 +737,8 @@ struct PhaseText: View {
         if ActivityState.isAttention(text) {
             Text(text).font(Font(font)).lineLimit(1).foregroundStyle(attentionColor)
         } else {
-            let ink = NSColor(color)
-            ShimmerTextRepresentable(
-                text: text,
-                font: font,
-                baseColor: ink.withAlphaComponent(ink.alphaComponent * 0.78),
-                // The spinner's color, so the two lines of the heading read as one. On a dark
-                // page it peaks in white, as light does.
-                highlightColor: isLight ? .pcodeRunning : ink.withAlphaComponent(1),
-                glintColor: .pcodeRunning,
-                steadyColor: ink,
-                isLight: isLight,
-                shimmerEnabled: true,
-                environmentOnScreen: onScreen
-            )
+            BreathingTextRepresentable(
+                text: text, font: font, color: NSColor(color), isLight: isLight, environmentOnScreen: onScreen)
             .accessibilityLabel(text)
         }
     }
@@ -804,7 +793,7 @@ struct StripActivityIndicator: View {
     var body: some View {
         spinner
             // Starts on the prose's edge. The canvases keep a margin around their drawing.
-            .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
+            .offset(x: style == .arc ? 0 : -Self.canvasMargin)
             .accessibilityHidden(true)
     }
 }
