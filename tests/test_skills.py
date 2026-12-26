@@ -262,7 +262,7 @@ def test_metadata_declares_the_mcp_servers_a_skill_needs(tmp_path):
     assert {s.name: s.mcp_servers for s in discover_skills(tmp_path)}["plain"] == ()
 
 
-def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(banners, tmp_path):
+def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(tmp_path):
     import json
 
     from pcode.mcp import config_path
@@ -332,7 +332,7 @@ def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(banners, tmp
 
     calls, output = asyncio.run(run())
     assert calls == ["enable pagerduty", "/skill:oncall", "/skill:oncall"]
-    assert "MCP 'pagerduty' enabled for the oncall skill." in banners
+    assert "MCP 'pagerduty' enabled for the oncall skill." in output
     assert "asks for MCP unconfigured, not configured in" in output
 
 

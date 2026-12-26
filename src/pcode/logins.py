@@ -468,9 +468,9 @@ class Logins:
                 changed_provider="openai-codex", changed_profile=profile
             )
             if profile is not None:
-                self.view.flash(f"Signed in to OpenAI Codex profile '{profile}'.")
+                self.view.note(f"Signed in to OpenAI Codex profile '{profile}'.")
             else:
-                self.view.flash("Signed in to OpenAI Codex.")
+                self.view.note("Signed in to OpenAI Codex.")
             return True
         except asyncio.CancelledError:
             self.view.flash("OpenAI Codex sign-in cancelled.")

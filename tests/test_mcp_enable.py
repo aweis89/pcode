@@ -185,7 +185,7 @@ def test_enable_login_is_immediate_cancellable_and_gates_prompts(banners, outcom
                     if outcome in {"success", "burst"}:
                         assert calls == ["queued question"]
                         assert "remote" in runtime.mcp.enabled
-                        assert "MCP 'remote' enabled." in banners
+                        assert "MCP 'remote' enabled." in output.getvalue()
                     else:
                         assert calls == []
                         assert runtime.mcp.enabled == {}

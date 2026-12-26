@@ -188,6 +188,9 @@ class Servers:
         self.error: Exception | None = None
         self.statuses = server_statuses()
 
+    def disable(self, name: str) -> None:
+        self.enabled.pop(name, None)
+
     async def enable(self, name: str, **_options) -> None:
         await self.runtime.work(f"enabling {name}")
         if self.error is not None:
@@ -1438,13 +1441,24 @@ async def test_a_command_that_ends_beside_a_turn_leaves_the_session_busy(docs_se
             stage.command(command)
             done = "MCP 'docs' enabled" if command.startswith("/mcp") else "unavailable"
             await stage.until(
-                lambda: any(done in line for line in [*stage.told(), *stage.view.shown("flash")]),
+                lambda: any(done in line for line in stage.told()),
                 "answered",
             )
             await stage.turn_over()
             assert stage.activity.busy
         await stage.rest()
         assert stage.said == ["first"]
+
+
+@scenario
+async def test_a_saved_mcp_disable_says_both_things_in_one_banner(docs_server):
+    """A second banner would replace the first before anyone read it."""
+    async with staged() as stage:
+        stage.command("/mcp enable docs")
+        await stage.rest()
+        stage.command("/mcp disable docs --save")
+        await stage.rest()
+        assert stage.view.shown("flash")[1:] == ["MCP 'docs' disabled. Now off by default."]
 
 
 @scenario

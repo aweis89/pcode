@@ -183,7 +183,7 @@ class SessionModel:
         self._auto = chosen
         self._choice = Choice(chosen.model)
         self.view.session_changed()
-        self.view.flash(self._note(chosen.model))
+        self._tell(self._note(chosen.model))
 
     def expand_team(self) -> None:
         """Expand the team a session starts on, before its agent is built.
@@ -288,7 +288,7 @@ class SessionModel:
         await self.activate(model, save=save)
         if running and self.controller.turns.running and self.model != previous:
             chosen = self.model if self._auto is not None else model
-            self.view.flash(
+            self.view.note(
                 f"This turn stays on {borrowed.model or previous}; the next one uses {chosen}."
                 if borrowed is not None
                 else f"The request in flight finishes on {previous}; the next one uses {chosen}."
@@ -366,7 +366,7 @@ class SessionModel:
             saving=factory is not None, starting=starting, recovering=recovering
         )
         self.view.session_changed()
-        self.view.flash(f"{self._note(model)} {self._scope(save)}")
+        self._tell(f"{self._note(model)} {self._scope(save)}")
         controller.show_startup_context()
         controller.warn_without_credentials()
 
@@ -390,9 +390,9 @@ class SessionModel:
             self.save_default()
         if was_fallback or changed or save:
             self.view.session_changed()
-            self.view.flash(f"{self._note(self.model)} {self._scope(save)}")
+            self._tell(f"{self._note(self.model)} {self._scope(save)}")
         elif auto is not None:
-            self.view.flash(self._note(self.model))
+            self._tell(self._note(self.model))
         else:
             self.view.flash(f"Already using {team.spec if team else self.model}.")
 
@@ -433,6 +433,11 @@ class SessionModel:
         self.controller.persist_defaults(**updates)
         with suppress(OSError, ValueError):
             self.controller.effort.save_default()
+
+    def _tell(self, text: str) -> None:
+        """Confirm the user's own pick in passing, but keep why Auto made one."""
+        show = self.view.flash if self._auto is None else self.view.note
+        show(text)
 
     def _note(self, model: str) -> str:
         if self._auto is not None:

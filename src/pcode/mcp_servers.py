@@ -158,22 +158,28 @@ class McpServers:
             self.start_enable_all()
             return
         action, name = parts
+        done = ""
         if action == "enable":
             if name not in enabled or self._status(name).needs_sign_in:
                 self.start_enable(name, save=save)
                 return
-            self.view.flash(f"MCP '{name}' is already enabled.")
+            done = f"MCP '{name}' is already enabled."
+            if not save:
+                self.view.flash(done)
         elif action == "logout":
             self.start_logout(name)
             return
         elif name in enabled or not save:
             state.disable(name)
-            self.view.flash(f"MCP '{name}' disabled{self.mid_turn()}.")
+            done = f"MCP '{name}' disabled{self.mid_turn()}."
             self.view.session_changed()
+            if not save:
+                self.view.flash(done)
         if save:
-            self.save_default(name, action == "enable")
+            self.save_default(name, action == "enable", done)
 
-    def save_default(self, name: str, enabled: bool) -> None:
+    def save_default(self, name: str, enabled: bool, done: str = "") -> None:
+        """Save it for new conversations, confirming that with what was already `done` here."""
         from pcode.mcp import save_default
         from pcode.profiles import active_profile_name
 
@@ -182,11 +188,13 @@ class McpServers:
         except Exception as error:
             # Best effort after the change itself succeeded: never report it as a failure.
             self.view.warning(f"Could not save the MCP default ({error}); this applies only here.")
+            if done:
+                self.view.flash(done)
             return
         default = "on in every new conversation" if enabled else "off by default"
         if profile := active_profile_name():
             default += f" for profile {profile}"
-        self.view.flash(f"MCP '{name}' is now {default}.")
+        self.view.flash(f"{done} Now {default}." if done else f"MCP '{name}' is now {default}.")
         self.view.session_changed()
 
     def set_enabled(self, name: str, enabled: bool) -> None:
@@ -504,7 +512,7 @@ class McpServers:
         """Authorize outside the model loop; publish only a successfully enabled server."""
         await self._for_enable().enable(name, workspace=self.controller.workspace)
         if not quiet:
-            self.view.flash(f"MCP '{name}' enabled{self.mid_turn()}.")
+            self.view.note(f"MCP '{name}' enabled{self.mid_turn()}.")
         if save:
             self.save_default(name, True)
 
@@ -520,7 +528,7 @@ class McpServers:
                     self.report_error(name, error)
             else:
                 if not quiet:
-                    self.view.flash(f"MCP '{name}' enabled{reason}{self.mid_turn()}.")
+                    self.view.note(f"MCP '{name}' enabled{reason}{self.mid_turn()}.")
             finally:
                 self._enabling_names.discard(name)
                 self.view.session_changed()

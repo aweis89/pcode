@@ -315,8 +315,10 @@ class SessionView(Protocol):
     def user(self, text: str, *, source: str = "") -> None: ...
     def note(self, text: str) -> None: ...
     def retained_note(self, text: str) -> None: ...
-    # Confirms what the user just did in a banner that goes away: one short sentence.
-    # `note` is for what they asked to read, or need later to follow the conversation.
+    # Confirms what the user just did in a banner that goes away: one short sentence,
+    # and one per command, since the next replaces it.
+    # `note` is for what they asked to read, need later to follow the conversation, or
+    # may be away for (a sign-in in the browser).
     def flash(self, text: str) -> None: ...
     def warning(self, text: str) -> None: ...
     def error(self, text: str, *, title: str = "Error") -> None: ...
@@ -2793,7 +2795,6 @@ class SessionController:
                 }
             handle.stop_requested = True
             handle.cancel()
-            self.view.flash(f"Stopping worker {handle.id}.")
             return {"ok": True, "message": f"Stopping worker {handle.id}."}
 
         body = text.strip()
@@ -2810,13 +2811,11 @@ class SessionController:
             question.answer = body
             question.delivered = True
             question.answered.set()
-            self.view.flash(f"Answered worker {handle.id}.")
             return {"ok": True, "message": f"Answered worker {handle.id}."}
 
         if not handle.running:
             return {"ok": False, "message": f"Worker {handle.id} is {handle.status}."}
         handle.inbox.append(body)
-        self.view.flash(f"Queued message for worker {handle.id}.")
         return {"ok": True, "message": f"Queued for worker {handle.id}."}
 
     # --- Profile variables and secrets ---
@@ -3378,7 +3377,8 @@ class SessionController:
         if self.activity.busy or self.activity.queued_prompts:
             if not self.reload_pending:
                 self.reload_pending = True
-                self._extension_notice("Takes effect when the agent finishes.", "flash")
+                # Not a banner: the extension's own confirmation follows and would replace it.
+                self._extension_notice("Takes effect when the agent finishes.", "info")
         else:
             self.reload_requested = True
 

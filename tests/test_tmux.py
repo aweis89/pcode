@@ -961,7 +961,7 @@ def test_plan_panel_is_bounded_updates_and_clears(pane, release, split):
     pane("send-keys", "-t", "preview:0.0", "C-c")
     pane("send-keys", "-t", "preview:0.0", "-l", "/new")
     pane("send-keys", "-t", "preview:0.0", "Enter")
-    screen = capture(pane, "Context reset")
+    screen = capture(pane, "New conversation")
     assert "Tasks" not in screen
     assert "Task 0" not in screen
     # /new zeroes the whole widget: tasks, tools, and the live status row.

@@ -434,7 +434,8 @@ def test_extension_reload_asked_mid_turn_waits_for_the_turn_to_end(banners):
                     if not task.done():
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
-        assert banners == ["Takes effect when the agent finishes."]
+        assert output.getvalue().count("Takes effect when the agent finishes.") == 1
+        assert banners == []  # Where the extension's own confirmation goes.
         assert "unavailable while working" not in output.getvalue()
 
     asyncio.run(run())
@@ -450,7 +451,7 @@ def test_only_a_typed_reload_is_confirmed_as_one(tmp_path):
         write_extension(user_extension_dir(), "broken", "raise RuntimeError('oops')")
         for command in ("/subagents claude:claude-haiku-5-5", "/reload"):
             assert "Reloaded" not in output.getvalue()
-            app.handle(command)
+            await app.controller.run_command(command)
             await app.controller.reload_extensions()
         assert "Reloaded" in output.getvalue()
         await app.controller.reload_extensions()  # As the browser does: nothing new to say.

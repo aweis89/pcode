@@ -319,7 +319,7 @@ class SideQuestions:
             # The user asked the thread to send itself (`send_to_host` to self).
             if summary := getattr(aside.reply, "summary", ""):
                 if aside.fanout and aside.fanout in self._fanouts_summarized:
-                    self.view.flash(
+                    self.view.note(
                         f"Another model already sent this side question's summary; "
                         f"{aside.label or 'this one'}'s was not sent."
                     )
