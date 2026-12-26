@@ -339,7 +339,7 @@ private struct BranchCard: View {
     @State private var work: Work?
 
     private var directory: String { pane.workDirectory }
-    private var branch: String { standing?.branch ?? name }
+    private var branch: String { standing?.branch.isEmpty == false ? standing!.branch : name }
     private var base: String { standing?.base ?? "" }
     /// An open pull request says what the branch is for better than the repository does.
     private var pullRequestBase: String? {
@@ -383,7 +383,7 @@ private struct BranchCard: View {
             }
         }
         .padding(FloatingCard.padding)
-        .frame(width: canSwitch ? 308 : 280)
+        .frame(width: 324)
         .onAppear { pointer.reset(to: NSEvent.mouseLocation) }
         .task { if canSwitch { await loadBranches() } }
         // Again once the pull request is known to be this branch's.
@@ -512,7 +512,7 @@ private struct BranchCard: View {
     private func change(_ kind: Work, _ body: @escaping @MainActor () async -> Void) {
         guard let root = GitHead.root(of: directory), BranchChanges.roots.insert(root).inserted else { return }
         work = kind
-        (done, error) = (nil, nil)
+        (done, error, conflicts) = (nil, nil, [])
         Task { @MainActor in
             await body()
             BranchChanges.roots.remove(root)
@@ -524,20 +524,25 @@ private struct BranchCard: View {
 
     @ViewBuilder private var switcher: some View {
         let matches = matches
-        let pickable = matches.map(canPick)
         BranchSearchField(
             query: $query, placeholder: "Switch branch",
             move: { step in
+                let current = self.matches
+                let pickable = current.map(canPick)
                 hoveredRow = nil
                 focused = BranchCardSelection.nextFocusable(from: focused, step: step, pickable: pickable)
             },
             submit: {
+                let current = self.matches
+                let pickable = current.map(canPick)
                 let target = focused ?? (query.isEmpty ? nil : pickable.firstIndex(of: true))
-                if let target, matches.indices.contains(target), pickable[target] { pick(matches[target]) }
+                if let target, current.indices.contains(target), pickable[target] { pick(current[target]) }
             },
             cancel: close)
             .onChange(of: query) { _, next in
                 let latest = self.matches
+                hoveredRow = nil
+                if latest.isEmpty { listHeight = nil }
                 focused = next.isEmpty ? nil : latest.indices.first { canPick(latest[$0]) }
             }
         if blocked == nil {
@@ -575,59 +580,68 @@ private struct BranchCard: View {
                 .frame(height: min(240, listHeight ?? CGFloat(matches.count) * 28))
                 .onChange(of: focused) { _, index in
                     guard let index, index != hoveredRow, matches.indices.contains(index) else { return }
-                    proxy.scrollTo(matches[index].id)
+                    let branch = matches[index]
+                    proxy.scrollTo(branch.id)
+                    CardAccessibility.announceHighlight(
+                        CardAccessibility.label(branch.name, branch.isRemote ? "origin" : ""))
                 }
             }
         }
     }
 
+    @ViewBuilder
     private func row(_ branch: GitBranch, index: Int) -> some View {
         let isCurrent = branch.name == name
         let elsewhere = isCurrent ? nil : branch.worktree
         let pickable = canPick(branch)
         let isSwitching = work == .switching(branch.name)
-        return Button {
-            if pickable { pick(branch) }
-        } label: {
-            CardRow(
-                highlighted: pickable && focused == index, current: isCurrent, showsCheck: true,
-                namespace: highlightNamespace
-            ) {
-                Text(branch.name)
-                    .cardFont(.body, weight: isCurrent ? .medium : .regular)
+        let content = CardRow(
+            highlighted: pickable && focused == index, current: isCurrent, showsCheck: true,
+            namespace: highlightNamespace
+        ) {
+            Text(branch.name)
+                .cardFont(.body, weight: isCurrent ? .medium : .regular)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            if isSwitching {
+                ProgressView().controlSize(.mini)
+            } else if let elsewhere {
+                Text("in " + (elsewhere as NSString).lastPathComponent)
+                    .cardFont(.detail)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Spacer(minLength: 4)
-                if isSwitching {
-                    ProgressView().controlSize(.mini)
-                } else if let elsewhere {
-                    Text("in " + (elsewhere as NSString).lastPathComponent)
-                        .cardFont(.detail)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } else if branch.isRemote {
-                    CardBadge(text: "origin")
-                }
+            } else if branch.isRemote {
+                CardBadge(text: "origin")
             }
         }
-        .buttonStyle(.plain)
-        // Current stays crisp so it reads as active rather than unavailable; other unpickable rows dim.
-        .disabled(!pickable && !isCurrent)
-        .onContinuousHover { phase in
-            switch phase {
-            case .active:
-                guard pickable, pointer.moved(to: NSEvent.mouseLocation), focused != index else { return }
-                hoveredRow = index
-                focused = index
-            case .ended:
-                if hoveredRow == index {
-                    hoveredRow = nil
-                    if focused == index { focused = nil }
+        if isCurrent {
+            // Current stays crisp and non-interactive rather than a disabled or no-op button.
+            content
+                .help("\(branch.name)\nCurrent branch")
+        } else {
+            Button { pick(branch) } label: { content }
+                .buttonStyle(.plain)
+                .disabled(!pickable)
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active:
+                        guard pickable, pointer.moved(to: NSEvent.mouseLocation), focused != index else { return }
+                        hoveredRow = index
+                        focused = index
+                    case .ended:
+                        if hoveredRow == index {
+                            hoveredRow = nil
+                            if focused == index {
+                                let latest = self.matches
+                                focused = query.isEmpty ? nil : latest.indices.first { canPick(latest[$0]) }
+                            }
+                        }
+                    }
                 }
-            }
+                .help(elsewhere.map { "\(branch.name)\nChecked out in \($0)" } ?? branch.name)
         }
-        .help(elsewhere.map { "\(branch.name)\nChecked out in \($0)" } ?? branch.name)
     }
 
     private func canPick(_ branch: GitBranch) -> Bool {
@@ -699,6 +713,10 @@ private struct BranchCard: View {
         let found = await provider.branches(in: directory)
         guard !Task.isCancelled else { return }
         branches = found
+        if !query.isEmpty, focused == nil {
+            let latest = self.matches
+            focused = latest.indices.first { canPick(latest[$0]) }
+        }
         uncommitted = await provider.uncommittedCount(in: directory)
     }
 
@@ -720,7 +738,10 @@ private struct BranchCard: View {
             : sharing.isWorking ? "A session is working in this checkout. Wait until it is done."
             : work == nil && GitHead.root(of: directory).map(BranchChanges.roots.contains) == true
                 ? "This branch is being changed." : nil
-        if blocked != nil, focused != nil { focused = nil }
+        if blocked != nil {
+            hoveredRow = nil
+            if focused != nil { focused = nil }
+        }
         return blocked == nil
     }
 
@@ -789,13 +810,24 @@ private struct BranchSearchField: View {
 }
 
 private final class BranchTextField: NSTextField {
+    var caretColor: NSColor = .labelColor {
+        didSet { (currentEditor() as? NSTextView)?.insertionPointColor = caretColor }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = self.window else { return }
             window.makeFirstResponder(self)
+            (self.currentEditor() as? NSTextView)?.insertionPointColor = self.caretColor
         }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { (currentEditor() as? NSTextView)?.insertionPointColor = caretColor }
+        return accepted
     }
 }
 
@@ -818,37 +850,28 @@ private struct BranchQueryField: NSViewRepresentable {
         field.cell?.lineBreakMode = .byTruncatingTail
         field.setAccessibilityPlaceholderValue(placeholder)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        style(field, context.environment.pcodeCardStyle, coordinator: context.coordinator)
+        style(field, context.environment.pcodeCardStyle)
         return field
     }
 
     func updateNSView(_ field: BranchTextField, context: Context) {
         context.coordinator.parent = self
-        style(field, context.environment.pcodeCardStyle, coordinator: context.coordinator)
+        style(field, context.environment.pcodeCardStyle)
         if field.stringValue != query { field.stringValue = query }
     }
 
-    private func style(_ field: NSTextField, _ style: CardStyle?, coordinator: Coordinator) {
+    private func style(_ field: BranchTextField, _ style: CardStyle?) {
         let font = (style?.fonts ?? .current).nsFont(.body)
         let color = style?.palette.foreground.nsColor ?? .labelColor
-        coordinator.caretColor = color
         if field.font != font { field.font = font }
-        if field.textColor != color {
-            field.textColor = color
-            (field.currentEditor() as? NSTextView)?.insertionPointColor = color
-        }
+        if field.textColor != color { field.textColor = color }
+        if field.caretColor != color { field.caretColor = color }
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: BranchQueryField
-        var caretColor: NSColor = .labelColor
 
         init(_ parent: BranchQueryField) { self.parent = parent }
-
-        func controlTextDidBeginEditing(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField else { return }
-            (field.currentEditor() as? NSTextView)?.insertionPointColor = caretColor
-        }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }

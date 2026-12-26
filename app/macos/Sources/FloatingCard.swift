@@ -594,6 +594,8 @@ struct CardBadge: View {
         Text(text)
             .cardFont(.caption, weight: .medium)
             .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
