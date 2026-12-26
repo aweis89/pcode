@@ -62,19 +62,50 @@ struct PromptEditTests {
         session.send(.submit(text: "one", mode: "queue"))
         session.send(.submit(text: "two", mode: "queue"))
         var mode: String?
-        session.takeBack("one") { mode = $0 }
+        session.takeBack("one") { taken, _ in mode = taken }
         #expect(mode == "queue")
         #expect(texts(session) == ["two"])
         session.beginEdit(of: "one", target: .waiting(mode: "queue"))
         session.cancelPromptEdit()
         #expect(texts(session) == ["two", "one"])
 
-        session.takeBack("two") { _ in }
+        session.takeBack("two") { _, _ in }
         session.beginEdit(of: "two", target: .waiting(mode: "queue"))
         session.editor.replaceText(with: "two, better")
         session.submitCurrentDraft()
         #expect(session.promptEdit == nil)
         #expect(texts(session) == ["one", "two, better"])
+    }
+
+    @Test func quotesAndTextOutliveAnEdit() throws {
+        let session = makeSession()
+        defer { session.stop() }
+        let quote = try #require(ComposerQuote(text: "some text", origin: .reply))
+        session.quotes = [quote]
+        session.editor.replaceText(with: "why?")
+        session.beginEdit(of: "first prompt", target: .turn(id: "t1"))
+        #expect(session.quotes.isEmpty, "they belong to the draft, not to the edited prompt")
+        session.editor.replaceText(with: "a long rewrite")
+        session.cancelPromptEdit()
+        #expect(session.quotes == [quote])
+        #expect(session.editor.textView.string == "why?")
+        #expect(session.history.entries.suffix(2) == ["why?", "a long rewrite"])
+    }
+
+    @Test func aCommandSentInsteadLeavesTheWaitingMessageWaiting() {
+        let session = makeSession()
+        defer { session.stop() }
+        session.beginEdit(of: "one", target: .waiting(mode: "queue"))
+        session.editor.replaceText(with: "/compact")
+        session.submitCurrentDraft()
+        #expect(session.promptEdit == nil)
+        #expect(texts(session) == ["one"])
+    }
+
+    @Test func aRefusalFromAnOlderHostIsRecognised() {
+        #expect(ComposerSession.hostIsOlder("'edit_prompt' may not be called remotely."))
+        #expect(!ComposerSession.hostIsOlder("That prompt is no longer in this conversation."))
+        #expect(!ComposerSession.hostIsOlder(nil))
     }
 
     @Test func onlyAReplacementForThePromptRewinds() {
@@ -92,10 +123,14 @@ struct PromptEditTests {
         store.apply(.history([
             .turnStarted(prompt: "same", isSide: false, runID: "t1"),
             .turnEnded(status: .complete),
-            .turnStarted(prompt: "same", isSide: false, runID: "t2"),
+            .turnEnded(status: .complete),
         ]))
-        #expect(store.tree.newestTurn(saying: " same\n") == "t2")
-        #expect(store.tree.newestTurn(saying: "other") == nil)
+        #expect(store.tree.runningTurn(saying: "same") == nil, "an earlier turn that said the same")
+        store.apply(.turnStarted(prompt: "same", isSide: false, runID: ""))
+        #expect(store.tree.runningTurn(saying: "same") == nil, "not saved yet")
+        store.apply(.turnStarted(prompt: "same", isSide: false, runID: "t2"))
+        #expect(store.tree.runningTurn(saying: " same\n") == "t2")
+        #expect(store.tree.runningTurn(saying: "other") == nil)
     }
 
     @Test func promptsWithoutATurnYetCanBeEdited() throws {

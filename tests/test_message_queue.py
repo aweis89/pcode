@@ -1270,6 +1270,41 @@ async def test_an_edited_prompt_waits_for_compaction_to_stop():
         assert stage.said == ["better"]
 
 
+@pytest.mark.parametrize("by", ["ctrl_c", "interrupt"])
+@scenario
+async def test_an_edit_waiting_for_the_turn_to_stop_can_be_given_up(by):
+    async with staged() as stage:
+        editable(stage)
+        stage.send("first")
+        stopping = stage.hold("stopping first")
+        async with stage.hold("tool first"):
+            editing = asyncio.create_task(stage.controller.edit_prompt("t1", "better"))
+            async with stopping:
+                if by == "ctrl_c":
+                    stage.ctrl_c()
+                else:
+                    stage.send("instead", "interrupt")
+        with pytest.raises(ValueError, match="cancelled"):
+            await editing
+        await stage.rest()
+        assert stage.model.turns == (["first"] if by == "ctrl_c" else ["first", "instead"])
+
+
+@scenario
+async def test_an_edit_outlives_the_pane_that_sent_it():
+    async with staged() as stage:
+        editable(stage)
+        stage.send("first")
+        stopping = stage.hold("stopping first")
+        async with stage.hold("tool first"):
+            editing = asyncio.create_task(stage.controller.edit_prompt("t1", "better"))
+            async with stopping:
+                editing.cancel()  # As `Peer.close` does to what it was answering.
+        await asyncio.gather(editing, return_exceptions=True)
+        await stage.until(lambda: "better" in stage.model.turns, "sent the edit")
+        await stage.rest()
+
+
 @scenario
 async def test_an_edit_that_cannot_be_made_stops_nothing():
     async with staged() as stage:
@@ -1294,9 +1329,11 @@ async def test_a_waiting_message_is_taken_back_until_a_model_has_it():
             assert stage.activity.queued_prompts == ["third"]
             assert owner.heard == ["dropped"]
             assert stage.controller.take_back("first") is None
+            stage.controller.submit("check the work", "queue", source="schedule")
+            assert stage.controller.take_back("check the work") is None
         await stage.rest()
         assert stage.controller.take_back("third") is None
-        assert stage.said == ["first", "third"]
+        assert stage.said == ["first", "third", "check the work"]
 
 
 @scenario

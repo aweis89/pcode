@@ -4371,7 +4371,13 @@ class SessionController:
         and what waits is dropped, as both belong to the conversation being left.
         `mode` is "queue", "shell" for a `!command`, or "command" for a slash command,
         which `tag` goes with (see `command`).
+
+        Once begun it is seen through, should the pane that asked close meanwhile. What
+        clears the queue (Ctrl+C, a message sent as an interrupt) gives it up instead.
         """
+        await asyncio.shield(asyncio.create_task(self._edit_prompt(identity, text, mode, tag)))
+
+    async def _edit_prompt(self, identity: str, text: str, mode: str, tag: object) -> None:
         with self._changing_branch():
             # Before anything is stopped for an edit that cannot be made.
             if self.runtime.recovery_blocked:
@@ -4384,9 +4390,17 @@ class SessionController:
                 self.cancel()
             else:
                 self.clear_queue()
+            drops = self.queue.drops
+
+            def given_up() -> None:
+                if self.queue.drops != drops or not self.running:
+                    raise ValueError("The edit was cancelled before it was sent.")
+
             await self.turns.settled()
             await self.holds.until_free(HoldKind.HISTORY)
+            given_up()
             await self._switch_branch(identity, edit=True)
+            given_up()
             if mode == COMMAND_MODE:
                 self.command(text, tag)
             else:

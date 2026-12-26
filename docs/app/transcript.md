@@ -124,7 +124,7 @@ Click the pencil beside any prompt you sent to change it, even while the agent i
 
 Sending the edit stops a turn that is still running, drops messages waiting behind it, and continues from just before that prompt. The earlier version stays as a [branch](#conversation-tree-t) you can switch back to. Changes the agent already made to your files are not undone.
 
-A message that is still waiting has the same pencil. Editing takes it out of the queue, and giving up the edit puts it back at the end. A steering message that has already joined a running turn can't be edited; edit the prompt that started the turn instead.
+A message that is still waiting has the same pencil. Editing takes it out of the queue, and giving up the edit puts it back at the end. A steering message that has already joined a running turn can't be edited; edit the prompt that started the turn instead. Sessions that were already running when you updated pcode can only be edited while idle until you `/restart` them.
 
 ## Conversation tree (`⌥⌘T`)
 

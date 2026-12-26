@@ -1294,7 +1294,7 @@ final class ComposerSession: ObservableObject {
         case "conversation_reset":
             resumeSessionID = nil
             planDrawerOpen = false
-            promptEdit = nil  // Its turn went with the conversation; the text stays as a draft.
+            endPromptEdit()  // Its turn went with the conversation; the text stays as a draft.
             var next = currentState
             next.sessionID = ""
             next.sessionDirectory = ""
@@ -1686,19 +1686,19 @@ final class ComposerSession: ObservableObject {
     }
 
     /// Withdraw a sent message no model has yet. `completion` gets how it was sent, or nil
-    /// if it is too late.
-    func takeBack(_ text: String, completion: @escaping (_ mode: String?) -> Void) {
+    /// if it is too late; `error` says the host could not be asked.
+    func takeBack(_ text: String, completion: @escaping (_ mode: String?, _ error: String?) -> Void) {
         for index in outbox.indices.reversed() {
             guard case .submit(text, let mode) = outbox[index] else { continue }
             outbox.remove(at: index)
             transcript.dropLocalPrompt(text)
             updatePhaseClock()
-            return completion(mode)
+            return completion(mode, nil)
         }
-        request("take_back", [text]) { [weak self] result, _ in
+        request("take_back", [text]) { [weak self] result, error in
             let mode = result as? String
             if mode != nil { self?.transcript.dropLocalPrompt(text) }
-            completion(mode)
+            completion(mode, error)
         }
     }
 
@@ -2295,7 +2295,6 @@ final class ComposerSession: ObservableObject {
         case .clearOrCancel:
             // As the terminal editor: never discard a draft and interrupt in one keypress.
             if promptEdit != nil {
-                history.clear(current: textView.string)
                 cancelPromptEdit()
             } else if !textView.string.isEmpty {
                 // `drafts.edited`: changed from the entry it was recalled from, so ↑ finds it.
@@ -2383,10 +2382,7 @@ final class ComposerSession: ObservableObject {
         history.send(text)
         noteDictationSent(text)
         clearDraft()
-        if let edit {
-            promptEdit = nil
-            if !edit.draft.isEmpty { editor.replaceText(with: edit.draft) }
-        }
+        if edit != nil, let draft = endPromptEdit()?.draft, !draft.isEmpty { editor.replaceText(with: draft) }
     }
 
     /// Show or hide the plan's drawer (Cmd+Shift+K or meter click).

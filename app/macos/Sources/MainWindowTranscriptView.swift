@@ -491,7 +491,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
                 selectFromPeek(pane)
-                pane.editWaitingPrompt(prompt)
+                pane.editWaitingPrompt(prompt, startsTurn: true)
             }
         }
         scrollView.transcriptDocumentView.menus.onBranchFromTurn = { turnID in
@@ -755,7 +755,7 @@ struct MainWindowTranscriptView: View {
                         prompts: controller.visiblePendingPrompts,
                         theme: transcriptTheme,
                         typography: typography,
-                        onEdit: { nativePane.editWaitingPrompt($0.text) })
+                        onEdit: { nativePane.editWaitingPrompt($0.text, startsTurn: false) })
                         .background(
                             GeometryReader { proxy in
                                 Color.clear

@@ -279,7 +279,8 @@ class MessageQueue:
         """Withdraw the newest waiting message that says `text`, telling its owner.
         None once a model has it, or if pcode rather than a person sent it."""
         for message in reversed(self.waiting):
-            if message.mode in TYPED_MODES and message.text.strip() == text.strip():
+            typed = message.mode in TYPED_MODES and not message.source
+            if typed and message.text.strip() == text.strip():
                 self._messages.remove(message)
                 self._show()
                 if message.owner is not None:

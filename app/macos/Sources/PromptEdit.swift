@@ -14,27 +14,47 @@ struct PromptEdit: Equatable {
     let prompt: String
     /// What was in the composer, put back once the edit is sent or given up.
     let draft: String
+    let quotes: [ComposerQuote]
 }
 
 extension ComposerSession {
     /// Put a sent prompt in the composer to change it, whatever the session is doing.
     func beginEdit(of prompt: String, target: PromptEdit.Target) {
         if promptEdit != nil { cancelPromptEdit() }
-        promptEdit = PromptEdit(target: target, prompt: prompt, draft: editor.textView.string)
+        let draft = editor.textView.string
+        // Also kept where ↑ finds it, should the pane close before the edit is over.
+        if BlankPane.hasDraft(draft) { history.clear(current: draft) }
+        promptEdit = PromptEdit(target: target, prompt: prompt, draft: draft, quotes: quotes)
+        quotes = []
         editor.replaceText(with: prompt)
         focus()
     }
 
+    /// The edit is over: the quotes that were above the editor come back. The caller sees to its text.
+    @discardableResult
+    func endPromptEdit() -> PromptEdit? {
+        guard let edit = promptEdit else { return nil }
+        promptEdit = nil
+        quotes = edit.quotes + quotes
+        return edit
+    }
+
     /// Give up the edit: the draft comes back, and a waiting message waits again.
     func cancelPromptEdit() {
-        guard let edit = promptEdit else { return }
-        promptEdit = nil
+        quotes = []  // Any added since were for the edit.
+        guard let edit = endPromptEdit() else { return }
+        let text = editor.textView.string
+        if text != edit.prompt, BlankPane.hasDraft(text) { history.clear(current: text) }
         editor.replaceText(with: edit.draft)
-        if case .waiting(let mode) = edit.target {
-            // Sent as an interrupt, it did its interrupting the first time.
-            send(.submit(text: edit.prompt, mode: mode == "interrupt" ? "queue" : mode))
-        }
+        sendAgain(edit)
         focus()
+    }
+
+    /// A message taken out of the queue for an edit that never replaced it waits again.
+    private func sendAgain(_ edit: PromptEdit) {
+        guard case .waiting(let mode) = edit.target else { return }
+        // Sent as an interrupt, it did its interrupting the first time.
+        send(.submit(text: edit.prompt, mode: mode == "interrupt" ? "queue" : mode))
     }
 
     /// How the host is to run `text` sent in place of `prompt`. Nil for a command that is no
@@ -50,7 +70,12 @@ extension ComposerSession {
     /// Send `text` in place of the prompt being edited. Returns whether it was taken.
     func submitEdit(_ raw: String, _ edit: PromptEdit, interrupt: Bool) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard case .turn(let turnID) = edit.target, let mode = editMode(of: text, replacing: edit.prompt) else {
+        guard let mode = editMode(of: text, replacing: edit.prompt) else {
+            guard submit(text, interrupt: interrupt) else { return false }
+            sendAgain(edit)
+            return true
+        }
+        guard case .turn(let turnID) = edit.target else {
             if case .waiting(let mode) = edit.target, SendMode(rawValue: mode) != nil { selectSendMode(mode) }
             return submit(text, interrupt: interrupt)
         }
@@ -64,20 +89,44 @@ extension ComposerSession {
         request("edit_prompt", [turnID, text, mode]) { [weak self] result, error in
             let reply = result as? [String: Any]
             guard let self, reply?["ok"] as? Bool != true else { return }
+            if Self.hostIsOlder(error), !self.state.busy, self.state.queuedPrompts.isEmpty {
+                return self.editOnOlderHost(edit, turnID: turnID, text: raw, mode: mode)
+            }
             self.editFailed(edit, text: raw, reason: error ?? reply?["message"] as? String)
         }
         return true
     }
 
+    /// A host started before the app was updated refuses calls it doesn't know (`Peer._answer`).
+    static func hostIsOlder(_ error: String?) -> Bool {
+        error?.hasSuffix("may not be called remotely.") == true
+    }
+
+    static let olderHostNotice = "This session started on an older pcode. Stop the turn first, or /restart, to edit."
+
+    /// Idle, such a host can do it in two steps.
+    private func editOnOlderHost(_ edit: PromptEdit, turnID: String, text: String, mode: String) {
+        request("navigate_tree", [turnID, true]) { [weak self] result, error in
+            guard let self else { return }
+            let reply = result as? [String: Any]
+            guard reply?["ok"] as? Bool == true else {
+                return self.editFailed(edit, text: text, reason: error ?? reply?["message"] as? String)
+            }
+            let sent = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.send(mode == "command" ? .command(sent) : .submit(text: sent, mode: mode))
+        }
+    }
+
     /// The host refused the edit, or never got it: back in the composer, unless
     /// something else has been typed there since.
     private func editFailed(_ edit: PromptEdit, text: String, reason: String?) {
-        let untouched = promptEdit == nil && editor.textView.string == edit.draft
+        let untouched = promptEdit == nil && editor.textView.string == edit.draft && quotes == edit.quotes
         if untouched {
             promptEdit = edit
+            quotes = []
             editor.replaceText(with: text)
         }
-        let reason = reason ?? "The prompt couldn't be edited."
+        let reason = Self.hostIsOlder(reason) ? Self.olderHostNotice : reason ?? "The prompt couldn't be edited."
         showToast(untouched ? reason : "\(reason) ↑ brings your edit back.", seconds: 6)
     }
 }
@@ -89,31 +138,37 @@ extension SessionPane {
         composer.beginEdit(of: saved.isEmpty ? shown : saved, target: .turn(id: turnID))
     }
 
-    /// Edit a message whose turn is not known yet: it waits to be sent, or has only just
-    /// started one.
-    @MainActor func editWaitingPrompt(_ text: String) {
-        composer.takeBack(text) { [weak self] mode in
+    /// Edit a message whose turn is not known yet. One in the transcript may have started
+    /// a turn by now (`startsTurn`); one in the queue may have joined the running turn, and
+    /// then there is no point to go back to.
+    @MainActor func editWaitingPrompt(_ text: String, startsTurn: Bool) {
+        composer.takeBack(text) { [weak self] mode, error in
             guard let self else { return }
             if let mode {
                 self.composer.beginEdit(of: text, target: .waiting(mode: mode))
-            } else if let turnID = self.treeStore.tree.newestTurn(saying: text) {
+            } else if startsTurn, let turnID = self.treeStore.tree.runningTurn(saying: text) {
                 self.editPrompt(turnID: turnID, shown: text)
+            } else if let error {
+                self.composer.showToast(ComposerSession.hostIsOlder(error) ? ComposerSession.olderHostNotice : error)
             } else {
-                self.composer.showToast("The model is just getting that message. Try again in a moment.")
+                self.composer.showToast(
+                    startsTurn ? "That prompt is just starting. Try again in a moment."
+                        : "The model already has that message. Edit the prompt that started the turn instead.")
             }
         }
     }
 }
 
 extension ConversationTree {
-    /// The latest turn on the active branch that `text` started, if the journal has it.
-    func newestTurn(saying text: String) -> String? {
-        let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return activePath().last { id in
-            guard let node = nodesByID[id] else { return false }
-            return node.kind == .turn && !node.continuation && !node.isSyntheticLive
-                && node.prompt.trimmingCharacters(in: .whitespacesAndNewlines) == wanted
-        }
+    /// The turn running now, if `text` started it and the journal has it. Never an earlier
+    /// one that said the same.
+    func runningTurn(saying text: String) -> String? {
+        guard let id = activeID, let node = nodesByID[id], node.status == .running,
+              node.kind == .turn, !node.continuation, !node.isSyntheticLive,
+              node.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+              == text.trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return nil }
+        return id
     }
 }
 
