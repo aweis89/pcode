@@ -285,6 +285,8 @@ final class ComposerSession: ObservableObject {
     @Published private(set) var draftMode: ComposerDraftMode = .normal
     /// Transcript text the next message asks about, shown above the editor.
     @Published var quotes: [ComposerQuote] = []
+    /// The sent prompt being changed in the editor, if any (`PromptEdit.swift`).
+    @Published var promptEdit: PromptEdit?
     /// The user has sent something from this composer: a prompt, a `!command`, or a
     /// command queued before the host attached (`BlankPane`). Never reset.
     @Published private(set) var hasSentInput = false
@@ -1292,6 +1294,7 @@ final class ComposerSession: ObservableObject {
         case "conversation_reset":
             resumeSessionID = nil
             planDrawerOpen = false
+            endPromptEdit()  // Its turn went with the conversation; the text stays as a draft.
             var next = currentState
             next.sessionID = ""
             next.sessionDirectory = ""
@@ -1680,6 +1683,23 @@ final class ComposerSession: ObservableObject {
         updatePhaseClock()
         // Nothing else would bring a failed host back: sending is asking for it.
         if item.marksSent, !hostRefused, case .failed = connection { triggerManualReopen() }
+    }
+
+    /// Withdraw a sent message no model has yet. `completion` gets how it was sent, or nil
+    /// if it is too late; `error` says the host could not be asked.
+    func takeBack(_ text: String, completion: @escaping (_ mode: String?, _ error: String?) -> Void) {
+        for index in outbox.indices.reversed() {
+            guard case .submit(text, let mode) = outbox[index] else { continue }
+            outbox.remove(at: index)
+            transcript.dropLocalPrompt(text)
+            updatePhaseClock()
+            return completion(mode, nil)
+        }
+        request("take_back", [text]) { [weak self] result, error in
+            let mode = result as? String
+            if mode != nil { self?.transcript.dropLocalPrompt(text) }
+            completion(mode, error)
+        }
     }
 
     /// How a prompt names this pane: its session's title, else its folder.
@@ -2274,7 +2294,9 @@ final class ComposerSession: ObservableObject {
             return true
         case .clearOrCancel:
             // As the terminal editor: never discard a draft and interrupt in one keypress.
-            if !textView.string.isEmpty {
+            if promptEdit != nil {
+                cancelPromptEdit()
+            } else if !textView.string.isEmpty {
                 // `drafts.edited`: changed from the entry it was recalled from, so ↑ finds it.
                 let unsent = history.edited(current: textView.string)[history.index] != nil
                 history.clear(current: textView.string)
@@ -2323,6 +2345,10 @@ final class ComposerSession: ObservableObject {
                 closeBtw()
                 return true
             }
+            if !hasActivePopoverOrMenu, promptEdit != nil {
+                cancelPromptEdit()
+                return true
+            }
             if !hasActivePopoverOrMenu, let onEscape {
                 return onEscape()
             }
@@ -2347,13 +2373,16 @@ final class ComposerSession: ObservableObject {
         }
         let carriesQuotes = !quotes.isEmpty && Self.canCarryQuotes(text, catalog: completion.catalog)
         isSubmitting = true
-        let sent = submit(carriesQuotes ? ComposerQuote.prompt(text, about: quotes) : text, interrupt: interrupt)
+        let message = carriesQuotes ? ComposerQuote.prompt(text, about: quotes) : text
+        let edit = promptEdit
+        let sent = edit.map { submitEdit(message, $0, interrupt: interrupt) } ?? submit(message, interrupt: interrupt)
         isSubmitting = false
         guard sent else { return }
         if carriesQuotes { quotes = [] }
         history.send(text)
         noteDictationSent(text)
         clearDraft()
+        if edit != nil, let draft = endPromptEdit()?.draft, !draft.isEmpty { editor.replaceText(with: draft) }
     }
 
     /// Show or hide the plan's drawer (Cmd+Shift+K or meter click).

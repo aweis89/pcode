@@ -65,10 +65,10 @@ touches your own Pcode.app, its sessions, or its logins.
 - **`gdbg snap` output path restriction:** `snap` only writes under `/tmp`,
   `$TMPDIR`, or `~/.local/state/pcode/snapshots`, so `shots.py` stages in
   `/tmp/pcode-docshots/` and optimizes into `docs/assets/screenshots/app/`.
-- **First turn on a fresh draft/Conductor host:** Live transcript/Activity
-  events on a brand-new host can stop advancing in the UI after the first
-  `ToolStarted`; relaunching only the app (`launch` with `hosts=False`) keeps
-  running hosts alive and reloads the full transcript and live Activity cleanly.
+- **A transcript stuck after its first tool call means the app refused the
+  host.** It only connects to processes named like a real host, so `launcher.py`
+  renames itself (`name_as_host`). If that breaks, the composer still works but
+  the transcript and Activity show one stale read of the journal.
 - **Native SwiftUI `Menu` tracking loops:** Clicking a native `Menu` button
   (such as Conductor's `…` menu) enters an `NSMenu` modal tracking loop that
   blocks the debug socket until dismissed.

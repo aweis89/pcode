@@ -15,6 +15,7 @@ struct PendingPromptsOverlay: View {
     let prompts: [PendingPrompt]
     let theme: TranscriptTheme
     @ObservedObject var typography: Typography
+    var onEdit: ((PendingPrompt) -> Void)?
 
     private static let maxVisibleBubbles = 3
 
@@ -34,12 +35,14 @@ struct PendingPromptsOverlay: View {
                     style: style,
                     theme: theme,
                     bodyFont: Font(typography.snapshot.proseNSFont(weight: bodyWeight)),
-                    columnWidth: columnWidth)
+                    columnWidth: columnWidth,
+                    onEdit: onEdit.map { edit in { edit(item) } })
                     .transition(Self.transition(for: style))
             }
 
             if overflow > 0 {
                 overflowLabel(count: overflow)
+                    .allowsHitTesting(false)
                     .padding(.top, style == .band ? 6 : 0)
                     .padding(.leading, style == .band ? ProseRowView.textInsetX : 0)
                     .modifier(TranscriptColumn(alignment: style == .rightPill ? .trailing : .leading,
@@ -101,6 +104,8 @@ private struct PendingPromptBubble: View {
     let theme: TranscriptTheme
     let bodyFont: Font
     let columnWidth: CGFloat
+    /// The edit button is all of the bubble that takes clicks; the rest go to the transcript.
+    let onEdit: (() -> Void)?
 
     private var isSteering: Bool { prompt.mode == .steering }
 
@@ -161,6 +166,7 @@ private struct PendingPromptBubble: View {
         VStack(alignment: .leading, spacing: 4) {
             label
             PendingPromptText(text: prompt.text, font: bodyFont, foreground: foreground, accent: accentColor)
+                .allowsHitTesting(false)
         }
     }
 
@@ -188,6 +194,18 @@ private struct PendingPromptBubble: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(foreground.opacity(0.62))
             }
+            if let onEdit {
+                Button(action: onEdit) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(foreground.opacity(0.62))
+                        .frame(width: 24, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(TurnActionTooltips.edit)
+                .accessibilityLabel("Edit prompt")
+            }
         }
     }
 
@@ -203,9 +221,10 @@ private struct PendingPromptBubble: View {
                     surfaceColors.background
                     surfaceFill
                 }
+                .allowsHitTesting(false)
             )
-            .overlay(alignment: .top) { hairlineColor.frame(height: hairlineHeight) }
-            .overlay(alignment: .bottom) { hairlineColor.frame(height: hairlineHeight) }
+            .overlay(alignment: .top) { hairlineColor.frame(height: hairlineHeight).allowsHitTesting(false) }
+            .overlay(alignment: .bottom) { hairlineColor.frame(height: hairlineHeight).allowsHitTesting(false) }
     }
 
     /// A slim accent rail beside the text, as the transcript's bar style draws it.
@@ -214,6 +233,7 @@ private struct PendingPromptBubble: View {
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(isSteering ? accentColor : foreground.opacity(0.3))
                 .frame(width: 3)
+                .allowsHitTesting(false)
             content
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -224,6 +244,7 @@ private struct PendingPromptBubble: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(surfaceColors.background)
                 .shadow(color: shadowColor, radius: 6, x: 0, y: 2)
+                .allowsHitTesting(false)
         )
         .frame(maxWidth: 540, alignment: .leading)
     }
@@ -243,10 +264,12 @@ private struct PendingPromptBubble: View {
                         .fill(surfaceFill)
                 }
                 .shadow(color: shadowColor, radius: 6, x: 0, y: 2)
+                .allowsHitTesting(false)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: 1)
+                    .allowsHitTesting(false)
             )
             .frame(maxWidth: maxWidth, alignment: alignment)
     }

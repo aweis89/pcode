@@ -348,12 +348,36 @@ struct InspectorTabsTests {
         #expect(replayed?.reportMarkdown == "Found 3 callers.")
 
         let unclosed = store.agent(for: "unclosed-agent")
-        #expect(unclosed?.status == .completed)
+        // Nothing recorded how it ended, so it must not read as "Done".
+        #expect(unclosed?.status == .incomplete)
+        #expect(InspectorActivityView.statusLabel(for: .incomplete) == "Did not complete")
+
+        // An idle host then ends the turn it was in; that is no success either.
+        store.apply(.turnEnded(status: .interrupted, error: nil), now: t1)
+        #expect(store.agent(for: "unclosed-agent")?.status == .incomplete)
+        #expect(store.agent(for: "hist-agent")?.status == .completed)
 
         // Reset clears all state
         store.apply(.conversationReset, now: t1)
         #expect(store.agents.isEmpty)
         #expect(store.activeCount == 0)
+    }
+
+    @Test(arguments: [nil, ContinuationKind.retry]) @MainActor
+    func aLaterTurnDoesNotFinishAnAgentItsHostDiedOn(continuation: ContinuationKind?) {
+        func delegate(_ id: String) -> HostEvent {
+            .toolStarted(callID: id, parentCallID: "", name: "delegate_task", detail: "Review",
+                         command: "", purpose: "Review")
+        }
+        let store = InspectorAgentsStore()
+        store.apply(.history([
+            .turnStarted(prompt: "First", isSide: false, runID: "a"), delegate("lost"),
+            .turnStarted(prompt: "Second", isSide: false, runID: "b", continuation: continuation),
+            delegate("background"), .turnEnded(status: .complete),
+        ]))
+        #expect(store.agent(for: "lost")?.status == .incomplete)
+        // A turn that did end settles its own, as background workers outlive it.
+        #expect(store.agent(for: "background")?.status == .completed)
     }
 
     @Test @MainActor

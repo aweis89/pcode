@@ -145,6 +145,19 @@ def profile_auth(argv: list[str]) -> int:
     return run_profile_auth_cli(argv)
 
 
+def name_as_host() -> None:
+    """Show this process as `python -P -m pcode.host ARGS`, the host it stands in for.
+
+    Pcode.app only connects a transcript to a process it recognizes as a host
+    (`HostProcess.isPCodeOrHost`). Refused, it draws the half-written journal
+    from disk once and never updates it.
+    """
+    from pcode import proctitle
+
+    if sys.platform == "darwin":
+        proctitle._overwrite([sys.orig_argv[0], "-P", "-m", "pcode.host", *sys.argv[2:]])
+
+
 def main() -> None:
     if sys.argv[1:2] == ["--usage-json"]:
         raise SystemExit(usage_json(sys.argv[2:]))
@@ -164,6 +177,7 @@ def main() -> None:
     if sys.argv[1:2] == [HOST_FLAG]:
         from pcode.host import main as host_main
 
+        name_as_host()
         host_main(sys.argv[2:])
         return
     from pcode.app import main as pcode_main

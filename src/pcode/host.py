@@ -52,7 +52,9 @@ from pcode.host_protocol import (
     NOTHING_TO_RESUME,
     PROTOCOL,
     HostEntry,
+    client_kwargs,
     code_fingerprint,
+    confirm_args,
     dumps,
     forget_stopped,
     host_dir,
@@ -216,41 +218,6 @@ def _hello_notifications(hello: dict) -> frozenset[str] | None:
     return frozenset(name for name in wanted if isinstance(name, str))
 
 
-def _confirm_args(
-    title: str,
-    message: str,
-    detail: str,
-    allow_label: str,
-    deny_label: str,
-    code: str,
-    *,
-    takes_code: bool,
-) -> tuple[str, ...]:
-    """`confirm` arguments in the shape this client reads.
-
-    A client that predates `code` shows only `message` verbatim, so the command must
-    travel there: never ask an older client to approve a command it cannot show.
-    """
-    if takes_code:
-        return title, message, detail, allow_label, deny_label, code
-    if not code:
-        return title, message, detail, allow_label, deny_label
-    note = "\n".join(part for part in (detail, f"Reason: {message}" if message else "") if part)
-    return title, code, note, allow_label, deny_label
-
-
-def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> dict:
-    """Strip observer-only kwargs so older PROTOCOL=2 terminals keep working."""
-    drop: set[str] = set()
-    if method == "turn_started":
-        drop.update(("continuation", "continue_kind"))
-    if not prompt_source and method in ("turn_started", "user"):
-        drop.add("source")
-    if drop and any(key in kwargs for key in drop):
-        return {k: v for k, v in kwargs.items() if k not in drop}
-    return kwargs
-
-
 # Where a journal line names its kind: right after its version and time.
 _JOURNAL_KIND = re.compile(rb'"kind": "([^"]+)"')
 
@@ -384,6 +351,8 @@ HOST_CALLS = frozenset(
         "continue_interrupted",
         "manage_worker",
         "navigate_tree",
+        "edit_prompt",
+        "take_back",
         "mirror_reset",
         "viewing",
     }
@@ -736,6 +705,24 @@ class _Client:
             return {"ok": False, "message": str(exc)}
         self.host.push_state()
         return {"ok": True, "draft": draft}
+
+    async def edit_prompt(self, identity: str, text: str, mode: str = "queue") -> dict[str, object]:
+        """Send `text` in place of the prompt of turn `identity`, whatever is running."""
+        if mode == "shell" and remote_profile.active() is not None:
+            return {"ok": False, "message": "Shell mode is off in a remote session."}
+        controller = self.host.controller
+        if getattr(controller, "runtime", None) is None:
+            return {"ok": False, "message": "Session is still starting."}
+        self.host.touch(self)
+        try:
+            await controller.edit_prompt(identity, text, mode, tag=(self.number, None))
+        except ValueError as exc:
+            return {"ok": False, "message": str(exc)}
+        self.host.push_state()
+        return {"ok": True}
+
+    def take_back(self, text: str) -> str | None:
+        return self.host.controller.take_back(text)
 
     def cancel_asides(self) -> None:
         self.host.controller.side_questions.cancel()
@@ -1148,7 +1135,7 @@ class HostView:
                     return bool(
                         await client.peer.request(
                             "confirm",
-                            *_confirm_args(
+                            *confirm_args(
                                 title,
                                 message,
                                 detail,
@@ -1857,7 +1844,7 @@ class SessionHost:
                 [
                     name,
                     encode(list(args)),
-                    encode(_client_kwargs(name, kwargs, prompt_source=client.prompt_source)),
+                    encode(client_kwargs(name, kwargs, prompt_source=client.prompt_source)),
                 ]
                 for name, args, kwargs in self.buffer
                 if client.wants(name)
@@ -2054,11 +2041,11 @@ class SessionHost:
                 continue
             if first:
                 client.flush_mirror()
-            client_kwargs = _client_kwargs(method, kwargs, prompt_source=client.prompt_source)
-            if client_kwargs is kwargs:
+            sent_kwargs = client_kwargs(method, kwargs, prompt_source=client.prompt_source)
+            if sent_kwargs is kwargs:
                 peers.append(client.peer)
             else:  # Only prompt calls need per-client compatibility filtering.
-                client.peer.notify(method, *args, **client_kwargs)
+                client.peer.notify(method, *args, **sent_kwargs)
         if method in TRANSCRIPT_OBSERVER_CALLS and method not in REPLAYS:
             peers.extend(self.transcript_observers)
         broadcast(peers, method, *args, **kwargs)
