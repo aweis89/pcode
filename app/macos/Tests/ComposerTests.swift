@@ -2047,6 +2047,7 @@ struct ComposerTests {
         #expect(ComposerSession.readingTime(String(repeating: "a", count: 900)) == 8)
     }
 
+    @MainActor
     @Test func sessionPaneSurfacesAuthFailureReasonAndClearsOnConversationReset() {
         let dir = FileManager.default.temporaryDirectory.path
         let session = ComposerSession(

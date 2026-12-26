@@ -1431,9 +1431,7 @@ async def test_steering_sent_after_an_mcp_enable_waits_for_it_while_the_turn_goe
 
 @pytest.mark.parametrize("command", ["/mcp enable docs", "/compact"])
 @scenario
-async def test_a_command_that_ends_beside_a_turn_leaves_the_session_busy(
-    docs_server, command, banners
-):
+async def test_a_command_that_ends_beside_a_turn_leaves_the_session_busy(docs_server, command):
     async with staged() as stage:
         stage.send("first")
         async with stage.hold("tool first"):
