@@ -10,11 +10,11 @@ struct SessionDoneTests {
 
     private func isDone(
         _ mark: DoneMark? = nil, turns: Int = 3, activity: SessionPane.Activity = .idle,
-        commands: Int = 0, unread: Bool = false, pinned: Bool = false, needsAction: Bool = false,
+        commands: Int = 0, pinned: Bool = false, needsAction: Bool = false,
         used days: Double = 1
     ) -> Bool {
         SessionDone.isDone(
-            mark: mark, turns: turns, activity: activity, runningCommands: commands, isUnread: unread,
+            mark: mark, turns: turns, activity: activity, runningCommands: commands,
             isPinned: pinned, needsAction: needsAction, lastActivity: ago(days: days), now: now, quietDays: 3)
     }
 
@@ -32,13 +32,11 @@ struct SessionDoneTests {
         #expect(!isDone(mark, activity: .running))
         #expect(!isDone(mark, activity: .waiting))
         #expect(!isDone(mark, activity: .failed))
-        #expect(!isDone(mark, unread: true))
     }
 
     @Test func quietSessionsAreDoneUnlessStillInUse() {
         #expect(!isDone(used: 2.9))
         #expect(isDone(used: 3.1))
-        #expect(!isDone(unread: true, used: 30))
         #expect(!isDone(pinned: true, used: 30))
         #expect(!isDone(needsAction: true, used: 30))
         #expect(!isDone(commands: 1, used: 30))
