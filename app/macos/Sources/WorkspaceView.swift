@@ -254,6 +254,7 @@ struct WorkspaceView: View {
     @State private var spaceEditor: SpaceDraft?
     @StateObject private var folderDrag = SidebarFolderDragState()
     @ObservedObject private var taskBoard = TaskBoardVisibility.shared
+    @ObservedObject private var providerSetup = ProviderSetup.shared
     @ObservedObject private var extensions = ExtensionStore.shared
     @ObservedObject private var quickKeys = QuickKeysStore.shared
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
@@ -329,9 +330,7 @@ struct WorkspaceView: View {
                     let detailLeadingInset: CGFloat = sidebarVisible
                         ? (search.reflows ? panelWidth : sidebarWidth)
                         : ChromeStyle.panelOuterInset
-                    let frameBackground = ChromeStyle.frameBackground(
-                        for: NSColor(surfaceColors.background)
-                    )
+                    let frameBackground = surfaceColors.frame
                     ZStack(alignment: .leading) {
                         // Snap detailPane straight to its target width/position so transcript
                         // reflow and terminal resize happen once instead of jumping through
@@ -674,7 +673,13 @@ struct WorkspaceView: View {
                                     titlesInTitleBar: titlesInTitleBar
                                 )
                             } else {
-                                ProjectLauncher(workspace: workspace, mode: .inline)
+                                Group {
+                                    if providerSetup.isPresented {
+                                        ProviderSetupView(workspace: workspace)
+                                    } else {
+                                        ProjectLauncher(workspace: workspace, mode: .inline)
+                                    }
+                                }
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .pcodeInsetPanel(
                                         background: surfaceColors.background,

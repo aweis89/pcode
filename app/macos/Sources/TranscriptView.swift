@@ -673,6 +673,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 if current is HorizontalBlockScrollView {
                     return current
                 }
+                if current is AnswerPlayerView { return hit }
                 ancestor = current.superview
             }
         }
@@ -1004,8 +1005,18 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             if let row = mountedViews[item.id] as? ProseRowView {
                 for button in row.imageButtons {
                     let name = button.file.lastPathComponent
-                    if button.image != nil {
-                        actions.append(action("Enlarge \(name)") { [weak button] in button?.performClick(nil) })
+                    if button.isShowing {
+                        actions.append(action(button.clickName) { [weak button] in button?.performClick(nil) })
+                        if button.kind.plays {
+                            actions.append(action("Open large view of \(name)") { [weak button] in button?.openLarge() })
+                        }
+                        if onAskAbout != nil {
+                            actions.append(action("Ask about \(name)") { [weak button] in button?.askAbout() })
+                        }
+                    }
+                    if button.canExpand {
+                        let verb = button.preview.isExpanded ? "Shrink" : "Expand"
+                        actions.append(action("\(verb) \(name) in answer") { [weak button] in button?.onToggleExpanded?() })
                     }
                     actions.append(action("Copy path for \(name)", copy(button.file.path)))
                 }
@@ -5246,7 +5257,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 turnActions: actions,
                 images: imagePreviews(files, row: item.id),
                 // Offscreen measurements need the same space but must not decode anything.
-                showsImages: !attributedCache.isMeasuringOffscreen)
+                showsImages: !attributedCache.isMeasuringOffscreen,
+                onToggleImage: { [weak self] in self?.toggleImage($0, inRow: item.id) })
 
         case (let view as AnswerActionsRowView, .answerActions(let copyMarkdown)):
             view.pasteboard = textSelection.pasteboard
@@ -5419,6 +5431,33 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
         } else {
             mountViews(in: pcodeClipViewportRect)
+        }
+    }
+
+    /// Grow or shrink a picture where it stands; only the rows below it move.
+    func toggleImage(_ image: Int, inRow id: String) {
+        unpinFromBottom()
+        imagePreviews.toggleExpanded(image, row: id)
+        shrinkHolds.readerResized(id)
+        appliedStates.removeValue(forKey: id)
+        mountViews(in: pcodeClipViewportRect)
+    }
+
+    /// Every file the answer around `row` shows, in order, for the large view to step through.
+    func answerMedia(around row: ProseRowView) -> [URL] {
+        guard let id = mountedViews.first(where: { $0.value === row })?.key,
+              let index = itemIndexByID[id] else { return [] }
+        // Only prompts carry their turn, so the answer is what lies between two of them.
+        func isPrompt(_ item: TranscriptItem) -> Bool { item.kind == .prompt }
+        let start = items[..<index].lastIndex(where: isPrompt) ?? items.startIndex
+        let end = items[index...].firstIndex(where: isPrompt) ?? items.endIndex
+        return items[start..<end].flatMap { item -> [URL] in
+            guard case .prose(let markdown, let definitions, _, _, let indent, _) = item.payload,
+                  markdown.contains("![") else { return [] }
+            let text = cachedProseAttributedString(
+                for: item.id, markdown: markdown, referenceDefinitions: definitions, indent: indent)
+            let files = MarkdownImage.files(in: text, directory: pathLinkBaseDirectories.first)
+            return imagePreviews(files, row: item.id).filter { $0.extent != .unavailable }.map(\.file)
         }
     }
 

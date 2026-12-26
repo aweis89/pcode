@@ -1,5 +1,5 @@
 import AppKit
-import AVKit
+import AVFoundation
 import Combine
 import QuartzCore
 import QuickLookUI
@@ -253,33 +253,42 @@ final class WorkspacePreview: NSView {
     static func quickLook(_ url: URL, from source: NSView) -> Bool {
         guard let file = localFile(url), source.window != nil else { return false }
         // Quick Look plays videos in another process, which can keep Escape to itself.
-        if MarkdownImage.isVideo(file), let asset = MarkdownImage.video(file) {
-            let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-            let view = AVPlayerView()
-            view.player = player
-            present(view, from: source, focus: view) { player.pause() }
-            player.play()
-            return true
-        }
+        if MarkdownImage.Kind(file) != .other { return showMedia([file], at: 0, from: source) }
         guard let view = QLPreviewView(frame: .zero, style: .normal) else { return false }
         view.previewItem = file as NSURL
         present(view, from: source, focus: view) { [weak view] in view?.close() }
         return true
     }
 
+    /// The large view of one of an answer's files, over the dimmed conversation.
+    static func showMedia(
+        _ files: [URL], at index: Int, player: AVPlayer? = nil, ask: ((ComposerQuote) -> Void)? = nil,
+        from source: NSView
+    ) -> Bool {
+        guard let root = source.window?.contentView?.superview, files.indices.contains(index),
+              localFile(files[index]) != nil else { return false }
+        let viewer = MediaViewer(files: files, index: index, player: player, ask: ask)
+        let overlay = WorkspacePreview(frame: .zero)
+        viewer.onDismiss = { [weak overlay] in overlay?.dismiss() }
+        overlay.closeContent = { [weak viewer] in viewer?.close() }
+        viewer.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(viewer)
+        NSLayoutConstraint.activate([
+            viewer.topAnchor.constraint(equalTo: overlay.topAnchor),
+            viewer.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
+            viewer.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
+            viewer.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
+        ])
+        overlay.place(in: root, background: .black.withAlphaComponent(0.92), focus: viewer.focusTarget)
+        return true
+    }
+
     private static func present(
         _ content: NSView, from source: NSView, focus: NSView, onClose: @escaping () -> Void = {}
     ) {
-        // Above the content view, never inside it: SwiftUI's hosting view leaves the layer of a
-        // subview it didn't make out of its tree, so the reader took every click unseen.
-        guard let window = source.window, let contentView = window.contentView,
-              let root = contentView.superview else { return }
-        let overlay = WorkspacePreview(frame: root.convert(window.contentLayoutRect, from: nil))
-        overlay.previousResponder = window.firstResponder
+        guard let root = source.window?.contentView?.superview else { return }
+        let overlay = WorkspacePreview(frame: .zero)
         overlay.closeContent = onClose
-        overlay.autoresizingMask = [.width, .height]
-        overlay.wantsLayer = true
-        overlay.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         let close = NSButton(title: "Done", target: overlay, action: #selector(dismiss))
         close.keyEquivalent = "\u{1b}"
         for child in [content, close] {
@@ -294,7 +303,20 @@ final class WorkspacePreview: NSView {
             content.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
-        root.addSubview(overlay, positioned: .above, relativeTo: contentView)
+        overlay.place(in: root, background: .windowBackgroundColor, focus: focus)
+    }
+
+    /// Cover `root`, the window's frame view. Above the content view, never inside it:
+    /// SwiftUI's hosting view leaves the layer of a subview it didn't make out of its tree, so
+    /// the reader took every click unseen.
+    private func place(in root: NSView, background: NSColor, focus: NSView) {
+        guard let window = root.window else { return }
+        frame = root.convert(window.contentLayoutRect, from: nil)
+        previousResponder = window.firstResponder
+        autoresizingMask = [.width, .height]
+        wantsLayer = true
+        layer?.backgroundColor = background.cgColor
+        root.addSubview(self, positioned: .above, relativeTo: window.contentView)
         window.makeFirstResponder(focus)
     }
 

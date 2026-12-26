@@ -21,12 +21,8 @@ struct PalettePicker: View {
 
     private func canvas(_ palette: AppPalette) -> AppCanvas? {
         guard !typography.usesGhosttyThemes else { return nil }
-        let isLight = switch typography.canvasMode {
-        case .system: colorScheme == .light
-        case .light: true
-        case .dark, .hardDark, nil: false
-        }
-        return AppCanvas(palette: palette, tone: isLight ? .light : typography.hardDark ? .hardDark : .dark)
+        let systemTone = colorScheme == .light ? .light : typography.darkCanvas
+        return AppCanvas(palette: palette, tone: (typography.canvasMode ?? .dark).tone ?? systemTone)
     }
 }
 
@@ -46,6 +42,8 @@ private struct PaletteCard: View {
                     if let canvas {
                         SettingsPreviewChrome(
                             theme: .make(background: canvas.background.nsColor, foreground: canvas.foreground.nsColor),
+                            frame: Color(nsColor: ChromeStyle.frameNSColor(
+                                for: canvas.background.nsColor, recessed: canvas.tone.recessesFrame)),
                             content: sample)
                     } else {
                         SettingsPreviewCard(accessibilityLabel: palette.detail, content: sample)
@@ -79,7 +77,7 @@ private struct PaletteCard: View {
     /// A prompt, a working row, then the marks for needs-you, done, failed and `/btw`.
     private func sample(_ theme: TranscriptTheme) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Fix the login test")
+            Text("Fix login test")
                 .font(.system(size: 9.5))
                 .lineLimit(1)
                 .padding(.horizontal, 7)

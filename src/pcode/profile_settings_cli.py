@@ -1,4 +1,4 @@
-"""`pcode --profile-auth` actions for a profile's MCP servers and environment.
+"""`pcode --profile-auth` actions for a profile's providers, MCP servers and environment.
 
 Pcode.app's Settings pane drives these the way it drives provider sign-in:
 one JSON line on stdout, errors on stderr with a nonzero exit. Secret values
@@ -243,10 +243,12 @@ def fallback_catalog(resolved: ResolvedProfile) -> int:
 
 def run(resolved: ResolvedProfile, action: str, args: list[str]) -> int | None:
     """Handle `action`, or return None when it isn't one of these."""
-    from pcode import profile_secrets
+    from pcode import profile_secrets, provider_setup
 
     profile_id = resolved.profile.id
     try:
+        if (code := provider_setup.run(resolved, action, args)) is not None:
+            return code
         match action, args:
             case "mcp-status", []:
                 return mcp_status(resolved)
@@ -294,6 +296,6 @@ def run(resolved: ResolvedProfile, action: str, args: list[str]) -> int | None:
         return _fail(str(error))
     except KeyboardInterrupt:
         return _fail("Cancelled.", 130)
-    if action.startswith(("mcp-", "env-", "fallback-", "team-")):
+    if action.startswith(("mcp-", "env-", "fallback-", "team-", "provider")):
         return _fail(f"Invalid arguments for {action}.", 2)
     return None

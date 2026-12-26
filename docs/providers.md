@@ -22,8 +22,8 @@ ChatGPT account in the browser (no Codex CLI required). Credentials save to
 - `openai-codex:` never falls back to `OPENAI_API_KEY`.
 
 For API providers, export the provider's key (`OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, etc.), store it in **Settings > Profiles > Environment &
-Secrets** in [Pcode.app](app/settings.md), or save named profiles with
+`ANTHROPIC_API_KEY`, etc.), add it in **Settings > Providers** in
+[Pcode.app](app/settings.md#providers-connect-a-model), or save named profiles with
 `/login PROVIDER@PROFILE`. Use exact model IDs; pcode does not remap aliases.
 Every provider below works out of the box except `claude:` (needs the
 [`claude` extra](#claude-code-provider)), `antigravity:` (needs the
@@ -293,7 +293,9 @@ How the rest of pcode maps onto `agy acp`:
 - Built-in file, shell, web search, and plan tools stay on Antigravity's own
   implementations (not duplicated). pcode bridges its unique tools over MCP:
   delegation, `/advisor`, `/browser`, `session_history`, `conductor`, spilled
-  tool-output handles (`read_tool_result`, `grep_tool_result`), any extension
+  tool-output handles (`read_tool_result`, `grep_tool_result`),
+  [shared secrets](guide/sharing-secrets.md) (with a shell only for
+  commands that use one), any extension
   setting `pcode.bridge_to_acp = True`, and every `/mcp enable` server using
   pcode's connections and sign-ins.
 - Mid-turn steering, queued messages, finished background jobs, and worker
