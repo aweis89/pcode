@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// The GitHub pull request a session worktree's branch is in, for its result card. Display
+/// The GitHub pull request a checkout's branch is in, for the title bar and result card. Display
 /// only: whether work may be completed or merged is the Board's review check, not this.
 struct BranchPR: Decodable, Equatable, Sendable {
     enum State: String, Decodable, Sendable { case open = "OPEN", merged = "MERGED", closed = "CLOSED" }

@@ -181,10 +181,10 @@ query($owner:String!, $name:String!, $branch:String!, $head:String!) {
 
 
 def branch_status(args: list[str]) -> int:
-    """Print the pull request a linked worktree's branch is in, if any, for display.
+    """Print the pull request a checkout's branch is in, if any, for display.
 
-    What the user sees on a session's result, whatever its plan or evidence says:
-    `inspect` decides whether work may be completed or merged, this never does.
+    What the user sees in the title bar and on a session's result, whatever its plan or
+    evidence says: `inspect` decides whether work may be completed or merged, this never does.
     Exits 0 with nothing printed when there is none, 1 when it could not tell.
     """
     if len(args) != 2:
@@ -198,13 +198,7 @@ def branch_status(args: list[str]) -> int:
         checks = _Checks(project)
         origin = checks.github_origin(required=False)
         common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
-        top = ("rev-parse", "--show-toplevel")
-        # A shared checkout's branch says nothing about any one session.
-        if (
-            not origin
-            or checks.git(*common, cwd=workspace) != checks.git(*common)
-            or checks.git(*top, cwd=workspace) == checks.git(*top)
-        ):
+        if not origin or checks.git(*common, cwd=workspace) != checks.git(*common):
             return 0
         ref = checks.git("rev-parse", "--symbolic-full-name", "HEAD", cwd=workspace)
         if not ref.startswith("refs/heads/"):

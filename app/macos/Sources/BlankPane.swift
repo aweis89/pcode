@@ -151,6 +151,17 @@ enum GitHead {
         return Paths.normalize((base as NSString).appendingPathComponent(path))
     }
 
+    /// The top of the checkout `directory` is in; nil outside one.
+    static func root(of directory: String, fileManager: FileManager = .default) -> String? {
+        var current = Paths.normalize(directory)
+        while !fileManager.fileExists(atPath: (current as NSString).appendingPathComponent(".git")) {
+            let parent = (current as NSString).deletingLastPathComponent
+            if parent == current || parent.isEmpty { return nil }
+            current = parent
+        }
+        return current
+    }
+
     /// The branch checked out in `directory` or the nearest enclosing repository;
     /// nil outside one.
     static func branch(in directory: String, fileManager: FileManager = .default) -> String? {

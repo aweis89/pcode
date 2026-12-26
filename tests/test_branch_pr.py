@@ -103,9 +103,16 @@ def test_a_finished_pull_request_must_hold_the_checked_out_commit(repo, tree, gi
     assert status(repo, tree.path, capsys) == (0, None)
 
 
+def test_the_projects_own_checkout(repo, tree, github, capsys):
+    answer, asked = github
+    answer["prs"] = [pr(7)]
+    git(repo, "checkout", "-q", "-b", "side")
+    assert status(repo, repo, capsys)[1]["number"] == 7
+    assert asked[0]["branch"] == "side"
+
+
 def test_nothing_to_ask_about(repo, tree, github, capsys):
     _, asked = github
-    assert status(repo, repo, capsys) == (0, None)  # A shared checkout.
     git(tree.path, "checkout", "-q", "--detach")
     assert status(repo, tree.path, capsys) == (0, None)
     git(repo, "remote", "set-url", "origin", "https://gitlab.com/example/project.git")

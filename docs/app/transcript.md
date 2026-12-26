@@ -11,9 +11,17 @@ The transcript renders your conversation natively with Swift and AppKit: no Elec
 
 A session has one view. While a turn runs you watch the transcript, and the line at its end names the plan step in progress. When the turn finishes, its work folds into one **Worked for** row and the answer stands right under your prompt. Opening an idle session lands in the same place.
 
-**Changes** stay beside the project's name in the title bar the whole time: lines added and removed, and where they stand. The counts grow as the agent edits, so you can watch the work build up without leaving the conversation. When the turn ends, the status says whether the changes are uncommitted, merged or in a pull request. With sessions side by side, each has its own next to its name, and [Peek](sessions.md) shows it in the card's header.
+**Changes** stay beside the project and branch in the title bar the whole time: lines added and removed, and where they stand. The counts grow as the agent edits, so you can watch the work build up without leaving the conversation. When the turn ends, the status says whether the changes are uncommitted, merged or in a pull request. With sessions side by side, each has its own next to its name, and [Peek](sessions.md) shows it in the card's header.
 
-Click it for the details:
+Click the **branch** to work with it:
+
+- **Update from main** (or whichever branch yours is based on) fetches it and merges it in. If that conflicts, the merge is undone and you can have the agent do it.
+- **Create Pull Request with Agent** has the session push the branch and write the pull request. Once there is one, its number is next to the branch and opens it on GitHub.
+- **Switch branch** lists the others when the session runs in the project's own checkout instead of a [worktree](../workspace.md#one-git-worktree-per-session). All sessions there switch together, and uncommitted edits come along.
+
+These wait while a session is working in the same checkout.
+
+Click the **changes** for the details:
 
 - **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and a list of changed files that opens in [Files](files.md). This is what Git and GitHub report, checked while the session is on screen, so a pull request someone merges elsewhere turns **Merged** here without a pull or another turn. Changes are compared with the pull request’s target, or else the branch the worktree was made from. Pull requests need a [trusted folder](../configuration.md).
 - **Work** lists the session's [tracked work](../work-types.md): each item's phase, summary, next step, any question for you, and its attachments. This is the agent's own report.
