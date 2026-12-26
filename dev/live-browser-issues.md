@@ -5,21 +5,17 @@ once it is fixed and covered by a test. Never put anything personal from a page 
 
 ## Open
 
-- **"The page's text is as you last read it" after ticking a checkbox or typing.** True, since
-  only text is compared, but it reads as if nothing happened, and each one needed a check by
-  script. Say what the element's value or checked state became.
-- **Employer-managed Chrome is used without a word.** It force-installs extensions that can
-  read every page. Say so when the browser opens, and offer `live_browser_app`.
-- **Vivaldi draws pages at the wrong size**, so clicks would miss. Refuse it, or fix the scale.
 - **A profile saved by one browser can't move to another.** Changing `live_browser_app` means
   signing in everywhere again, with nothing to explain why.
-- **A message doesn't end a hand-over a sub-agent asked for.** The sub-agent has no steering, so
-  the browser stays the user's until they press Hand Back.
 - **Still missing:** date pickers, right-click menus, and file pickers inside a frame from
   another site.
 
 ## Fixed
 
+- Ticking a box or typing read as if nothing had happened (`browser_controls`).
+- An employer-managed Chrome was used without a word (`live_chrome.managed`).
+- Vivaldi drew pages at the wrong size, so clicks would miss. It is refused.
+- A message didn't end a hand-over a sub-agent asked for.
 - A hand-over could end after 5 seconds with no message, while the user was still typing.
 - `navigate` failed on a blank page that redirected by script, and could hang on a frozen one.
 - Waiting for the user showed only as a generic "Waiting", with no word of what for.

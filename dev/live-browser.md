@@ -1,8 +1,7 @@
 # Live browser (`/browser live`)
 
-Experimental. A hidden real Chrome that the agent drives and Pcode.app shows and
-lets the user drive. It is the candidate to replace the `WKWebView` pane as the
-agent's browser; until that is decided, the pane is unchanged.
+A hidden real Chrome that the agent drives and Pcode.app shows and lets the user drive. It
+replaced the built-in `WKWebView` browser ([webkit-browser.md](webkit-browser.md)).
 
 ## Shape
 
@@ -39,7 +38,9 @@ key. Only the question of who may drive goes through the host.
 - Refusing is needed because Playwright can't recall a click it is waiting to make.
   A refused script is answered as if it threw: Playwright gives up at once on that,
   and retries a plain protocol error until the tool times out.
-- `browser_request_human` also ends when the user sends a message: it may be the answer.
+- `browser_request_human` also ends when the user sends a message: it may be the answer. A
+  sub-agent has no steering, so its wait counts messages sent to the session
+  (`steering.messages_sent`) and watches its own inbox.
 - An action the user cut into stays refused until it has unwound, even if they hand
   back first.
 - Scrolling and hovering while the agent is acting do nothing, so watching is safe.
@@ -83,6 +84,16 @@ to open one profile twice, so every live browser starts on a copy.
   for the copying thread to stop before its files are deleted.
 - Copies are claimed with an `owner.json` from the start, so a dead host's are swept.
 - The sandbox hides both directories from the agent's commands and file tools.
+
+The app offers to save after a sign-in it can only guess at (`watchForSignIn`): the user
+pressed Return or clicked with a password filled in, and the page then stopped asking for one.
+Only whether a password field has text is read, never the text.
+
+## Managed browsers
+
+`live_chrome.managed` looks for policies that can add extensions, whatever the profile. An
+enrollment token counts by itself: the policies then come from the organization's servers, so
+nothing on this Mac says what they are.
 
 ## Tabs
 

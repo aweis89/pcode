@@ -66,6 +66,11 @@ so they last across rebuilds. The Homebrew app may need them again after an
 update. If a tool reports a missing permission you've already granted, remove
 Pcode from the list and add it again.
 
+## Watching it work
+
+The Inspector's **Apps** tab opens the first time the agent launches an app, so you can watch
+and click in it yourself. Put it away while the app runs and it stays away.
+
 ## What the agent can touch
 
 - **Only apps it launched in this session** (and their child processes, so

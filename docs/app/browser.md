@@ -32,23 +32,25 @@ second try.
 ## Use a browser other than Chrome
 
 If your employer manages Chrome on your Mac, its extensions run in the browser too, and
-some can read every page. To use another browser there, install one built on the same engine
-and set it in any session:
+some can read every page. The browser tells you when that is so, and offers another one you
+have installed. To choose one yourself, set it in any session:
 
 ```text
 /config set live_browser_app /Applications/Microsoft Edge.app
 ```
 
 New browsers use it. Saved logins stay with the browser you saved them in. Edge works
-like Chrome here. Vivaldi doesn't: it draws pages at the wrong size.
+like Chrome here. Vivaldi is refused, because it draws pages at the wrong size.
 
 ## Keep a project's logins
 
 The browser starts signed out, and its logins are deleted when it closes. To stay signed in
-to the sites a project needs, sign in, then choose **… > Save Logins**. New browsers in that
-project, its worktrees included, start with those logins.
+to the sites a project needs, sign in, then choose **Save Logins** in the bar that appears
+above the page, or from the key button in the toolbar at any time. New browsers in that
+project, its worktrees included, start with those logins. The key is filled in once a project
+has some.
 
-- Nothing else is ever saved. After signing in somewhere new, choose **Update Saved Logins**.
+- Nothing else is ever saved. After signing in somewhere new, choose **Update Logins**.
 - Each browser works on its own copy, so sessions don't disturb each other.
 - **The agent can act as you** on every saved site, in every later session of that project.
   Save only what it should have.
