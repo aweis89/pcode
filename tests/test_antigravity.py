@@ -5497,6 +5497,7 @@ def test_conductor_mode_bridges_workspace_tools_and_instructions_on_antigravity(
     }
     assert "start_session" in PARENT_ONLY_TOOLS
     assert expected_workspace <= set(tools_by_name)
+    assert all("_meta" in tool for tool in listed["mcp_tools"])
     start_props = tools_by_name["start_session"]["inputSchema"]["properties"]
     assert {
         "project",
@@ -6177,6 +6178,9 @@ def test_a_shared_secret_works_in_a_bridged_command_and_stays_hidden(
     tools = {tool["name"]: tool for tool in listed["mcp_tools"]}
     assert {"request_secret", "secret_request", "shell", "wait_for_job"} <= set(tools)
     assert "secrets" in tools["shell"]["inputSchema"]["required"]
+    # In the prompt from the start, not behind agy's `call_mcp_tool`.
+    assert tools["shell"]["_meta"] == {"antigravity/alwaysLoad": True}
+    assert tools["request_secret"]["_meta"] == {"antigravity/alwaysLoad": True}
 
 
 def test_the_bridged_shell_goes_with_the_secret_tools(fake_agy, tmp_path, subagent_models):

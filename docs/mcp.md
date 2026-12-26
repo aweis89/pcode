@@ -36,9 +36,32 @@ Each server uses one transport:
 - **Local stdio:** `command`, optional `args`, `env`, `cwd`, and `"sandbox": true` (confines stdio servers under the OS sandbox). Runs directly without a shell; prefer absolute paths.
 - **Remote HTTP/SSE:** `url`, optional `headers`, and optional `"auth": "oauth"` (plus `client_id` / `client_secret` for [pre-registered clients](#pre-registered-clients)).
 
-Optional fields for either transport: `"enabled": true` ([default-on](#default-on-servers)), `"direct": true` ([tool search](#tool-search-direct)), and `"description"` ([what the model is told](#what-the-model-is-told)).
+Optional fields for either transport: `"enabled": true` ([default-on](#default-on-servers)), `"approve": true` ([ask before each call](#approving-each-call)), `"direct": true` ([tool search](#tool-search-direct)), and `"description"` ([what the model is told](#what-the-model-is-told)).
 
-Server names must start with a letter and use `[A-Za-z0-9_-]` (up to 32 chars). String values expand `${VAR}` and `${VAR:-default}` only when that server is enabled, keeping secrets out of `mcp.json`. Only configure and enable servers you trust: enabled servers execute with their own permissions and no per-call approval.
+Server names must start with a letter and use `[A-Za-z0-9_-]` (up to 32 chars). String values expand `${VAR}` and `${VAR:-default}` only when that server is enabled, keeping secrets out of `mcp.json`. Only configure and enable servers you trust: enabled servers execute with their own permissions, and with no per-call approval unless you [ask for it](#approving-each-call).
+
+## Keys from 1Password
+
+Point `env` or `headers` at a [1Password secret reference](https://www.1password.dev/cli/secret-reference-syntax/) and the key never needs a copy in a file or an environment variable:
+
+```json
+{
+  "mcpServers": {
+    "context7": {
+      "url": "https://mcp.context7.com/mcp",
+      "headers": { "CONTEXT7_API_KEY": "op://Agents/context7/credential" }
+    },
+    "internal": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer {{ op://Agents/internal/token }}" }
+    }
+  }
+}
+```
+
+Use the reference as the whole value, or inside `{{ }}` as part of a longer one. This needs the [1Password CLI](https://www.1password.dev/cli/get-started/) (`op`), signed in.
+
+pcode reads the value when the server first connects, so 1Password may ask you to unlock it then, and waits up to a minute. It keeps the value in memory while the server is enabled and reads it again after a failed connection. After changing a key, run `/mcp disable NAME` and `/mcp enable NAME` to use the new one right away. References don't work in other fields, such as `client_secret`.
 
 ## OAuth sign-in
 
@@ -94,6 +117,22 @@ If you have access to the [Figma desktop MCP server](https://developers.figma.co
 ```
 
 Run `/mcp enable figma-desktop` while the app is running.
+
+## Approving each call
+
+Set `"approve": true` on a server to have pcode ask before it runs any of that server's tools. The prompt shows the server, the tool and its arguments. Only **Accept** runs the call; if you decline, dismiss the prompt or don't answer within two minutes, the agent is told that it was not made.
+
+```json
+{
+  "mcpServers": {
+    "mail": { "url": "https://mcp.example.com/mcp", "auth": "oauth", "approve": true }
+  }
+}
+```
+
+- Tools that the server marks as read-only run without asking. That is the server's own claim, so this protects you from an agent's mistakes, not from a server you don't trust.
+- Calls from sub-agents and side questions ask too. Where nobody can answer, such as `pcode --print`, the calls are not made.
+- Run `/mcp disable NAME` and `/mcp enable NAME` after changing the setting.
 
 ## Confirming a tool request
 

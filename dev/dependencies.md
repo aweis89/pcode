@@ -1048,7 +1048,11 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
   model then just reports no such tool. It opens with `server/discover`
   (protocol 2026-07-28) before `initialize`: a FastMCP 4.1 server failed that
   handshake where a server answering `-32601` worked. Tools appear to the model
-  as `mcp_<server>_<tool>`. Hence the stdlib-only `antigravity_relay.py`, run
+  as `mcp_<server>_<tool>`, but since `agy` 1.5.26 only those whose `tools/list`
+  entry has `_meta["antigravity/alwaysLoad"]` (`EAGER_TOOLS`). For any other the
+  model reads a schema file and goes through `call_mcp_tool`, a path on which
+  Gemini sometimes fails mid-reply with a 400 (pingdotgg/t3code#51506). Set per
+  tool because pcode sends no `_meta` on `session/resume`. Hence the stdlib-only `antigravity_relay.py`, run
   with `python -I`, relaying to a Unix socket in the pcode process, where calls
   run through the live turn's `tool_manager.handle_call`. `agy` 1.5.13 writes
   MCP `initialize.result.instructions` to `~/.gemini/antigravity-cli/mcp/<server>/instructions.md`

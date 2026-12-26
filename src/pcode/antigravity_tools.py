@@ -84,6 +84,15 @@ CORE_TOOLS = (
     "mcp_search",
     "mcp_call",
 )
+# Marks a tool whose schema `agy` puts in the prompt. Since 1.5.26 it otherwise hides
+# a client's tools behind `call_mcp_tool`: the model has to read a schema file first,
+# the `mcp_pcode_*` names pcode's instructions use don't exist, and Gemini sometimes
+# rejects the call mid-reply with a 400. Not every tool: they share a budget of 20,000
+# tokens with the user's skills, which `agy` drops first.
+ALWAYS_LOAD = {"antigravity/alwaysLoad": True}
+EAGER_TOOLS = frozenset(
+    {*CORE_TOOLS, *bridged_shell.TOOLS, "ask_user", "request_secret", "secret_request"}
+)
 # Tools that belong only to the parent conversation, never to delegated workers.
 # `delegate_task` and `manage_worker` are allowed on workers when offered by the
 # worker's tool manager (bounded by `MAX_DELEGATION_DEPTH`), while `task_worktree`
@@ -963,6 +972,12 @@ class ToolBridge:
             return []
         has_browser = "browser" in (ctx.capabilities or {})
         effective_worker = self._effective_worker(ctx)
+        from pcode.mcp_notice import enabled_server_names
+
+        # Conductor works through its own tools, so there they are all everyday ones.
+        all_eager = _is_conductor_ctx(ctx) or _is_operation_worker_ctx(ctx)
+        # Only servers with `"direct": true`, which asks for just this.
+        eager = EAGER_TOOLS.union(_mcp_tool_names(ctx, enabled_server_names(self._context)))
         tools = []
         for name in self._exposed(ctx):
             definition = manager.get_tool_def(name)
@@ -987,7 +1002,10 @@ class ToolBridge:
                     description = bridged_shell.SHELL_DESCRIPTION
             elif name == "navigate" and has_browser:
                 description += BROWSER_NAVIGATE_NOTE
-            tools.append({"name": name, "description": description, "inputSchema": schema})
+            tool = {"name": name, "description": description, "inputSchema": schema}
+            if all_eager or name in eager:
+                tool["_meta"] = ALWAYS_LOAD
+            tools.append(tool)
         return tools
 
     def _tools(self) -> list[dict]:

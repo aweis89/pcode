@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
+from pcode import op_refs
 from pcode.mcp_errors import find_cause
 from pcode.mcp_server import McpServer, build_server
 from pcode.mcp_status import server_statuses
@@ -326,6 +327,8 @@ class ServerConfig(BaseModel):
     # profile breaks many servers (databases, Playwright, notes). Set true to
     # launch this stdio subprocess through `sandbox.command_prefix()`.
     sandbox: bool = False
+    # Ask the user before each call, except to tools the server says only read.
+    approve: bool = False
     # What the server is for, shown to the model beside its name in the list of
     # enabled servers. Only worth setting when the name does not already say it.
     description: str | None = None
@@ -336,6 +339,8 @@ class ServerConfig(BaseModel):
             raise ValueError("Specify exactly one of command or url.")
         if self.client_secret is not None and self.client_id is None:
             raise ValueError("client_secret needs client_id.")
+        if op_refs.references(self.client_secret or ""):
+            raise ValueError("op:// references work in env and headers only.")
         if self.client_id is not None and (self.auth != "oauth" or not self.client_id.strip()):
             raise ValueError('client_id needs auth: "oauth".')
         if self.command:
@@ -366,8 +371,8 @@ def _config(name: str, raw: Any) -> ServerConfig:
             f"Invalid MCP server '{name}'. Use command/args/env/cwd (optional sandbox: true) "
             "for stdio or url/headers "
             'for HTTP (optional auth: "oauth" with client_id/client_secret, enabled: true, '
-            "direct: true, description); "
-            "other fields are not supported."
+            "direct: true, approve: true, description); op:// references work in env and "
+            "headers only; other fields are not supported."
         ) from None
 
 
@@ -448,6 +453,8 @@ class MCPState:
     def __init__(self) -> None:
         self.enabled: dict[str, McpServer] = {}
         self.confirm: Callable[[str, str], Awaitable[str]] | None = None
+        # One approval at a time: a second prompt would dismiss the first.
+        self._approving = asyncio.Lock()
         # Captured at enable, like the server, so a later config edit changes
         # neither until the server is disabled and enabled again.
         self.descriptions: dict[str, str] = {}
@@ -498,6 +505,7 @@ class MCPState:
         server = build_server(name, servers[name], interactive=interactive, workspace=workspace)
         if self.confirm is not None:
             server.confirm_with(self.confirm)
+        server.approving = self._approving
         # Only OAuth needs an enable-time connection, which completes native auth
         # without a model call. Publish it only after a successful sign-in.
         if server.auth is not None:

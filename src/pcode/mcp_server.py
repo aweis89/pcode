@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pcode import op_refs
 from pcode.mcp_errors import auth_failure, find_cause, registration_message
 from pcode.mcp_status import ServerStatus
 
@@ -57,6 +58,9 @@ class McpServer:
         self.status = ServerStatus()
         self.on_failure: Callable[[BaseException], None] = lambda error: None
         self._confirmation: Any = None
+        self._ask: Callable[[str, str], Awaitable[str]] | None = None
+        self.approving = asyncio.Lock()  # Shared by a conversation's servers.
+        self._secrets: dict[str, str] = {}  # What its `op://` references hold.
         self._catalog: ServerCatalog | None = None
         self._listed = False  # Whether `_catalog` came from this connection.
         self._lock = asyncio.Lock()  # Held to connect and to disconnect.
@@ -85,6 +89,7 @@ class McpServer:
         """Offer confirmation prompts. Before the first handshake, which advertises them."""
         from pcode.mcp_elicitation import Confirmation
 
+        self._ask = ask
         self._confirmation = Confirmation(self.name, ask)
         self.toolset.client.set_elicitation_callback(self._confirmation)
 
@@ -141,6 +146,7 @@ class McpServer:
             transport.failed_status = None
         if self.stdio:
             transport.log_file = _prepare_log(stderr_log_path(self.name))
+        await self._fill_references()
         try:
             # In the caller's task: the turn's anyio cancel scope keeps cancelling it,
             # whereas a single cancel of a separate task can be swallowed partway
@@ -148,6 +154,7 @@ class McpServer:
             with _no_run_context():
                 await self.toolset.__aenter__()
         except Exception as error:
+            self._secrets.clear()  # One may have been changed since: read them again.
             status = getattr(transport, "failed_status", None)
             # An OAuth failure has its own cause; the endpoint's 401 is just
             # the challenge that started the flow.
@@ -162,6 +169,38 @@ class McpServer:
         self._forget_entering_task()
         self._open = True
         self._suspect = self._listed = False
+
+    async def _fill_references(self) -> None:
+        """Give the transport the values of the `op://` references in its config.
+
+        Kept until a connection fails, so a reconnect does not have the user
+        unlock 1Password again.
+        """
+        from pcode.mcp import MCPConnectError
+
+        if self.config is None:
+            return
+        field = "env" if self.stdio else "headers"
+        values = getattr(self.config, field) or {}
+        wanted = dict.fromkeys(ref for text in values.values() for ref in op_refs.references(text))
+        if not wanted:
+            return
+        try:
+            for reference in wanted:  # In turn, so that one unlock serves them all.
+                if reference not in self._secrets:
+                    self._secrets[reference] = await op_refs.read(reference)
+        except op_refs.SecretReferenceError as error:
+            raise MCPConnectError(self.name, f"MCP server '{self.name}': {error}") from error
+        filled = op_refs.fill(values, self._secrets)
+        if not self.stdio and not all(value.isprintable() for value in filled.values()):
+            # The HTTP library's own error would quote the value.
+            self._secrets.clear()
+            raise MCPConnectError(
+                self.name,
+                f"MCP server '{self.name}': a 1Password value in its headers has a line break or "
+                "another character that a header cannot hold.",
+            )
+        setattr(self.transport, field, filled)
 
     def _forget_entering_task(self) -> None:
         """Drop FastMCP's record of the task that connected.
@@ -343,6 +382,11 @@ class McpServer:
     async def call(self, tool: CachedTool, args: dict[str, Any], ctx: Any) -> Any:
         """Call one tool. A failed sign-in raises as itself, not as a closed connection."""
         from pydantic_ai.exceptions import ModelRetry
+
+        if self.config is not None and self.config.approve:
+            from pcode.mcp_approval import approve
+
+            await approve(self.name, tool, args, self._ask, self.approving)
 
         async def send() -> Any:
             target = await self.toolset.get_tool_for_tool_def(tool.to_tool_def(), ctx)
