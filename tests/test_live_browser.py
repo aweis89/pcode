@@ -693,6 +693,21 @@ def test_edge_is_used_only_where_there_is_no_chrome(monkeypatch, tmp_path):
     assert live_chrome.executable(app) == str(edge)
 
 
+def test_a_browser_on_the_path_is_known_by_where_it_is(monkeypatch, tmp_path):
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("PCODE_BROWSER_CHROME", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    names = ("google-chrome", "microsoft-edge")
+    monkeypatch.setattr("pcode.browser.CHROME_CANDIDATES", names)
+    for name in names:
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(0o755)
+    assert live_chrome.browser_app() == ""
+    assert live_chrome.executable("") == str(tmp_path / "google-chrome")
+    (tmp_path / "google-chrome").unlink()
+    assert live_chrome.browser_app() == str(tmp_path / "microsoft-edge")  # Its logins are its own.
+
+
 def test_launch_follows_the_choice_with_a_profile_of_its_own(chosen_browser, tmp_path):
     from pcode import browser
 

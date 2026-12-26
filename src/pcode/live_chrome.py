@@ -36,9 +36,10 @@ def browser_app() -> str:
     # Not `load_preferences`, which skips what it can't read, and so would pick Chrome.
     chosen = read_preferences().get("live_browser_app")
     if chosen is None:
-        found = chrome_executable()
-        edge = found and _bundle_id(found) == "com.microsoft.edgemac"
-        return str(_bundle(found)) if edge else ""
+        found = chrome_executable() or ""
+        if _bundle_id(found) == "com.microsoft.edgemac":
+            return str(_bundle(found))
+        return found if Path(found).name.startswith("microsoft-edge") else ""
     if not isinstance(chosen, str) or not chosen.strip():
         raise ValueError("`live_browser_app` must be the path of a browser app.")
     return os.path.normpath(Path(chosen.strip()).expanduser())
@@ -76,7 +77,7 @@ def _bundle(executable: str | Path) -> Path | None:
 
 
 def _bundle_id(executable: str | Path) -> str:
-    if (app := _bundle(executable)) is None:
+    if not executable or (app := _bundle(executable)) is None:
         return ""
     info = _plist(app / "Contents" / "Info.plist")
     return str(info.get("CFBundleIdentifier") or "")

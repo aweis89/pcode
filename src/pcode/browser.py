@@ -74,8 +74,8 @@ def chrome_executable() -> str | None:
         if "/" in candidate:
             if Path(candidate).is_file():
                 return candidate
-        elif shutil.which(candidate):
-            return candidate
+        elif found := shutil.which(candidate):
+            return found
     return None
 
 
