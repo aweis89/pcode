@@ -28,6 +28,8 @@ PROMPT_HEADERS = {
     "conductor": "From Conductor",
     # A turn a finished background job started (`job_notices.WAKE_SOURCE`).
     "job": "Job finished",
+    # One the user handing the GUI Sandbox's apps back did (`app_control.HANDBACK_SOURCE`).
+    "handback": "App handed back",
     "schedule": "Scheduled follow-up",
 }
 

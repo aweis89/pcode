@@ -27,7 +27,7 @@ KINDS = ("question", "handover", "blocked", "incomplete", "info")
 ATTENTION_KINDS = frozenset({"question", "handover", "blocked", "incomplete"})
 ATTENTION_FILE = "attention.json"
 # What starts a turn, or joins one, with no answer in it (`Steer.source`).
-UNATTENDED_SOURCES = frozenset({"job", "schedule", "side"})
+UNATTENDED_SOURCES = frozenset({"job", "handback", "schedule", "side"})
 MAX_EVENT_AGE_SECONDS = 600.0
 MAX_OPTIONS = 6
 MAX_OPTION_CHARS = 120

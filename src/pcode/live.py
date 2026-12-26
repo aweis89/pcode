@@ -51,6 +51,7 @@ from pydantic_ai_harness.tool_output_limits import ToolOutputLimits
 
 from pcode import change_events, retries, session_changes, session_prs
 from pcode.agent import SideModel, is_unknown_model, worker_toolsets
+from pcode.app_control import AppControlNotes
 from pcode.aside import SideReply
 from pcode.background_delegation import AbandonedDelegations
 from pcode.compaction import (
@@ -2200,6 +2201,7 @@ class AgentRuntime:
                     # checkpoint, so a saved request carries the notices it
                     # was really sent with, as steering and compaction do.
                     JobNotices(self.jobs),
+                    AppControlNotes(),
                     AbandonedDelegations(context.abandoned_delegations),
                 ]
             )

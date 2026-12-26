@@ -12,6 +12,7 @@ from pcode.gui_sandbox import format_gui_error, gui_sandbox_capability
 from pcode.host import HostView
 from pcode.rpc import RemoteError
 
+CTX = SimpleNamespace(tool_call_id="c", capabilities={})
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 
 
@@ -31,7 +32,7 @@ def tools(recorder: Recorder) -> dict:
 
 
 def run(recorder: Recorder, name: str, *args, **kwargs):
-    return asyncio.run(tools(recorder)[name].function(*args, **kwargs))
+    return asyncio.run(tools(recorder)[name].function(CTX, *args, **kwargs))
 
 
 def test_capability_is_deferred_with_its_tools():
@@ -185,7 +186,7 @@ def test_failed_reply_comes_back_as_an_error_string():
         ({"code": "disabled"}, "Settings > Agents > GUI Sandbox"),
         ({"code": "not_allowed"}, "launched with `gui_launch`"),
         ({"code": "stale_ref"}, "`gui_tree` again"),
-        ({"code": "paused"}, "wait for them"),
+        ({"code": "paused"}, "Try again"),
         ({"code": "secure_field"}, "password fields"),
         ({"code": "no_app"}, "`gui_launch` first"),
         ({"code": "declined"}, "don't retry"),

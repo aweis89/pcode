@@ -4,6 +4,7 @@ import Foundation
 extension GUISandboxSession {
     func askInComposer(_ composer: ComposerSession) {
         isTurnRunning = { [weak composer] in composer?.isTurnRunning ?? false }
+        onUserControl = { [weak composer] in composer?.reportGUIControl($0.rawValue) }
         requestActivation = { [weak self, weak composer] decide in
             self?.ask(
                 in: composer, "Let the agent use the GUI Sandbox?",

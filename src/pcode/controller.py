@@ -29,6 +29,8 @@ from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
 from pcode.advisor import record as record_advisor
 from pcode.agents_commands import AgentsCommands
+from pcode.app_control import CONTROL as APP_CONTROL
+from pcode.app_control import HANDBACK_SOURCE
 from pcode.aside import (
     EFFORT_MARK,
     MODEL_MARK,
@@ -235,6 +237,7 @@ INTENTS = frozenset(
         "enable_all_mcp",
         "cancel_mcp",
         "set_live_browser",
+        "gui_control",
         "adjust_effort",
         "stop_jobs",
         "watch_job",
@@ -419,8 +422,10 @@ VIEW_CALLS = frozenset(
 transportable(Bridge)
 
 
-def wake_row(text: str) -> tuple[str, str]:
-    """The live row for a turn a finished job started: a badge, not an echo."""
+def wake_row(text: str, source: str = "") -> tuple[str, str]:
+    """The live row for a turn pcode started, for a finished job say: a badge, not an echo."""
+    if source == HANDBACK_SOURCE:
+        return "App handed back", "Continuing in the GUI Sandbox"
     return "Job finished", text.partition("\n")[0].partition(" Read ")[0]
 
 
@@ -1372,6 +1377,10 @@ class SessionController:
             with self.holds.take(HoldKind.COMMAND) as self._browser_hold:
                 return await live_browser_button.switch(self, bool(enabled))
 
+    def gui_control(self, event: str) -> None:
+        """What the user did with the GUI Sandbox's apps, from Pcode.app."""
+        APP_CONTROL.report(event)
+
     def manage_sandbox(self, argument: str) -> None:
         """`/sandbox` shows status; `on`/`off` toggles this session; `default on|off` saves."""
         from pcode import sandbox
@@ -1696,6 +1705,7 @@ class SessionController:
         self.turns.ask_to_stop(Stop.CTRL_C)
         self.turns.to_continue = False  # A turn stopped for a move stays stopped.
         self.clear_queue()
+        APP_CONTROL.settle()
         self.mcp_servers.drop_waiting_defaults()
         self.command_jobs.stop_waiting()
         self.refresh_busy()
@@ -2121,6 +2131,8 @@ class SessionController:
             else:
                 wake = mode == "wake"
                 provider_wake = mode == "provider_wake"
+                if not (wake or provider_wake):
+                    APP_CONTROL.settle()
                 if (
                     provider_wake
                     and not getattr(self.runtime, "has_provider_wake", lambda: False)()
@@ -2134,7 +2146,7 @@ class SessionController:
                         self._agent_label(), kind="system", detail="Continuing from background work"
                     )
                 elif wake:
-                    label, detail = wake_row(text)
+                    label, detail = wake_row(text, source)
                     self.activity.start_prompt(label, kind="system", detail=detail)
                 else:
                     self.activity.start_prompt(text)
@@ -2221,7 +2233,7 @@ class SessionController:
         source: str = "",
     ) -> bool:
         """Run a turn: `continuing` asks again from the last checkpoint, `wake` is one
-        a finished job started, and `provider_wake` drains unsolicited post-turn
+        a finished job or a hand-back started, and `provider_wake` drains unsolicited post-turn
         updates from a provider (`agy acp`) without sending a new prompt."""
         runtime = self.runtime
         continue_kind = ""
@@ -2248,7 +2260,7 @@ class SessionController:
         elif wake:
             # Scrollback already carries the job's summary line; the prompt is
             # pcode's, so it is labelled as system work rather than quoted.
-            label, detail = wake_row(text)
+            label, detail = wake_row(text, source)
             self.activity.start_prompt(label, kind="system", detail=detail)
         else:
             self.activity.start_prompt(text)
@@ -2567,6 +2579,8 @@ class SessionController:
                     from pcode.job_notices import WAKE_SOURCE
 
                     self.submit(prompt, "wake", source=WAKE_SOURCE)
+                elif self.turns.task is None and (prompt := APP_CONTROL.take_return()):
+                    self.submit(prompt, "wake", source=HANDBACK_SOURCE)
             # Refresh even while busy so the footer count stays current.
             if self.refresh_jobs() or changed:
                 self.view.redraw()

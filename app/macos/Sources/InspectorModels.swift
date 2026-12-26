@@ -919,7 +919,7 @@ final class InspectorState: ObservableObject {
     static let splitMinContainerWidth: CGFloat = 860
     static let minSplitWidth: CGFloat = 320
     static let defaultSplitFraction: CGFloat = 0.42
-    static let stageSplitFraction: CGFloat = 0.6
+    static let stageSplitFraction: CGFloat = 0.5
     static let minSplitFraction: CGFloat = 0.25
     static let maxSplitFraction: CGFloat = 0.72
 

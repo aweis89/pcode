@@ -62,6 +62,13 @@ struct TranscriptEventCard {
             }
             symbol = stopped.isEmpty ? "circle" : "stop.circle"
             action = "View output"
+        case "handback":
+            title = "App handed back"
+            symbol = "macwindow.on.rectangle"
+            action = "Show apps"
+            preview = ""
+            expanded = false
+            neutral = true
         case "schedule":
             title = "Scheduled follow-up"
             symbol = "clock"

@@ -23,6 +23,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         didSet {
             // Pausing refuses screenshots, so a recording can't carry on either.
             if paused { recorder?.finish(note: takenOver ? "The user took the app over." : "The user paused the agent.") }
+            if paused != oldValue { onUserControl?(paused ? .taken : .released) }
         }
     }
     /// The recording under way, or an ended one the agent hasn't collected yet.
@@ -39,6 +40,9 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         self.isShown = isShown
         show()
     }
+    /// What the user does with the apps, for the session's host to tell the agent.
+    enum UserControl: String { case used, taken, released }
+    var onUserControl: ((UserControl) -> Void)?
     /// The user brought the apps to their own display; the sweep leaves them there.
     @Published var takenOver = false
     @Published var activation: Activation = .unasked
@@ -55,7 +59,10 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     private(set) lazy var surface = GUISandboxSurface(session: self)
 
     func userActed() {
-        if !userDriving { userDriving = true }
+        if !userDriving {
+            userDriving = true
+            onUserControl?(.used)
+        }
         if let userStops { return userStops.fireDate = Date(timeIntervalSinceNow: Self.userHold) }
         let timer = Timer(timeInterval: Self.userHold, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -133,6 +140,9 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         // However the last app went, nothing is left to record.
         if apps.isEmpty {
             recorder?.finish(note: "The app is gone.")
+            // Hand Back went with it, and the agent would wait for that for ever.
+            takenOver = false
+            paused = false
             // Still watching: closing the empty tab then says nothing about the next app.
             if isShown() { introduced = false }
         }

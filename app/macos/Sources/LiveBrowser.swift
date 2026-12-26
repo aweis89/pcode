@@ -1211,6 +1211,11 @@ enum LiveBrowserScripts {
 }
 
 extension ComposerSession {
+    /// Tell the host what the user did with the GUI Sandbox's apps. An older one just refuses.
+    func reportGUIControl(_ event: String) {
+        client?.request("gui_control", [event]) { _, _ in }
+    }
+
     /// Open or quit the session's live browser. `completion` gets nil on success, else why not.
     func setLiveBrowser(_ open: Bool, completion: @escaping @MainActor (String?) -> Void) {
         guard let client, connection == .attached else {

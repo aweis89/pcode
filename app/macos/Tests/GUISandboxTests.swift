@@ -431,6 +431,22 @@ struct GUISandboxLifecycleTests {
         #expect(display.isLingering)
     }
 
+    @Test @MainActor func theHostHearsWhoHasTheApps() {
+        let session = GUISandboxSession(id: "s", directory: "/tmp")
+        var heard: [GUISandboxSession.UserControl] = []
+        session.onUserControl = { heard.append($0) }
+        session.admit(.max, name: "app")
+        session.userActed()
+        session.userActed()  // Still the same visit.
+        session.paused = true
+        session.paused = true
+        #expect(heard == [.used, .taken])
+        // The last app going takes Hand Back with it: nobody could end the wait.
+        session.takenOver = true
+        session.forget(.max)
+        #expect(!session.paused && !session.takenOver && heard == [.used, .taken, .released])
+    }
+
     @Test @MainActor func disabledSandboxRefusesEverythingButStatus() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)

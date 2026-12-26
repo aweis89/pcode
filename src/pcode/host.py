@@ -711,6 +711,9 @@ class _Client:
         self.host.push_state()
         return result
 
+    def gui_control(self, event: str) -> None:
+        self.host.controller.gui_control(event)
+
     def adjust_effort(self, direction: int) -> None:
         self.host.controller.effort.adjust(direction)
         self.host.controller.view.session_changed()
@@ -881,10 +884,13 @@ class HostView:
         continue_kind: str = "",
         source: str = "",
     ) -> None:
+        from pcode.app_control import HANDBACK_SOURCE
         from pcode.job_notices import WAKE_SOURCE
 
         # A job wake-up's prompt is pcode's notice, never the session's last prompt.
-        self._host.turn_began("" if continuation or source == WAKE_SOURCE else text)
+        self._host.turn_began(
+            "" if continuation or source in (WAKE_SOURCE, HANDBACK_SOURCE) else text
+        )
         kwargs: dict = {"echo": echo}
         if continuation:
             kwargs["continuation"] = True

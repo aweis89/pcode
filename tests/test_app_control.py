@@ -1,0 +1,142 @@
+"""The user taking the GUI Sandbox's apps over and handing them back."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from pydantic_ai import Agent
+from pydantic_ai.models.function import FunctionModel
+
+from pcode import app_control, gui_sandbox
+from pcode.app import PreviewApp
+from pcode.app_control import HANDBACK_SOURCE, RETURNED, TAKEN, USED, AppControl, AppControlNotes
+from pcode.ext import ExtensionUI
+from pcode.gui_sandbox import gui_sandbox_capability
+from pcode.steering import Steering
+
+
+@pytest.fixture
+def control(monkeypatch):
+    control = AppControl()
+    for where in (app_control, gui_sandbox):
+        monkeypatch.setattr(where, "CONTROL", control)
+    monkeypatch.setattr("pcode.controller.APP_CONTROL", control)
+    monkeypatch.setattr(gui_sandbox, "_POLL_SECONDS", 0.001)
+    return control
+
+
+class App:
+    """An app the user holds until `status` has been asked `polls` times."""
+
+    def __init__(self, polls: float) -> None:
+        self.polls = polls
+        self.done: list[str] = []
+
+    async def __call__(self, action, params=None):
+        if action == "status":
+            self.polls -= 1
+            return {"ok": True, "paused": self.polls > 0}
+        if self.polls > 0:
+            return {"ok": False, "code": "paused", "error": "The user took over."}
+        self.done.append(action)
+        return {"ok": True, "message": "Done.", "tree": "@g1 AXButton", "count": 1}
+
+
+def call(app, name, *args, pending=lambda: False, **kwargs):
+    pcode = SimpleNamespace(id="ext.gui_sandbox", ui=ExtensionUI(gui_action=app))
+    tool = gui_sandbox_capability(pcode).get_toolset().tools[name]
+    ctx = SimpleNamespace(tool_call_id="c", capabilities={"s": Steering(lambda: [], pending)})
+    return asyncio.run(asyncio.wait_for(tool.function(ctx, *args, **kwargs), timeout=10))
+
+
+def test_looking_waits_for_the_hand_back(control):
+    app = App(polls=3)
+    assert "@g1" in call(app, "gui_tree")
+    assert app.done == ["tree"]
+
+
+def test_a_click_meant_for_what_was_there_before_is_not_made(control):
+    app = App(polls=3)
+    assert call(app, "gui_click", ref="@g3").startswith("Nothing was done")
+    assert app.done == []
+
+
+def test_a_message_ends_the_wait_and_the_hand_back_then_carries_on(control):
+    control.report("taken")
+    app = App(polls=float("inf"))
+    assert "sent a message" in call(app, "gui_tree", pending=lambda: True)
+    assert control.take_return() is None
+    control.report("released")
+    assert control.take_return() == RETURNED
+    assert control.take_return() is None and control.take_note() is None
+
+
+def test_a_hand_back_the_agent_was_not_waiting_for_starts_nothing(control):
+    control.report("taken")
+    assert control.take_note() == TAKEN
+    control.report("released")
+    assert control.take_return() is None
+
+
+@pytest.mark.parametrize("released_first", [True, False])
+def test_a_stop_or_another_request_forgets_the_wait(control, released_first):
+    control.report("taken")
+    control.gave_up_waiting()
+    if released_first:
+        control.report("released")
+        control.settle()
+    else:
+        control.settle()
+        control.report("released")
+    assert control.take_return() is None
+    assert control.take_note() == USED
+
+
+def test_use_is_mentioned_once_until_the_agent_acts_again(control):
+    control.report("used")
+    assert control.take_note() == USED
+    control.report("used")
+    assert control.take_note() is None
+    control.acted()
+    assert control.take_note() is None  # It has looked since.
+    control.report("used")
+    assert control.take_note() == USED
+
+
+def test_an_event_from_a_newer_app_is_refused(control):
+    with pytest.raises(ValueError, match="Unknown"):
+        control.report("shaken")
+
+
+def test_the_note_goes_with_the_next_request_and_stays_in_the_history(control):
+    async def model(messages, info):
+        from pydantic_ai.messages import ModelResponse, TextPart
+
+        return ModelResponse([TextPart("ok")])
+
+    control.report("used")
+    agent = Agent(FunctionModel(model), capabilities=[AppControlNotes()])
+    result = asyncio.run(agent.run("What is on the display?"))
+    parts = [part.content for part in result.all_messages()[0].parts]
+    assert parts == ["What is on the display?", USED]
+
+
+def test_an_idle_session_carries_on_when_the_app_comes_back(control, monkeypatch):
+    async def scenario():
+        controller = PreviewApp(model="test:local").controller
+        sent = []
+        monkeypatch.setattr(controller, "submit", lambda *a, **kw: sent.append((a, kw)))
+        controller.open_queue()
+        controller.gui_control("taken")
+        control.gave_up_waiting()
+        watch = asyncio.create_task(controller.watch_jobs())
+        await asyncio.sleep(0.05)
+        assert sent == []
+        controller.gui_control("released")
+        async with asyncio.timeout(5):
+            while not sent:
+                await asyncio.sleep(0.05)
+        watch.cancel()
+        assert sent == [((RETURNED, "wake"), {"source": HANDBACK_SOURCE})]
+
+    asyncio.run(scenario())

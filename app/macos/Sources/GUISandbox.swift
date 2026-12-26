@@ -305,6 +305,7 @@ final class GUISandbox: ObservableObject {
         return [
             "ok": true,
             "enabled": enabled,
+            "paused": session.paused || session.userDriving,
             "accessibility": Self.hasAccessibility,
             "screen_recording": VirtualDisplayCapture.hasScreenRecording,
             "display_active": display.isActive,

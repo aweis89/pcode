@@ -392,6 +392,8 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                     let agent = TranscriptEventTarget.worker(id, in: pane.agentsStore.agents)
                     if agent == nil { state.activityFilter = .agents }
                     state.openAgent(callID: agent?.id, focusAnswer: source == "worker_question")
+                case "handback":
+                    state.selectTab(.gui)
                 case "schedule":
                     guard let workspace = pane.commandWorkspace else { return }
                     let path = workspace.projectPath(for: pane)

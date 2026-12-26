@@ -84,7 +84,14 @@ passes the user's mouse and keys on. It shares `LiveStage.swift` with the
 - A click goes through `GUIGuards.owner` like the agent's: only apps this session launched.
   The secure-field rule is the agent's alone, so the user can type a password.
 - The user's input holds the agent's next action for 2.5 s (`userActed`). **Take Over**
-  sets `paused`; **Move to My Screen** is the older `takeOver`.
+  sets `paused`; **Move to My Screen** is the older `takeOver`. When the last app goes, so
+  does Hand Back, so `forget` clears both.
+- A tool refused with `paused` polls `status` until the user is done or sends a message
+  (`gui_sandbox._call`). A look then goes ahead; a click or key does not, since it was meant
+  for what the agent saw before.
+- App to host: `gui_control("used" | "taken" | "released")`, kept in `app_control.py`. The model
+  hears of it at its next request. Hand Back starts a turn (`source: "handback"`) only if a
+  message had ended the agent's wait, and not after Stop or another request.
 - Keys are copies of the real events. An input method composes in Pcode's window, not the
   app's, so composed text doesn't get through.
 
@@ -123,7 +130,7 @@ full access once.
 
 | action | params | success reply |
 | --- | --- | --- |
-| `status` | `{}` | `enabled, accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
+| `status` | `{}` | `enabled, paused, accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
 | `launch` | `target: str, args: [str]` | `pid, name, windows: int, message` |
 | `screenshot` | `{}` (only the session's own windows are captured) | `png_base64, width, height, message` |
 | `record` | `on: bool` (false collects the recording, even one that already ended) | `message`; when off also `path, seconds` |

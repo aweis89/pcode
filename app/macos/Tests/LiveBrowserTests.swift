@@ -307,7 +307,7 @@ import Testing
         state.selectTab(.activity)
         let list = state.splitFraction
         state.selectTab(.live)
-        #expect(state.isOpen && state.splitFraction > list)
+        #expect(state.isOpen && state.splitFraction == 0.5 && list < 0.5)
         // Put away, it is what the panel comes back to.
         state.close()
         #expect(state.activeTab == .live)

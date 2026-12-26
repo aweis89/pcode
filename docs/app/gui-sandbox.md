@@ -113,11 +113,11 @@ request.
 ## Watching and taking over
 
 While a session has apps on the display, **Apps** in the title bar shows them live. Click, scroll and type in an app right there; the agent waits
-until you stop. The picture streams only while the tab is showing.
+until you stop, and is told you used the app, so it takes a fresh look. The picture streams only while the tab is showing.
 
 | Control | What it does |
 | --- | --- |
-| **Take Over** | Keeps the agent off the apps, including screenshots and recordings, until you press **Hand Back**. |
+| **Take Over** | Keeps the agent off the apps, including screenshots and recordings, until you press **Hand Back**. What it was about to do waits, then it looks again and carries on, even if a message from you ended its turn meanwhile. |
 | **… > Move to My Screen** | Brings the session's apps to your main display and keeps the agent off. **Bring It Back** returns them. |
 | **… > Rescue All Windows** | Brings every GUI Sandbox window to your main display. Also in Settings. |
 

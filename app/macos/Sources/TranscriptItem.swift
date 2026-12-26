@@ -72,7 +72,7 @@ struct TranscriptItem: Identifiable, Equatable {
     /// false for side prompts, steering/`!command` prompts, and local pre-attach stand-ins.
     let isMainTurnPrompt: Bool
     /// Origin of this prompt (`""` for user, `"side"` for `/btw`, `"conductor"` for Conductor,
-    /// `"job"` for a finished background job, `"schedule"` for a scheduled follow-up).
+    /// `"job"` for a finished background job, `"handback"` for the GUI Sandbox's apps, `"schedule"` for a scheduled follow-up).
     let promptSource: String
     /// True when this main-thread prompt or steering message originated from a side thread
     /// (tinted like a side thread with a "From side thread" header while keeping main-turn actions).
@@ -84,6 +84,7 @@ struct TranscriptItem: Identifiable, Equatable {
         case "conductor": return "From Conductor"
         // pcode wrote this prompt, not the user: label it so it never reads as theirs.
         case "job": return "Job finished"
+        case "handback": return "App handed back"
         case "schedule": return "Scheduled follow-up"
         case "worker": return "Worker report"
         case "worker_question": return "Worker question"

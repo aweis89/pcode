@@ -207,6 +207,12 @@ extension TranscriptTests {
         #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
     }
 
+    @Test func aHandedBackAppIsNotTheUsersPrompt() throws {
+        let card = try #require(TranscriptEventCard(source: "handback", text: "[pcode] The user handed the apps back."))
+        #expect(card.title == "App handed back" && card.preview.isEmpty && !card.expanded)
+        #expect(ConversationTree.isAutomatic(source: "handback") && !ConversationTree.isAutomatic(source: ""))
+    }
+
     @Test func jobCardsNameAnExitCodeWithoutCallingItAFailure() throws {
         func card(_ text: String) throws -> TranscriptEventCard {
             let card = try #require(TranscriptEventCard(source: "job", text: text))

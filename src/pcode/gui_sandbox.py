@@ -5,15 +5,16 @@ display, the per-session allowlist and the user's approval. The protocol
 (actions, params, replies, error codes) is `dev/gui-sandbox.md`.
 """
 
-from __future__ import annotations
-
+import asyncio
 import base64
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
 from pcode.agent_redact import sanitize_agent_text
+from pcode.app_control import CONTROL
 from pcode.images import unsendable
+from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 
 DESCRIPTION = (
     "Launch and drive macOS dev apps on a private virtual display owned by Pcode.app "
@@ -26,7 +27,8 @@ Pcode.app, so you can test them without touching the user's screen. Start an app
 with `gui_launch`, then loop: `gui_screenshot` to see it, `gui_tree` to get \
 element refs (`@gN`), and act with `gui_click`, `gui_type`, `gui_press` or \
 `gui_scroll`. Prefer refs over coordinates, and fetch a fresh tree after the UI \
-changes. To show the user what you built or tested, record it: `gui_record` with \
+changes. The user can use the apps too, or take them over: your actions then wait \
+until they hand them back. To show the user what you built or tested, record it: `gui_record` with \
 `start`, act it out, then `stop`, and put the saved video in your final answer. \
 Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
 apps you launched in this session can be targeted; never try to reach other apps. \
@@ -38,6 +40,20 @@ Button = Literal["left", "right", "middle"]
 Modifier = Literal["cmd", "shift", "option", "control", "fn"]
 MaxNodes = Annotated[int, Field(ge=1, le=400)]
 Clicks = Annotated[int, Field(ge=1, le=3)]
+
+# What acts on the app as the agent last saw it, so never after the user has had it.
+_INPUT = frozenset({"click", "type", "press", "scroll"})
+_POLL_SECONDS = 0.5
+
+_STILL_THEIRS = (
+    "Nothing was done: the user has taken over the app, and sent a message before handing it back. "
+    "Do what the message says. If you need the app for it, tell them you are waiting for "
+    "**Hand Back** and end your turn; you are told when they press it."
+)
+_HANDED_BACK = (
+    "Nothing was done: the user was using the app, and has just let you have it back. Take a "
+    "fresh look with `gui_tree` or `gui_screenshot`, then act on what you see."
+)
 
 _PERMISSION_NAMES = {"accessibility": "Accessibility", "screen_recording": "Screen Recording"}
 
@@ -70,7 +86,7 @@ def format_gui_error(result: dict[str, Any]) -> str:
             "declined": "The user declined the GUI Sandbox for this session; don't retry.",
             "not_allowed": "Only apps launched with `gui_launch` in this session can be targeted.",
             "stale_ref": "Call `gui_tree` again for fresh refs.",
-            "paused": "The user paused you or took over the app; stop and wait for them.",
+            "paused": "Try again in a moment.",
             "secure_field": (
                 "Never type into password fields; ask the user to enter it themselves."
             ),
@@ -95,22 +111,42 @@ def _show_recording(result: dict[str, Any]) -> str:
 
 def gui_sandbox_capability(pcode: Any):
     """Capability with the `gui_*` tools, sending each action through `pcode.ui.gui_action`."""
-    from pydantic_ai import BinaryContent, ToolReturn
+    from pydantic_ai import BinaryContent, RunContext, ToolReturn
     from pydantic_ai.capabilities import Capability
 
-    async def _call(action: str, **params: Any) -> dict[str, Any] | str:
+    async def _handed_back() -> None:
+        # `status` answers whoever has the app, and touches nothing (a `tree` replaces refs).
+        while (await pcode.ui.gui_action("status", {})).get("paused"):
+            await asyncio.sleep(_POLL_SECONDS)
+
+    async def _call(ctx, action: str, **params: Any) -> dict[str, Any] | str:
         """Send an action with unset params dropped; a failure comes back worded."""
         sent = {k: v for k, v in params.items() if v is not None}
+        since = steering_mark(ctx)
         result = await pcode.ui.gui_action(action, sent)
-        return result if result.get("ok") else format_gui_error(result)
+        if result.get("code") == "paused":
+            try:
+                await wait_unless_steered(ctx, _handed_back(), since=since)
+            except WaitEnded:
+                CONTROL.gave_up_waiting()
+                return _STILL_THEIRS
+            if action in _INPUT:
+                return _HANDED_BACK
+            result = await pcode.ui.gui_action(action, sent)
+        if not result.get("ok"):
+            return format_gui_error(result)
+        CONTROL.acted()
+        return result
 
-    async def _message(action: str, default: str, **params: Any) -> str:
-        result = await _call(action, **params)
+    async def _message(ctx, action: str, default: str, **params: Any) -> str:
+        result = await _call(ctx, action, **params)
         if isinstance(result, str):
             return result
         return sanitize_agent_text(str(result.get("message") or "")) or default
 
-    async def gui_launch(app_path_or_bundle: str, args: list[str] | None = None) -> str:
+    async def gui_launch(
+        ctx: RunContext, app_path_or_bundle: str, args: list[str] | None = None
+    ) -> str:
         """Launch an app on the GUI Sandbox's virtual display (always a new instance).
 
         Args:
@@ -118,7 +154,7 @@ def gui_sandbox_capability(pcode: Any):
                 `simulator` (iOS Simulator, when the user allows it).
             args: Command-line arguments for the app.
         """
-        result = await _call("launch", target=app_path_or_bundle, args=args or [])
+        result = await _call(ctx, "launch", target=app_path_or_bundle, args=args or [])
         if isinstance(result, str):
             return result
         name = sanitize_agent_text(str(result.get("name") or app_path_or_bundle))
@@ -128,9 +164,9 @@ def gui_sandbox_capability(pcode: Any):
         )
         return f"{line} {message}".rstrip()
 
-    async def gui_screenshot() -> Any:
+    async def gui_screenshot(ctx: RunContext) -> Any:
         """Capture the virtual display as a 1440x810 PNG, the space all coordinates use."""
-        result = await _call("screenshot")
+        result = await _call(ctx, "screenshot")
         if isinstance(result, str):
             return result
         encoded = result.get("png_base64")
@@ -149,7 +185,7 @@ def gui_sandbox_capability(pcode: Any):
             content=[BinaryContent(data=png, media_type="image/png")],
         )
 
-    async def gui_record(action: Literal["start", "stop"]) -> str:
+    async def gui_record(ctx: RunContext, action: Literal["start", "stop"]) -> str:
         """Record a video of your apps on the virtual display, to show the user.
 
         Clicks, keys and scrolling are marked on the video and still stretches are
@@ -157,13 +193,13 @@ def gui_sandbox_capability(pcode: Any):
         file. Only record what is worth watching: get the app ready first, then
         record the part that matters.
         """
-        result = await _call("record", on=action == "start")
+        result = await _call(ctx, "record", on=action == "start")
         if isinstance(result, str):
             return result
         message = sanitize_agent_text(str(result.get("message") or "")) or "Done."
         return f"{message}{_show_recording(result)}"
 
-    async def gui_tree(query: str | None = None, max_nodes: MaxNodes = 120) -> str:
+    async def gui_tree(ctx: RunContext, query: str | None = None, max_nodes: MaxNodes = 120) -> str:
         """List the launched apps' accessibility elements with `@gN` refs.
 
         Bounds are `[x,y wxh]` in the 1440x810 screenshot's pixels. Refs are valid
@@ -173,7 +209,7 @@ def gui_sandbox_capability(pcode: Any):
             query: Text to filter elements by.
             max_nodes: Maximum number of elements to return.
         """
-        result = await _call("tree", query=query, max_nodes=max_nodes)
+        result = await _call(ctx, "tree", query=query, max_nodes=max_nodes)
         if isinstance(result, str):
             return result
         tree = sanitize_agent_text(str(result.get("tree") or "")) or "(no elements)"
@@ -182,6 +218,7 @@ def gui_sandbox_capability(pcode: Any):
         return tree
 
     async def gui_click(
+        ctx: RunContext,
         ref: str | None = None,
         x: int | None = None,
         y: int | None = None,
@@ -204,9 +241,13 @@ def gui_sandbox_capability(pcode: Any):
             return "Error: give either ref or x and y, not both."
         if ref is None and (x is None or y is None):
             return "Error: give a ref from `gui_tree`, or both x and y."
-        return await _message("click", "Clicked.", ref=ref, x=x, y=y, button=button, clicks=clicks)
+        return await _message(
+            ctx, "click", "Clicked.", ref=ref, x=x, y=y, button=button, clicks=clicks
+        )
 
-    async def gui_type(text: str, ref: str | None = None, submit: bool = False) -> str:
+    async def gui_type(
+        ctx: RunContext, text: str, ref: str | None = None, submit: bool = False
+    ) -> str:
         """Type text into the focused element, or into the `@gN` ref given.
 
         Args:
@@ -215,18 +256,18 @@ def gui_sandbox_capability(pcode: Any):
                 field's old text is replaced; a text area keeps its text.
             submit: Press Return afterwards.
         """
-        return await _message("type", "Typed.", text=text, ref=ref, submit=submit)
+        return await _message(ctx, "type", "Typed.", text=text, ref=ref, submit=submit)
 
-    async def gui_press(key: str, modifiers: list[Modifier] | None = None) -> str:
+    async def gui_press(ctx: RunContext, key: str, modifiers: list[Modifier] | None = None) -> str:
         """Press a key, optionally with modifiers (e.g. key `s` with `["cmd"]`).
 
         Args:
             key: A key name such as `return`, `escape`, `tab`, `left`, `f5`, or a character.
             modifiers: Modifier keys held during the press.
         """
-        return await _message("press", "Pressed.", key=key, modifiers=modifiers or [])
+        return await _message(ctx, "press", "Pressed.", key=key, modifiers=modifiers or [])
 
-    async def gui_scroll(x: int, y: int, dx: int = 0, dy: int = 0) -> str:
+    async def gui_scroll(ctx: RunContext, x: int, y: int, dx: int = 0, dy: int = 0) -> str:
         """Scroll at x, y (pixels in the 1440x810 screenshot); positive dy scrolls down.
 
         Args:
@@ -235,11 +276,11 @@ def gui_sandbox_capability(pcode: Any):
             dx: Horizontal scroll amount in pixels.
             dy: Vertical scroll amount in pixels.
         """
-        return await _message("scroll", "Scrolled.", x=x, y=y, dx=dx, dy=dy)
+        return await _message(ctx, "scroll", "Scrolled.", x=x, y=y, dx=dx, dy=dy)
 
-    async def gui_close(pid: int | None = None) -> str:
+    async def gui_close(ctx: RunContext, pid: int | None = None) -> str:
         """Quit an app you launched, or all of this session's apps when pid is omitted."""
-        result = await _call("close", pid=pid)
+        result = await _call(ctx, "close", pid=pid)
         if isinstance(result, str):
             return result
         message = sanitize_agent_text(str(result.get("message") or ""))

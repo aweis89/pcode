@@ -57,9 +57,9 @@ struct ConversationTurnNode: Identifiable, Equatable, Sendable {
     var toolAfterResponse = false
     /// When the turn ended (the journal record's `time`); nil while it runs or streams live.
     var endedAt: Date? = nil
-    /// A finished job started this turn (`source: "job"`), so its prompt is pcode's notice
-    /// and not something the user asked.
-    var startedByJob = false
+    /// pcode started this turn, for a finished job or the user handing an app back, so its
+    /// prompt is pcode's notice and not something the user asked.
+    var startedByPcode = false
     /// What the turn told the user along the way, oldest first. The last can be the final
     /// answer itself. Read from the journal only: live events don't say where a response ends.
     private(set) var replies: [TurnReply] = []
@@ -78,7 +78,7 @@ struct ConversationTurnNode: Identifiable, Equatable, Sendable {
     private var askedSource = ""
 
     /// Whether the session went on by itself here: a job or a worker reported back.
-    var isAutomatic: Bool { startedByJob || continuationKind == .background }
+    var isAutomatic: Bool { startedByPcode || continuationKind == .background }
     /// Whether this turn worked on a request, so that how it ended is how the request stands:
     /// not a report that came in on its own, nor another wording of an answer already given.
     var drivesRequest: Bool { !isAutomatic && continuationKind != .regenerate }
@@ -455,7 +455,7 @@ struct ConversationTree: Equatable, Sendable {
                 editCount: 0,
                 order: insertionOrder.count
             )
-            node.startedByJob = isMain && record["source"] as? String == "job"
+            node.startedByPcode = isMain && Self.isAutomatic(source: record["source"] as? String)
             if nodesByID[id] == nil {
                 insertionOrder.append(id)
             }
@@ -588,7 +588,7 @@ struct ConversationTree: Equatable, Sendable {
             existing.status = .running
             existing.continuation = continuationKind != nil
             existing.continuationKind = continuationKind
-            existing.startedByJob = !isSide && source == "job"
+            existing.startedByPcode = !isSide && Self.isAutomatic(source: source)
             nodesByID[id] = existing
             if !isSide { activeID = id }
             return
@@ -609,7 +609,7 @@ struct ConversationTree: Equatable, Sendable {
             editCount: 0,
             order: insertionOrder.count
         )
-        node.startedByJob = !isSide && source == "job"
+        node.startedByPcode = !isSide && Self.isAutomatic(source: source)
         insertionOrder.append(id)
         nodesByID[id] = node
         if !isSide {
@@ -640,6 +640,8 @@ struct ConversationTree: Equatable, Sendable {
         if (incrementTools || incrementEdits), !node.response.isEmpty { node.toolAfterResponse = true }
         nodesByID[id] = node
     }
+
+    static func isAutomatic(source: String?) -> Bool { source == "job" || source == "handback" }
 
     /// A journal record's `time` (ISO 8601 with microseconds, as Python's `isoformat` writes it).
     static func journalTime(_ record: [String: Any]) -> Date? {
@@ -1185,7 +1187,7 @@ final class ConversationTreeStore: ObservableObject {
                             prompt: liveNode.prompt,
                             isSide: liveNode.isSide,
                             continuation: liveNode.continuationKind,
-                            source: liveNode.startedByJob ? "job" : ""
+                            source: liveNode.startedByPcode ? "job" : ""
                         )
                         next.updateLiveTurn(
                             id: liveID,
