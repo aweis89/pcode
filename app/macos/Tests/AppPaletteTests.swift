@@ -94,6 +94,7 @@ struct AppPaletteTests {
         ("claude@work:opus", .ember),
         ("grok:claude-sonnet-5-6", .ember),
         ("openrouter:anthropic/claude-opus-5.6", .ember),
+        ("bedrock:us.anthropic.claude-opus-5-6", .ember),
         ("openai-codex:gpt-6.2-sol", .jade),
         ("openai:o3", .jade),
         ("antigravity:gemini-4-neon", .cobalt),
@@ -104,7 +105,7 @@ struct AppPaletteTests {
     }
 
     /// A gateway's name says nothing about whose model it serves.
-    @Test(arguments: ["grok:composer-2.5", "antigravity:mystery", "openai-chat:deepseek-v4", "ollama:qwen3", "auto", ""])
+    @Test(arguments: ["grok:composer-2.5", "antigravity:mystery", "openai-chat:deepseek-v4", "ollama:qwen3-claude-distill", "auto", ""])
     func otherModelsKeepThePickedPalette(model: String) {
         #expect(AppPalette.matching(model: model) == nil)
     }
@@ -139,6 +140,10 @@ struct AppPaletteTests {
                 background: dark ? .black : .white, foreground: dark ? .white : .black, palette: palette)
             #expect(theme.accent == palette.color(.accent))
             #expect(ThinkingCardView.thinkingTheme(theme).palette == palette)
+            let transcript = TranscriptScrollView(theme: .make(background: .black, foreground: .white))
+            transcript.transcriptDocumentView.updateAppearance(
+                typography: Typography.shared.snapshot, theme: theme)
+            #expect(transcript.transcriptDocumentView.reveals.look.params.tintColor == palette.color(.accent))
         }
     }
 

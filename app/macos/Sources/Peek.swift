@@ -2339,6 +2339,8 @@ struct PeekOverlay: View {
                                 showsWords: showsWords, onShow: { peek.engage() })
                         }
                     }
+                    // Outside the session's colours, as a live card's header is.
+                    .pcodePalette()
                     forkFamily(of: target)
                 },
                 onForkFromTurn: { turnID, turnNumber, excerpt in

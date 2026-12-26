@@ -674,7 +674,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         let revealPrefs = TranscriptPreferences.shared
         self.transcriptDocumentView.reveals.look = .init(
             effect: revealPrefs.revealEffect,
-            params: .effective(for: revealPrefs.revealEffect, tuned: revealPrefs.revealParams),
+            params: .effective(for: revealPrefs.revealEffect, tuned: revealPrefs.revealParams, accent: theme.accent),
             appliesToBlocks: revealPrefs.revealEffectOnBlocks)
         super.init(frame: .zero)
 
@@ -802,7 +802,8 @@ final class TranscriptScrollView: VirtualizedScrollView {
                 let effect = RevealEffect.from(blurRise: blur, edgeTint: tint)
                 let doc = self.transcriptDocumentView
                 doc.reveals.look = .init(
-                    effect: effect, params: .effective(for: effect, tuned: params), appliesToBlocks: onBlocks)
+                    effect: effect, params: .effective(for: effect, tuned: params, accent: doc.theme.accent),
+                    appliesToBlocks: onBlocks)
             }
     }
 

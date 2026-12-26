@@ -161,25 +161,25 @@ struct CardPalette: Equatable {
     var field: Color { foreground.color.opacity(isLight ? 0.06 : 0.08) }
     var separator: Color { foreground.color.opacity(isLight ? 0.10 : 0.09) }
 
-    /// From the app's Ghostty config, remembered until the config changes.
+    /// From the app's Ghostty config, remembered until the config changes. `palette` is the
+    /// session's, for a card inside one.
     static func of(_ config: Ghostty.Config, in palette: AppPalette? = nil) -> CardPalette {
-        let appPalette = palette ?? .current
-        let cached = cacheLock.withLock { cache }
-        // Resolve dynamic AppKit colours outside the lock. Don't read the Ghostty
-        // palette again unless the config or the system accent actually changed.
-        if let cached, cached.config === config,
-           cached.accent == systemAccent(isLight: cached.palette.isLight, in: appPalette) {
-            return cached.palette
-        }
+        let palette = palette ?? .current
+        let cached = cacheLock.withLock { cache?.config === config ? cache?.cards[palette.id] : nil }
+        if let cached { return cached }
+        // Resolve dynamic AppKit colours outside the lock.
         let base = PickTheme.Base(config)
-        let accent = systemAccent(isLight: base.background.luminance > 0.4, in: appPalette)
-        let palette = CardPalette(
-            base: base, border: ThemeRGB(config.splitDividerColor), systemAccent: accent)
-        cacheLock.withLock { cache = (config, accent, palette) }
-        return palette
+        let card = CardPalette(
+            base: base, border: ThemeRGB(config.splitDividerColor),
+            systemAccent: systemAccent(isLight: base.background.luminance > 0.4, in: palette))
+        cacheLock.withLock {
+            if cache?.config !== config { cache = (config, [:]) }
+            cache?.cards[palette.id] = card
+        }
+        return card
     }
 
-    /// The Mac's accent colour as it draws in a light or dark card, if it resolves to sRGB.
+    /// The palette's accent as it draws in a light or dark card, if it resolves to sRGB.
     static func systemAccent(isLight: Bool, in palette: AppPalette) -> ThemeRGB? {
         var resolved: ThemeRGB?
         NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
@@ -192,7 +192,7 @@ struct CardPalette: Equatable {
     }
 
     private static let cacheLock = NSLock()
-    private static var cache: (config: Ghostty.Config, accent: ThemeRGB?, palette: CardPalette)?
+    private static var cache: (config: Ghostty.Config, cards: [String: CardPalette])?
 }
 
 // MARK: - Type

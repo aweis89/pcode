@@ -4336,6 +4336,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard needsRemeasure || themeChanged else { return }
         typography = newTypography
         theme = newTheme
+        if themeChanged { reveals.look.params.tintColor = newTheme.accent }
         appearanceGeneration &+= 1
         clearAttributedCache()
         let nsAppearance = NSAppearance(named: newTheme.isDark ? .darkAqua : .aqua)

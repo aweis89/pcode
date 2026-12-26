@@ -5,11 +5,11 @@ extension AppPalette {
     /// Nil for a model without a match, which keeps the palette picked in Settings.
     static func matching(model spec: String) -> AppPalette? {
         let parts = SessionMetadataDisplay.splitModel(spec.lowercased())
-        // By name first: one gateway serves many makers' models.
-        for word in parts.name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
-            if let family = families.first(where: { $0.prefixes.contains { word.hasPrefix($0) } }) {
-                return family.palette
-            }
+        // By name first: one gateway serves many makers' models. Only how it starts, after any
+        // `vendor/` or `vendor.`: `qwen3-claude-distill` is a Qwen.
+        let start = parts.name.split(separator: "/").last?.prefix { $0 != "-" }.split(separator: ".").last ?? ""
+        if let family = families.first(where: { $0.prefixes.contains { start.hasPrefix($0) } }) {
+            return family.palette
         }
         // Then a provider that serves only its maker's, for names like `opus` or `o3`.
         switch parts.provider?.prefix(while: { $0 != "@" }) {
