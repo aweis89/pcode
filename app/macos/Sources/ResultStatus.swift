@@ -105,7 +105,8 @@ struct ResultReplies: View {
                             ResultMarkdown(
                                 markdown: reply.markdown, typography: typography.snapshot,
                                 background: theme.background, foreground: theme.foreground,
-                                isDark: theme.isDark, directory: directory, openFile: openFile)
+                                isDark: theme.isDark, directory: directory, openFile: openFile,
+                                palette: theme.palette)
                                 .equatable()
                                 .padding(.leading, 16)
                                 .padding(.bottom, 8)

@@ -57,6 +57,19 @@ struct AppCanvasTests {
     }
 
     /// Soft Dark is Dark inside out: its session is about Dark's sidebar, and the reverse.
+    /// "Match model" draws a session's palette on whatever canvas was picked.
+    @Test func modelPalettesReadOnEveryCanvas() {
+        for palette in [AppPalette.ember, .jade, .cobalt, .graphite] {
+            for canvas in Self.canvases {
+                for role in AppPalette.Role.allCases where role != .runningTrail {
+                    let pair = palette.pair(role)
+                    let color = ThemeRGB(hex: canvas.tone.isLight ? pair.light : pair.dark)
+                    #expect(color.contrast(with: canvas.background) >= 4.5, "\(palette.id) \(role) on \(canvas.fileName)")
+                }
+            }
+        }
+    }
+
     @Test func softDarkInvertsDark() throws {
         for palette in AppPalette.all {
             let soft = AppCanvas(palette: palette, tone: .softDark).background
@@ -166,7 +179,7 @@ struct AppCanvasTests {
         func card() -> ResultMarkdown {
             ResultMarkdown(
                 markdown: "Hi", typography: Typography.shared.snapshot, background: .black, foreground: .white,
-                isDark: true, directory: "/", openFile: { _, _, _ in })
+                isDark: true, directory: "/", openFile: { _, _, _ in }, palette: .current)
         }
         AppPalette.currentProse = .soft
         let before = card()

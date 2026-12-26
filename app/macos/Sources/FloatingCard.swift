@@ -162,16 +162,17 @@ struct CardPalette: Equatable {
     var separator: Color { foreground.color.opacity(isLight ? 0.10 : 0.09) }
 
     /// From the app's Ghostty config, remembered until the config changes.
-    static func of(_ config: Ghostty.Config) -> CardPalette {
+    static func of(_ config: Ghostty.Config, in palette: AppPalette? = nil) -> CardPalette {
+        let appPalette = palette ?? .current
         let cached = cacheLock.withLock { cache }
         // Resolve dynamic AppKit colours outside the lock. Don't read the Ghostty
         // palette again unless the config or the system accent actually changed.
         if let cached, cached.config === config,
-           cached.accent == systemAccent(isLight: cached.palette.isLight) {
+           cached.accent == systemAccent(isLight: cached.palette.isLight, in: appPalette) {
             return cached.palette
         }
         let base = PickTheme.Base(config)
-        let accent = systemAccent(isLight: base.background.luminance > 0.4)
+        let accent = systemAccent(isLight: base.background.luminance > 0.4, in: appPalette)
         let palette = CardPalette(
             base: base, border: ThemeRGB(config.splitDividerColor), systemAccent: accent)
         cacheLock.withLock { cache = (config, accent, palette) }
@@ -179,10 +180,10 @@ struct CardPalette: Equatable {
     }
 
     /// The Mac's accent colour as it draws in a light or dark card, if it resolves to sRGB.
-    static func systemAccent(isLight: Bool) -> ThemeRGB? {
+    static func systemAccent(isLight: Bool, in palette: AppPalette) -> ThemeRGB? {
         var resolved: ThemeRGB?
         NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
-            if let rgb = NSColor.pcodeAccent.usingColorSpace(.sRGB) {
+            if let rgb = palette.color(.accent).usingColorSpace(.sRGB) {
                 resolved = ThemeRGB(
                     red: Double(rgb.redComponent), green: Double(rgb.greenComponent), blue: Double(rgb.blueComponent))
             }
@@ -317,19 +318,21 @@ struct CardStyle: Equatable {
     var fonts: CardFonts
 
     /// The app's terminal theme and the current typography.
-    static func current(_ config: Ghostty.Config) -> CardStyle {
-        CardStyle(palette: .of(config), fonts: .current)
+    static func current(_ config: Ghostty.Config, in palette: AppPalette? = nil) -> CardStyle {
+        CardStyle(palette: .of(config, in: palette), fonts: .current)
     }
 
     /// For a card presented outside a view that has the Ghostty app in its environment.
-    static var app: CardStyle? {
+    static func app(in palette: AppPalette? = nil) -> CardStyle? {
         guard let config = (NSApp.delegate as? AppDelegate)?.ghostty.config else { return nil }
-        return current(config)
+        return current(config, in: palette)
     }
 
     /// The app's, else plain dark colors (no app delegate: tests, previews).
-    static var appOrDefault: CardStyle {
-        app ?? CardStyle(
+    static var appOrDefault: CardStyle { appOrDefault(in: nil) }
+
+    static func appOrDefault(in palette: AppPalette?) -> CardStyle {
+        app(in: palette) ?? CardStyle(
             palette: CardPalette(
                 base: PickTheme.Base(
                     background: ThemeRGB(red: 0.11, green: 0.11, blue: 0.12),
@@ -797,6 +800,7 @@ private struct FloatingCardAnchor: NSViewRepresentable {
     func updateNSView(_ view: FloatingAnchorView, context: Context) {
         controller.anchor = view
         controller.options = options
+        controller.palette = context.environment.pcodePalette
         controller.onDismiss = dismiss
         controller.onPin = onPin
         controller.update(content: isPresented ? card() : nil)
@@ -833,6 +837,8 @@ final class FloatingCardModel: ObservableObject {
     @Published var content: AnyView?
     @Published var shown = false
     @Published var style: CardStyle?
+    /// The palette of the view it hangs from: a session's own under "Match model".
+    @Published var palette: AppPalette?
     @Published var edge: FloatingPlacement.Edge = .above
     @Published var growthAnchor: UnitPoint = .bottomLeading
     /// Bumped on every `show()`, so a fast close-and-reopen starts with fresh `@State`.
@@ -855,7 +861,7 @@ private struct FloatingCardRoot: View {
                 content
                     .id(model.presentationID)
                     .pcodeCardSurface(style)
-                    .pcodePalette()
+                    .pcodePalette(model.palette ?? typography.palette)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { model.onSize?($0) }
             }
         }
@@ -984,6 +990,9 @@ final class FloatingCardController: ObservableObject {
 
     weak var anchor: NSView?
     var options = FloatingCardOptions()
+    var palette: AppPalette? {
+        didSet { if palette != oldValue, isOpen { refreshStyle() } }
+    }
     var onDismiss: (() -> Void)?
     var onPin: (() -> Void)?
 
@@ -1089,8 +1098,9 @@ final class FloatingCardController: ObservableObject {
     }
 
     private func refreshStyle() {
-        let style = CardStyle.appOrDefault
+        let style = CardStyle.appOrDefault(in: palette)
         if model.style != style { model.style = style }
+        if model.palette != palette { model.palette = palette }
         panel?.appearance = NSAppearance(named: style.palette.isLight ? .aqua : .darkAqua)
     }
 

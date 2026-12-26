@@ -216,7 +216,7 @@ extension TranscriptTests {
     @Test func jobCardsNameAnExitCodeWithoutCallingItAFailure() throws {
         func card(_ text: String) throws -> TranscriptEventCard {
             let card = try #require(TranscriptEventCard(source: "job", text: text))
-            #expect(card.neutral && card.tint == nil && !card.expanded)
+            #expect(card.neutral && card.role == nil && !card.expanded)
             return card
         }
         let passed = try card("[j1] Tests → exit 0 after 1s.")

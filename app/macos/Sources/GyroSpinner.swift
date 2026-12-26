@@ -8,6 +8,7 @@ struct GyroSpinner: View {
     let primary: Color
     let secondary: Color
     let isLight: Bool
+    @Environment(\.pcodePalette) private var palette
     @Environment(\.pcodeWindowOnScreen) private var onScreen
 
     private static let period: Double = 2.8
@@ -25,25 +26,9 @@ struct GyroSpinner: View {
         let g: Double
         let b: Double
 
-        init(_ color: Color, isLight: Bool) {
-            let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
-            var resolved: NSColor?
-            if let appearance {
-                appearance.performAsCurrentDrawingAppearance {
-                    resolved = NSColor(color).usingColorSpace(.sRGB)
-                }
-            } else {
-                resolved = NSColor(color).usingColorSpace(.sRGB)
-            }
-            if let srgb = resolved ?? NSColor.pcodeAccent.usingColorSpace(.sRGB) {
-                self.r = Double(srgb.redComponent)
-                self.g = Double(srgb.greenComponent)
-                self.b = Double(srgb.blueComponent)
-            } else {
-                self.r = 0.35
-                self.g = 0.65
-                self.b = 0.95
-            }
+        init(_ color: Color, isLight: Bool, palette: AppPalette?) {
+            let rgb = color.resolved(isDark: !isLight, palette: palette)
+            self.init(r: Double(rgb.redComponent), g: Double(rgb.greenComponent), b: Double(rgb.blueComponent))
         }
 
         init(r: Double, g: Double, b: Double) {
@@ -93,8 +78,8 @@ struct GyroSpinner: View {
 
     var body: some View {
         GyroSpinnerRepresentable(
-            c1: RGB(primary, isLight: isLight),
-            c2: RGB(secondary, isLight: isLight),
+            c1: RGB(primary, isLight: isLight, palette: palette),
+            c2: RGB(secondary, isLight: isLight, palette: palette),
             isLight: isLight,
             environmentOnScreen: onScreen
         )
@@ -555,13 +540,14 @@ enum ActivitySpinnerStyle: String, CaseIterable {
 struct MinimalArcSpinner: View {
     let primary: Color
     let secondary: Color
+    @Environment(\.pcodePalette) private var palette
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isLight = colorScheme == .light
-        let p = GyroSpinner.RGB(primary, isLight: isLight)
-        let s = GyroSpinner.RGB(secondary, isLight: isLight)
+        let p = GyroSpinner.RGB(primary, isLight: isLight, palette: palette)
+        let s = GyroSpinner.RGB(secondary, isLight: isLight, palette: palette)
         MinimalArcRepresentable(
             startColor: TaperedArcImageCache.RGBA(r: p.r, g: p.g, b: p.b, a: 0),
             midColor: TaperedArcImageCache.RGBA(r: s.r, g: s.g, b: s.b, a: 0.55),
@@ -726,6 +712,7 @@ struct PhaseText: View {
     let font: NSFont
     let color: Color
     let isLight: Bool
+    @Environment(\.pcodePalette) private var palette
     @Environment(\.pcodeWindowOnScreen) private var onScreen
 
     /// Something waits on the reader (a retry, a trust prompt): it holds still, in orange.
@@ -738,7 +725,7 @@ struct PhaseText: View {
             Text(text).font(Font(font)).lineLimit(1).foregroundStyle(attentionColor)
         } else {
             BreathingTextRepresentable(
-                text: text, font: font, color: NSColor(color), isLight: isLight, environmentOnScreen: onScreen)
+                text: text, font: font, color: color.resolved(isDark: !isLight, palette: palette), isLight: isLight, environmentOnScreen: onScreen)
             .accessibilityLabel(text)
         }
     }

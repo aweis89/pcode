@@ -2004,7 +2004,7 @@ final class PeekController: ObservableObject {
     }
 
     /// The seed the closed card shows now, which `refreshSeed` may have replaced mid-load.
-    private var shownSeed: SessionSeed? {
+    var shownSeed: SessionSeed? {
         switch state {
         case .idle: return nil
         case .loading(let seed), .preview(_, let seed), .failed(_, let seed): return seed
@@ -2093,10 +2093,11 @@ struct PeekOverlay: View {
         NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
-    private var transcriptTheme: TranscriptTheme {
+    private func transcriptTheme(model: String) -> TranscriptTheme {
         TranscriptTheme.make(
             background: NSColor(surfaceColors.background),
-            foreground: NSColor(surfaceColors.foreground))
+            foreground: NSColor(surfaceColors.foreground),
+            palette: typography.palette(forModel: model))
     }
 
     var hasSessionCard: Bool {
@@ -2319,11 +2320,12 @@ struct PeekOverlay: View {
     }
 
     private func transcriptPeekView(target: PeekTarget) -> some View {
-        floatingCard {
+        let model = peek.shownSeed?.model ?? ""
+        return floatingCard {
             ClosedSessionPeekCard(
                 target: target,
                 state: peek.state,
-                theme: transcriptTheme,
+                theme: transcriptTheme(model: model),
                 colorScheme: transcriptColorScheme,
                 typography: typography,
                 header: {
@@ -2348,6 +2350,7 @@ struct PeekOverlay: View {
                 workspace: workspace
             )
             .id(target.sessionID ?? target.title)
+            .pcodePalette(forModel: model)
             .environment(\.pcodeSurfaceColors, surfaceColors)
             .pcodeGhostty(ghostty)
         }

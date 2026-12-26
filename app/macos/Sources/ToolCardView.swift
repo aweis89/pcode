@@ -1352,7 +1352,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     /// A window row's status glyph: running, failed, ran but exited non-zero, or ok.
     /// Tool failures and non-zero exits stay muted so nested calls read calmly.
     static func windowGlyph(for entry: ToolGroupEntry, theme: TranscriptTheme) -> (String, NSColor) {
-        if entry.isRunning { return ("◌", .pcodeRunning) }
+        if entry.isRunning { return ("◌", theme.palette.color(.running)) }
         if entry.failed { return ("✗", theme.toolFailureForeground) }
         if entry.wasStopped { return ("■", theme.secondaryForeground.withAlphaComponent(0.55)) }
         if entry.exitedNonZero { return ("•", theme.secondaryForeground.withAlphaComponent(0.68)) }

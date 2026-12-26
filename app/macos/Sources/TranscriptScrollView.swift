@@ -545,7 +545,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
             document.setTurnLive(true) { model in
                 model.spokenPhase = { [weak session] in session.map(LiveHeadingView.phase) ?? "Working" }
                 let host = LiveHeadingHost(rootView: AnyView(
-                    LiveHeadingView(session: session, model: model).pcodePalette()))
+                    LiveHeadingView(session: session, model: model)))
                 host.sizingOptions = []
                 host.isHidden = !isContentVisible
                 return host
