@@ -402,6 +402,25 @@ struct RecordedChangesTests {
         #expect(recorded.diffs.map(\.absolutePath) == [file])
         #expect(await GitDiffProvider().mergeState(of: recorded) == .uncommitted(base: "master"))
         #expect(await GitDiffProvider().recordedPatches(of: recorded)?[file]?.added == 1)
+
+        // While the worktree still exists, its recorded base branch is used rather than defaulting to master.
+        try repo.git("checkout", "-q", "-b", "dev")
+        try repo.git("worktree", "add", "-q", "-b", "feat", ".worktrees/feat", "dev")
+        let featFile = repo.url.path + "/.worktrees/feat/b.txt"
+        try "b\n".write(toFile: featFile, atomically: true, encoding: .utf8)
+        try repo.git("-C", ".worktrees/feat", "add", "-A")
+        try repo.git("-C", ".worktrees/feat", "commit", "-q", "-m", "feat")
+        let commit = try repo.git("-C", ".worktrees/feat", "rev-parse", "HEAD")
+        try repo.git("merge", "-q", "--ff-only", "feat")
+        let devRecorded = try decoded([
+            [
+                "version": 1, "root": repo.url.path + "/.worktrees/feat", "main": repo.url.path,
+                "base": "dev", "head": commit, "uncommitted": false, "merged": true, "pushed": NSNull(),
+                "unlanded": [String](), "commits": [commit], "gone": false,
+                "files": [["path": "b.txt", "names": [String](), "kind": "added", "added": 1, "removed": 0]],
+            ]
+        ])
+        #expect(await GitDiffProvider().mergeState(of: devRecorded) == .merged(base: "dev", pushed: nil))
     }
 
     @Test func theEditStreamHasFilesOnlyShellCommandsChanged() {

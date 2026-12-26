@@ -131,7 +131,7 @@ async def following(directory: Path | None, workspace: Path):
         def signs():
             return _changed_at(log), own_worktrees.signs(directory)
 
-        seen, recorded = signs(), time.monotonic()
+        seen, recorded = await asyncio.to_thread(signs), time.monotonic()
         while True:
             await asyncio.sleep(HEAD_SECONDS)
             # Read before recording, so a commit made meanwhile counts as new.
@@ -208,7 +208,7 @@ def _look(linked: worktree.Worktree, since: str, old: dict, removing: bool = Fal
     pending = _stat(top, "diff", "HEAD") + _untracked(top)
     log = _head_log(top)
     made = _made_here(log.read_text("utf-8", "replace") if log and log.is_file() else "", since)
-    base = worktree.recorded_base(linked) or worktree.mainline_branch(linked.main)
+    base = _base_branch(linked, old)
     new = _summary(linked, top, "HEAD", base, made, old, pending)
     if not new["files"] and not old:
         return None
@@ -240,7 +240,7 @@ def _summary(
     shown = [f for f in files.values() if not (f["first"] == "A" and f["kind"] == "deleted")]
     unlanded = [c for c in commits if c not in landed]
     merged, pushed = False, None
-    if commits:
+    if commits and base:
         merged, pushed = _landed(linked.main, at, tip, base, unlanded)
     if merged and pushed is not False:
         landed, unlanded = set(commits), []
@@ -250,7 +250,7 @@ def _summary(
         "root": str(linked.path),
         "main": str(linked.main),
         "branch": linked.branch,
-        "base": base if commits else "",
+        "base": base,
         # Speaks for the session's commits only while it has them all.
         "head": head if _has(at, tip, unlanded) else "",
         "uncommitted": bool(pending),
@@ -271,27 +271,105 @@ def _record_made(directory: Path) -> None:
     known = {_registered(tree) for tree in trees}
     for each, linked in own_worktrees.found(directory, info.id):
         if each not in known:
-            own_worktrees.hold(directory, each)
-            base = worktree.recorded_base(linked) or worktree.mainline_branch(linked.main)
+            base = _base_branch(linked, {})
+            start_head = _start_head(each, linked.path)
+            base_head = (
+                _git(linked.main, "rev-parse", "--verify", f"refs/heads/{base}", check=False)
+                .decode()
+                .strip()
+                if base
+                else ""
+            )
+            carried_commits, carried_landed, carried_base, trees = _carry_reopened(
+                trees, linked, start_head
+            )
             empty = {
                 "version": 1,
                 "root": str(linked.path),
                 "main": str(linked.main),
                 "branch": linked.branch,
-                "base": base,
+                "base": carried_base or base,
                 "head": "",
                 "uncommitted": False,
                 "merged": False,
                 "pushed": None,
-                "commits": [],
-                "landed": [],
-                "unlanded": [],
+                "commits": carried_commits,
+                "landed": carried_landed,
+                "unlanded": [c for c in carried_commits if c not in set(carried_landed)],
                 "files": [],
             }
-            trees.append(empty | {"admin": str(each.admin), "made": each.made, "gone": False})
+            own_worktrees.hold(directory, each)
+            trees.append(
+                empty
+                | {
+                    "admin": str(each.admin),
+                    "made": each.made,
+                    "gone": False,
+                    "start_head": start_head,
+                    "base_head": base_head,
+                }
+            )
     trees = [tree if tree["gone"] else _made(directory, tree, info.created) for tree in trees]
     if trees != before:
         _write(directory / FILE, data | {"worktrees": trees})
+
+
+def _base_branch(linked: worktree.Worktree, old: dict) -> str:
+    """The branch `linked` is meant for, kept stable once known; empty if indeterminate."""
+    if recorded := worktree.recorded_base(linked):
+        return recorded
+    if saved := old.get("base"):
+        return saved
+    try:
+        branch = worktree.mainline_branch(linked.main)
+    except worktree.WorktreeError:
+        return ""
+    return "" if branch == linked.branch else branch
+
+
+def _start_head(each: own_worktrees.Registered, path: Path) -> str:
+    """The commit `each` was created on, read from its initial reflog entry if available."""
+    with suppress(OSError):
+        first = each.log.read_text("utf-8", "replace").split("\n", 1)[0]
+        fields = first.partition("\t")[0].split()
+        if len(fields) >= 2 and _OID.fullmatch(fields[1]):
+            return fields[1]
+    return _git(path, "rev-parse", "--verify", "HEAD", check=False).decode().strip()
+
+
+def _ancestors_of(top: Path, ref: str, commits: list[str]) -> bool:
+    if not ref or not commits:
+        return False
+    try:
+        return not _git(top, "rev-list", "--max-count=1", *commits, "--not", ref)
+    except OSError, subprocess.SubprocessError:
+        return False
+
+
+def _carry_reopened(
+    trees: list[dict], linked: worktree.Worktree, start_head: str
+) -> tuple[list[str], list[str], str, list[dict]]:
+    """Adopt earlier unlanded gone records when a new worktree reopens that same branch."""
+    if not start_head or linked.branch in ("", worktree.DETACHED):
+        return [], [], "", trees
+    commits: list[str] = []
+    landed: list[str] = []
+    base = ""
+    kept: list[dict] = []
+    for tree in trees:
+        if (
+            tree["gone"]
+            and tree["main"] == str(linked.main)
+            and tree["branch"] == linked.branch
+            and tree["unlanded"]
+            and _ancestors_of(linked.main, start_head, tree["unlanded"])
+        ):
+            commits += tree.get("commits") or []
+            landed += tree.get("landed") or []
+            base = base or tree.get("base") or ""
+        else:
+            kept.append(tree)
+    return commits, landed, base, kept
 
 
 def _registered(tree: dict) -> own_worktrees.Registered:
@@ -301,7 +379,7 @@ def _registered(tree: dict) -> own_worktrees.Registered:
 def _made(directory: Path, old: dict, since: str) -> dict:
     """The latest record of a worktree the session made; `old` when there is no telling."""
     each = _registered(old)
-    kept = {k: old[k] for k in ("admin", "made")}
+    kept = {k: old[k] for k in ("admin", "made", "start_head", "base_head") if k in old}
     try:
         if path := each.path():
             own_worktrees.hold(directory, each)
@@ -319,31 +397,65 @@ def _made(directory: Path, old: dict, since: str) -> dict:
 def _last_look(each: own_worktrees.Registered, old: dict, since: str) -> dict:
     """What a worktree that is gone left behind: its commits. The rest went with it."""
     linked = worktree.Worktree(Path(old["root"]), old["branch"], Path(old["main"]))
-    base = old["base"] or worktree.mainline_branch(linked.main)
+    base = _base_branch(linked, old)
     log = own_worktrees.read(each)
     if log is not None:
         made, tip = _made_here(log, since), _tip(log)
+    elif base:
+        made, tip = _merged_since(
+            linked,
+            base,
+            each.made // 10**9,
+            old.get("start_head") or "",
+            old.get("base_head") or "",
+        )
     else:
-        made, tip = _merged_since(linked, base, each.made // 10**9)
-    new = _summary(linked, linked.main, tip or old["head"] or base, base, made, old, [])
+        made, tip = [], ""
+    new = _summary(linked, linked.main, tip or old["head"] or base or "HEAD", base, made, old, [])
     own_worktrees.release(each)
     return new
 
 
-def _merged_since(linked: worktree.Worktree, base: str, start: int) -> tuple[list[str], str]:
+def _merged_since(
+    linked: worktree.Worktree, base: str, start: int, start_head: str = "", base_head: str = ""
+) -> tuple[list[str], str]:
     """Commits merged by name into `base`, for a worktree that went while nobody looked."""
     path = _git(
         linked.main, "rev-parse", "--path-format=absolute", "--git-path", f"logs/refs/heads/{base}"
     )
     commits, tip = [], ""
     log = Path(os.fsdecode(path).rstrip("\n"))
+    known_exclude = [
+        ref
+        for ref in dict.fromkeys((start_head, base_head))
+        if ref
+        and _OID.fullmatch(ref)
+        and _git(linked.main, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+    ]
     for old, new, when, action in _entries(
         log.read_text("utf-8", "replace") if log.is_file() else ""
     ):
-        if when >= start and action.startswith(f"merge {linked.branch}:"):
-            listed = _git(linked.main, "rev-list", "--reverse", "--no-merges", f"{old}..{new}")
-            commits += listed.decode().split()
-            tip = new
+        if when < start or not action.startswith(f"merge {linked.branch}:"):
+            continue
+        if not _OID.fullmatch(old) or not _OID.fullmatch(new) or set(old) == {"0"}:
+            continue
+        if _ancestors_of(linked.main, base_head or start_head, [new]):
+            continue
+        parents = _git(linked.main, "rev-list", "--parents", "-1", new).decode().split()[1:]
+        walk = parents[1] if len(parents) >= 2 and parents[0] == old else new
+        listed = _git(
+            linked.main,
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            "--no-merges",
+            walk,
+            "--not",
+            old,
+            *known_exclude,
+        )
+        commits += listed.decode().split()
+        tip = new
     return commits, tip
 
 
@@ -378,11 +490,20 @@ def _untracked(top: Path) -> list[dict]:
 def _entries(log: str) -> list[tuple[str, str, int, str]]:
     """What each line of a reflog moved from and to, when, and why."""
     entries = []
-    for line in log.splitlines():
+    for line in log.split("\n"):
+        line = line.rstrip("\r")
+        if "\t" not in line:
+            continue
         meta, _, action = line.partition("\t")
         fields = meta.split()
-        # `old new Name <email> seconds zone`; Git's time has whole seconds only.
-        entries.append((fields[0], fields[1], int(fields[-2]), action))
+        if len(fields) < 4:
+            continue
+        try:
+            # `old new Name <email> seconds zone`; Git's time has whole seconds only.
+            when = int(fields[-2])
+        except ValueError:
+            continue
+        entries.append((fields[0], fields[1], when, action))
     return entries
 
 

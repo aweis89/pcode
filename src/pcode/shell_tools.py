@@ -176,7 +176,8 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             )
             if receipt and receipt.marker:
                 env = dict(os.environ if env is None else env, GIT_REFLOG_ACTION=receipt.marker)
-            adding = await anyio.to_thread.run_sync(own_worktrees.expect, command, self._workdir)
+            prepared = await anyio.to_thread.run_sync(own_worktrees.prepare, command, self._workdir)
+            adding = own_worktrees.watch(prepared)
             job = self._jobs.launch(
                 command,
                 cwd=self._workdir,
@@ -194,6 +195,9 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         except ValueError as exc:
             own_worktrees.cancel(adding)
             raise ModelRetry(str(exc)) from exc
+        except BaseException:
+            own_worktrees.cancel(adding)
+            raise
         if not background:
             job.waiting = True
         try:

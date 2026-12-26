@@ -8,6 +8,7 @@ seen: an open file can still be read once it has been deleted.
 
 import os
 import re
+import shlex
 import threading
 from contextlib import suppress
 from dataclasses import dataclass
@@ -37,9 +38,10 @@ class Registered:
         try:
             if (self.admin / "commondir").stat().st_mtime_ns != self.made:
                 return None
-            path = Path((self.admin / "gitdir").read_text().strip())
+            raw = Path((self.admin / "gitdir").read_text().strip())
         except OSError:
             return None
+        path = raw if raw.is_absolute() else (self.admin / raw).resolve()
         # Without this file Git would answer for the checkout around it.
         return path.parent if path.is_file() else None
 
@@ -68,13 +70,28 @@ class _Adding:
     def names(self, each: Registered, path: Path) -> bool:
         """Whether the command says this one, rather than another session making it just now."""
         try:
-            branch = (each.admin / "HEAD").read_text().strip().removeprefix("ref: refs/heads/")
+            head = (each.admin / "HEAD").read_text().strip()
         except OSError:
             return False
-        return any(
-            re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", self.command)
-            for name in (path.name, branch)
+        branch = (
+            head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else ""
         )
+        prev = ""
+        for token in _tokens(self.command):
+            candidates = [token]
+            if "=" in token:
+                candidates.append(token.partition("=")[2])
+            if branch and (
+                any(c == branch for c in candidates)
+                or (token.startswith(("-b", "-B")) and token[2:] == branch)
+            ):
+                return True
+            if prev not in ("-b", "-B", "--orphan") and any(
+                _matches_path(c, path) for c in candidates
+            ):
+                return True
+            prev = token
+        return False
 
 
 _lock = threading.RLock()
@@ -82,8 +99,8 @@ _adding: list[_Adding] = []
 _logs: dict[Registered, tuple[Path, BinaryIO]] = {}
 
 
-def expect(command: str, cwd: Path) -> _Adding | None:
-    """Note what is there before a command of the current session that may add worktrees."""
+def prepare(command: str, cwd: Path) -> _Adding | None:
+    """Snapshot existing worktrees before a command that may add one, without registering yet."""
     directory = session_prs.session_directory()
     if directory is None or not _COULD_ADD.search(command):
         return None
@@ -92,12 +109,20 @@ def expect(command: str, cwd: Path) -> _Adding | None:
         with suppress(*_ERRORS, RuntimeError):
             if (common := _common_dir(cwd / Path(place).expanduser())) and common not in before:
                 before[common] = _registered(common)
-    if not before:
-        return None
-    adding = _Adding(directory, command, before)
-    with _lock:
-        _adding.append(adding)
+    return _Adding(directory, command, before) if before else None
+
+
+def watch(adding: _Adding | None) -> _Adding | None:
+    """Register a prepared command so `found` follows the worktrees it adds."""
+    if adding is not None:
+        with _lock:
+            _adding.append(adding)
     return adding
+
+
+def expect(command: str, cwd: Path) -> _Adding | None:
+    """Note what is there before a command of the current session that may add worktrees."""
+    return watch(prepare(command, cwd))
 
 
 def cancel(adding: _Adding | None) -> None:
@@ -169,7 +194,35 @@ def signs(directory: Path) -> tuple:
     with _lock:
         logs = [each.log for each, (owner, _) in _logs.items() if owner == directory]
         commons = [c for a in _adding if a.directory == directory for c in a.before]
-    return (*map(_changed_at, logs), *(frozenset(_registered(c)) for c in commons))
+    return (
+        *map(_changed_at, logs),
+        *(
+            frozenset((e, e.is_being_made, e.path() is not None) for e in _registered(c))
+            for c in commons
+        ),
+    )
+
+
+def _tokens(command: str) -> list[str]:
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return re.findall(r'[^\s"\';&|()]+', command)
+
+
+def _matches_path(token: str, path: Path) -> bool:
+    cleaned = token.rstrip("/")
+    if not cleaned:
+        return False
+    if "/" not in cleaned:
+        return cleaned == path.name
+    parent, _, leaf = cleaned.rpartition("/")
+    if leaf != path.name:
+        return False
+    parent_name = parent.rstrip("/").rpartition("/")[2]
+    return parent_name in (".", "..", path.parent.name) or "$" in parent_name
 
 
 def _changed_at(path: Path) -> int:

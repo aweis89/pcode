@@ -721,14 +721,16 @@ struct GitDiffProvider: Sendable {
         guard !recorded.files.isEmpty else { return nil }
         if recorded.hasWorktree {
             let state = await mergeState(
-                in: recorded.root, absolutePaths: recorded.files.map { recorded.root + "/" + $0.path })
+                in: recorded.root,
+                absolutePaths: recorded.files.map { recorded.root + "/" + $0.path },
+                base: recorded.base.isEmpty ? nil : recorded.base)
             // That asks about the commit checked out, which has only some of the session's.
             guard recorded.head.isEmpty, case .merged = state else { return state }
         } else if recorded.uncommitted {
             return nil
         }
         let asRecorded = recorded.merged ? MergeState.merged(base: recorded.base, pushed: recorded.pushed) : nil
-        guard !recorded.unlanded.isEmpty, isExistingDirectory(recorded.main) else { return asRecorded }
+        guard !recorded.unlanded.isEmpty, !recorded.base.isEmpty, isExistingDirectory(recorded.main) else { return asRecorded }
         do {
             guard let base = try await targetBranch(in: recorded.main, preferred: recorded.base),
                   base.name == recorded.base else { return asRecorded }
