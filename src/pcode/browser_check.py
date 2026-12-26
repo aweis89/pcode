@@ -68,9 +68,14 @@ class _Site(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         if self.path == "/sign-in":
             self.send_header("Set-Cookie", "signed=in; Max-Age=86400; Path=/; HttpOnly")
+        if self.path == "/switch":  # To an account kept under another name.
+            self.send_header("Set-Cookie", "signed=; Max-Age=0; Path=/; HttpOnly")
+            self.send_header("Set-Cookie", "switched=in; Max-Age=86400; Path=/; HttpOnly")
         self.end_headers()
-        kept = "signed=in" in self.headers.get("Cookie", "")
-        self.wfile.write(f"<title>{'Signed in' if kept else 'Signed out'}</title>".encode())
+        cookies = self.headers.get("Cookie", "")
+        said = {"signed=in": "Signed in", "switched=in": "Switched"}
+        title = " and ".join(text for cookie, text in said.items() if cookie in cookies)
+        self.wfile.write(f"<title>{title or 'Signed out'}</title>".encode())
 
     def log_message(self, *args) -> None:
         pass
@@ -212,6 +217,42 @@ async def _keeps_logins(app: str, workspace: Path) -> None:
                 raise Failed("A saved login was lost in the next browser.")
 
 
+async def _keeps_one_site(app: str, workspace: Path) -> None:
+    """Saving one site changes only its login. Cookies ignore ports, so the hosts must differ."""
+    with _site() as site:
+        other = site.replace("127.0.0.1", "localhost")
+
+        async def titles(session: _Session, *addresses: str) -> list[str]:
+            said = []
+            for address in addresses:
+                await session.page.goto(address)
+                said.append(await session.page.title())
+            return said
+
+        async def save(session: _Session, host: str, *, add: bool) -> None:
+            live = session.live
+            assert live.logins is not None
+            await live.logins.save_site(
+                host, live.profile, live.chrome_url, live._executable, add=add
+            )
+
+        async with _Session(app, workspace) as session:
+            assert session.live.logins is not None
+            await session.live.logins.forget()
+            await titles(session, f"{site}/sign-in", f"{other}/sign-in")
+            await save(session, "localhost", add=True)
+        async with _Session(app, workspace) as first, _Session(app, workspace) as second:
+            if await titles(first, site, other) != ["Signed out", "Signed in"]:
+                raise Failed("Saving one site's login saved another's, or lost its own.")
+            await titles(first, f"{site}/sign-in")
+            await titles(second, f"{other}/switch")
+            await save(first, "127.0.0.1", add=True)
+            await save(second, "localhost", add=False)
+        async with _Session(app, workspace) as session:
+            if await titles(session, site, other) != ["Signed in", "Switched"]:
+                raise Failed("Saving one site's login disturbed another's, or kept its old one.")
+
+
 Report = Callable[[str, str], None]
 
 
@@ -251,6 +292,7 @@ async def check(app: str, *, quick: bool = False, report: Report = lambda *_: No
                 await session.__aexit__(None, None, None)
             if not quick:
                 await step("Keeps saved logins", _keeps_logins(app, workspace))
+                await step("Saves one site's login", _keeps_one_site(app, workspace))
     return first
 
 

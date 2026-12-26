@@ -120,12 +120,13 @@ private struct LiveBrowserView: View {
     private var saveOffer: some View {
         let project = browser.logins?.project ?? "this project"
         let saved = browser.logins?.saved == true
+        let site = browser.siteOffered
         return LiveBrowserStrip(
             image: "key.fill",
-            text: saved ? "Signed in? Add it to the logins saved for \(project)." : "Signed in? Stay signed in the next time you open a browser in \(project)."
+            text: !site.isEmpty ? "Signed in to \(site)? Stay signed in to it in \(project), saved each time you sign in." : saved ? "Signed in? Add it to the logins saved for \(project)." : "Signed in? Stay signed in the next time you open a browser in \(project)."
         ) {
             Button("Not Now") { browser.declineToSave() }
-            Button(saved ? "Update Logins" : "Save Logins…") { browser.askToSaveLogins() }
+            Button(!site.isEmpty ? "Always Save This Site" : saved ? "Update Logins" : "Save Logins…") { browser.askToSaveLogins(always: site) }
                 .buttonStyle(.borderedProminent)
         }
     }
@@ -366,17 +367,25 @@ private struct LiveBrowserToolbar: View {
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Browser options")
         .confirmationDialog(
-            "Save this browser's logins for \(browser.logins?.project ?? "this project")?", isPresented: $browser.confirmingSave
+            "Save \(browser.siteToSave.isEmpty ? "this browser's logins" : browser.siteToSave) for \(browser.logins?.project ?? "this project")?",
+            isPresented: $browser.confirmingSave
         ) {
-            Button("Save Logins") { browser.saveLogins() }
+            Button(browser.siteToSave.isEmpty ? "Save Logins" : "Always Save") { browser.saveLogins() }
         } message: {
-            Text("New browsers in this project start signed in to every site you're signed in to here, and the agent can act as you on them. Later sign-ins aren't saved until you save again.")
+            Text(!browser.siteToSave.isEmpty ? "New browsers in this project start signed in to this site, and the agent can act as you on it. It is saved again each time you sign in." : "New browsers in this project start signed in to every site you're signed in to here, and the agent can act as you on them. Later sign-ins aren't saved until you save again.")
         }
     }
 
     private func loginItems(_ logins: LiveBrowser.Logins) -> some View {
         Section(logins.saved ? "New browsers in \(logins.project) start signed in" : "New browsers in \(logins.project) start signed out") {
             Button(logins.saved ? "Update Saved Logins" : "Save Logins…") { browser.askToSaveLogins() }
+            let site = browser.siteToAdd
+            if !site.isEmpty { Button("Always Save \(site)") { browser.askToSaveLogins(always: site) } }
+            if let sites = logins.sites, !sites.isEmpty {
+                Menu("Sites Always Saved") {
+                    ForEach(sites, id: \.self) { site in Button("Stop Saving \(site)") { browser.stopSaving(site) } }
+                }
+            }
             if logins.saved { Button("Forget Saved Logins") { browser.forgetLogins() } }
         }
         .disabled(browser.changingLogins || !usable)

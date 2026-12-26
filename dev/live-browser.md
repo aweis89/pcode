@@ -86,7 +86,8 @@ relay, the profile and the addresses of its pages stay, and `ensure` starts it a
 ## Saved logins
 
 `src/pcode/live_browser_logins.py`. One profile per project (its main checkout) in
-`~/.local/state/pcode/live-browser-logins`, written only by **Save Logins**. Chrome refuses
+`~/.local/state/pcode/live-browser-logins`, written only by **Save Logins** and for sites the user
+chose to always save. Chrome refuses
 to open one profile twice, so every live browser starts on a copy.
 
 - Saving copies the open profile without its cookies, which Chrome writes up to 30 s late.
@@ -99,10 +100,19 @@ to open one profile twice, so every live browser starts on a copy.
   place, and is put back at the next start if a host died between the two. Cancelling waits
   for the copying thread to stop before its files are deleted.
 - Copies are claimed with an `owner.json` from the start, so a dead host's are swept.
+- A site that is always saved is a host in `<name>.sites`. `save_site` swaps the cookies sent to
+  that host (its own and its parent domains') into a copy of the *saved* profile, holding the lock
+  throughout, so sessions saving different sites don't undo each other. It is cookies only: one
+  site's `localStorage` can't be put in without opening its pages.
+- Only a sign-in the user makes in the app triggers it, on the host the page ends up at. There is
+  no guess at whether a login still works, nothing for a single sign-on's own host, and no save on
+  close. Keep it that way until a real site needs more.
 - The sandbox hides both directories from the agent's commands and file tools.
 
 The app offers to save after a sign-in it can only guess at (`watchForSignIn`): the user
-pressed Return or clicked with a password filled in, and the page then stopped asking for one.
+pressed Return or clicked with a password filled in, and the page then stopped asking for one, or
+for a code in a field marked `one-time-code`. Approving on a phone shows no field, so a site can be
+saved before that is done; signing in again or adding it from the menu puts it right.
 Only whether a password field has text is read, never the text.
 
 ## Which browsers

@@ -71,15 +71,21 @@ To check a browser more fully, handing over and saved logins included, run
 ## Keep a project's logins
 
 The browser starts signed out, and its logins are deleted when it closes. To stay signed in
-to the sites a project needs, sign in, then choose **Save Logins** in the bar that appears
-above the page, or from the **…** menu at any time. New browsers in that
-project, its worktrees included, start with those logins.
+to the sites a project needs, sign in, then choose **Always Save This Site** in the bar that
+appears above the page, or **Always Save** with the site's name in the **…** menu at any time.
+New browsers in that project, its worktrees included, start signed in to it, and it is saved
+again each time you sign in to it there, so an expired login is replaced without you asking.
 
-- Nothing else is ever saved. After signing in somewhere new, choose **Update Logins**.
+- **Save Logins** in the **…** menu saves every site you're signed in to, once. Use it for
+  sites that share a sign-in page with others, and for those where **Always Save** isn't
+  enough: it keeps only a site's cookies. Later, choose **Update Saved Logins**.
+- Nothing else is ever saved. **Sites Always Saved** in the same menu lists the sites, and
+  takes them off.
+- Your passwords are never saved. You type them, or paste them, yourself.
 - Each browser works on its own copy, so sessions don't disturb each other.
 - **The agent can act as you** on every saved site, in every later session of that project.
   Save only what it should have.
-- **Forget Saved Logins** deletes them. Browsers already open stay signed in until they close.
+- **Forget Saved Logins** deletes them and the list of sites. Browsers already open stay signed in until they close.
 
 Passkeys don't work here. When a site asks for one, choose another way to sign in.
 

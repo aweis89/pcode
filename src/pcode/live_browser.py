@@ -553,13 +553,21 @@ class LiveBrowser:
     def _state(self) -> dict[str, Any]:
         state = self.control.snapshot()
         if self.logins is not None:
-            state["logins"] = {"project": self.logins.project.name, "saved": self.logins.saved}
+            state["logins"] = {
+                "project": self.logins.project.name,
+                "saved": self.logins.saved,
+                "sites": self.logins.sites,
+            }
         if self.managed is not None:
             state["managed"] = self.managed
         return state
 
-    def _change_logins(self, action: str, *, update: bool) -> None:
-        """Save or forget the project's logins, and tell the app how it went."""
+    def _change_logins(self, action: str, *, update: bool, site: str = "") -> None:
+        """Change the project's saved logins, and tell the app how it went.
+
+        `action` is save or forget; or for one `site`, add, refresh (it is on the list and was
+        just signed in to) or drop.
+        """
         if self.logins is None or self.saving_logins:
             return
 
@@ -570,19 +578,29 @@ class LiveBrowser:
             try:
                 if action == "forget":
                     await logins.forget()
+                elif action == "drop":
+                    await logins.stop_saving(site)
                 elif update and not logins.saved:
                     # The user was told nothing about what a first save means.
                     error = (
                         "They were forgotten in another session. Choose Save Logins to start again."
                     )
-                elif self.chrome_url:
+                elif not self.chrome_url:
+                    error = "The browser isn't running."
+                elif action == "save":
                     await logins.save(self.profile, self.chrome_url, self._executable)
                 else:
-                    error = "The browser isn't running."
+                    await logins.save_site(
+                        site,
+                        self.profile,
+                        self.chrome_url,
+                        self._executable,
+                        add=action == "add",
+                    )
             except Exception as failure:  # noqa: BLE001 - shown in the browser.
                 error = str(failure) or type(failure).__name__
             self._broadcast()
-            result = {"type": "logins", "action": action, "error": error}
+            result = {"type": "logins", "action": action, "site": site, "error": error}
             broadcast(self.viewers, json.dumps(result))
 
         self._logins_change = asyncio.create_task(change(self.logins))
@@ -639,6 +657,10 @@ class LiveBrowser:
                 elif message.get("type") in ("save_logins", "forget_logins"):
                     action = message["type"].removesuffix("_logins")
                     self._change_logins(action, update=bool(message.get("update")))
+                elif message.get("type") in ("add_site", "refresh_site", "drop_site"):
+                    if site := str(message.get("site") or "").lower():
+                        action = message["type"].removesuffix("_site")
+                        self._change_logins(action, update=bool(message.get("update")), site=site)
         except ConnectionClosed:
             pass  # The app quit or crashed.
         finally:

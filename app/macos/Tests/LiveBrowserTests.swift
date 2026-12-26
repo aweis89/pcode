@@ -69,6 +69,42 @@ import Testing
         #expect(!browser.offersToSave)
     }
 
+    @Test func aSiteAlwaysSavedIsSavedAtEachSignInWithoutAsking() throws {
+        let browser = try browser()
+        var message = state()
+        message["logins"] = ["project": "shop", "saved": false, "sites": [String]()]
+        browser.heardFromHost(message)
+        browser.signedIn(to: "github.com")
+        #expect(browser.offersToSave && browser.siteOffered == "github.com" && !browser.changingLogins)
+        browser.askToSaveLogins(always: "github.com")
+        #expect(browser.confirmingSave && browser.siteToSave == "github.com")  // The first save of any.
+        browser.declineToSave()
+        message["logins"] = ["project": "shop", "saved": true, "sites": ["github.com"]]
+        browser.heardFromHost(message)
+        browser.signedIn(to: "example.com")
+        #expect(!browser.offersToSave && !browser.changingLogins)
+        browser.signedIn(to: "github.com")  // Declining was about being asked.
+        #expect(!browser.offersToSave && browser.changingLogins)
+        browser.heardFromHost(["type": "logins", "action": "refresh", "site": "github.com", "error": ""])
+        #expect(!browser.changingLogins && browser.notice?.text.contains("github.com") == true)
+    }
+
+    @Test func aHostTooOldForSitesOffersToSaveEverything() throws {
+        let browser = try browser()
+        var message = state()
+        message["logins"] = ["project": "shop", "saved": true]
+        browser.heardFromHost(message)
+        browser.signedIn(to: "github.com")
+        #expect(browser.offersToSave && browser.siteOffered.isEmpty && browser.siteToAdd.isEmpty)
+    }
+
+    @Test func onlyAWebsiteHasASite() {
+        func site(_ url: String) -> String { LiveBrowser.Page(id: "1", title: "", url: url).site }
+        #expect(site("https://GitHub.com/login?x=1") == "github.com")
+        #expect(site("http://localhost:3000/") == "localhost")
+        #expect(site("about:blank").isEmpty && site("chrome://newtab/").isEmpty && site("file:///a").isEmpty)
+    }
+
     @Test func aManagedBrowserIsPointedOutOnceWithAnotherToUse() throws {
         let defaults = try #require(UserDefaults(suiteName: "live-managed-\(UUID().uuidString)"))
         var message = state()

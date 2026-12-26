@@ -1,6 +1,7 @@
 """The live browser's relay: one driver at a time, enforced in front of Chrome."""
 
 import asyncio
+import contextlib
 import json
 import os
 import plistlib
@@ -387,7 +388,7 @@ async def test_logins_are_kept_only_when_saved_and_until_forgotten(
     try:
         async with connect(first.control_url) as viewer:
             state = json.loads(await viewer.recv())
-            assert state["logins"] == {"project": "shop", "saved": False}
+            assert state["logins"] == {"project": "shop", "saved": False, "sites": []}
             assert await change(viewer, "save_logins") == ""
             assert first.logins.saved
             # Only cookies the site meant to outlive the browser.
@@ -504,6 +505,113 @@ async def test_forgetting_wins_over_a_save_under_way(logins):
     assert not logins.saved
     logins._keep(draft, logins._token(stop), stop)  # One begun afterwards is wanted.
     assert logins.saved
+
+
+async def test_the_app_adds_refreshes_and_drops_a_site(fake_chrome, monkeypatch, tmp_path):
+    asked = []
+
+    async def save_site(self, site, *_, add):
+        asked.append((site, add))
+        self.path.mkdir(parents=True, exist_ok=True)
+        self._set_sites({site})
+
+    monkeypatch.setattr(ProjectLogins, "save_site", save_site)
+    live = LiveBrowser(tmp_path)
+    await live.ensure()
+    try:
+        async with connect(live.control_url) as viewer:
+
+            async def change(kind, **more):
+                await viewer.send(json.dumps({"type": kind, "site": "Shop.com", **more}))
+                async with asyncio.timeout(5):
+                    while (message := json.loads(await viewer.recv()))["type"] != "logins":
+                        state = message
+                return state["logins"]["sites"], message
+
+            # The user was told nothing about what a first save means.
+            sites, reply = await change("add_site", update=True)
+            assert sites == [] and "forgotten" in reply["error"] and not asked
+            sites, reply = await change("add_site")
+            assert sites == ["shop.com"]
+            assert reply == {"type": "logins", "action": "add", "site": "shop.com", "error": ""}
+            await change("refresh_site", update=True)
+            assert asked == [("shop.com", True), ("shop.com", False)]
+            assert (await change("drop_site"))[0] == []
+    finally:
+        await live.close()
+
+
+def test_a_sites_cookies_are_those_sent_to_its_host():
+    def sent(site, domain):
+        return live_browser_logins._sent_to(site, {"domain": domain})
+
+    assert sent("app.shop.com", "app.shop.com") and sent("app.shop.com", ".shop.com")
+    assert sent("shop.com", ".shop.com")
+    assert not sent("app.shop.com", "shop.com")  # Without the dot it is that host's alone.
+    assert not sent("shop.com", ".app.shop.com") and not sent("badshop.com", ".shop.com")
+
+
+@pytest.fixture
+def one_site(logins, monkeypatch):
+    """Save a site without Chrome: what would be written is left in the profile."""
+    held = [{"domain": "shop.com", "name": "a", "value": "1", "session": False}]
+
+    async def cookies(url):
+        return held if url == "ws://live" else []
+
+    @contextlib.asynccontextmanager
+    async def finishing(executable, draft):
+        yield str(draft)
+
+    async def write(draft, cookies):
+        (Path(draft) / "written").write_text(json.dumps(cookies))
+
+    async def expire(url, cookies):
+        pass
+
+    monkeypatch.setattr(live_browser_logins, "_cookies", cookies)
+    monkeypatch.setattr(live_browser_logins, "_finishing", finishing)
+    monkeypatch.setattr(live_browser_logins, "_write_cookies", write)
+    monkeypatch.setattr(live_browser_logins, "_expire_cookies", expire)
+
+    def save(site, *, add):
+        return logins.save_site(site, live_browser.live_root() / "x", "ws://live", "", add=add)
+
+    save.held = held
+    return save
+
+
+async def test_a_site_is_saved_again_only_while_it_is_listed(logins, one_site):
+    with pytest.raises(RuntimeError, match="off the list"):
+        await one_site("shop.com", add=False)
+    await one_site("shop.com", add=True)
+    assert logins.sites == ["shop.com"]
+    assert len(list(logins.path.rglob("site"))) == 200 and (logins.path / "written").exists()
+    await one_site("shop.com", add=False)
+    await logins.stop_saving("shop.com")
+    assert logins.sites == [] and logins.saved
+    await one_site("shop.com", add=True)
+    await logins.forget()
+    assert logins.sites == [] and not logins.saved
+    with pytest.raises(RuntimeError, match="off the list"):
+        await one_site("shop.com", add=False)
+    assert not logins.saved and not list(live_browser.live_root().iterdir())
+
+
+async def test_a_site_with_nothing_lasting_to_keep_is_not_listed(logins, one_site):
+    one_site.held[0]["session"] = True
+    with pytest.raises(RuntimeError, match="outlasts"):
+        await one_site("shop.com", add=True)
+    with pytest.raises(RuntimeError, match="outlasts"):
+        await one_site("elsewhere.com", add=True)
+    assert logins.sites == []
+
+
+async def test_saving_a_site_cut_short_loses_nothing_and_lets_go(logins, one_site):
+    await cancel(one_site("shop.com", add=True), 0.2)
+    assert logins.sites == [] and not list(live_browser.live_root().iterdir())
+    await asyncio.wait_for(one_site("shop.com", add=True), 10)
+    assert len(list(logins.path.rglob("site"))) == 200
 
 
 async def test_refused_cookies_are_not_called_saved(monkeypatch):

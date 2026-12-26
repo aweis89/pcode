@@ -15,6 +15,12 @@ final class LiveBrowser: ObservableObject {
         var url: String
         var opener: String?
 
+        /// The host its logins are saved under, or "" when it isn't a website.
+        var site: String {
+            guard let parts = URLComponents(string: url), ["http", "https"].contains(parts.scheme?.lowercased()) else { return "" }
+            return parts.host?.lowercased() ?? ""
+        }
+
         var isBlank: Bool { url.isEmpty || url == "about:blank" || url.hasPrefix("chrome://newtab") }
 
         /// Without the robot that marks the agent's tabs in a Chrome window of its own.
@@ -44,11 +50,14 @@ final class LiveBrowser: ObservableObject {
     struct Logins: Equatable {
         let project: String
         let saved: Bool
+        /// Hosts saved whenever the user signs in to them, or nil when the session's host is too old to.
+        let sites: [String]?
 
         init?(_ value: Any?) {
             guard let value = value as? [String: Any], let project = value["project"] as? String else { return nil }
             self.project = project
             saved = value["saved"] as? Bool ?? false
+            sites = value["sites"] as? [String]
         }
     }
 
@@ -73,11 +82,15 @@ final class LiveBrowser: ObservableObject {
 
         init(_ text: String) { (self.text, failed) = (text, false) }
 
-        init(action: String, error: String, project: String) {
+        init(action: String, site: String = "", error: String, project: String) {
             failed = !error.isEmpty
             text = switch (action, failed) {
             case ("forget", false): "Forgot the saved logins. This browser stays signed in until it closes."
             case ("forget", true): "Couldn't forget the logins: \(error)"
+            case ("add", false), ("refresh", false): "Saved \(site). New browsers in \(project) start signed in to it."
+            case ("add", true), ("refresh", true): "Couldn't save \(site): \(error)"
+            case ("drop", false): "\(site) won't be saved again. Its last saved login stays until you choose Forget Saved Logins."
+            case ("drop", true): "Couldn't stop saving \(site): \(error)"
             case (_, false): "Saved. New browsers in \(project) start with these logins."
             case (_, true): "Couldn't save the logins: \(error)"
             }
@@ -111,8 +124,12 @@ final class LiveBrowser: ObservableObject {
     @Published private(set) var logins: Logins?
     @Published private(set) var changingLogins = false
     @Published var confirmingSave = false
+    /// The one site that would be saved, always, or "" for everything once.
+    @Published private(set) var siteToSave = ""
     /// The user seems to have just signed in somewhere: offer to keep it.
     @Published private(set) var offersToSave = false
+    /// Where that was, or "" when only everything can be saved.
+    @Published private(set) var siteOffered = ""
     private var declinedToSave = false
     /// The tab a password was sent from, until it is known whether it was accepted.
     private var signingInOn: String?
@@ -582,8 +599,8 @@ final class LiveBrowser: ObservableObject {
         case "logins":
             changingLogins = false
             show(Notice(
-                action: message["action"] as? String ?? "", error: message["error"] as? String ?? "",
-                project: logins?.project ?? "this project"))
+                action: message["action"] as? String ?? "", site: message["site"] as? String ?? "",
+                error: message["error"] as? String ?? "", project: logins?.project ?? "this project"))
         case "taken":
             guard message["id"] as? Int == takes else { return }
             takePending = false
@@ -646,24 +663,37 @@ final class LiveBrowser: ObservableObject {
     // MARK: Saved logins
 
     /// The first save is when the agent first gets to act as the user later on: they confirm it.
-    func askToSaveLogins() {
+    func askToSaveLogins(always site: String = "") {
+        siteToSave = site
         if logins?.saved == true { saveLogins() } else { confirmingSave = true }
     }
 
-    func saveLogins() { changeLogins("save_logins") }  // The host refuses an update of none.
+    func saveLogins() {  // The host refuses an update of none.
+        if siteToSave.isEmpty { changeLogins("save_logins") } else { changeLogins("add_site", site: siteToSave) }
+    }
+
+    func stopSaving(_ site: String) { changeLogins("drop_site", site: site) }
+
+    /// The site of the page on screen, if it could be added to those always saved.
+    var siteToAdd: String {
+        guard let sites = logins?.sites, let site = pages.first(where: { $0.id == shownID })?.site, !sites.contains(site) else { return "" }
+        return site
+    }
+
     func forgetLogins() { changeLogins("forget_logins") }
 
     /// Called as the user presses Return or the mouse button, before the page hears of it.
     private func watchForSignIn() {
-        guard logins != nil, !offersToSave, !declinedToSave, signingInOn == nil, let id = shownID else { return }
+        let offers = !offersToSave && !declinedToSave
+        guard let logins, offers || logins.sites?.isEmpty == false, signingInOn == nil, let id = shownID else { return }
         evaluate(LiveBrowserScripts.passwordFilled) { [weak self] filled in
             guard let self, filled as? Bool == true, signingInOn == nil, shownID == id else { return }
             signingInOn = id
-            checkSignIn(on: id, tries: 15)
+            checkSignIn(on: id, tries: 48)  // Two minutes, for a code sent to a phone.
         }
     }
 
-    /// Signed in once the page no longer asks for a password, however it got there.
+    /// Signed in once the page no longer asks for a password or a code, however it got there.
     private func checkSignIn(on id: String, tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             MainActor.assumeIsolated {
@@ -676,15 +706,19 @@ final class LiveBrowser: ObservableObject {
                     MainActor.assumeIsolated {
                         guard !asks, self.shownID == id else { return self.checkSignIn(on: id, tries: tries - 1) }
                         self.signingInOn = nil
-                        self.signedIn()
+                        self.signedIn(to: self.pages.first { $0.id == id }?.site ?? "")
                     }
                 }
             }
         }
     }
 
-    func signedIn() {
-        if logins != nil, !declinedToSave, !changingLogins { offersToSave = true }
+    func signedIn(to site: String = "") {
+        guard let logins, !changingLogins else { return }
+        if logins.sites?.contains(site) == true { return changeLogins("refresh_site", site: site) }
+        guard !declinedToSave else { return }
+        siteOffered = logins.sites == nil ? "" : site
+        offersToSave = true
     }
 
     func declineToSave() {
@@ -712,12 +746,12 @@ final class LiveBrowser: ObservableObject {
         show(Notice("Set. To switch to \(managed.insteadName) now, choose Quit Browser in the … menu, then open it again."))
     }
 
-    private func changeLogins(_ type: String) {
+    private func changeLogins(_ type: String, site: String = "") {
         guard status != .closed, !changingLogins else { return }
         offersToSave = false
         changingLogins = true
         notice = nil
-        control?.send(["type": type, "update": logins?.saved == true])
+        control?.send(["type": type, "site": site, "update": logins?.saved == true])
     }
 
     private func show(_ notice: Notice) {
@@ -1158,20 +1192,20 @@ enum LiveBrowserScripts {
           return [r.x, r.y, r.width, r.height];
         """
 
-    private static func passwords(_ test: String) -> String {
+    private static func passwords(_ test: String, or other: String = "false") -> String {
         """
         (() => { const key = Symbol.for('pcode.credentialInputs');
           if (!window[key]) Object.defineProperty(window, key, { value: new WeakSet() });
           const seen = window[key];  // One shown as text by "show password" still asks for it.
           const asks = (e) => { if (e.matches('input[type=password]')) seen.add(e); return seen.has(e); };
           const find = (root) => [...root.querySelectorAll('*')].some(e =>
-            (asks(e) && e.getClientRects().length && (\(test))) || (e.shadowRoot && find(e.shadowRoot)));
+            (e.getClientRects().length && ((asks(e) && (\(test))) || (\(other)))) || (e.shadowRoot && find(e.shadowRoot)));
           return document.readyState === 'loading' ? null : find(document); })()
         """
     }
 
     static let passwordFilled = passwords("e.value.length > 0")
-    static let asksForPassword = passwords("true")
+    static let asksForPassword = passwords("true", or: "e.matches('input[autocomplete~=one-time-code]')")
 
     static let selection = """
         (() => { const e = document.activeElement;

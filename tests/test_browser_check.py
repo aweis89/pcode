@@ -34,7 +34,7 @@ def browser(monkeypatch):
 async def test_a_working_browser_passes(browser):
     steps = []
     assert await browser_check.check(browser(), report=lambda *step: steps.append(step)) == ""
-    assert len(steps) == 6 and not any(problem for _, problem in steps)
+    assert len(steps) == 7 and not any(problem for _, problem in steps)
 
 
 @pytest.mark.parametrize(
