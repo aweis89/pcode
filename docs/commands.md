@@ -48,7 +48,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/usage [claude|openai-codex|antigravity|grok|all]`: check 5-hour/weekly/monthly plan limits and spend for subscription providers (no admin key needed; plain API keys aren't covered).
 - `/worktree [status|merge|resolve|finish|remove|list|clean]`: manage this session's git worktree ([details](workspace.md#one-git-worktree-per-session)).
 - `/sandbox [on|off|default on|default off]`: inspect or toggle the filesystem and shell sandbox live for this session, or change the default for new sessions. See [Tool permissions](tools.md#tool-permissions).
-- `/todo [TITLE]`: open **Project Tasks** to browse, start, or take Backlog tasks in this session, or pass a title to file a new task directly. See [Task Board](app/board.md).
+- `/todo [TITLE]`: open **Project Tasks** to browse, start, or take Backlog tasks in this session, or pass a title to file a new task directly. In Pcode.app, add the **Board** extension first. See [Task Board](app/board.md).
 - `/trust [yes|no|reset]`: inspect or update whether this repository's `.pcode/extensions` and `worktree-setup` are trusted. See [Repository trust](configuration.md#trusting-a-repositorys-own-code).
 - `/allow-writes [--project|--global] [PATH]`: grant write access outside the workspace for this session, this repo, or every session; bare shows the current sandbox policy.
 - `/plan [request|status|off]`: discuss a change and maintain a written plan in `.pcode/plans/` before implementing. Approve in chat to start implementing.

@@ -213,6 +213,18 @@ extension Workspace {
         WorkspaceSurface.available(added: ExtensionStore.shared.added, open: spaceLayout, order: order)
     }
 
+    /// Take a removed extension's page off screen, handing the keyboard back if it had it.
+    @MainActor func closeExtension(_ item: AppExtension) {
+        switch item {
+        case .board: closeBoard()
+        case .terminal: closeTerminalSpace()
+        case .browser:
+            let wasFocused = spaceLayout.focused == .browser
+            spaceLayout.remove(.browser)
+            if wasFocused, spaceLayout.focused == .sessions { selectedPane?.focusInput() }
+        }
+    }
+
     @MainActor func activateSurface(_ space: WorkspaceSurface) {
         guard space != spaceLayout.focused else { return }
         switch space {

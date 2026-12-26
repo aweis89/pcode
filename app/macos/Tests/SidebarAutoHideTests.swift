@@ -163,6 +163,17 @@ final class SidebarAutoHideTests {
         #expect(!sidebar.revealed)
     }
 
+    @Test func openPopoverKeepsTheSidebarRevealed() {
+        let (sidebar, _, _) = make(autoHide: true)
+        sidebar.reveal()
+        sidebar.isShowingPopover = true
+        sidebar.windowDidResignKey()
+        #expect(sidebar.revealed)
+        sidebar.isShowingPopover = false
+        sidebar.windowDidResignKey()
+        #expect(!sidebar.revealed)
+    }
+
     @Test func windowCloseResetsDragAndRevealState() {
         let (sidebar, _, _) = make(autoHide: true)
         sidebar.reveal()

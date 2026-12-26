@@ -525,7 +525,7 @@ struct WorkspaceView: View {
         .onChange(of: extensions.added) { before, after in
             // Removing an extension closes its page, which would otherwise keep its tab.
             for item in before.subtracting(after) where item != .board {
-                workspace.spaceLayout.remove(item.surface)
+                workspace.closeExtension(item)
             }
         }
         .onAppear {

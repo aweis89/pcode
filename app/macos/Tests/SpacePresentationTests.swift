@@ -651,6 +651,8 @@ struct SpacePresentationTests {
         #expect(workspace.activeSpaceID == personal)
 
         // Compact title-bar surface switcher stays on surfaces even with multiple Spaces.
+        workspace.spaceLayout.place(.browser, beside: .sessions)
+        #expect(workspace.spaceLayout.focused == .sessions)
         let compactSurfaces = SwipeMarker.surfaces(workspace)
         compactSurfaces.scrub(0.8, true)
         #expect(workspace.activeSpaceID == personal)

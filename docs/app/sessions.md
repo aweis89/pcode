@@ -113,7 +113,7 @@ Switch pages by clicking a tab or with `⌃⌘1` through `⌃⌘4` (`⌃⌘3`, B
 
 Closing the Terminal pane leaves the shells running; use `⌘W` while focused inside a terminal (or click a tab's `×`) to close a tab.
 
-To jump to a surface from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal`. Pcode comes to the front on that surface, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
+To jump to a surface from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal` (Board has to be added first). Pcode comes to the front on that surface, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
 
 ```lua
 hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()

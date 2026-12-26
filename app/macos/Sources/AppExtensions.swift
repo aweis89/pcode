@@ -157,6 +157,7 @@ struct ExtensionStrip: View {
         .popover(isPresented: $choosing, arrowEdge: .trailing) {
             ExtensionPicker { choosing = false }
         }
+        .onChange(of: choosing) { _, shown in workspace.sidebar.isShowingPopover = shown }
     }
 }
 
