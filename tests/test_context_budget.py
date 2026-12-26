@@ -24,11 +24,12 @@ from pcode.ext import load_extensions
 # with all default bundled extensions and no repo AGENTS.md or user MCP servers.
 # Measured after deferring infrequent extensions: ~1,950 instructions, ~4,933
 # tool schemas (~6,880 total) across 24 eager tools (down from ~12,513 / 46).
-# 27 on Linux; macOS adds `run_unsandboxed`.
-MAX_EAGER_TOOLS = 28
+# 28 on Linux; macOS adds `run_unsandboxed`. `request_secret` took the schemas to ~5,760: it
+# is offered from the start, because a model that has to look for it asks in chat instead.
+MAX_EAGER_TOOLS = 29
 MAX_INSTRUCTION_TOKENS = 2_400
-MAX_TOOL_SCHEMA_TOKENS = 5_600
-MAX_BASELINE_TOKENS = 7_800
+MAX_TOOL_SCHEMA_TOKENS = 5_850
+MAX_BASELINE_TOKENS = 8_100
 
 DEFERRED_CAPABILITY_IDS = frozenset(
     {

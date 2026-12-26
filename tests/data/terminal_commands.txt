@@ -114,5 +114,7 @@ Session: /sandbox [on | off | default on | default off | ...]
     Filesystem & credential sandbox: on / off / default on|off (bare shows status)
 Session: /trust [yes | no | ...]
     Folder trust: yes / no (bare shows trust status, scope, and discovered assets)
+Session: /secret [... | <provider>]
+    Share a secret the agent can use but not see: NAME [HOST ...] / forget NAME
 Inspect: /usage [claude | openai-codex | antigravity | grok | all]
     Plan limits and spend (current provider, or claude / openai-codex / antigravity / grok / all)

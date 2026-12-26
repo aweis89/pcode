@@ -8,7 +8,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | --- | --- |
 | **App** | `/help` (`/commands`), `/config`, `/bind`, `/unbind`, `/quit` (`/exit`) |
 | **Model** | `/model`, `/auto`, `/team`, `/chain`, `/effort`, `/persistent`, `/advisor`, `/login`, `/logout`, `/accounts`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
-| **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
+| **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/secret`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
 | **Extensions** | `/plan`, `/manager`, `/reflect`, `/browser`, `/allow-writes`, `/ponytail`, `/skill:NAME` |
@@ -57,6 +57,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/browser`: in Pcode.app, [share a tab or stop sharing](app/browser.md#share-tabs-with-a-coding-session). In the terminal, see [browser commands](tools.md#browser-per-conversation).
 - `/ponytail [lite|full|ultra|off|status]`: opt-in minimal-diff discipline ruleset ([Ponytail](workspace.md#ponytail-opt-in)).
 - `/continue` (alias `/retry`): resume a failed or cancelled turn from its last checkpoint without sending a new message; finished tool calls are not re-run.
+- `/secret [NAME [HOST ...] | forget NAME]`: share a password or key the agent can use but not see; the value is asked for with a masked prompt. See [Sharing a secret](tools.md#sharing-a-secret-with-the-agent).
 - `/jobs [stop ID|stop all|watch ID|unwatch]`: inspect and control background shell jobs; bare opens a popup (**Ctrl+W** watches output in the preview, **Ctrl+K** stops). See [Shell jobs](tools.md#shell-jobs).
 - `/compact [focus]` and `/autocompact [on|off|TOKENS|auto]`: summarize older context or cap automatic compaction (for example `/autocompact 200k`, minimum 50k; works mid-turn). See [Context compaction](context.md#context-compaction).
 - `/new [PROMPT]`: start a fresh saved session. With `PROMPT`, spawns a new [background session](sessions.md#background-sessions) working on it while this terminal stays put, even mid-turn.
