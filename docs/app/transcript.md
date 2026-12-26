@@ -75,6 +75,33 @@ A long stretch of work would otherwise alternate between those rows and the summ
 - Hover a collapsed row for a moment to float a non-blocking preview card (the calls inside a tool group, the start of a command's output or patch, or a sub-agent's report) without shifting the transcript.
 - Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md). On a sub-agent row, the inspect button opens that worker in the [Sub-agent Overview](agents.md#sub-agent-overview).
 
+## Pictures, video, sound and documents
+
+Ask the agent to show you a mockup, a chart, a recording or a clip it cut, and it appears in the answer where it was written.
+
+| What | Formats | In the answer |
+| --- | --- | --- |
+| Images | PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, BMP | The picture; animated ones move |
+| Drawings | SVG | The drawing, on a plain background if its lines would be hard to see |
+| Video | MP4, M4V, MOV | A still with its length; click to play it there |
+| Sound | MP3, M4A, AAC, WAV, AIFF, FLAC, CAF | A card; click to play it there |
+| Documents | PDF | The first page, with the page count |
+| Anything else | WebM, spreadsheets and so on | A card that opens in Quick Look |
+
+Files have to be on this Mac. Pictures on the web stay links.
+
+Point at one for its buttons:
+
+- **Expand in answer** grows it to the width of the text, and again to shrink it.
+- **Open large view** shows it over the dimmed conversation. Clicking a picture or a document does the same. Pinch, double-click or press `+` and `-` to zoom, `0` to fit it again, and `←` and `→` for the answer's other files (in a clip they step through its frames). `Esc`, or a click outside it, closes the view.
+- **More** has Copy, Share and Show in Finder. You can also drag it from the answer into another app.
+
+### Working on a video with the agent
+
+Drop a clip on the composer to give the agent its path, and ask for an edit. When it shows you the result, play it in the answer, stop where something should change and choose **Ask About** with the time from the **More** menu. The clip and the exact moment go along with your next message, so "cut this" is enough.
+
+In the large view, the scissors trim a clip. Pcode asks where to save the shorter copy, leaves the original alone, and puts the new file above the composer for your next message.
+
 ## Finding, selecting, and copying
 
 Press `⌘F` (even while focus is in the composer) to search across prompts, answers, code blocks, tables, and expanded rows. See [keyboard shortcuts](shortcuts.md) for all transcript shortcuts.
@@ -87,7 +114,7 @@ For formatted copies, use the answer copy button (raw Markdown), **Copy** on blo
 
 ### Ask about a passage
 
-Select text with the mouse and click **Ask About This**, or right-click the selection. The passage appears above the editor, and your next message takes it along with a note of where it came from ("your reply to …"). Quote as many passages as you like, and click **×** to drop one. Quotes are part of your message, so the agent still knows which passage you meant after the conversation is compacted. Up to 4,000 characters of quotes go with a message; longer ones are shortened in the middle.
+Select text with the mouse and click **Ask About This**, or right-click the selection. The passage appears above the editor, and your next message takes it along with a note of where it came from ("your reply to …"). In the conversation it shows as a quote under your question. Quote as many passages as you like, and click **×** to drop one. Quotes are part of your message, so the agent still knows which passage you meant after the conversation is compacted. Up to 4,000 characters of quotes go with a message; longer ones are shortened in the middle.
 
 Quotes go with messages and `/btw` questions. Other commands and `!` shell lines leave them above the editor for the next message.
 

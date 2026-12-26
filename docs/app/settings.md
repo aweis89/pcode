@@ -6,32 +6,46 @@ Use the search field in Settings or press `⌘K` from a session to find a contro
 
 Appearance, Transcript, and Editor include previews. In **Keyboard Shortcuts**, choose **Conflicts** to see only bindings that clash.
 
+## Providers: connect a model
+
+The first time you open Pcode.app without a default model, it asks you to connect a provider. Sign in with a plan you already pay for or paste an API key, check the model new sessions start on, then open a project or let [Conductor](conductor.md) walk you through the rest. **Skip for Now** leaves a reminder above the project list.
+
+**Settings > Providers** has the same controls any time after that, for each [profile](#profiles-isolated-logins-secrets-mcp-and-browser-per-folder):
+
+- **Connected** lists what this profile can use, and its **⋯** menu signs in again, replaces a key, or disconnects.
+- **Default model** is what new sessions start on. If none is set, connecting a provider picks one for you.
+- **Use a plan you already have** signs in to Claude, ChatGPT, Antigravity, or Grok Build. **Install…** opens the guide for a provider whose command-line tool is missing.
+- **API keys, cloud and local models** covers the rest, from Anthropic and OpenRouter to Bedrock and Ollama. Where the provider supports it, Pcode checks a key before saving it.
+
+Saved keys are the same variables as **Settings > Profiles > Environment & Secrets**, and commands the agent runs can't see them. A key already set in your shell wins over a saved one, and shows as **Set in your shell environment**.
+
 ## Profiles: isolated logins, secrets, MCP, and browser per folder
 
 Profiles keep work, client, and personal setups completely separate inside one Pcode.app window. Each profile isolates its own AI provider logins, rate-limit backups, default model and provider order, MCP server sign-ins and defaults, environment variables and secrets, browser cookies and history, and [Conductor](conductor.md) conversations.
 
 Profile rules live in `~/.config/pcode/profiles.json`, so Pcode.app and the `pcode` CLI share the exact same folder mappings and credentials.
 
-![Pcode Settings Profiles tab showing Default profile and Claude, OpenAI Codex, and Antigravity AI Logins](../assets/screenshots/app/settings-profiles-light.png#only-light){ .shot-medium }
-![Pcode Settings Profiles tab showing Default profile and Claude, OpenAI Codex, and Antigravity AI Logins](../assets/screenshots/app/settings-profiles-dark.png#only-dark){ .shot-medium }
+![Pcode Settings Profiles tab showing the Default profile](../assets/screenshots/app/settings-profiles-light.png#only-light){ .shot-medium }
+![Pcode Settings Profiles tab showing the Default profile](../assets/screenshots/app/settings-profiles-dark.png#only-dark){ .shot-medium }
 
-*Settings > Profiles groups folders, AI Logins (Claude, OpenAI Codex, and Antigravity), rate-limit backups, MCP servers, and secrets per profile.*
+*Settings > Profiles groups folders, rate-limit backups, MCP servers, and secrets per profile. AI logins now have their own Providers page.*
 
 Attach one or more root directories (such as `~/work` or `~/clients/acme`) to a profile, and any repo inside automatically uses that profile for sessions, `/usage`, and browser tabs. When folders nest, the deepest match wins. You can override a single repository from its sidebar header (**Project Settings…**), including opting it back into **Default**; non-default repos show their profile badge in the sidebar and in Plan Usage. Deleting a non-default profile removes its stored logins, browser data, and Conductor history (**Default** cannot be deleted).
 
 ### AI logins on personal or work subscriptions
 
-Under **AI Logins**, sign in directly to **Claude**, **OpenAI Codex** (ChatGPT), and **Antigravity** (Google AI Pro/Ultra) using existing subscriptions. You can mix all three in one session or delegate sub-agents across them (see [working with many agents](agents.md)) while keeping work and personal accounts separated by profile.
+Under **Settings > Providers**, sign in directly to **Claude**, **ChatGPT** (OpenAI Codex), **Antigravity** (Google AI Pro/Ultra), and **Grok Build** using existing subscriptions. You can mix them all in one session or delegate sub-agents across them (see [working with many agents](agents.md)) while keeping work and personal accounts separated by profile.
 
 Each provider authenticates through its official CLI, SDK, or OAuth flow rather than scraping a web UI:
 
 | Provider | Model prefix | How sign-in and requests work |
 | --- | --- | --- |
 | **Claude** | `claude:` | Uses `claude auth login` via the bundled Claude Code CLI and Claude Agent SDK, scoped per non-default profile via `CLAUDE_CONFIG_DIR`. Clears `ANTHROPIC_API_KEY` and cloud route vars so runs stay on your subscription. |
-| **OpenAI Codex** | `openai-codex:` | Browser OAuth PKCE (local callback on port `1455`) with owner-only refreshed tokens per profile. On **Default**, falls back read-only to the Codex CLI's `auth.json`; never falls back to `OPENAI_API_KEY`. |
+| **ChatGPT** | `openai-codex:` | Browser OAuth PKCE (local callback on port `1455`) with owner-only refreshed tokens per profile. On **Default**, falls back read-only to the Codex CLI's `auth.json`; never falls back to `OPENAI_API_KEY`. |
 | **Antigravity** | `antigravity:` | Runs Google's official `agy acp --login` / `agy acp` (requires `agy` on `PATH`), isolating each non-default profile's data directory and clearing Gemini/GCP API-key vars. |
+| **Grok Build** | `grok:` | Runs `grok login` from xAI's official CLI (requires `grok` on `PATH`). The CLI keeps one login for the whole machine, so every profile shares it. |
 
-On **Default**, **Sign Out** is hidden for shared CLI credentials so Pcode never removes logins owned by standalone CLIs. For API-key providers (`anthropic:`, `openai:`, `google:`, `openrouter:`, `bedrock:`), add keys under **Environment & Secrets** or save named accounts with `/login PROVIDER@PROFILE` (see [providers and models](../providers.md)).
+On **Default**, **Sign Out** is hidden for shared CLI credentials so Pcode never removes logins owned by standalone CLIs. For API-key providers (`anthropic:`, `openai:`, `google:`, `openrouter:`, `bedrock:`), add keys under **Settings > Providers** or save named accounts with `/login PROVIDER@PROFILE` (see [providers and models](../providers.md)).
 
 ### Automatic rate-limit backups and model teams
 
@@ -93,8 +107,8 @@ Right-click the panel to refresh, see when it last updated, hide or show provide
 
 **Settings > Appearance** sets one theme for the whole app: background, text, terminal, code, buttons and status marks are designed together.
 
-- **Appearance** picks **Light**, **Dark** or **Hard Dark** (nearly black). **System** follows macOS and uses the dark one you picked last. Until you choose, Pcode.app follows a `window-theme` in your Ghostty config, or starts in Dark.
-- The palette cards show each set of colors on its own background, and a click switches every open window. **Violet** is the default. **Dusk** and **Aurora** keep violet for what you write and give running work a color of its own. **Ember** (cream paper in Light), **Forest** (sage paper) and **Rose** change the mood, **Graphite** keeps controls neutral so color only means status, and **Classic Blue** is the original look.
+- **Appearance** picks **Light**, **Soft Dark**, **Dark** or **Hard Dark** (nearly black). Dark sets a deep session inside a lighter sidebar; Soft Dark is the inverse, a lighter session inside a darker sidebar, for when long scrollback feels too dark. **System** follows macOS and uses the dark one you picked last. Until you choose, Pcode.app follows a `window-theme` in your Ghostty config, or starts in Dark.
+- The palette cards show each set of colors on its own background, and a click switches every open window. **Violet** is the default. **Dusk** and **Aurora** keep violet for what you write and give running work a color of its own. Three give dark windows a background color of their own: **Midnight** (gold on deep navy), **Lagoon** (seafoam on deep teal) and **Velvet** (orchid on dark plum). **Ember** (cream paper in Light), **Forest** (sage paper) and **Rose** change the mood, **Graphite** keeps controls neutral so color only means status, and **Classic Blue** is the original look.
 - **Agent prose** colors the agent's answers: **Soft** (the default) is a step gentler than your own messages, **Tinted** leans into the palette, and **Crisp** uses the full text color. Headings and code stay at full strength.
 
 Prefer a theme you already know? Turn on **Use Ghostty themes** and pick a **Light theme** and **Dark theme** from Ghostty's bundled set. Leaving either on **Ghostty Config (default)** follows `~/.config/ghostty/config`. The palette still colors buttons, bubbles and status marks. If your Ghostty config sets its own `background`, `foreground` or `palette`, those lines win over any theme, including Pcode's.

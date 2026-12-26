@@ -286,7 +286,8 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         selectedRange: NSRange?,
         turnActions: TurnRowActions? = nil,
         images: [MarkdownImage.Preview] = [],
-        showsImages: Bool = true
+        showsImages: Bool = true,
+        onToggleImage: ((Int) -> Void)? = nil
     ) -> CGFloat {
         let insets = NSEdgeInsets(
             top: Self.textInsetY, left: Self.textInsetX, bottom: Self.textInsetY, right: Self.textInsetX)
@@ -300,10 +301,20 @@ final class ProseRowView: NSView, TranscriptRowHosting {
             && MarkdownImage.replacesText(attributedText, with: images)
         textView.isHidden = hidesText
         let textHeight = hidesText ? 0 : fullTextHeight
-        if showsImages, imageButtons.map(\.preview) != images {
-            imageButtons.forEach { $0.removeFromSuperview() }
-            imageButtons = images.map { MarkdownImageButton(preview: $0) }
-            imageButtons.forEach { addSubview($0) }
+        if showsImages {
+            // One grown in place is still the same picture, and may be playing.
+            if imageButtons.count != images.count
+                || !zip(imageButtons, images).allSatisfy({ $0.preview.isSameMedia(as: $1) })
+            {
+                imageButtons.forEach { $0.removeFromSuperview() }
+                imageButtons = images.map { MarkdownImageButton(preview: $0) }
+                imageButtons.forEach { addSubview($0) }
+            }
+            for (index, button) in imageButtons.enumerated() {
+                button.columnWidth = textWidth
+                button.update(images[index])
+                button.onToggleExpanded = onToggleImage.map { toggle in { toggle(index) } }
+            }
         }
         /// Put the images under text ending at `textBottom` and return where they end.
         func placeImages(below textBottom: CGFloat) -> CGFloat {

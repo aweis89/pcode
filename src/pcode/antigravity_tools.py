@@ -5,7 +5,8 @@ planning tools, so pcode does not duplicate those. Everything that belongs to
 pcode itself — delegation to workers on other providers (`delegate_task`,
 `manage_worker`, `task_worktree`), `/advisor`, spilled tool-output retrieval
 (`read_tool_result`, `grep_tool_result`), and pcode extensions that Antigravity
-doesn't replace (`/browser`, `session_history`, `conductor`, or any extension
+doesn't replace (`/browser`, `session_history`, `conductor`, `share_secret` with a
+shell for commands that need a secret (`bridged_shell.py`), or any extension
 with `bridge_to_acp = True`) — is offered the ordinary ACP way, as a stdio MCP
 server in `session/new` and `session/resume`. So is every tool of the MCP
 servers enabled with `/mcp enable`, deferred or not, so they share pcode's
@@ -64,6 +65,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDenied
 
+from pcode import bridged_shell
 from pcode.acp_backend import AcpBackend
 from pcode.antigravity import ANTIGRAVITY, unwrap
 from pcode.conductor_tools import PARENT_ONLY_TOOLS as WORKSPACE_MUTATING_TOOLS
@@ -91,6 +93,7 @@ WORKER_EXCLUDED_TOOLS = (
         {
             "task_worktree",
             "advisor",
+            "request_secret",
             "ask_host",
             "send_to_host",
             "project_resources",
@@ -514,6 +517,8 @@ def _exposed_names(
         if not _is_bridged_capability(cap_id, capability):
             continue
         candidates.extend(_capability_tool_names(capability))
+    if bridged_shell.OFFERED_WITH in candidates and not side:
+        candidates.extend(bridged_shell.TOOLS)
     candidates.extend(_mcp_tool_names(ctx, servers))
     return [
         name
@@ -541,7 +546,8 @@ class LoadBridgedCapabilities(AbstractCapability):
         return request_context
 
     def _load(self, ctx, model) -> None:
-        if unwrap(model) is None:
+        # A failover chain (a worker's) loads for the candidate it is on.
+        if unwrap(getattr(model, "active_model", model)) is None:
             return
         active = ctx.active_capability_ids
         for cap_id, capability in (ctx.capabilities or {}).items():
@@ -703,6 +709,10 @@ def _system_prompt_append(
                         parts.append(CONDUCTOR_OPERATION_DELEGATION_NOTE)
                 else:
                     parts.append(DELEGATION_PROMPT_NOTE)
+            if "request_secret" in exposed:
+                parts.append(bridged_shell.PROMPT_NOTE)
+            elif "shell" in exposed:
+                parts.append(bridged_shell.WORKER_PROMPT_NOTE)
             if "advisor" in exposed:
                 for cap_id, capability in (ctx.capabilities or {}).items():
                     if cap_id in ("advisor", "advisor_guidance"):
@@ -971,6 +981,10 @@ class ToolBridge:
                     _delegation_schema(schema, ctx),
                     self._backend.phrase(intro) + description,
                 )
+            elif name in bridged_shell.NARROWED:
+                schema = bridged_shell.narrow_schema(name, schema)
+                if name == "shell":
+                    description = bridged_shell.SHELL_DESCRIPTION
             elif name == "navigate" and has_browser:
                 description += BROWSER_NAVIGATE_NOTE
             tools.append({"name": name, "description": description, "inputSchema": schema})
@@ -1023,6 +1037,8 @@ class ToolBridge:
         arguments = dict(arguments)
         if name == "delegate_task":
             arguments = _delegation_arguments(arguments)
+        elif name in bridged_shell.NARROWED:
+            arguments = bridged_shell.narrow_arguments(name, arguments)
         call = ToolCallPart(name, arguments, tool_call_id=f"agy_{uuid4().hex}")
 
         async def handle() -> Any:

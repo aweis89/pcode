@@ -137,7 +137,7 @@ struct SidebarView: View {
                 .padding(.vertical, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(surfaceColors.sidebarBackground)
+        .background(surfaceColors.frame)
         .sheet(item: $workTarget) { target in
             WorkTypesSheet(workspace: workspace, target: target).id(target.id)
         }
@@ -192,13 +192,6 @@ struct SidebarView: View {
             }
         }
         return accepted
-    }
-}
-
-private extension SurfaceColors {
-    /// Solid, a shade off the terminal's background: no vibrancy behind it.
-    var sidebarBackground: Color {
-        ChromeStyle.frameBackground(for: NSColor(background))
     }
 }
 
@@ -522,7 +515,7 @@ private struct SidebarSessionList: View, Equatable {
             orderKeys: orderKeys,
             sectionPaths: sectionPaths,
             now: now,
-            sidebarBackground: surfaceColors.sidebarBackground,
+            sidebarBackground: surfaceColors.frame,
             folderMenu: { folderMenu(group, sectionPaths: sectionPaths) },
             rowMenu: { rowMenu($0) }
         )

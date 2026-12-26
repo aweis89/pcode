@@ -1,0 +1,156 @@
+import AppKit
+import AVFoundation
+import Foundation
+import Testing
+@testable import Pcode
+
+/// Pictures, sounds and documents in answers, beyond the still images `AnswerStabilityTests` covers.
+@MainActor struct AnswerMediaTests {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("media-\(UUID().uuidString)")
+
+    init() throws { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+
+    private func write(_ name: String, _ text: String) throws -> URL {
+        let file = folder.appendingPathComponent(name)
+        try Data(text.utf8).write(to: file)
+        return file
+    }
+
+    private func png(_ name: String, width: Int, height: Int) throws -> URL {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let file = folder.appendingPathComponent(name)
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
+        return file
+    }
+
+    private func pdf(_ name: String, pages: Int) throws -> URL {
+        let file = folder.appendingPathComponent(name)
+        var box = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let context = try #require(CGContext(file as CFURL, mediaBox: &box, nil))
+        for _ in 0..<pages {
+            context.beginPDFPage(nil)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return file
+    }
+
+    private func sound(_ name: String) throws -> URL {
+        let file = folder.appendingPathComponent(name)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000))
+        buffer.frameLength = 16000
+        try AVAudioFile(forWriting: file, settings: format.settings).write(from: buffer)
+        return file
+    }
+
+    private func transcript(_ markdown: [String]) -> (TranscriptScrollView, TranscriptDocumentView) {
+        let scroll = TranscriptScrollView(
+            typography: .shared, theme: .make(background: .black, foreground: .white))
+        scroll.frame = CGRect(x: 0, y: 0, width: 720, height: 900)
+        scroll.layoutSubtreeIfNeeded()
+        let doc = scroll.transcriptDocumentView
+        doc.pathLinkBaseDirectoriesProvider = { [folder] in [folder.path] }
+        doc.setItems(markdown.enumerated().map { index, text in
+            TranscriptItem(
+                id: "p\(index)", payload: text.hasPrefix("> ")
+                    ? .prompt(label: "", text: text, isSide: false)
+                    : .prose(markdown: text, referenceDefinitions: "", copyMarkdown: nil))
+        }, pinToBottom: true)
+        return (scroll, doc)
+    }
+
+    @Test func eachKindOfFileHasAStillOrACard() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let drawing = try write("a.svg", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 120'><path d='M0 0L300 120' stroke='black'/></svg>")
+        #expect(MarkdownImage.naturalSize(drawing) == CGSize(width: 300, height: 120))
+        let still = try #require(MarkdownImage.thumbnail(drawing))
+        // Black lines on nothing need paper in a dark transcript and none in a light one.
+        let ink = MarkdownImage.inkLightness(still)
+        #expect(MarkdownImageButton.backing(inkLightness: ink, isDark: true) == .white)
+        #expect(MarkdownImageButton.backing(inkLightness: ink, isDark: false) == nil)
+
+        let document = try pdf("a.pdf", pages: 3)
+        #expect(MarkdownImage.naturalSize(document) == CGSize(width: 300, height: 400))
+        #expect(MarkdownImage.thumbnail(document) != nil)
+        #expect(MarkdownImage.detail(document) == "PDF · 3 pages")
+
+        let files = [drawing, document, try sound("a.wav"), try write("a.webm", "x"),
+                     try write("fake.mp3", "x"), try write("fake.pdf", "x"), try write("fake.svg", "x"),
+                     folder.appendingPathComponent("gone.csv"), folder]
+        #expect(MarkdownImage.Previews()(files, row: "r").map(\.extent) == [
+            .size(CGSize(width: 300, height: 120)), .size(CGSize(width: 300, height: 400)), .card, .card,
+            .unavailable, .unavailable, .unavailable, .unavailable, .unavailable,
+        ])
+    }
+
+    @Test func expandingGrowsThePictureInPlaceAndShrinksBack() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try png("phone.png", width: 400, height: 900)
+        let (scroll, doc) = transcript(["![Phone](phone.png)", "After"])
+        defer { withExtendedLifetime(scroll) {} }
+        let row = try #require(doc.mountedRow(forItemID: "p0") as? ProseRowView)
+        let button = try #require(row.imageButtons.first)
+        let before = doc.layoutEngine.entries[1].yOffset
+        #expect(button.frame.height == MarkdownImage.maxHeight)
+        #expect(button.preview.canExpand(fitting: button.columnWidth))
+        button.onToggleExpanded?()
+        // The same view, so a clip playing in it carries on.
+        #expect(row.imageButtons.first === button)
+        #expect(button.frame.height == MarkdownImage.maxExpandedHeight)
+        #expect(doc.layoutEngine.entries[1].yOffset == before + MarkdownImage.maxExpandedHeight - MarkdownImage.maxHeight)
+        button.onToggleExpanded?()
+        #expect(button.frame.height == MarkdownImage.maxHeight)
+        #expect(doc.layoutEngine.entries[1].yOffset == before)
+        // An icon already at its own size has nothing to gain.
+        let icon = MarkdownImage.Preview(file: folder, extent: .size(CGSize(width: 32, height: 32)))
+        #expect(!icon.canExpand(fitting: 700))
+    }
+
+    @Test func theLargeViewStepsThroughTheAnswersFiles() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try png("one.png", width: 40, height: 40)
+        let second = try pdf("two.pdf", pages: 1)
+        let (scroll, doc) = transcript([
+            "![One](one.png)", "Text ![Gone](gone.png)", "![Two](two.pdf)", "> Next", "![One](one.png)"])
+        let row = try #require(doc.mountedRow(forItemID: "p0") as? ProseRowView)
+        let files = doc.answerMedia(around: row)
+        #expect(files.map(\.lastPathComponent) == ["one.png", "two.pdf"])
+
+        let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView?.addSubview(scroll)
+        #expect(WorkspacePreview.showMedia(files, at: 0, from: scroll))
+        let preview = try #require(WorkspacePreview.active(in: window))
+        let viewer = try #require(preview.subviews.first as? MediaViewer)
+        #expect(viewer.shown.file.path == first.path)
+        func press(_ keyCode: UInt16) throws -> Bool {
+            viewer.handles(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode)))
+        }
+        #expect(try press(124))
+        #expect(viewer.shown.file.path == second.path)
+        // A click the document has no use for stays in the large view.
+        viewer.layoutSubtreeIfNeeded()
+        let stage = try #require(viewer.shown.view)
+        viewer.mouseDown(with: try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: stage.convert(CGPoint(x: stage.bounds.midX, y: stage.bounds.midY), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)))
+        #expect(WorkspacePreview.active(in: window) === preview)
+        // Escape has to work over a document too, which takes the keyboard.
+        #expect(try press(53))
+        #expect(WorkspacePreview.active(in: window) == nil)
+    }
+
+    @Test func askingNamesTheFileAndTheMoment() throws {
+        let clip = URL(fileURLWithPath: "/tmp/cut.mp4")
+        let time = CMTime(seconds: 72.4, preferredTimescale: 600)
+        #expect(MediaActions.quote(clip, at: time)?.text == "cut.mp4 at 1:12.40 (/tmp/cut.mp4)")
+        #expect(MediaActions.quote(clip)?.text == "cut.mp4 (/tmp/cut.mp4)")
+        #expect(MarkdownImage.timestamp(3725) == "1:02:05")
+        #expect(MarkdownImage.timestamp(.nan) == "0:00")
+    }
+}

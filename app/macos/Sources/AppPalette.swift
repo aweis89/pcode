@@ -31,18 +31,30 @@ struct AppPalette: Equatable, Identifiable, Sendable {
         }
     }
 
+    /// A dark canvas hue (OKLab degrees), and how many times the usual trace of it to use.
+    struct Ink: Equatable, Sendable {
+        let hue, richness: Double
+    }
+
     let id: String
     let name: String
     let detail: String
     /// The hue (OKLab degrees) of the light canvas, when the accent's own looks off as paper.
     let paperHue: Double?
+    /// The dark canvases' own colour, for a palette whose background and accent are different
+    /// hues. Nil takes a trace of the accent's.
+    let ink: Ink?
     private let colors: [Role: Pair]
 
-    private init(_ id: String, _ name: String, _ detail: String, paperHue: Double? = nil, _ colors: [Role: Pair]) {
+    private init(
+        _ id: String, _ name: String, _ detail: String, paperHue: Double? = nil, ink: Ink? = nil,
+        _ colors: [Role: Pair]
+    ) {
         self.id = id
         self.name = name
         self.detail = detail
         self.paperHue = paperHue
+        self.ink = ink
         self.colors = colors
     }
 
@@ -92,7 +104,9 @@ struct AppPalette: Equatable, Identifiable, Sendable {
 
     // MARK: - Choices
 
-    static let all = [violet, dusk, aurora, ember, forest, rose, graphite, classic]
+    static let all = [
+        violet, dusk, aurora, midnight, lagoon, velvet, ember, forest, rose, graphite, classic,
+    ]
 
     static func named(_ id: String?) -> AppPalette { all.first { $0.id == id } ?? violet }
 
@@ -115,6 +129,30 @@ struct AppPalette: Equatable, Identifiable, Sendable {
         .success: Pair(0x7BDA93, 0x186B37), .error: Pair(0xFF8388, 0xB42339),
         .link: Pair(0xC5BBFF, 0x5238B6), .sideThread: Pair(0xF2A7DF, 0x92317B),
     ])
+    static let midnight = AppPalette(
+        "midnight", "Midnight", "Lamplight gold on deep navy, with sky blue for running work.",
+        paperHue: 255, ink: Ink(hue: 264, richness: 2.4), [
+            .accent: Pair(0xF2C46D, 0x8A5A00), .running: Pair(0x7CC4FF, 0x1666B0),
+            .runningTrail: Pair(0xF2C46D, 0x8A5A00), .attention: Pair(0xFF9E6B, 0xB0480F),
+            .success: Pair(0x6FD6A0, 0x14744A), .error: Pair(0xFF7F8C, 0xC22A3E),
+            .link: Pair(0x9CCBFF, 0x1B5FAE), .sideThread: Pair(0xC3A6FF, 0x7443C4),
+        ])
+    static let lagoon = AppPalette(
+        "lagoon", "Lagoon", "Seafoam on deep teal, with blue for running work and lilac for side threads.",
+        ink: Ink(hue: 212, richness: 2.2), [
+            .accent: Pair(0x5FD9C4, 0x006E67), .running: Pair(0x86BCFF, 0x1D62B5),
+            .runningTrail: Pair(0x5FD9C4, 0x006E67), .attention: Pair(0xF7C35F, 0x8C5C00),
+            .success: Pair(0x9BDB7A, 0x3F7214), .error: Pair(0xFF8583, 0xC0303A),
+            .link: Pair(0x8CE6D8, 0x00655F), .sideThread: Pair(0xC9A9FF, 0x7A45C0),
+        ])
+    static let velvet = AppPalette(
+        "velvet", "Velvet", "Orchid on dark plum, with peach for running work.",
+        ink: Ink(hue: 338, richness: 2.2), [
+            .accent: Pair(0xE59BE8, 0x9A379F), .running: Pair(0xFFB48F, 0xAD4A17),
+            .runningTrail: Pair(0xE59BE8, 0x9A379F), .attention: Pair(0xF7D060, 0x7D5C00),
+            .success: Pair(0x86D69B, 0x24743D), .error: Pair(0xFF828B, 0xC02B3C),
+            .link: Pair(0xF0BCF2, 0x87308C), .sideThread: Pair(0x8FBFFF, 0x2A63B5),
+        ])
     static let ember = AppPalette("ember", "Ember", "Warm copper for you, gold for running work.", paperHue: 75, [
         .accent: Pair(0xF0916B, 0xB4491F), .running: Pair(0xF2C55C, 0x8A6200),
         .runningTrail: Pair(0xF0916B, 0xB4491F), .attention: Pair(0xF587B5, 0xB02A6B),

@@ -35,6 +35,8 @@ _HOST = re.compile(
 )
 # Two prompts at once would leave the second unanswered (a pane shows one at a time).
 _locks: dict[int, asyncio.Lock] = {}
+# The task whose prompt is in front of the user now.
+_showing: asyncio.Task | None = None
 
 
 class SecretUnavailable(Exception):
@@ -64,13 +66,23 @@ async def share(
     hosts = frozenset(hosts)
     if remote_profile.active() is not None:
         raise SecretUnavailable(UNAVAILABLE)
+    global _showing
     async with _lock():
         held = STORE.get(name)
-        if held is not None and not replace_value:
-            if held.allows(commands=commands, hosts=hosts):
-                return held, ""
-            return await _widen(confirm, held, reason, commands, hosts), ""
-        return await _ask_value(ask, name, reason, commands, hosts)
+        if held is not None and not replace_value and held.allows(commands=commands, hosts=hosts):
+            return held, ""
+        _showing = asyncio.current_task()
+        try:
+            if held is not None and not replace_value:
+                return await _widen(confirm, held, reason, commands, hosts), ""
+            return await _ask_value(ask, name, reason, commands, hosts)
+        finally:
+            _showing = None
+
+
+def is_showing(task: asyncio.Task) -> bool:
+    """Whether `task`'s prompt is the one on screen, not queued behind another."""
+    return task is _showing
 
 
 async def _widen(confirm, held: Secret, reason: str, commands: bool, hosts) -> Secret:
