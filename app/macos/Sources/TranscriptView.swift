@@ -280,7 +280,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private(set) var lastSkippedDisplayComparisons = 0
 
     /// The scrollbar marks for `items`, once something asks.
-    private var knownMarks: [TranscriptMark]?
+    var knownMarks: [TranscriptMark]?
     private(set) var items: [TranscriptItem] = [] {
         // No `oldValue`, so element edits stay in place.
         didSet {
@@ -3916,30 +3916,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
               let turnTop = places.row(ofTurn: id).flatMap(rowTop(at:)) else { return nil }
         let top = scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top
         return .turn(id, offset: top - turnTop)
-    }
-
-    /// What to mark beside the scrollbar down a strip `height` tall. Nothing for a transcript
-    /// short enough to scroll through, or with too little to choose from.
-    func markTicks(height: CGFloat) -> [TranscriptMarksView.Tick] {
-        guard let clip = enclosingScrollView?.contentView.bounds.height, clip > 0,
-              layoutEngine.totalHeight > clip * 2 else { return [] }
-        let marks = knownMarks ?? TranscriptMark.marks(in: items)
-        knownMarks = marks
-        guard marks.count > 2 else { return [] }
-        return marks.compactMap { mark in
-            guard let index = itemIndexByID[mark.rowID], layoutEngine.entries.indices.contains(index) else { return nil }
-            let place = layoutEngine.entries[index].yOffset / layoutEngine.totalHeight
-            return .init(mark: mark, y: 4 + place * max(0, height - 8))
-        }
-    }
-
-    func jump(to mark: TranscriptMark) {
-        guard let index = itemIndexByID[mark.rowID] else { return }
-        onWillJump?()
-        if mark.kind == .prompt, let turn = items[index].turnID, scrollToTurn(turn) { return }
-        places.dropNewLanding()
-        scrollItemToVisible(at: index)
-        refreshJumpToBottomVisibility()
     }
 
     /// Scroll the transcript to the prompt row anchored to `turnID`, unpinning sticky-bottom.
