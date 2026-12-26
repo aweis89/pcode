@@ -77,6 +77,22 @@ def test_a_stopped_check_takes_its_browser_with_it(browser, tmp_path):
     assert not list(tmp_path.glob("pcode-check-*"))
 
 
+def test_nothing_is_left_when_the_browser_writes_on(monkeypatch, tmp_path):
+    monkeypatch.setattr(browser_check.tempfile, "tempdir", str(tmp_path))
+    remove, tries = browser_check.shutil.rmtree, []
+
+    def late(folder, **options):
+        remove(folder, **options)
+        tries.append(folder)
+        if len(tries) < 3:  # A helper puts its file back.
+            os.mkdir(folder)
+
+    monkeypatch.setattr(browser_check.shutil, "rmtree", late)
+    with browser_check._scratch():
+        pass
+    assert len(tries) == 3 and not list(tmp_path.iterdir())
+
+
 def test_what_settings_reads(monkeypatch, tmp_path, capsys):
     contents = tmp_path / "Vivaldi.app" / "Contents"
     (contents / "MacOS").mkdir(parents=True)

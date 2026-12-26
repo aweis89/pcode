@@ -17,12 +17,14 @@ import base64
 import contextlib
 import json
 import os
+import shutil
 import signal
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -218,7 +220,7 @@ async def check(app: str, *, quick: bool = False, report: Report = lambda *_: No
         report(name, problem)
         return not problem
 
-    with tempfile.TemporaryDirectory(prefix="pcode-check-", ignore_cleanup_errors=True) as folder:
+    with _scratch() as folder:
         workspace = Path(folder) / "project"
         workspace.mkdir()
         with _apart(Path(folder) / "state", quick):
@@ -237,6 +239,20 @@ async def check(app: str, *, quick: bool = False, report: Report = lambda *_: No
             if not quick:
                 await step("Keeps saved logins", _keeps_logins(app, workspace))
     return first
+
+
+@contextlib.contextmanager
+def _scratch():
+    """A folder that goes away even though a closed browser's helpers write on for a moment."""
+    folder = tempfile.mkdtemp(prefix="pcode-check-")
+    try:
+        yield folder
+    finally:
+        for _ in range(20):
+            shutil.rmtree(folder, ignore_errors=True)
+            if not os.path.exists(folder):
+                break
+            time.sleep(0.1)
 
 
 async def _check_or_stop(app: str, quick: bool, report: Report) -> str:
