@@ -54,6 +54,11 @@ Host to app: `peer.request("gui_action", action, params)`, the same path as
 `browser_action`. The app answers on the composer that received it, so the
 session is implied; Python never sends a session id.
 
+An old Pcode.app can stay attached beside a new one. With several clients the host asks
+each for `status` first and goes to the one with the session's `apps` or an `uncollected`
+recording (`gui_app_first`). A session's calls run one at a time, in the order the model
+made them (`gui_sandbox._call`), so a look beside a launch waits for the app.
+
 Every reply is a dict with `ok: bool`. Failures carry `error` (a sentence for
 the model) and `code`:
 
@@ -66,7 +71,7 @@ the model) and `code`:
 | `not_allowed` | the target PID isn't one this session launched (or is refused outright) |
 | `stale_ref` | a `@gN` ref isn't from the latest `tree`, or its element is gone |
 | `secure_field` | typing into an `AXSecureTextField` |
-| `paused` | the user paused the agent or took the app over |
+| `paused` | the user is using the app, took it over, or used it since the agent last looked |
 | `no_display` | the virtual display could not be created |
 | `no_app` | nothing launched yet in this session |
 | `bad_args` | invalid or out-of-bounds arguments |
@@ -83,6 +88,11 @@ passes the user's mouse and keys on. It shares `LiveStage.swift` with the
   frame on screen, so they land where they look even while windows move.
 - A click goes through `GUIGuards.owner` like the agent's: only apps this session launched.
   The secure-field rule is the agent's alone, so the user can type a password.
+- While the agent records, the user's clicks, keys and scrolling don't reach the app
+  (`blocksUser`), and trying offers **Take Over**. Not blocked while the agent merely works:
+  an action takes a moment and the thinking between them seconds, so it would flicker.
+- Once the user has used the app, input is refused until a `tree` or `screenshot`
+  (`needsLook`), however long ago they stopped: it was decided on the old view.
 - The user's input holds the agent's next action for 2.5 s (`userActed`). **Take Over**
   sets `paused`; **Move to My Screen** is the older `takeOver`. When the last app goes, so
   does Hand Back, so `forget` clears both.
@@ -126,11 +136,14 @@ presses the control under the point and `type` sets the field's text through
 Accessibility. What needs events replies `permission` with `needs_input`, after offering
 full access once.
 
+A new `CGEvent` starts with the modifiers the user is holding, so every event made for the
+agent sets its `flags`; else a held ⌃ (dictation) turns its click into a right click.
+
 ## Actions
 
 | action | params | success reply |
 | --- | --- | --- |
-| `status` | `{}` | `enabled, paused` (the user is using or has taken the apps), `held` (taken), `accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
+| `status` | `{}` | `enabled, paused` (the user is using or has taken the apps), `held` (taken), `uncollected` (a recording the agent hasn't collected), `accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
 | `launch` | `target: str, args: [str]` | `pid, name, windows: int, message` |
 | `screenshot` | `{}` (only the session's own windows are captured) | `png_base64, width, height, message` |
 | `record` | `on: bool` (false collects the recording, even one that already ended) | `message`; when off also `path, seconds` |

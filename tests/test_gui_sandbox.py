@@ -355,6 +355,52 @@ def test_host_gui_action_falls_through_failing_clients_and_reports_no_app():
     assert reply == {"ok": False, "code": "unavailable", "error": "gone"}
 
 
+@pytest.mark.parametrize("holding", [{"apps": [{"pid": 7}]}, {"apps": [], "uncollected": True}])
+def test_actions_go_to_the_app_that_launched_not_the_one_used_last(holding):
+    class App(_Peer):
+        async def request(self, *args):
+            await super().request(*args)
+            return {"ok": True, **self.reply} if args[1] == "status" else {"ok": True}
+
+    newer, terminal, older = App({"apps": []}), _Peer({"code": "unavailable"}), App(holding)
+    host = _Host(_client(newer), _client(terminal), _client(older))
+    asyncio.run(HostView(host).gui_action("close", {}))
+    assert ("gui_action", "close", {}) in older.requests
+    assert [r[1] for r in newer.requests + terminal.requests] == ["status", "status"]
+
+
+def test_an_app_that_never_answers_does_not_hold_up_the_one_that_does(monkeypatch):
+    monkeypatch.setattr("pcode.gui_sandbox._STATUS_SECONDS", 0.01)
+
+    class Hung(_Peer):
+        async def request(self, *args):
+            await asyncio.sleep(60)
+
+    good = _Peer({"ok": True, "apps": [{"pid": 7}]})
+    host = _Host(_client(Hung()), _client(good))
+    reply = asyncio.run(asyncio.wait_for(HostView(host).gui_action("tree"), 5))
+    assert reply["ok"]
+
+
+def test_calls_made_together_run_in_order():
+    done = []
+
+    class App(Recorder):
+        async def __call__(self, action, params=None):
+            await asyncio.sleep(0.02 if action == "launch" else 0)
+            done.append(action)
+            return {"ok": True, "tree": ""}
+
+    async def together():
+        made = tools(App())
+        await asyncio.gather(
+            made["gui_launch"].function(CTX, "/tmp/My.app"), made["gui_tree"].function(CTX)
+        )
+
+    asyncio.run(together())
+    assert done == ["launch", "tree"]
+
+
 def test_record_starts_and_stops_and_says_how_to_show_the_video():
     recorder = Recorder({"ok": True, "message": "Recording."})
     assert run(recorder, "gui_record", "start") == "Recording."

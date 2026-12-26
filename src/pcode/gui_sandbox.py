@@ -28,7 +28,8 @@ with `gui_launch`, then loop: `gui_screenshot` to see it, `gui_tree` to get \
 element refs (`@gN`), and act with `gui_click`, `gui_type`, `gui_press` or \
 `gui_scroll`. Prefer refs over coordinates, and fetch a fresh tree after the UI \
 changes. The user can use the apps too, or take them over: your actions then wait \
-until they hand them back. To show the user what you built or tested, record it: `gui_record` with \
+until they hand them back. Taking over also ends a recording. To show the user what \
+you built or tested, record it: `gui_record` with \
 `start`, act it out, then `stop`, and put the saved video in your final answer. \
 Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
 apps you launched in this session can be targeted; never try to reach other apps. \
@@ -45,6 +46,8 @@ Clicks = Annotated[int, Field(ge=1, le=3)]
 _INPUT = frozenset({"click", "type", "press", "scroll"})
 _LOOKS = frozenset({"tree", "screenshot"})
 _POLL_SECONDS = 0.5
+# How long an attached app has to say whether it runs the session's sandbox apps.
+_STATUS_SECONDS = 3.0
 
 _STILL_THEIRS = (
     "Nothing was done: the user has taken over the app, and sent a message before handing it back. "
@@ -66,6 +69,28 @@ _PERMISSION_NAMES = {"accessibility": "Accessibility", "screen_recording": "Scre
 def gui_unavailable(error: str = GUI_SANDBOX_NEEDS_APP) -> dict[str, Any]:
     """The reply when no Pcode.app can take the action (a Python-only `code`)."""
     return {"ok": False, "code": "unavailable", "error": error}
+
+
+async def gui_app_first(clients: list) -> list:
+    """The host's `clients`, with the one running this session's sandbox apps in front.
+
+    An old Pcode.app can stay attached beside a new one, and only the one that launched an
+    app can see or close it. Asked each time, since a reconnect makes a new client.
+    """
+    from pcode.rpc import RemoteError
+
+    async def has_apps(client) -> bool:
+        try:
+            async with asyncio.timeout(_STATUS_SECONDS):
+                status = await client.peer.request("gui_action", "status", {})
+        except ConnectionError, RemoteError, TimeoutError:
+            return False
+        # A recording outlives its app until the agent collects it.
+        return isinstance(status, dict) and bool(status.get("apps") or status.get("uncollected"))
+
+    owners = await asyncio.gather(*map(has_apps, clients))
+    ranked = sorted(zip(owners, clients, strict=True), key=lambda pair: not pair[0])
+    return [client for _, client in ranked]
 
 
 def format_gui_error(result: dict[str, Any]) -> str:
@@ -119,6 +144,10 @@ def gui_sandbox_capability(pcode: Any):
     from pydantic_ai import BinaryContent, RunContext, ToolReturn
     from pydantic_ai.capabilities import Capability
 
+    # Calls made together run one at a time, in order: a screenshot beside a launch is of the
+    # app it launched, and one beside a click shows what the click did.
+    in_order = asyncio.Lock()
+
     async def _handed_back() -> dict[str, Any]:
         # `status` answers whoever has the app, and touches nothing (a `tree` replaces refs).
         while (status := await pcode.ui.gui_action("status", {})).get("paused"):
@@ -129,25 +158,35 @@ def gui_sandbox_capability(pcode: Any):
         """Send an action with unset params dropped; a failure comes back worded."""
         sent = {k: v for k, v in params.items() if v is not None}
         since = steering_mark(ctx)
+        async with in_order:
+            return await _send(ctx, action, sent, since)
+
+    async def _send(ctx, action: str, sent: dict[str, Any], since: int) -> dict[str, Any] | str:
         result = await pcode.ui.gui_action(action, sent)
         if result.get("code") == "paused":
             try:
                 status = await wait_unless_steered(ctx, _handed_back(), since=since)
             except WaitEnded:
                 if not (await pcode.ui.gui_action("status", {})).get("held"):
-                    return _MESSAGED
+                    return CONTROL.with_recording(_MESSAGED)
                 CONTROL.gave_up_waiting()
-                return _STILL_THEIRS
+                return CONTROL.with_recording(_STILL_THEIRS)
             if not status.get("ok"):
                 return format_gui_error(status)
             if "paused" not in status:  # An older app: there is no telling when they are done.
                 return format_gui_error(result)
             if action in _INPUT:
-                CONTROL.take_note()  # This says it.
-                return _HANDED_BACK
+                CONTROL.told()  # This says it.
+                return CONTROL.with_recording(_HANDED_BACK)
             result = await pcode.ui.gui_action(action, sent)
         if not result.get("ok"):
+            if action == "record" and not sent["on"]:
+                CONTROL.recording = False  # Nothing left to collect.
             return format_gui_error(result)
+        if action == "record":
+            CONTROL.recording = sent["on"]
+        elif action == "close" and result.get("path"):
+            CONTROL.recording = False
         if action in _LOOKS:
             CONTROL.looked()
         elif action != "record":  # Collecting one works even while the user has the apps.

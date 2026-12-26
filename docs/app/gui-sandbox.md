@@ -101,9 +101,10 @@ and put it in its answer. Click the video to play it, or see
 - **Only the session's own apps are in it**, never your screens or another
   session's apps.
 
-While it records, the **Apps** tab shows **Stop Recording**. Pausing the agent,
-taking over, or closing the app also ends the recording, and the agent still
-gets what was recorded so far. A recording stops by itself at five minutes of
+While it records, the app in the **Apps** tab is outlined in red and your clicks, keys and
+scrolling don't reach it, so they can't end up in the video. Try anyway and Pcode offers
+**Take Over**, which ends the recording and gives you the app. **Stop Recording** and
+closing the app end it too. The agent always gets what was recorded so far. A recording stops by itself at five minutes of
 video.
 
 Videos are MP4 files in `~/.local/state/pcode/recordings`, readable only by you,
@@ -113,7 +114,8 @@ request.
 ## Watching and taking over
 
 While a session has apps on the display, **Apps** in the title bar shows them live. Click, scroll and type in an app right there; the agent waits
-until you stop, and is told you used the app, so it takes a fresh look. The picture streams only while the tab is showing.
+until you stop, and has to take a fresh look before it clicks or types again. Only while the
+agent [records](#recordings) do you need to take over first. The picture streams only while the tab is showing.
 
 | Control | What it does |
 | --- | --- |

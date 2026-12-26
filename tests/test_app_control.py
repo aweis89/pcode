@@ -9,7 +9,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from pcode import app_control, gui_sandbox
 from pcode.app import PreviewApp
-from pcode.app_control import HANDBACK_SOURCE, RETURNED, TAKEN, USED, AppControl
+from pcode.app_control import HANDBACK_SOURCE, RECORDING_ENDED, RETURNED, TAKEN, USED, AppControl
 from pcode.app_control_notes import AppControlNotes
 from pcode.ext import ExtensionUI
 from pcode.gui_sandbox import gui_sandbox_capability
@@ -119,6 +119,22 @@ def test_a_click_is_not_a_look(control):
     control.report("used")
     call(App(polls=0), "gui_click", ref="@g1")
     assert control.take_note() == USED
+
+
+def test_taking_over_says_that_the_recording_ended_until_it_is_collected(control):
+    call(App(polls=0), "gui_record", "start")
+    control.report("taken")
+    assert control.take_note() == TAKEN + RECORDING_ENDED
+    control.report("released")
+    assert control.take_note() == USED  # Said once.
+
+    control.report("taken")
+    call(App(polls=0), "gui_tree")  # Having looked says nothing about the video.
+    assert control.take_note() == "[pcode]" + RECORDING_ENDED
+
+    control.report("taken")
+    call(App(polls=0), "gui_record", "stop")
+    assert RECORDING_ENDED not in control.take_note()
 
 
 def test_the_apps_closing_is_not_a_hand_back(control):
