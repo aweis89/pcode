@@ -51,6 +51,7 @@ from pcode.pcode_docs import PcodeDocs
 from pcode.planning import IdentifiedPlanning
 from pcode.preferences import SETTINGS, load_preferences, subagent_models
 from pcode.repo_context import create_repo_context
+from pcode.secret_redaction import SecretRedaction
 from pcode.shell_tools import JobShell
 from pcode.stream_coalesce import StreamCoalescing
 from pcode.stream_timeout import FirstEventTimeout
@@ -450,6 +451,7 @@ def _worker_capabilities(capabilities: Sequence) -> list:
         StringifiedArgs,
         CacheBustReporting,
         TurnLimits,
+        SecretRedaction,
     )
     return [
         copy(capability)
@@ -540,6 +542,7 @@ def _delegation(
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),
             replace(output_limits),
+            SecretRedaction(),
             # A remote host's turn budget counts its sub-agents' work too.
             *turn_limits(),
             # Enforce active sandbox file guards on extension-contributed sub-agents too.
@@ -594,6 +597,7 @@ def create_coder(
         StringifiedArgs(),
         PcodeDocs(),
         *turn_limits(),
+        SecretRedaction(),
     ]
     # Ahead of the worker copy below, so a delegate edits under the same schema.
     if strict_tools := create_strict_tools():
@@ -1173,6 +1177,7 @@ def create_conductor_capabilities(
         LoadBridgedCapabilities(),
         StringifiedArgs(),
         *turn_limits(),
+        SecretRedaction(),
     ]
     if strict_tools := create_strict_tools():
         capabilities.append(strict_tools)
@@ -1247,6 +1252,7 @@ def _conductor_delegation(
             StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),
+            SecretRedaction(),
             *turn_limits(),
         ],
     )

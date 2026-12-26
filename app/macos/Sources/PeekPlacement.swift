@@ -9,17 +9,18 @@ struct PeekPlacement: Equatable {
     /// How far the active conversation moves over. Less than the drawer takes up when the
     /// drawer has to cover part of it.
     var leadingReserve: CGFloat = 0
-    /// The drawer leaves too little of the conversation's panel to give it an edge.
-    var drawerFillsPanel = false
 
     /// Peek's share of the room beside other panels: enough for a comfortable column of
     /// text, with the active conversation still plainly the main one.
     static let drawerShare: CGFloat = 0.4
     static let comfortableDrawerWidth: CGFloat = 480
+    /// The conversation's panel left showing around the drawer, so it reads as a card lying in
+    /// the panel rather than more of the sidebar, title bar and footer it would otherwise touch.
+    static let drawerInset: CGFloat = 8
 
     /// The drawer is clear of the conversation, so both can be read and used at once.
     var isBeside: Bool {
-        drawerWidth.map { leadingReserve >= $0 + ChromeStyle.panelChannelWidth } ?? false
+        drawerWidth.map { leadingReserve >= Self.drawerInset + $0 + ChromeStyle.panelChannelWidth } ?? false
     }
 
     /// - Parameters:
@@ -41,24 +42,22 @@ struct PeekPlacement: Equatable {
                 + 2 * NativeSessionPaneContent.horizontalPadding)
         let available = totalWidth - trailingReserve
         let free = floor(available - activeWidth)
-        let channel = ChromeStyle.panelChannelWidth
-        if free >= PeekOverlay.minimumCardWidth + channel {
+        let gaps = drawerInset + ChromeStyle.panelChannelWidth
+        if free >= PeekOverlay.minimumCardWidth + gaps {
             // The active conversation centers in what is left, which is never narrower than
             // `activeWidth`: its text slides over but keeps its line breaks.
-            let share = floor((available - channel) * drawerShare)
-            let width = min(free - channel, PeekOverlay.cardMaxWidth, max(comfortableDrawerWidth, share))
+            let share = floor((available - gaps) * drawerShare)
+            let width = min(free - gaps, PeekOverlay.cardMaxWidth, max(comfortableDrawerWidth, share))
             placement.drawerWidth = width
-            placement.leadingReserve = width + channel
+            placement.leadingReserve = width + gaps
         } else if canCover {
             // Give up the strip of conversation left showing before the drawer's own text.
-            let readable = min(available, PeekOverlay.minimumCardWidth)
+            let readable = max(0, min(available - 2 * drawerInset, PeekOverlay.minimumCardWidth))
             placement.drawerWidth = max(
-                readable, min(comfortableDrawerWidth, available - PeekOverlay.cardSideInset))
+                readable, min(comfortableDrawerWidth, available - drawerInset - PeekOverlay.cardSideInset))
             // Move over as far as the line breaks allow, so the drawer covers less text.
             placement.leadingReserve = canShiftWhenCovering ? max(0, free) : 0
         }
-        placement.drawerFillsPanel =
-            available - (placement.drawerWidth ?? 0) < 2 * ChromeStyle.panelCornerRadius
         return placement
     }
 }

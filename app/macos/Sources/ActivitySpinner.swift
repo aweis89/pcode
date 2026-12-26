@@ -74,12 +74,6 @@ enum ActivityState: Int, CaseIterable, Equatable {
         return .thinking
     }
 
-    /// Parallel work shares the executing motion, with a pair of satellites in the strip.
-    static func isParallel(_ phase: String) -> Bool {
-        phase.hasPrefix("Working with ") && (phase.hasSuffix(" agent") || phase.hasSuffix(" agents"))
-            || phase.hasPrefix("Running ") && phase.hasSuffix(" tools")
-    }
-
     /// Sub-agent delegation or active worker coordination, distinct from local command execution.
     static func isDelegating(_ rawPhase: String) -> Bool {
         let phase = rawPhase

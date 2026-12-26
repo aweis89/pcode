@@ -30,15 +30,19 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
     got_term = False
     snapshot: dict = {"pid": None, "started_at": None}
     resources_mod = None
+    rescrub = None
+
+    def importable() -> None:
+        # The script may run with -I: import from this installation, not
+        # from the command's workspace or PYTHONPATH.
+        src = str(Path(__file__).resolve().parents[1])
+        if src not in sys.path:
+            sys.path.insert(0, src)
 
     def load_resources():
         nonlocal resources_mod
         if resources_mod is None:
-            # The script may run with -I: import from this installation, not
-            # from the command's workspace or PYTHONPATH.
-            src = str(Path(__file__).resolve().parents[1])
-            if src not in sys.path:
-                sys.path.insert(0, src)
+            importable()
             from pcode import resources
 
             resources_mod = resources
@@ -208,6 +212,18 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
         except Exception as exc:
             output.write(f"Job supervisor: {exc}\n".encode())
         finally:
+            if options.get("secrets"):
+                # Before the exit is published, so whoever reads the finished log reads
+                # a clean one. Here rather than in pcode, which may be gone by now.
+                try:
+                    importable()
+                    from pcode.session_secrets import scrub_log
+
+                    rescrub = scrub_log(directory / "output.log", options["secrets"], os.environ)
+                except Exception as exc:
+                    output.write(
+                        f"Job supervisor: log not scrubbed: {type(exc).__name__}\n".encode()
+                    )
             try:
                 if ticket and cleaned:
                     outcome = "cancelled" if stopped else "failed" if code else "succeeded"
@@ -216,6 +232,13 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
                 try:
                     if cleaned:
                         publish(code)
+                    if rescrub is not None:
+                        # What the command left running may still print what it was given.
+                        with contextlib.suppress(OSError, ValueError):
+                            while not cancelled() and children():
+                                time.sleep(1)
+                                rescrub()
+                            rescrub()
                 finally:
                     if os.name != "nt" and stopped and snapshot["pid"] and cleaned:
                         # Only sweep our own pgrp after verified cleanup, lease

@@ -52,11 +52,6 @@ struct ActivitySpinnerTests {
     @Test func distinguishesParallelWorkAndInputFromModelWait() {
         #expect(ActivityState.classify("Working with 1 agent") == .executing)
         #expect(ActivityState.classify("Working with 2 agents") == .executing)
-        #expect(ActivityState.isParallel("Working with 1 agent"))
-        #expect(ActivityState.isParallel("Working with 2 agents"))
-        #expect(ActivityState.isParallel("Running 3 tools"))
-        #expect(!ActivityState.isParallel("Working"))
-
         #expect(ActivityState.isDelegating("Working with 1 agent"))
         #expect(ActivityState.isDelegating("Working with 2 agents"))
         #expect(ActivityState.isDelegating("Delegating"))
@@ -65,15 +60,6 @@ struct ActivitySpinnerTests {
         #expect(!ActivityState.isDelegating("Running 3 tools"))
         #expect(!ActivityState.isDelegating("Waiting for model"))
         #expect(!ActivityState.isDelegating("Working"))
-
-        // Glyphs draws its own branching fork for sub-agents instead of the two-dot badge.
-        #expect(!StripActivityIndicator.showsParallelOverlay(style: .glyphs, phase: "Working with 1 agent"))
-        #expect(!StripActivityIndicator.showsParallelOverlay(style: .glyphs, phase: "Working with 2 agents"))
-        #expect(!StripActivityIndicator.showsParallelOverlay(style: .glyphs, phase: "Delegating"))
-        #expect(StripActivityIndicator.showsParallelOverlay(style: .glyphs, phase: "Running 3 tools"))
-        #expect(StripActivityIndicator.showsParallelOverlay(style: .nebula, phase: "Working with 1 agent"))
-        #expect(StripActivityIndicator.showsParallelOverlay(style: .adaptive, phase: "Working with 2 agents"))
-        #expect(!StripActivityIndicator.showsParallelOverlay(style: .shimmerArc, phase: "Working with 1 agent"))
 
         #expect(!ActivityState.needsInput("Waiting for model"))
         #expect(ActivityState.needsInput("Waiting for approval"))
@@ -388,13 +374,13 @@ struct ActivitySpinnerTests {
         host.teardown()
     }
 
-    @Test func spinnerStylesAreTheMorphingSetPlusShimmerArc() {
+    @Test func spinnerStylesAreTheMorphingSetPlusArc() {
         #expect(
             ActivitySpinnerStyle.allCases == [
-                .adaptive, .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe, .shimmerArc,
+                .adaptive, .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe, .arc,
             ]
         )
-        #expect(ActivitySpinnerStyle.allCases.filter { !$0.morphs } == [.shimmerArc])
+        #expect(ActivitySpinnerStyle.allCases.filter { !$0.morphs } == [.arc])
         // Canvas-drawn styles are the six morphing canvas designs.
         #expect(
             ActivitySpinnerStyle.allCases.filter { $0.canvasDraw != nil } == [

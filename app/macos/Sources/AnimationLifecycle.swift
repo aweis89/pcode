@@ -231,7 +231,7 @@ final class WindowActivityMonitor {
 /// steps down or pauses when the window is inactive, and removes it completely when
 /// the window is hidden/occluded.
 ///
-/// These are small in-place status indicators (spinners, pulses, shimmers), so they
+/// These are small in-place status indicators (spinners, pulses, breathing text), so they
 /// keep running under Reduce Motion like the system spinner does: a frozen
 /// indicator reads as a hung app.
 @MainActor
@@ -311,13 +311,6 @@ final class RepeatingAnimationController {
     func setEnvironmentVisible(_ visible: Bool) {
         guard environmentVisible != visible else { return }
         environmentVisible = visible
-        sync()
-    }
-
-    /// Reinstalls the animation if currently running (e.g. after layer bounds changed).
-    func restartIfRunning() {
-        guard appliedTier != .stopped else { return }
-        appliedTier = .stopped
         sync()
     }
 
@@ -784,86 +777,47 @@ enum TaperedArcImageCache {
     }
 }
 
-// MARK: - Pure Core Animation Shimmer Label
+// MARK: - Breathing Label
 
-/// AppKit-backed single-line label with a GPU-composited `CAGradientLayer` shimmer.
-/// Runs with zero SwiftUI `TimelineView` ticks, caps ProMotion at 24fps while active,
-/// and settles to a steady tint when the window is inactive or hidden.
-struct ShimmerTextRepresentable: NSViewRepresentable {
+/// A single-line label that slowly dims and comes back, in one color. Core Animation runs the
+/// fade, so it costs no SwiftUI updates, and it rests at full strength while the window is
+/// inactive or hidden.
+struct BreathingTextRepresentable: NSViewRepresentable {
     let text: String
     let font: NSFont
-    let baseColor: NSColor
-    let highlightColor: NSColor
-    /// The edges of the glint.
-    let glintColor: NSColor
-    let steadyColor: NSColor
+    let color: NSColor
     let isLight: Bool
-    let shimmerEnabled: Bool
     let environmentOnScreen: Bool
 
-    func makeNSView(context: Context) -> ShimmerLabelNSView {
-        let view = ShimmerLabelNSView()
-        view.update(
-            text: text,
-            font: font,
-            baseColor: baseColor,
-            highlightColor: highlightColor,
-            glintColor: glintColor,
-            steadyColor: steadyColor,
-            isLight: isLight,
-            shimmerEnabled: shimmerEnabled,
-            environmentOnScreen: environmentOnScreen
-        )
+    func makeNSView(context: Context) -> BreathingLabelNSView {
+        let view = BreathingLabelNSView()
+        updateNSView(view, context: context)
         return view
     }
 
-    func updateNSView(_ nsView: ShimmerLabelNSView, context: Context) {
+    func updateNSView(_ nsView: BreathingLabelNSView, context: Context) {
         nsView.update(
-            text: text,
-            font: font,
-            baseColor: baseColor,
-            highlightColor: highlightColor,
-            glintColor: glintColor,
-            steadyColor: steadyColor,
-            isLight: isLight,
-            shimmerEnabled: shimmerEnabled,
-            environmentOnScreen: environmentOnScreen
-        )
+            text: text, font: font, color: color, isLight: isLight, environmentOnScreen: environmentOnScreen)
     }
 
-    static func dismantleNSView(_ nsView: ShimmerLabelNSView, coordinator: ()) {
+    static func dismantleNSView(_ nsView: BreathingLabelNSView, coordinator: ()) {
         nsView.teardown()
     }
 }
 
-final class ShimmerLabelNSView: NSView {
-    private static let period: CFTimeInterval = 2.6
-    private static let sweepKey = "pcode.shimmer.sweep"
+final class BreathingLabelNSView: NSView {
+    static let breathKey = "pcode.label.breath"
+    /// Shallow enough to read at any moment.
+    static let dimmedOpacity: Float = 0.6
+    /// Half a breath, the same as a running row's dot (`ToolCardView.swift`).
+    private static let halfPeriod: CFTimeInterval = 1.2
 
-    private let containerLayer = CALayer()
-    private let gradientLayer = CAGradientLayer()
-    private let textMaskLayer = CALayer()
+    /// Fades on its own layer: SwiftUI's transitions own the outer view's opacity.
+    private let label = LineView()
     private var animationController: RepeatingAnimationController?
 
-    private var currentText = ""
-    private var currentFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-    private var baseColor: NSColor = .labelColor
-    private var highlightColor: NSColor = .white
-    private var glintColor: NSColor = .white
-    private var steadyColor: NSColor = .labelColor
-    private var isLight = false
-    private var measuredSize: CGSize = .zero
-    private var lastRenderedBounds: CGSize = .zero
-    private var lastRenderedScale: CGFloat = 0
-    private var lastRenderedText: String = ""
-    private var lastAnimationWidth: CGFloat = 0
-
-    override var isFlipped: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override var intrinsicContentSize: NSSize {
-        measuredSize
-    }
+    override var intrinsicContentSize: NSSize { label.textSize }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -873,35 +827,29 @@ final class ShimmerLabelNSView: NSView {
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
-        containerLayer.masksToBounds = true
-        gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
-        gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
-        gradientLayer.locations = [0.428, 0.47, 0.50, 0.53, 0.572]
-        containerLayer.addSublayer(gradientLayer)
-        containerLayer.mask = textMaskLayer
-        layer?.addSublayer(containerLayer)
+        label.wantsLayer = true
+        label.frame = bounds
+        label.autoresizingMask = [.width, .height]
+        addSubview(label)
 
+        guard let layer = label.layer else { return }
         animationController = RepeatingAnimationController(
-            layer: gradientLayer,
-            key: Self.sweepKey,
+            layer: layer,
+            key: Self.breathKey,
             activeFrameRate: CAFrameRateRange(minimum: 15, maximum: 24, preferred: 24),
-            inactiveFrameRate: nil,
-            makeAnimation: { [weak self] _ in
-                let width = max(1, self?.bounds.width ?? 1)
-                self?.lastAnimationWidth = width
-                let anim = CABasicAnimation(keyPath: "position.x")
-                // Past both ends, so the text rests between sweeps.
-                anim.fromValue = -0.5 * width
-                anim.toValue = 1.7 * width
-                anim.duration = Self.period
-                anim.repeatCount = .infinity
-                anim.isRemovedOnCompletion = false
-                anim.beginTime = 0
-                anim.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.period)
-                return anim
-            },
-            onRunningChange: { [weak self] _ in
-                self?.applyGradientColors()
+            makeAnimation: { _ in
+                let breath = CABasicAnimation(keyPath: "opacity")
+                breath.fromValue = Float(1)
+                breath.toValue = Self.dimmedOpacity
+                breath.duration = Self.halfPeriod
+                breath.autoreverses = true
+                breath.repeatCount = .infinity
+                breath.isRemovedOnCompletion = false
+                breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                // In step with the dots of the calls running under it, and across phases.
+                breath.beginTime = 0
+                breath.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.halfPeriod * 2)
+                return breath
             }
         )
     }
@@ -922,152 +870,57 @@ final class ShimmerLabelNSView: NSView {
         animationController?.detach()
     }
 
-    func update(
-        text: String,
-        font nextFont: NSFont,
-        baseColor: NSColor,
-        highlightColor: NSColor,
-        glintColor: NSColor,
-        steadyColor: NSColor,
-        isLight: Bool,
-        shimmerEnabled: Bool,
-        environmentOnScreen: Bool
-    ) {
-        let textOrFontChanged = text != currentText || nextFont != currentFont
-        self.currentText = text
-        self.currentFont = nextFont
-        self.baseColor = baseColor
-        self.highlightColor = highlightColor
-        self.glintColor = glintColor
-        self.steadyColor = steadyColor
-        self.isLight = isLight
-        self.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
-
-        if textOrFontChanged {
-            let attrs: [NSAttributedString.Key: Any] = [.font: nextFont]
-            let raw = (text as NSString).size(withAttributes: attrs)
-            let nextSize = CGSize(width: ceil(raw.width), height: ceil(raw.height))
-            if nextSize != measuredSize {
-                measuredSize = nextSize
-                invalidateIntrinsicContentSize()
-            }
-            rebuildTextMaskIfNeeded(force: true)
+    func update(text: String, font: NSFont, color: NSColor, isLight: Bool, environmentOnScreen: Bool) {
+        appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+        if label.set(text: text, font: font, color: color) {
+            invalidateIntrinsicContentSize()
         }
-
         animationController?.setEnvironmentVisible(environmentOnScreen)
-        animationController?.setRequested(shimmerEnabled)
-        applyGradientColors()
+        animationController?.setRequested(true)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         animationController?.attach(to: window)
-        rebuildTextMaskIfNeeded(force: false)
-        applyGradientColors()
     }
 
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        rebuildTextMaskIfNeeded(force: false)
-    }
+    /// The line of text itself, cut off with an ellipsis where it doesn't fit.
+    private final class LineView: NSView {
+        private var text = ""
+        private var font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        private var color = NSColor.labelColor
+        private(set) var textSize = CGSize.zero
 
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        containerLayer.frame = bounds
-        textMaskLayer.frame = bounds
-        // Wide enough to cover the text wherever the sweep has it.
-        gradientLayer.bounds = CGRect(x: 0, y: 0, width: max(1, bounds.width * 5), height: max(1, bounds.height))
-        gradientLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        CATransaction.commit()
-
-        rebuildTextMaskIfNeeded(force: false)
-        if bounds.width > 0.5 && abs(bounds.width - lastAnimationWidth) > 0.5 {
-            animationController?.restartIfRunning()
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            layerContentsRedrawPolicy = .duringViewResize
         }
-    }
 
-    private func applyGradientColors() {
-        let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua) ?? effectiveAppearance
-        var baseCG = baseColor.cgColor
-        var hiCG = highlightColor.cgColor
-        var glintCG = glintColor.cgColor
-        var steadyCG = steadyColor.cgColor
-        appearance.performAsCurrentDrawingAppearance {
-            baseCG = baseColor.cgColor
-            hiCG = highlightColor.cgColor
-            glintCG = glintColor.cgColor
-            steadyCG = steadyColor.cgColor
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        /// Whether the text's size changed.
+        func set(text: String, font: NSFont, color: NSColor) -> Bool {
+            guard text != self.text || font != self.font || color != self.color else { return false }
+            self.text = text
+            self.font = font
+            self.color = color
+            needsDisplay = true
+            let raw = (text as NSString).size(withAttributes: [.font: font])
+            let size = CGSize(width: ceil(raw.width), height: ceil(raw.height))
+            defer { textSize = size }
+            return size != textSize
         }
-        let running = animationController?.isAnimating ?? false
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if running {
-            gradientLayer.colors = [baseCG, glintCG, hiCG, glintCG, baseCG]
-        } else {
-            gradientLayer.colors = Array(repeating: steadyCG, count: 5)
-            gradientLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+
+        override func draw(_ dirtyRect: NSRect) {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let y = floor((bounds.height - textSize.height) * 0.5)
+            (text as NSString).draw(
+                with: CGRect(x: 0, y: y, width: bounds.width, height: textSize.height),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
         }
-        CATransaction.commit()
-    }
-
-    private func rebuildTextMaskIfNeeded(force: Bool) {
-        let size = bounds.size
-        guard size.width > 0.5, size.height > 0.5 else { return }
-        let scale = DisplayScale.of(self)
-        if !force,
-           abs(size.width - lastRenderedBounds.width) < 0.5,
-           abs(size.height - lastRenderedBounds.height) < 0.5,
-           abs(scale - lastRenderedScale) < 0.01,
-           currentText == lastRenderedText {
-            return
-        }
-        lastRenderedBounds = size
-        lastRenderedScale = scale
-        lastRenderedText = currentText
-
-        let pixelW = max(1, Int(ceil(size.width * scale)))
-        let pixelH = max(1, Int(ceil(size.height * scale)))
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let ctx = CGContext(
-                  data: nil,
-                  width: pixelW,
-                  height: pixelH,
-                  bitsPerComponent: 8,
-                  bytesPerRow: 0,
-                  space: colorSpace,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              )
-        else { return }
-
-        ctx.scaleBy(x: scale, y: scale)
-
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: currentFont,
-            .foregroundColor: NSColor.white,
-            .paragraphStyle: paragraph,
-        ]
-        let nsStr = currentText as NSString
-        let textHeight = ceil(nsStr.size(withAttributes: [.font: currentFont]).height)
-        let y = floor((size.height - textHeight) * 0.5)
-        let drawRect = CGRect(x: 0, y: y, width: size.width, height: textHeight)
-
-        let graphics = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = graphics
-        nsStr.draw(with: drawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
-        NSGraphicsContext.restoreGraphicsState()
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        containerLayer.contentsScale = scale
-        gradientLayer.contentsScale = scale
-        textMaskLayer.contentsScale = scale
-        textMaskLayer.contents = ctx.makeImage()
-        CATransaction.commit()
     }
 }
 
