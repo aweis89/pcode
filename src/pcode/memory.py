@@ -3,8 +3,10 @@
 Entries live under `$XDG_STATE_HOME/pcode/memory/` (or `$PCODE_MEMORY_DIR`):
 
 - `global/` applies everywhere, for every profile that uses the shared memory;
-- `profiles/<profile id>/` replaces it for a profile that keeps its own;
-- `projects/<project key>/` applies to one repository, all its worktrees included.
+- `profile-<profile id>/` replaces it for a profile that keeps its own;
+- `project-<project key>/` applies to one repository, all its worktrees included.
+
+They sit side by side because Pcode.app watches the one folder for new ones.
 
 An entry is `active`, or `pending` while it waits for the user's approval, or
 `declined`, kept so that the same request is not made again. A pending entry can
@@ -183,7 +185,7 @@ class MemoryStore:
 
     @property
     def scope(self) -> Scope:
-        return "project" if self.directory.parent.name == "projects" else "global"
+        return "project" if self.directory.name.startswith("project-") else "global"
 
     def _path(self, memory_id: str) -> Path:
         if not TASK_ID_RE.match(memory_id):
@@ -451,7 +453,7 @@ class SessionMemory:
 
 def project_store(workspace: Path | str) -> MemoryStore:
     project = normalize_project_path(resolve_project(workspace))
-    return MemoryStore(memory_root() / "projects" / project_key(project), project=project)
+    return MemoryStore(memory_root() / f"project-{project_key(project)}", project=project)
 
 
 def session_memory(workspace: Path) -> SessionMemory:
@@ -463,7 +465,7 @@ def session_memory(workspace: Path) -> SessionMemory:
     named = os.environ.get(PROFILE_ID_ENV, "").strip()
     profile_id = _effective_profile_id(workspace=None if named else workspace)
     profile = config.profile(profile_id) or config.default
-    folder = Path("profiles") / profile.id.lower() if profile.own_memory else Path("global")
+    folder = f"profile-{profile.id.lower()}" if profile.own_memory else "global"
     return SessionMemory(
         project=project_store(workspace),
         shared=MemoryStore(memory_root() / folder),
@@ -529,19 +531,17 @@ def search(memory: SessionMemory, query: str, *, limit: int = 8) -> list[dict]:
 
 def all_stores() -> list[MemoryStore]:
     """Every scope directory on this machine, for the user's own commands."""
-    root = memory_root()
-    stores = [MemoryStore(root / "global")]
-    for kind in ("profiles", "projects"):
+    try:
+        folders = sorted(path for path in memory_root().iterdir() if path.is_dir())
+    except OSError:
+        return []
+    stores = []
+    for folder in folders:
         try:
-            folders = sorted(path for path in (root / kind).iterdir() if path.is_dir())
+            project = (folder / ".project").read_text(encoding="utf-8").strip()
         except OSError:
-            continue
-        for folder in folders:
-            try:
-                project = (folder / ".project").read_text(encoding="utf-8").strip()
-            except OSError:
-                project = ""
-            stores.append(MemoryStore(folder, project=project))
+            project = ""
+        stores.append(MemoryStore(folder, project=project))
     return stores
 
 

@@ -27,11 +27,11 @@ from pcode.ext import load_extensions
 # 28 on Linux; macOS adds `run_unsandboxed`. `request_secret` took the schemas to ~5,760: it
 # is offered from the start, because a model that has to look for it asks in chat instead.
 # The three memory tools took them to ~6,000, eager for the same reason: a lesson that needs
-# a tool loaded first does not get saved.
+# a tool loaded first does not get saved. Its guidance is ~170 of the instructions.
 MAX_EAGER_TOOLS = 32
-MAX_INSTRUCTION_TOKENS = 2_400
+MAX_INSTRUCTION_TOKENS = 2_550
 MAX_TOOL_SCHEMA_TOKENS = 6_100
-MAX_BASELINE_TOKENS = 8_100
+MAX_BASELINE_TOKENS = 8_550
 
 DEFERRED_CAPABILITY_IDS = frozenset(
     {
