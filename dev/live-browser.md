@@ -105,6 +105,24 @@ The app offers to save after a sign-in it can only guess at (`watchForSignIn`): 
 pressed Return or clicked with a password filled in, and the page then stopped asking for one.
 Only whether a password field has text is read, never the text.
 
+## Which browsers
+
+Chrome and Edge are supported, Chrome by default. We don't ship one: Chrome for Testing works,
+but its Mac build is signed by nobody, so macOS may ask about the keychain after each update,
+and its security updates would be ours to deliver.
+
+`pcode browser-check` (`browser_check.py`) runs the real thing on throwaway profiles:
+
+| Where | On | A failure means |
+| --- | --- | --- |
+| `ci` | a pinned Chrome for Testing | our change |
+| `browsers`, daily | current Chrome and Edge | a browser update, probably |
+| `make browser-check` | the browser you use | either |
+| Settings > Browser, `--quick` | an app the user picks | it can't be used |
+
+Google sign-in needs a real account, so try it by hand before a release, or after changing
+how the browser is started.
+
 ## Pointing at an element
 
 `LiveBrowserPoint` gathers what goes in the draft. `Log.enable` and `Runtime.enable` make
@@ -151,7 +169,7 @@ nothing on this Mac says what they are.
   extensions, into any profile, that open a tab a few seconds after start. Focus
   emulation keeps the page drawing.
 - That also means **a managed Chrome may sign this profile in to work accounts by
-  itself**. Set `PCODE_BROWSER_CHROME` to an unmanaged browser to avoid it.
+  itself**. Choose an unmanaged browser in Settings to avoid it.
 - For tests, `PCODE_LIVE_BROWSER_ARGS` adds Chrome flags;
   `'--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'` keeps it offline.
 - **Hidden Chrome draws no native popups.** Dropdowns become an `NSMenu` here. Date

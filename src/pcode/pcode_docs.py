@@ -53,6 +53,7 @@ CLI_HELP_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pcode task", ("task", "--help")),
     ("pcode schedules", ("schedules", "--help")),
     ("pcode app-ui", ("app-ui", "--help")),
+    ("pcode browser-check", ("browser-check", "--help")),
 )
 _HELP_SCRIPT = "import sys; sys.argv[0] = 'pcode'; from pcode.cli import main; main()"
 HELP_TIMEOUT = 30.0

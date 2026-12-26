@@ -123,6 +123,11 @@ enum SettingsSearch {
     // swiftlint:disable:next function_body_length
     static func rows(in pane: SettingsPane) -> [Entry] {
         switch pane {
+        case .browser:
+            return [
+                Entry(.browser, "browser.app", "Browser", ["chrome", "edge", "default browser", "automatic", "managed"]),
+                Entry(.browser, "browser.other", "Another browser", ["brave", "chromium", "vivaldi", "custom"]),
+            ]
         case .general:
             return [
                 Entry(.general, "general.sandbox", "Sandbox new sessions", in: "Sessions",
@@ -366,6 +371,7 @@ extension SettingsPane {
         case .profiles: ["accounts", "mcp", "environment", "secrets", "folders"]
         case .agents: ["workers", "sub-agents", "subagents", "delegation", "worker models", "limits", "quota",
                        "usage", "model teams", "advanced", "gui sandbox"]
+        case .browser: ["chrome", "edge", "chromium", "web", "live browser"]
         case .extensions: ["plugins", "add-ons", "pages", "sidebar"]
         case .notifications: ["alerts", "banners", "sounds", "badge"]
         case .languageServers: ["lsp", "completions", "go to definition"]

@@ -5,8 +5,8 @@ once it is fixed and covered by a test. Never put anything personal from a page 
 
 ## Open
 
-- **A profile saved by one browser can't move to another.** Changing `live_browser_app` means
-  signing in everywhere again, with nothing to explain why.
+- **A profile saved by one browser can't move to another.** Changing the browser in
+  Settings means signing in everywhere again. Settings says each keeps its own.
 - **Still missing:** date pickers, right-click menus, and file pickers inside a frame from
   another site.
 

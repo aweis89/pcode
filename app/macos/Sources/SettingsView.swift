@@ -123,6 +123,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case extensions
     case profiles
     case agents
+    case browser
     case notifications
     case languageServers
 
@@ -133,7 +134,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     static let groups: [[SettingsPane]] = [
         [.providers],
         [.general, .appearance, .transcript, .editor, .speech, .shortcuts],
-        [.profiles, .agents],
+        [.profiles, .agents, .browser],
         [.extensions, .notifications, .languageServers],
     ]
 
@@ -159,6 +160,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .providers: "Providers"
         case .profiles: "Profiles"
         case .agents: "Agents"
+        case .browser: "Browser"
         case .extensions: "Extensions"
         case .notifications: "Notifications"
         case .languageServers: "Language Servers"
@@ -176,6 +178,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .providers: "sparkles"
         case .profiles: "person.crop.circle"
         case .agents: "person.2"
+        case .browser: "globe"
         case .extensions: "puzzlepiece.extension"
         case .notifications: "bell.badge"
         case .languageServers: "curlybraces"
@@ -194,6 +197,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .providers: .blue
         case .profiles: .orange
         case .agents: .purple
+        case .browser: .cyan
         case .extensions: .brown
         case .notifications: .red
         case .languageServers: .green
@@ -345,6 +349,7 @@ struct SettingsView: View {
         case .providers: ProvidersSettingsPane()
         case .profiles: ProfilesSettingsPane()
         case .agents: AgentsSettingsPane()
+        case .browser: BrowserSettingsPane()
         case .extensions: ExtensionsSettingsPane()
         case .notifications: NotificationSettingsPane()
         case .languageServers: LSPSettingsPane()

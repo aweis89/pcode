@@ -110,6 +110,10 @@ def main() -> None:
         from pcode.app_ui import main as app_ui
 
         sys.exit(app_ui(sys.argv[2:]))
+    if sys.argv[1:2] == ["browser-check"]:
+        from pcode.browser_check import main as browser_check
+
+        sys.exit(browser_check(sys.argv[2:]))
     if sys.argv[1:2] == ["open-url"]:
         # Terminals opened by an older Pcode.app still have its `open` shim on their PATH.
         # This status has it hand the link to macOS.

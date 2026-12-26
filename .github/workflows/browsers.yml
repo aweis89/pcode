@@ -1,0 +1,46 @@
+name: browsers
+
+# Whether the shared browser still works in the Chrome and Edge people have today. They
+# update themselves, so this can break with no change of ours: it runs on a schedule and
+# holds up nobody's merge. ci.yml has the same check on a browser that never changes.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browsers
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.browser }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [google-chrome-stable, microsoft-edge-stable]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.15"
+      # The runner's own copy can be weeks behind.
+      - name: Install the current release
+        run: |
+          case "$BROWSER" in
+            google-chrome-stable) url=https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb ;;
+            microsoft-edge-stable) url='https://go.microsoft.com/fwlink?linkid=2149051' ;;
+          esac
+          curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/browser.deb"
+          sudo apt-get update -qq
+          sudo apt-get install -y --allow-downgrades "$RUNNER_TEMP/browser.deb"
+        env:
+          BROWSER: ${{ matrix.browser }}
+      - run: uv run --locked pcode browser-check "$(command -v "$BROWSER")"
+        env:
+          BROWSER: ${{ matrix.browser }}

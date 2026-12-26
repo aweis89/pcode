@@ -117,6 +117,8 @@ Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the 
 
 ## Language Servers
 
+**Settings > Browser** chooses the [browser](browser.md#choose-the-browser) you share with the agent.
+
 **Settings > Language Servers** configures the six built-in language servers (**Python**, **TypeScript/JavaScript**, **Go**, **Rust**, **Swift**, and **C/C++/Objective-C**) powering `⌘`-click go to definition and symbol completions in the [Files](files.md) editor.
 
 ![Pcode Settings Language Servers tab showing Python, TypeScript/JS, Go, Rust, Swift, and C/C++ configuration](../assets/screenshots/app/settings-language-servers-light.png#only-light){ .shot-medium }

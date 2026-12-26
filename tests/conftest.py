@@ -244,6 +244,8 @@ def isolated_preferences(monkeypatch, tmp_path, request):
     # skill_dirs defaults to ~/.agents/skills, so a developer's own skills would
     # otherwise register as commands in every app the suite builds.
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # A real browser finds no keychain in that home, and asks the user to reset theirs.
+    monkeypatch.setenv("PCODE_LIVE_BROWSER_ARGS", "--use-mock-keychain")
     # Diffs render with Rich whether or not the machine has delta installed;
     # tests of delta itself put it back.
     monkeypatch.setattr("pcode.delta.find_delta", lambda: None)

@@ -665,6 +665,45 @@ def test_a_repository_cannot_choose_the_browser():
     assert "live_browser_app" in USER_ONLY
 
 
+def test_edge_is_used_only_where_there_is_no_chrome(monkeypatch, tmp_path):
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("PCODE_BROWSER_CHROME", raising=False)
+    apps = {}
+    for name, bundle_id in (
+        ("Google Chrome", "com.google.Chrome"),
+        ("Microsoft Edge", "com.microsoft.edgemac"),
+    ):
+        contents = (tmp_path / f"{name}.app" / "Contents").resolve()
+        (contents / "MacOS").mkdir(parents=True)
+        info = {"CFBundleIdentifier": bundle_id, "CFBundleExecutable": name}
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        apps[name] = contents / "MacOS" / name
+        apps[name].write_text("#!/bin/sh\n")
+        apps[name].chmod(0o755)
+    chrome, edge = apps.values()
+    monkeypatch.setattr("pcode.browser.CHROME_CANDIDATES", (str(chrome), str(edge)))
+    assert live_chrome.browser_app() == ""
+    # Choosing Chrome outright keeps the logins it had by default.
+    save_preferences(live_browser_app=str(chrome.parents[2]))
+    assert live_chrome.kept_for(live_chrome.browser_app()) == ""
+    save_preferences(live_browser_app=None)
+    chrome.unlink()
+    app = live_chrome.browser_app()
+    assert app == str(edge.parents[2]) == live_chrome.kept_for(app)
+    assert live_chrome.executable(app) == str(edge)
+
+
+def test_launch_follows_the_choice_with_a_profile_of_its_own(chosen_browser, tmp_path):
+    from pcode import browser
+
+    executable, profile = browser._browser_to_launch()
+    assert executable == str(chosen_browser)
+    assert profile != browser.profile_dir()
+    chosen_browser.unlink()
+    with pytest.raises(ValueError, match="isn't a browser"):  # Not Chrome in its place.
+        browser._browser_to_launch()
+
+
 def test_edge_calls_itself_edge(chosen_browser):
     agent = live_chrome.user_agent(str(chosen_browser))
     assert agent.endswith("Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0")

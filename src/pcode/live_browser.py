@@ -225,11 +225,12 @@ class Control:
 class LiveBrowser:
     """One hidden Chrome, the relay in front of it, and who is driving."""
 
-    def __init__(self, workspace: Path | None = None) -> None:
+    def __init__(self, workspace: Path | None = None, app: str | None = None) -> None:
         self.control = Control()
         # Once: a profile must never be opened by another browser than the one that made it.
-        self._app = live_chrome.browser_app()
-        self.logins = ProjectLogins(workspace, self._app) if workspace is not None else None
+        self._app = app = live_chrome.browser_app() if app is None else app
+        kept_for = live_chrome.kept_for(app)
+        self.logins = ProjectLogins(workspace, kept_for) if workspace is not None else None
         self._logins_change: asyncio.Task | None = None
         self.process: subprocess.Popen | None = None
         self.profile = live_root() / f"{os.getpid()}-{secrets.token_hex(4)}"

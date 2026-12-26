@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import json
 import os
 import shutil
@@ -56,6 +57,9 @@ CHROME_CANDIDATES = (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "google-chrome",
     "google-chrome-stable",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "microsoft-edge",
+    "microsoft-edge-stable",
     "chromium",
     "chromium-browser",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
@@ -75,10 +79,32 @@ def chrome_executable() -> str | None:
     return None
 
 
-def profile_dir() -> Path:
-    """Chrome's profile for the agent, apart from the user's own so no login leaks in."""
+def profile_dir(app: str = "") -> Path:
+    """The agent's profile, apart from the user's own so no login leaks in.
+
+    `app` is a browser other than Chrome (`live_chrome.browser_app`): each has its own, since
+    one can't read the logins another encrypted.
+    """
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return state / "pcode" / "chrome"
+    name = f"chrome-{hashlib.sha256(app.encode()).hexdigest()[:12]}" if app else "chrome"
+    return state / "pcode" / name
+
+
+def _browser_to_launch() -> tuple[str, Path] | None:
+    """The browser `/browser launch` runs and its profile; None when none is installed.
+
+    Raises `ValueError` when the user chose one that can't be used: it is never swapped.
+    """
+    from pcode import live_chrome
+
+    app = live_chrome.browser_app()
+    if not app:
+        found = chrome_executable()
+        return (found, profile_dir()) if found else None
+    try:
+        return live_chrome.executable(app), profile_dir(live_chrome.kept_for(app))
+    except RuntimeError as error:
+        raise ValueError(str(error)) from None
 
 
 def _chrome_profile_dirs() -> list[Path]:
@@ -1073,6 +1099,7 @@ class BrowserState:
         self.toolset: Any = None
         self.cdp_url: str | None = None
         self.process: subprocess.Popen | None = None
+        self._launches: tuple[str, Path] | None = None  # `_browser_to_launch`, once opened.
         self._armed = False
         self._launch_lock: asyncio.Lock | None = None
 
@@ -1101,7 +1128,8 @@ class BrowserState:
                     )
             elif self.live is not None:
                 self.cdp_url = self.live.agent_url
-            elif chrome_executable():
+            elif launches := _browser_to_launch():
+                self._launches = launches
                 # The port is chosen now so the session can be built before the
                 # browser exists; Chrome starts on the first tool call.
                 self.cdp_url = f"http://127.0.0.1:{_free_port()}"
@@ -1151,11 +1179,11 @@ class BrowserState:
                 return ""
             if await self._answering():
                 return ""
-            executable = chrome_executable()
-            if executable is None:  # pragma: no cover - open() would have chosen Chromium
+            if self._launches is None:  # pragma: no cover - open() would have chosen Chromium
                 return ""
+            executable, profile = self._launches
+            name = Path(executable).name
             port = self.cdp_url.rsplit(":", 1)[1]
-            profile = profile_dir()
             profile.mkdir(parents=True, exist_ok=True)
             self.process = subprocess.Popen(
                 [
@@ -1177,13 +1205,13 @@ class BrowserState:
             while asyncio.get_running_loop().time() < deadline:
                 if self.process.poll() is not None:
                     raise RuntimeError(
-                        f"Chrome exited at startup (code {self.process.returncode})."
+                        f"{name} exited at startup (code {self.process.returncode})."
                     )
                 if await self._answering():
-                    return f"Started Chrome ({executable}) with profile {profile}."
+                    return f"Started {name} ({executable}) with profile {profile}."
                 await asyncio.sleep(0.2)
             raise RuntimeError(
-                f"Chrome did not open its debugging port within {CHROME_START_SECONDS}s."
+                f"{name} did not open its debugging port within {CHROME_START_SECONDS}s."
             )
 
     async def _answering(self) -> bool:
@@ -1240,7 +1268,8 @@ class BrowserState:
         elif self.attached:
             how = f"attached to your browser at {self.cdp_url}"
         else:
-            how = f"own Chrome on {self.cdp_url}, profile {profile_dir()}" + (
+            executable, profile = self._launches or ("Chrome", profile_dir())
+            how = f"own {Path(executable).name} on {self.cdp_url}, profile {profile}" + (
                 "" if self.process is not None and self.process.poll() is None else " (not started)"
             )
         page = self.session.page if self.launched else None

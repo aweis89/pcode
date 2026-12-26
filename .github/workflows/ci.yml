@@ -54,3 +54,27 @@ jobs:
       # tests use to commit as someone else.
       - run: git config --global user.name ci && git config --global user.email ci@example.com
       - run: uv run --locked pytest -n auto
+
+  browser:
+    # The shared browser on one that never changes, so a failure here is ours. browsers.yml
+    # runs it on what people have. To move on, take a newer version and its zip's sha256:
+    # https://googlechromelabs.github.io/chrome-for-testing/
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CHROME_VERSION: 159.0.8154.112
+      CHROME_SHA256: 6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb
+      # Ubuntu only lets browsers in their usual place have a sandbox.
+      PCODE_LIVE_BROWSER_ARGS: --no-sandbox
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.15"
+      - name: Download Chrome for Testing
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-linux64.zip"
+          echo "$CHROME_SHA256  chrome.zip" | sha256sum --check
+          unzip -q chrome.zip
+      - run: uv run --locked pcode browser-check "$RUNNER_TEMP/chrome-linux64/chrome"

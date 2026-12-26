@@ -107,6 +107,25 @@ import Testing
         #expect(!inspector.isOpen)  // Put away while it ran.
     }
 
+    @Test func theBrowserChoiceIsKeptAsAPathAndSaysWhatItComesTo() {
+        for choice in [BrowserChoice.automatic, .chrome, .edge, .other("/Applications/Brave Browser.app")] {
+            #expect(BrowserChoice(path: choice.path) == choice)
+        }
+        #expect(BrowserChoice(path: "/Applications/Microsoft Edge.app/") == .edge)
+        #expect(BrowserChoice.other("/Applications/Brave Browser.app").title == "Brave Browser")
+        func status(_ choice: BrowserChoice, _ apps: String...) -> String { choice.status(installed: apps.contains).text }
+        #expect(status(.automatic, BrowserChoice.chromeApp, BrowserChoice.edgeApp) == "Uses Google Chrome.")
+        #expect(status(.automatic, BrowserChoice.edgeApp).hasPrefix("Uses Microsoft Edge"))
+        #expect(status(.automatic).hasPrefix("Install"))
+        #expect(status(.edge, BrowserChoice.chromeApp) == "Microsoft Edge isn't installed.")
+    }
+
+    @Test func aBrowserIsTakenOnlyIfTheCheckSaysSo() {
+        #expect(BrowserChoice.problem(in: "direnv: loading\n{\"ok\": true, \"problem\": \"\"}\n") == nil)
+        #expect(BrowserChoice.problem(in: #"{"ok": false, "problem": "It draws wrong."}"#) == "It draws wrong.")
+        #expect(BrowserChoice.problem(in: "pcode: command not found") != nil)
+    }
+
     @Test func captionsNameTheSiteAndTheKeyButNeverText() throws {
         func caption(_ name: String, _ detail: String = "") throws -> String {
             try #require(LiveAgentAction(["name": name, "detail": detail])).caption

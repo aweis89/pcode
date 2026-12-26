@@ -1058,7 +1058,7 @@ SETTINGS = {
     "live_browser_app": Setting(
         None,
         directory=True,
-        description="Browser the live browser runs instead of Chrome, as an app's path",
+        description="Browser that pcode runs, as an app's path; unset uses Chrome, else Edge",
     ),
     "default_projects_dir": Setting(
         "~/Projects",

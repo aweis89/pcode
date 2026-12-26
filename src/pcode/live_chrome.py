@@ -23,9 +23,11 @@ _PORT_TAKEN = re.compile(r"DevTools listening on ws://\[|Cannot start http serve
 
 
 def browser_app() -> str:
-    """The browser the user chose over Chrome (`live_browser_app`), or "".
+    """The browser to use in place of Chrome, as its app's path, or "" for Chrome.
 
-    `PCODE_BROWSER_CHROME` overrides it, as it does for every browser pcode starts.
+    The user's choice (`live_browser_app`), else Edge where Chrome isn't installed. An
+    employer-managed Chrome stays the choice: leaving it is the user's to decide.
+    `PCODE_BROWSER_CHROME` overrides both, as it does for every browser pcode starts.
     """
     if os.environ.get("PCODE_BROWSER_CHROME", "").strip():
         return ""
@@ -34,10 +36,17 @@ def browser_app() -> str:
     # Not `load_preferences`, which skips what it can't read, and so would pick Chrome.
     chosen = read_preferences().get("live_browser_app")
     if chosen is None:
-        return ""
+        found = chrome_executable()
+        edge = found and _bundle_id(found) == "com.microsoft.edgemac"
+        return str(_bundle(found)) if edge else ""
     if not isinstance(chosen, str) or not chosen.strip():
         raise ValueError("`live_browser_app` must be the path of a browser app.")
     return os.path.normpath(Path(chosen.strip()).expanduser())
+
+
+def kept_for(app: str) -> str:
+    """Whose logins `browser_app`'s choice uses: "" for Chrome, whether chosen or found."""
+    return "" if app and _bundle_id(app) == "com.google.Chrome" else app
 
 
 def executable(chosen: str) -> str:
@@ -45,7 +54,7 @@ def executable(chosen: str) -> str:
     manage that one, which is a reason to choose."""
     path = Path(chosen or chrome_executable() or "")
     if not path.name:
-        raise RuntimeError("The live browser needs Google Chrome installed.")
+        raise RuntimeError("Install Google Chrome or Microsoft Edge to use the browser.")
     if path.suffix == ".app":
         name = _plist(path / "Contents" / "Info.plist").get("CFBundleExecutable")
         if isinstance(name, str) and name:
@@ -62,7 +71,8 @@ def executable(chosen: str) -> str:
 
 def _bundle(executable: str | Path) -> Path | None:
     """The `.app` a program is in."""
-    return next((p for p in Path(executable).resolve().parents if p.suffix == ".app"), None)
+    path = Path(executable).resolve()
+    return next((p for p in (path, *path.parents) if p.suffix == ".app"), None)
 
 
 def _bundle_id(executable: str | Path) -> str:
@@ -194,7 +204,7 @@ async def ready(
     deadline = time.monotonic() + CHROME_START_SECONDS
     while time.monotonic() < deadline and not closed():
         if process.poll() is not None:
-            raise RuntimeError(f"Chrome exited at startup (code {process.returncode}).")
+            raise RuntimeError(f"The browser exited at startup (code {process.returncode}).")
         # From this Chrome itself: asking the port could reach whatever else took it.
         said = (profile / LOG).read_text(errors="replace")
         if found := _LISTENING.search(said):
@@ -205,5 +215,5 @@ async def ready(
     raise RuntimeError(
         "The live browser was closed."
         if closed()
-        else f"Chrome did not start within {CHROME_START_SECONDS}s."
+        else f"The browser did not start within {CHROME_START_SECONDS}s."
     )

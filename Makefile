@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report compaction-report shell-report harness-src app app-build app-test app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
+.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report compaction-report shell-report harness-src app app-build app-test browser-check app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
 
 # Harness lives in the pydantic-ai repo (src/pydantic_ai_harness, docs/harness,
 # tests/harness) and ships with each Pydantic AI release.
@@ -98,6 +98,9 @@ app-build: ## Build Pcode.app without installing it (any checkout; fast incremen
 
 app-test: ## Run Pcode.app's Swift unit tests (any checkout; optional ONLY=FooTests)
 	@app/scripts/build.sh --test -- $(addprefix -only-testing:PcodeTests/,$(ONLY))
+
+browser-check: ## Check the shared browser on the one you use (APP=/Applications/Other.app for another)
+	@uv run --no-sync pcode browser-check $(if $(APP),"$(APP)")
 
 app-lock: ## Point app/ghostty.lock at an upstream Ghostty branch, tag or full SHA; the patches must still apply (make app-lock REF=main)
 	@ref=$${REF:?usage: make app-lock REF=<upstream branch, tag or full SHA>}; \

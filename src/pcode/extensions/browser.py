@@ -494,8 +494,12 @@ def setup(pcode) -> None:
         if argument == "launch":
             if STATE.session is not None:
                 raise ValueError("A browser is already open; /browser off first.")
-            turn_on()
-            STATE.open()
+            STATE.open()  # Refuses a setting it can't follow.
+            try:
+                turn_on()
+            except ValueError:
+                _spawn(STATE.close())
+                raise
             _spawn(_launch())
         elif argument == "live":
             if STATE.session is not None:

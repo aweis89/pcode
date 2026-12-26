@@ -47,18 +47,26 @@ composer for you to finish ("this is getting clipped") and send. With it go:
 Look the draft and its screenshot over before sending: anything else on that part of the page
 is in them.
 
-## Use a browser other than Chrome
+## Choose the browser
 
-If your employer manages Chrome on your Mac, its extensions run in the browser too, and
-some can read every page. The browser tells you when that is so, and offers another one you
-have installed. To choose one yourself, set it in any session:
+**Settings > Browser** picks what you share with the agent, and what `/browser launch` opens:
 
-```text
-/config set live_browser_app /Applications/Microsoft Edge.app
-```
+- **Automatic:** Chrome, or Edge if Chrome isn't installed.
+- **Google Chrome** or **Microsoft Edge:** always that one.
+- **Another browser:** choose an app built on Chromium. Pcode opens a page in it, clicks and
+  types first, and tells you if it can't be used. Vivaldi, for one, draws pages at the wrong
+  size.
 
-New browsers use it. Saved logins stay with the browser you saved them in. Edge works
-like Chrome here. Vivaldi is refused, because it draws pages at the wrong size.
+Browsers already open don't change. Each browser keeps its own saved logins, so after
+switching you sign in again.
+
+If your employer manages Chrome on your Mac, its extensions run in the browser too, and some
+can read every page. The browser tells you when that is so and offers another one you have
+installed, but Automatic doesn't switch by itself: check that your employer allows it before
+using another browser for work.
+
+To check a browser more fully, handing over and saved logins included, run
+`pcode browser-check` in a terminal, with an app's path to check another one.
 
 ## Keep a project's logins
 
