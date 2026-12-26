@@ -9,7 +9,7 @@ struct DoneMark: Codable, Equatable {
     /// The session's turn count then. A later turn outdates a done mark; a rename or a
     /// background save, which also touch `updated`, doesn't.
     var turns: Int
-    /// Set because the session's change was delivered, not by the user.
+    /// Set by a setting (its change was delivered, or its reply was read), not by the user.
     var automatic = false
     /// It already needed the user when they marked it done. A blocker that comes up later
     /// brings the session back. Nil until its first check, which settles it.

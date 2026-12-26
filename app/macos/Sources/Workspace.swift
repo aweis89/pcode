@@ -53,6 +53,7 @@ final class Workspace: ObservableObject {
             if selected != oldValue {
                 pendingSplit = []
                 sessionSplit.select(selected)
+                settleReadSessionsSoon()
             }
         }
     }
@@ -60,11 +61,14 @@ final class Workspace: ObservableObject {
     @Published var sessionSplit = SessionSplit() {
         didSet {
             guard oldValue.isSplit || sessionSplit.isSplit else { return }
+            settleReadSessionsSoon()
             MainActor.assumeIsolated { fitInspectorsToSplit(from: oldValue) }
         }
     }
     /// Every running session at once, over the split, while it is open (`RunningGrid`).
-    @Published var runningGrid: RunningGrid?
+    @Published var runningGrid: RunningGrid? {
+        didSet { if runningGrid?.heldPaneIDs != oldValue?.heldPaneIDs { settleReadSessionsSoon() } }
+    }
     @MainActor lazy var everyoneMessage = EveryoneMessage()
     @MainActor lazy var failedOffer = FailedSessionsOffer()
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
@@ -1459,6 +1463,8 @@ final class Workspace: ObservableObject {
     /// Mark a session done, which also answers its unread reply, failure or question, or put it back in To Do.
     func setDone(_ done: Bool, row: SidebarRow) {
         guard let id = row.sessionID, !id.isEmpty else { return }
+        // Decided by hand, so leaving it must not decide again.
+        for pane in panes where pane.sessionID == id { pane.readThisVisit = false }
         // The row moves between sections, so SwiftUI may never send it hover(false).
         peek.clearHover(sessionID: id)
         if done {
@@ -3372,6 +3378,7 @@ final class Workspace: ObservableObject {
         resources.sessionHistory.activityTracker.record(key: initialKey, activity: initialActivity)
         pane.onTurnStarted = { [weak self, weak pane] in
             guard let self, let pane else { return }
+            pane.readThisVisit = false
             self.clearAcknowledgedFailure(for: pane)
         }
         pane.onTurnFinished = { [weak self, weak pane] in
@@ -3472,6 +3479,7 @@ final class Workspace: ObservableObject {
         }
         if pane.unseen {
             pane.unseen = false
+            pane.readThisVisit = pane.id == selected
             sidebarList.objectWillChange.send()
         }
         if let id = pane.sessionID {
@@ -3543,6 +3551,8 @@ final class Workspace: ObservableObject {
         }
     }
 
+    private var settlingReadSessions = false
+
     private func cancelDwell() {
         dwellWork?.cancel()
         dwellWork = nil
@@ -3585,6 +3595,41 @@ final class Workspace: ObservableObject {
         if pane.unseen, isViewed(pane) { markSeen(pane) }
     }
 
+    /// `settleReadSessions` once the change under way is over: closing the running grid, for
+    /// one, moves the selection before it puts the split back.
+    private func settleReadSessionsSoon() {
+        guard !settlingReadSessions, panes.contains(where: \.readThisVisit) else { return }
+        settlingReadSessions = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.settlingReadSessions = false
+            self.settleReadSessions()
+        }
+    }
+
+    /// Mark sessions done whose unread reply was read and which no window shows any more, if the user
+    /// chose so in Settings. Never while one is open, so a row doesn't leave under its reader,
+    /// and never one still in use.
+    func settleReadSessions() {
+        // Closing the window or leaving its Space isn't switching to another session.
+        guard selected != nil else { return }
+        let left = panes.filter { pane in
+            pane.readThisVisit && !holdsSession(pane.id) && selected != pane.id
+                && !presentations.contains { $0.selected == pane.id || $0.holdsSession(pane.id) }
+        }
+        guard !left.isEmpty else { return }
+        let marksRead = UserDefaults.standard.bool(forKey: HistoryStore.doneAfterReadingKey)
+        let facts = rowFacts, history = resources.sessionHistory
+        for pane in left {
+            pane.readThisVisit = false
+            let row = SidebarRow.pane(pane)
+            guard marksRead, let id = pane.sessionID, !id.isEmpty, !pane.unseen, !pane.hasDraft,
+                  facts.activity(for: row) == .idle, facts.runningCommands(for: row) == 0,
+                  !facts.workNeedsAction(id), !history.isStarred(id) else { continue }
+            history.setDone(true, sessionID: id, automatic: true)
+        }
+    }
+
     /// Remember how much of `pane`'s transcript the user has seen, as they leave it
     /// read. Left unread (stepped past), what they had seen before still stands.
     private func recordLastSeen(_ pane: SessionPane) {
@@ -3610,6 +3655,8 @@ final class Workspace: ObservableObject {
         if case .pane(let pane) = row {
             peek.clearHover(paneID: pane.id)
             if unread { markUnseen(pane) } else { markSeen(pane) }
+            // Marked by hand, which says nothing about being finished with it.
+            pane.readThisVisit = false
             if pane.id == selected { cancelDwell() }
             if !unread { sidebarList.pruneExpandedActiveForkParents() }
             return

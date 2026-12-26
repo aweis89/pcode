@@ -229,6 +229,67 @@ struct SidebarStoreTests {
         }
     }
 
+    /// Mark done after reading: off by default, and then only once the reader leaves.
+    @Test func leavingAReadReplyMarksItDoneOnlyWhenTurnedOn() throws {
+        let key = HistoryStore.doneAfterReadingKey, saved = UserDefaults.standard.object(forKey: key)
+        let fixture = try Fixture(mode: .todo)
+        defer {
+            UserDefaults.standard.set(saved, forKey: key)
+            fixture.tearDown()
+        }
+        let (workspace, history) = (fixture.workspace, fixture.workspace.resources.sessionHistory)
+        let (pane, other) = (fixture.panes[0], fixture.panes[1])
+        let id = try #require(pane.sessionID)
+        defer {
+            history.setStarred(false, sessionID: id)
+            history.forgetDone([id])
+        }
+        func visit(read: Bool = true) {
+            workspace.selected = pane.id
+            pane.readThisVisit = read
+            #expect(history.doneMarks[id] == nil)
+            workspace.selected = other.id
+            workspace.settleReadSessions()
+            #expect(!pane.readThisVisit)
+        }
+        UserDefaults.standard.removeObject(forKey: key)
+        visit()
+        #expect(history.doneMarks[id] == nil)
+
+        UserDefaults.standard.set(true, forKey: key)
+        visit(read: false)
+        #expect(history.doneMarks[id] == nil)
+        history.setStarred(true, sessionID: id)
+        visit()
+        #expect(history.doneMarks[id] == nil)
+        history.setStarred(false, sessionID: id)
+        visit()
+        #expect(history.doneMarks[id]?.done == true && history.doneMarks[id]?.automatic == true)
+
+        // A choice made by hand stands when the reader leaves.
+        workspace.selected = pane.id
+        pane.readThisVisit = true
+        workspace.setDone(false, row: .pane(pane))
+        workspace.selected = other.id
+        workspace.settleReadSessions()
+        #expect(history.doneMarks[id]?.done == false)
+
+        // Still on screen beside the other one, it isn't left until its column closes.
+        workspace.selected = pane.id
+        pane.readThisVisit = true
+        var split = workspace.sessionSplit
+        split.open(other.id)
+        workspace.sessionSplit = split
+        workspace.selected = other.id
+        workspace.settleReadSessions()
+        #expect(pane.readThisVisit && history.doneMarks[id]?.done == false)
+        split = workspace.sessionSplit
+        _ = split.remove(pane.id)
+        workspace.sessionSplit = split
+        workspace.settleReadSessions()
+        #expect(history.doneMarks[id]?.done == true)
+    }
+
     @Test func windowChangesTheListDoesNotDrawLeaveItAlone() async throws {
         let fixture = try Fixture(mode: .status)
         let workspace = fixture.workspace

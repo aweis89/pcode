@@ -256,6 +256,33 @@ struct SessionDoneTests {
         #expect(store.doneMarks[id]?.needsAction == false)
     }
 
+    @Test @MainActor func deliveryMarksDoneOnlyWhenTurnedOn() throws {
+        let id = "delivered-\(UUID().uuidString.lowercased())"
+        let key = HistoryStore.doneWhenDeliveredKey, saved = UserDefaults.standard.object(forKey: key)
+        let store = HistoryStore()
+        defer {
+            store.forgetDone([id])
+            UserDefaults.standard.set(saved, forKey: key)
+        }
+        store.allHistory = [try SessionSearchTests.info(id, name: "Merged", workspace: "/tmp/delivered")]
+        store.publish()
+        func deliver(_ number: Int) {
+            store.reviewed([ReviewItem(
+                project: "/tmp/delivered", title: "",
+                snapshot: .init(sessionID: id, status: .done, reason: "", source: .pullRequest, changeID: "\(number)"),
+                checkedAt: Date())])
+        }
+        UserDefaults.standard.removeObject(forKey: key)
+        deliver(1)
+        #expect(store.doneMarks[id]?.done != true)
+        // Turning it on leaves alone what was delivered before, and acts on what comes next.
+        UserDefaults.standard.set(true, forKey: key)
+        deliver(1)
+        #expect(store.doneMarks[id]?.done != true)
+        deliver(2)
+        #expect(store.doneMarks[id]?.done == true && store.doneMarks[id]?.automatic == true)
+    }
+
     /// To Do lists all recent work; the slice the other views and the Board read must not grow.
     @Test @MainActor func recentWorkStaysOutOfTheSharedHistory() throws {
         let stamp = ISO8601DateFormatter().string(from: Date())
