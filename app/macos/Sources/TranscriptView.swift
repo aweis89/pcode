@@ -395,12 +395,24 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 turnFolds: .all)
         }
     }
-    /// The Find bar is up, which keeps finished work unfolded.
-    var isFinding = false {
+    /// The Find bar is up.
+    var isFinding = false { didSet { unfoldsForFind = isFinding && findScope == .everything } }
+
+    var findScope = FindScope.saved {
         didSet {
-            guard isFinding != oldValue, foldsFinishedWork else { return }
+            guard findScope != oldValue else { return }
+            find.contentWillChange()
+            find.contentDidChange()
+            unfoldsForFind = isFinding && findScope == .everything
+        }
+    }
+
+    /// Finished work is unfolded so Find can read it.
+    private var unfoldsForFind = false {
+        didSet {
+            guard unfoldsForFind != oldValue, foldsFinishedWork else { return }
             // Closing it leaves the turn the reader ended up in open.
-            isFinding ? syncProjectedItems(revealNewIDs: [], foldSnapshot: nil) : foldFinishedTurns()
+            unfoldsForFind ? syncProjectedItems(revealNewIDs: [], foldSnapshot: nil) : foldFinishedTurns()
         }
     }
 
@@ -572,6 +584,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
     /// The user scrolled (wheel, trackpad or the jump control) to the transcript's end.
     var onUserScrolledToEnd: (() -> Void)?
+    /// The reader is about to jump elsewhere in this transcript, for Back to return from.
+    var onWillJump: (() -> Void)?
     private var displayLink: CADisplayLink?
     /// True while `stepDisplayLink` scrolls the clip view itself. The glide remounts
     /// right after when the mounted range moved, so `prepareContent` skips its own pass,
@@ -1836,7 +1850,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         .init(
             groupTools: groupTools, showThinking: showThinking, demoteNotes: demoteNotes,
             autoExpand: autoExpand, foldsFinishedWork: foldsFinishedWork, foldsSections: foldsSections,
-            isFinding: isFinding)
+            isFinding: unfoldsForFind)
     }
 
     /// What folding decides from, as things stand now.
@@ -3893,6 +3907,29 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
               let turnTop = places.row(ofTurn: id).flatMap(rowTop(at:)) else { return nil }
         let top = scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top
         return .turn(id, offset: top - turnTop)
+    }
+
+    /// What to mark beside the scrollbar down a strip `height` tall. Nothing for a transcript
+    /// short enough to scroll through, or with too little to choose from.
+    func markTicks(height: CGFloat) -> [TranscriptMarksView.Tick] {
+        guard let clip = enclosingScrollView?.contentView.bounds.height, clip > 0,
+              layoutEngine.totalHeight > clip * 2 else { return [] }
+        let marks = TranscriptMark.marks(in: items)
+        guard marks.count > 2 else { return [] }
+        return marks.compactMap { mark in
+            guard let index = itemIndexByID[mark.rowID], layoutEngine.entries.indices.contains(index) else { return nil }
+            let place = layoutEngine.entries[index].yOffset / layoutEngine.totalHeight
+            return .init(mark: mark, y: 4 + place * max(0, height - 8))
+        }
+    }
+
+    func jump(to mark: TranscriptMark) {
+        guard let index = itemIndexByID[mark.rowID] else { return }
+        onWillJump?()
+        if mark.kind == .prompt, let turn = items[index].turnID, scrollToTurn(turn) { return }
+        places.dropNewLanding()
+        scrollItemToVisible(at: index)
+        refreshJumpToBottomVisibility()
     }
 
     /// Scroll the transcript to the prompt row anchored to `turnID`, unpinning sticky-bottom.

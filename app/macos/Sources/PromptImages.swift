@@ -133,7 +133,7 @@ enum PromptImages {
             .withSymbolConfiguration(.init(pointSize: max(9, font.pointSize - 3.5), weight: .medium)
                 .applying(.init(paletteColors: [accent])))
         let text = words.size(), icon = symbol?.size ?? .zero
-        let height = ceil(font.ascender - font.descender) + 2
+        let height = ceil(font.ascender - font.descender)
         let size = CGSize(width: ceil(6 + icon.width + 4 + text.width + 7), height: height)
         let attachment = NSTextAttachment()
         attachment.image = NSImage(size: size, flipped: false) { rect in
@@ -143,7 +143,7 @@ enum PromptImages {
             words.draw(at: CGPoint(x: 6 + icon.width + 4, y: (rect.height - text.height) / 2))
             return true
         }
-        attachment.bounds = CGRect(x: 0, y: floor(font.descender) - 1, width: size.width, height: height)
+        attachment.bounds = CGRect(x: 0, y: floor(font.descender), width: size.width, height: height)
         return attachment
     }
 }

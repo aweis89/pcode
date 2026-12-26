@@ -76,7 +76,7 @@ import Testing
         #expect(paragraph.attributedString.length == whole.length)
         #expect(paragraph.attributedString.attribute(.attachment, at: 4, effectiveRange: nil) is NSTextAttachment)
         #expect(editor.textView.string.contains(one))
-        #expect(editor.contentHeight < 45)
+        #expect(abs(editor.contentHeight - self.editor("See it now").contentHeight) <= 2)
     }
 
     @Test func aSentPromptShowsThePictureAndKeepsItsHeightWithoutIt() throws {

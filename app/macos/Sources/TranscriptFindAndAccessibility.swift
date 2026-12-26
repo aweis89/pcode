@@ -99,7 +99,10 @@ extension TranscriptDocumentView: NSTextFinderClient {
     var allowsMultipleSelection: Bool { false }
 
     func currentSearchIndex() -> TranscriptSearchIndex {
-        find.index(rowCount: items.count, textLength: copyTextLength(at:))
+        find.index(rowCount: items.count) { index in
+            // A row out of scope is there with no text, so row numbers still line up.
+            !isFinding || findScope.covers(items[index]) ? copyTextLength(at: index) : 0
+        }
     }
 
     func stringLength() -> Int {

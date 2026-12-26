@@ -421,12 +421,42 @@ final class TranscriptScrollView: VirtualizedScrollView {
         get { MainActor.assumeIsolated { super.isFindBarVisible } }
         set {
             MainActor.assumeIsolated {
+                if newValue, !super.isFindBarVisible { transcriptDocumentView.onWillJump?() }
                 super.isFindBarVisible = newValue
                 transcriptDocumentView.isFinding = newValue
+                transcriptDocumentView.find.contentDidChange()
                 onFindBarChange?(newValue)
             }
         }
     }
+
+    /// The finder's own bar goes in a row with the choice of what it looks through.
+    private var findBarRow: FindBarRow?
+    nonisolated override var findBarView: NSView? {
+        get { MainActor.assumeIsolated { findBarRow?.bar } }
+        set {
+            MainActor.assumeIsolated {
+                findBarRow = newValue.map { bar in
+                    FindBarRow(bar: bar, scope: transcriptDocumentView.findScope) { [weak self] scope in
+                        FindScope.saved = scope
+                        self?.transcriptDocumentView.findScope = scope
+                        // Look again from where the reader is, with the words already typed.
+                        self?.textFinder.cancelFindIndicator()
+                    }
+                }
+                super.findBarView = findBarRow
+            }
+        }
+    }
+
+    nonisolated override func findBarViewDidChangeHeight() {
+        MainActor.assumeIsolated {
+            if let findBarRow { findBarRow.setFrameSize(CGSize(width: findBarRow.frame.width, height: findBarRow.bar.frame.height)) }
+            super.findBarViewDidChangeHeight()
+        }
+    }
+
+    let marks = TranscriptMarksView()
     private var promptStyleCancellable: AnyCancellable?
     private var revealEffectCancellable: AnyCancellable?
     /// Whether Settings' Text Reveal toggles drive this transcript (the playground pins its own).
@@ -721,6 +751,10 @@ final class TranscriptScrollView: VirtualizedScrollView {
         streamingThumb.isHidden = true
         addSubview(streamingThumb)
 
+        marks.theme = theme
+        marks.ticks = { [weak self] in self?.transcriptDocumentView.markTicks(height: $0) ?? [] }
+        marks.onPick = { [weak self] in self?.transcriptDocumentView.jump(to: $0) }
+        addSubview(marks)
         jumpToBottomButton.configure(symbol: "chevron.down", label: "Jump to bottom")
         jumpToBottomButton.isHidden = true
         jumpToBottomButton.target = self
@@ -987,6 +1021,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     func applyTheme(_ theme: TranscriptTheme) {
+        marks.theme = theme
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)
@@ -997,6 +1032,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     @objc func jumpToBottomPressed() {
+        transcriptDocumentView.onWillJump?()
         transcriptDocumentView.scrollToBottomAndPin(byReader: true)
         transcriptDocumentView.onUserScrolledToEnd?()
     }
@@ -1130,6 +1166,14 @@ final class TranscriptScrollView: VirtualizedScrollView {
         bottomDissolveView.frame = CGRect(x: 0, y: dissolveY, width: bounds.width, height: dissolveH)
 
         let viewport = contentView.frame
+        // Beside the scrollbar, which keeps its own edge.
+        let bar = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)
+        marks.frame = CGRect(
+            x: viewport.maxX - bar - TranscriptMarksView.width,
+            y: isFlipped ? viewport.minY + topContentInsetValue : viewport.minY + bottomContentInsetValue,
+            width: TranscriptMarksView.width,
+            height: max(0, viewport.height - topContentInsetValue - bottomContentInsetValue))
+        marks.refresh()
         let side = TranscriptNavigationButton.side
         let x = userInterfaceLayoutDirection == .rightToLeft ? viewport.minX + 20 : viewport.maxX - side - 20
         let top = topContentInsetValue + 12
