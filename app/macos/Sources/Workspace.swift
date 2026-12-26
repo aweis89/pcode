@@ -66,6 +66,7 @@ final class Workspace: ObservableObject {
     /// Every running session at once, over the split, while it is open (`RunningGrid`).
     @Published var runningGrid: RunningGrid?
     @MainActor lazy var everyoneMessage = EveryoneMessage()
+    @MainActor lazy var failedOffer = FailedSessionsOffer()
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
     @MainActor lazy var forkSpotlight = ForkSpotlight()
     /// The saved sessions a split is waiting on while their old hosts exit.
