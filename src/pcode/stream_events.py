@@ -7,6 +7,7 @@ events. `EventTranslator.translate` turns each into the plain dataclasses in
 that pairs a tool's start with its end.
 """
 
+import asyncio
 import re
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
@@ -39,6 +40,7 @@ from pydantic_ai_harness.shell import (
 )
 from pydantic_ai_harness.sub_agents import DelegationFinishedEvent, DelegationStartedEvent
 
+from pcode import tool_pictures
 from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
 from pcode.background_delegation import (
     DelegatesPending,
@@ -739,6 +741,7 @@ class EventTranslator:
                 else ""
             ),
             exit_code=exit_code,
+            picture=await asyncio.to_thread(tool_pictures.keep, event),
             tool_kind=tool_kind,
             mcp_server=mcp_server,
             mcp_tool=mcp_tool,

@@ -58,6 +58,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
     let itemKind: TranscriptItem.Kind = .prompt
     let textView = TextKit2BlockView()
+    let imageGrid = ThumbnailGrid()
     private let surfaceLayer = CALayer()
     let topDivider = CALayer()
     let bottomDivider = CALayer()
@@ -138,6 +139,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         addSubview(accentBar)
 
         addSubview(textView)
+        addSubview(imageGrid)
         for button in [eventDisclosure, eventAction] {
             button.isBordered = false
             button.isHidden = true
@@ -231,6 +233,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         promptPayload = ""
         turnActions = nil
         siblingActions = nil
+        imageGrid.show([], width: 0, ask: nil)
         needsOpaqueActionBackdrop = false
         copyButton.cancelCopiedFlash()
         actionBarView.isHidden = true
@@ -350,6 +353,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         selectedRange: NSRange?,
         bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
         promptText: String? = nil,
+        images: [URL] = [],
+        showsImages: Bool = true,
+        onAskAbout: ((ComposerQuote) -> Void)? = nil,
         turnActions: TurnRowActions? = nil,
         siblingActions: PromptSiblingActions? = nil,
         event: TranscriptEventCard? = nil,
@@ -369,6 +375,18 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         self.promptPayload = promptText ?? turnActions?.promptText ?? ""
         self.turnActions = turnActions
         self.siblingActions = siblingActions
+
+        /// Place the pictures under the text; how much taller they make it.
+        func placeImages(x: CGFloat, below y: CGFloat, width: CGFloat) -> CGFloat {
+            guard !images.isEmpty else { return 0 }
+            let size = ThumbnailGrid.size(count: images.count, width: width)
+            imageGrid.frame = CGRect(origin: CGPoint(x: x, y: y + ThumbnailGrid.gap), size: size)
+            // Measuring offscreen needs the space, not the pictures.
+            if showsImages { imageGrid.show(images, width: width, ask: onAskAbout) }
+            return ThumbnailGrid.gap + size.height
+        }
+        imageGrid.isHidden = images.isEmpty
+        if images.isEmpty { imageGrid.show([], width: 0, ask: nil) }
 
         let promptHeight: CGFloat
         var surfaceRect: CGRect = .zero
@@ -390,14 +408,16 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange
-            promptHeight = textHeight + padY * 2
+            let imagesWidth = ThumbnailGrid.size(count: images.count, width: maxTextWidth).width
             // Hug the text as laid out, not the measured width with its slack, so both sides
             // get the same padding. Indented blocks (fenced code) fill the width they were given.
             let hugWidth = indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX))
-            let pillWidth = min(width, hugWidth + padX * 2)
+            let pillWidth = min(width, max(hugWidth, imagesWidth) + padX * 2)
             let pillX = max(0, width - pillWidth)
             // Line spacing sits above the glyphs, so even padding reads a point low.
             textView.frame = CGRect(x: pillX + padX, y: padY - 1, width: textWidth, height: textHeight)
+            promptHeight = textHeight + padY * 2
+                + placeImages(x: pillX + padX, below: padY + textHeight, width: maxTextWidth)
             accentBar.isHidden = true
             accentBar.frame = .zero
             surfaceRect = CGRect(x: pillX, y: 0, width: pillWidth, height: promptHeight)
@@ -412,13 +432,15 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
-            let pillWidth = min(width, textWidth + padX * 2)
+            let imagesWidth = ThumbnailGrid.size(count: images.count, width: maxTextWidth).width
+            let pillWidth = min(width, max(textWidth, imagesWidth) + padX * 2)
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: padX, y: padY, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
             promptHeight = textHeight + padY * 2
+                + placeImages(x: padX, below: padY + textHeight, width: maxTextWidth)
             surfaceRect = CGRect(x: 0, y: 0, width: pillWidth, height: promptHeight)
             contentMinX = 0
             contentMaxX = width
@@ -437,6 +459,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             accentBar.isHidden = true
             accentBar.frame = .zero
             promptHeight = textHeight + topPad + bottomPad
+                + placeImages(x: columnX, below: topPad + textHeight, width: textWidth)
             lastBandSize = CGSize(width: width, height: promptHeight)
             surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
             let scale = max(1.0, DisplayScale.of(self))
@@ -492,8 +515,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: textX, y: topPad, width: textWidth, height: textHeight)
             accentBar.isHidden = false
-            accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, textHeight - 2))
-            promptHeight = textHeight + topPad + bottomPad
+            let imagesHeight = placeImages(x: textX, below: topPad + textHeight, width: textWidth)
+            accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, textHeight + imagesHeight - 2))
+            promptHeight = textHeight + imagesHeight + topPad + bottomPad
             contentMinX = textX
             contentMaxX = width - 4
         }

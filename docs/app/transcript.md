@@ -54,7 +54,7 @@ Progress notes the agent writes between tool calls render at full size in Activi
 
 While a turn runs, only the current step shows in full. When the agent moves on to the next one, the last step folds into a line with its opening words, how many tools it used and how long they took, so a long turn stays easy to scan. Click a line to open that step. Steps stay open while something in them is still running, while you're reading further up, and when the note is long, and errors always stay in view. To keep every step open, turn off **Fold earlier steps while working** in **Settings > Transcript**.
 
-Once a turn finishes, everything between your prompt and the answer folds into one line, such as `Worked for 3m 12s · 42 tools · 5 edits`. Click it to see the turn as it ran, and again to put it away. Work that is still on your screen when the turn ends stays open until you have scrolled past it, so nothing you are reading moves. Warnings, errors, and replies to messages you sent mid-turn stay in view, and opening Find (⌘F) unfolds everything so it can be searched. To keep finished turns open, turn off **Fold finished work** in **Settings > Transcript**.
+Once a turn finishes, everything between your prompt and the answer folds into one line, such as `Worked for 3m 12s · 42 tools · 5 edits`. Click it to see the turn as it ran, and again to put it away. Work that is still on your screen when the turn ends stays open until you have scrolled past it, so nothing you are reading moves. Warnings, errors, and replies to messages you sent mid-turn stay in view, and searching **Everything** with Find (⌘F) unfolds it all so it can be searched. To keep finished turns open, turn off **Fold finished work** in **Settings > Transcript**.
 
 When the agent ends on a short last word ("already covered above") after a fuller write-up, the **Answer** heading sits on the write-up, and `/copy` offers both.
 
@@ -104,6 +104,26 @@ Point at one for its buttons:
 - **Open large view** shows it over the dimmed conversation. Clicking a picture or a document does the same. Pinch, double-click or press `+` and `-` to zoom, `0` to fit it again, and `←` and `→` for the answer's other files (in a clip they step through its frames). `Esc`, or a click outside it, closes the view.
 - **More** has Copy, Share and Show in Finder. You can also drag it from the answer into another app.
 
+Pictures the agent looked at while it worked, such as a file it read or a screenshot of its browser, show as small thumbnails on their tool rows. Click one to see what the agent saw. (Not with Antigravity or Grok models, whose own apps run the tools.)
+
+### Ask about part of a picture
+
+In the large view, drag a box around the part you mean, or click the dashed rectangle first if you are zoomed in, and choose **Ask About This Area**. That part goes along with your next message, with where it is in the whole picture, so "why is this cut off?" is enough. It works on a paused video too.
+
+Text in a picture can be selected and copied. With some selected, in a picture or a PDF, **Ask About This** quotes the text instead of the file.
+
+### Before and after
+
+When a change is something you can see, ask for a comparison. Both pictures share one frame: drag across it to move the line between them. Click it for the large view, where both zoom together and `←` and `→` flip between them, which makes a small shift easy to spot.
+
+### Charts
+
+Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or ask about it.
+
+You can also right-click a table of numbers and choose **View as Chart**.
+
+Charts and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
+
 ### Working on a video with the agent
 
 Drop a clip on the composer to give the agent its path, and ask for an edit. When it shows you the result, play it in the answer, stop where something should change and choose **Ask About** with the time from the **More** menu. The clip and the exact moment go along with your next message, so "cut this" is enough.
@@ -112,7 +132,7 @@ In the large view, the scissors trim a clip. Pcode asks where to save the shorte
 
 ## Finding, selecting, and copying
 
-Press `⌘F` (even while focus is in the composer) to search across prompts, answers, code blocks, tables, and expanded rows. See [keyboard shortcuts](shortcuts.md) for all transcript shortcuts.
+Press `⌘F` (even while focus is in the composer) to search. **Conversation** looks through what you and the agent wrote and leaves finished work folded; **Everything** unfolds it to search commands, output and reasoning too. See [keyboard shortcuts](shortcuts.md) for all transcript shortcuts.
 
 Selection tracks the transcript content rather than individual views, so dragging across mixed prose, code, and expanded rows survives scrolling offscreen and live streaming at the bottom. Focus never gets trapped in the transcript: `⌘C` copies your transcript selection even after focus returns to the composer (as long as the composer has no selection of its own), and typing any character hands focus straight back to the composer. Selecting across a collapsed mid-turn note copies the entire note.
 
@@ -133,6 +153,12 @@ Click the pencil beside any prompt you sent to change it, even while the agent i
 Sending the edit stops a turn that is still running, drops messages waiting behind it, and continues from just before that prompt. The earlier version stays as a [branch](#conversation-tree-t) you can switch back to. Changes the agent already made to your files are not undone.
 
 A message that is still waiting has the same pencil. Editing takes it out of the queue, and giving up the edit puts it back at the end. A steering message that has already joined a running turn can't be edited; edit the prompt that started the turn instead. Sessions that were already running when you updated pcode can only be edited while idle until you `/restart` them.
+
+### Getting around a long conversation
+
+Move the pointer to the right edge, just beside the scrollbar, for marks showing where things are: your prompts in gray, pictures and charts in the accent color, failures in red. Point at one to see what it is, and click to go there.
+
+`⌘[` goes back to where you were reading after a jump, whether you used a mark, Find, **Latest ↓** or a link, and `⌘]` goes forward again.
 
 ## Conversation tree (`⌥⌘T`)
 

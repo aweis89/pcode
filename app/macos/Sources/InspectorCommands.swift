@@ -365,6 +365,7 @@ final class InspectorCommandsStore: ObservableObject {
             let rawMCPServer,
             let rawMCPTool,
             _,
+            _,
             _
         ):
             let isTracked = !callID.isEmpty && recordsByID[callID] != nil

@@ -10,8 +10,10 @@ enum ProviderLogoGesture: Equatable {
     case ratchet
     /// Tumbles in depth about its own slash, which stays put (Grok's ring).
     case tumble
-    /// Floats up and sways (Antigravity's arch, and logos that look wrong turned over).
+    /// Floats up and sways (logos that look wrong turned over).
     case hover
+    /// Spins briskly with a light linger upright (Antigravity's arch).
+    case spin
     /// Turns, lingering upright (Google's G).
     case turn
 
@@ -21,7 +23,8 @@ enum ProviderLogoGesture: Equatable {
         case .openai: self = .ratchet
         case .grok: self = .tumble
         case .google: self = .turn
-        case .antigravity, .anthropic, .ollama, .openrouter: self = .hover
+        case .antigravity: self = .spin
+        case .anthropic, .ollama, .openrouter: self = .hover
         }
     }
 
@@ -32,6 +35,7 @@ enum ProviderLogoGesture: Equatable {
         case .ratchet: 1.4
         case .tumble: 0.6
         case .hover: 0.9
+        case .spin: 0.6
         case .turn: 0.5
         }
     }
@@ -63,6 +67,8 @@ enum ProviderLogoGesture: Equatable {
             let lift = size * 0.14 * amount * (0.5 - 0.5 * cos(turn))
             return CATransform3DRotate(
                 CATransform3DMakeTranslation(0, -lift, 0), 0.14 * amount * sin(turn), 0, 0, 1)
+        case .spin:
+            return CATransform3DMakeRotation(turn - 0.35 * sin(turn), 0, 0, 1)
         case .turn:
             return CATransform3DMakeRotation(turn - 0.6 * sin(turn), 0, 0, 1)
         }

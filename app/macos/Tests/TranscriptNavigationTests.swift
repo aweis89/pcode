@@ -1,0 +1,87 @@
+import AppKit
+import Testing
+@testable import Pcode
+
+/// Finding your way round a long transcript: what Find looks through, and the scrollbar marks.
+@MainActor struct TranscriptNavigationTests {
+    private func window(_ items: [TranscriptItem], dark: Bool = true) -> (NSWindow, TranscriptScrollView) {
+        let scroll = TranscriptScrollView(
+            typography: .shared,
+            theme: .make(background: dark ? .black : .white, foreground: dark ? .white : .black))
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 900, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = scroll
+        scroll.layoutSubtreeIfNeeded()
+        scroll.transcriptDocumentView.setItems(items, pinToBottom: false)
+        scroll.layoutSubtreeIfNeeded()
+        return (window, scroll)
+    }
+
+    private func turns(_ count: Int) -> [TranscriptItem] {
+        (0..<count).flatMap { turn in
+            [
+                TranscriptItem(id: "p\(turn)", payload: .prompt(label: "", text: "Question \(turn) about needle", isSide: false)),
+                TranscriptItem(id: "t\(turn)", payload: .tool(PeekToolCall(
+                    id: turn, name: "shell", detail: "grep needle", failed: false, elapsedSeconds: 1, command: "grep needle"),
+                    isExpanded: false)),
+                TranscriptItem(id: "turn-\(turn)-md-0-0", payload: .prose(
+                    markdown: String(repeating: "An answer with a needle in it. ", count: 40), referenceDefinitions: "",
+                    copyMarkdown: nil)),
+            ]
+        }
+    }
+
+    @Test func findLooksThroughWhatWasSaidUnlessAskedForEverything() {
+        let (_, scroll) = window(turns(2))
+        let doc = scroll.transcriptDocumentView
+        let wasSaved = FindScope.saved
+        defer { FindScope.saved = wasSaved }
+        doc.findScope = .conversation
+        doc.isFinding = true
+        doc.find.contentDidChange()
+        let tool = doc.items.firstIndex { $0.kind == .tool || $0.kind == .toolGroup }
+        let prompt = doc.items.firstIndex { $0.kind == .prompt }
+        #expect(doc.currentSearchIndex().entries[tool ?? 0].utf16Length == 0)
+        #expect(doc.currentSearchIndex().entries[prompt ?? 0].utf16Length > 0)
+        doc.findScope = .everything
+        let shown = doc.items.firstIndex { $0.kind == .tool || $0.kind == .toolGroup }
+        #expect(doc.currentSearchIndex().entries[shown ?? 0].utf16Length > 0)
+    }
+
+    @Test func theFindBarOffersTheScope() throws {
+        let (_, scroll) = window(turns(3))
+        let wasSaved = FindScope.saved
+        defer { FindScope.saved = wasSaved }
+        scroll.textFinder.performAction(.showFindInterface)
+        scroll.layoutSubtreeIfNeeded()
+        let bar = try #require(scroll.findBarView)
+        #expect(scroll.isFindBarVisible)
+        #expect(bar.frame.maxX <= scroll.findScopeControl.frame.minX && bar.frame.height > 10)
+        #expect(scroll.findScopeControl.superview === scroll)
+        scroll.textFinder.performAction(.hideFindInterface)
+        #expect(!scroll.isFindBarVisible)
+        #expect(scroll.findScopeControl.superview == nil)
+    }
+
+    @Test func aMarkTakesTheReaderToItsRow() throws {
+        let (_, scroll) = window(turns(12), dark: false)
+        let doc = scroll.transcriptDocumentView
+        var jumps = 0
+        doc.onWillJump = { jumps += 1 }
+        let marks = scroll.marks
+        marks.appear()
+        #expect(marks.shown.count == 12)
+        #expect(marks.shown.map(\.y) == marks.shown.map(\.y).sorted())
+        let ninth = marks.shown[8]
+        #expect(marks.tick(at: CGPoint(x: 5, y: ninth.y + 2)) == ninth)
+        marks.point(at: CGPoint(x: 5, y: ninth.y))
+        marks.onPick(ninth.mark)
+        #expect(jumps == 1)
+        let row = try #require(doc.indexOfItem(id: "p8"))
+        #expect(scroll.contentView.bounds.intersects(CGRect(
+            x: 0, y: doc.layoutEngine.entries[row].yOffset, width: 10, height: 10)))
+        // One you can scroll through needs none.
+        #expect(window(turns(1)).1.transcriptDocumentView.markTicks(height: 500).isEmpty)
+    }
+}

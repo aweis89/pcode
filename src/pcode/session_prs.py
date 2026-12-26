@@ -39,6 +39,11 @@ def capture(directory: Path | None):
         yield
 
 
+def session_directory() -> Path | None:
+    """The directory of the session whose command this is."""
+    return _directory.get()
+
+
 def owner(command: str) -> Path | None:
     """The session directory to save to if `command` creates a pull request."""
     return _directory.get() if _COULD_CREATE.search(command) else None

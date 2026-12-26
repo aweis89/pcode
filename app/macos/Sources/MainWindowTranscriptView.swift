@@ -296,6 +296,10 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
             guard let pane = paneFor() else { return }
             pane.commandWorkspace?.userReachedTranscriptEnd(pane)
         }
+        scrollView.transcriptDocumentView.onWillJump = {
+            guard let pane = paneFor(), pane.commandWorkspace?.selectedPane === pane else { return }
+            pane.commandWorkspace?.leaveNavigationLocation()
+        }
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {

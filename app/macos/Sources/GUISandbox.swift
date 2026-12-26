@@ -274,7 +274,6 @@ final class GUISandbox: ObservableObject {
         if let refusal = await gate(action, session: session) { return refusal }
         if action == "close" { return await closeSaving(params, session: session) }
         // The user is clicking or typing in the app: act once they stop, as the live browser does.
-        let waits = session.userDriving
         for _ in 0..<200 where session.userDriving && !session.paused { try? await Task.sleep(for: .milliseconds(100)) }
         guard isLive(session) else { return Self.failure(.disabled, "The session closed or the GUI Sandbox was turned off.") }
         if session.userDriving, !session.paused {
@@ -283,11 +282,11 @@ final class GUISandbox: ObservableObject {
         if session.paused {
             return Self.failure(.paused, session.takenOver
                 ? "The user took the app over and is using it themselves."
-                : "The user paused the agent's GUI control.")
+                : "The user has taken the app over.")
         }
         // Meant for what was there before they used it.
-        if waits, ["click", "type", "press", "scroll"].contains(action) {
-            return Self.failure(.paused, "The user has just used the app.")
+        if session.needsLook, ["click", "type", "press", "scroll"].contains(action) {
+            return Self.failure(.paused, "The user has used the app since you last looked at it.")
         }
         session.agentActed()
         if action == "launch" { return await launch(params, session: session) }
@@ -299,7 +298,11 @@ final class GUISandbox: ObservableObject {
             return Self.failure(.noDisplay, "The virtual display is gone; launch the app again.")
         }
         let target = GUIActionTarget(session: session, displayID: id, bounds: bounds, posts: isGranted(.accessibility))
+        let looks = ["screenshot", "tree"].contains(action), neededLook = session.needsLook
+        // Before looking: what the user does meanwhile may not be in it.
+        if looks { session.needsLook = false }
         let reply = await run(action, params, target: target)
+        if looks, neededLook, reply["ok"] as? Bool != true { session.needsLook = true }
         // Only this action needs to post events. Once that's allowed, start over: anything
         // may have changed while the user was in System Settings.
         if !target.posts, reply["needs_input"] as? Bool == true, await askPermission(.accessibility, session: session) {
@@ -328,6 +331,7 @@ final class GUISandbox: ObservableObject {
             "enabled": enabled,
             "paused": session.paused || session.userDriving,
             "held": session.paused,
+            "uncollected": session.recorder != nil,
             "accessibility": Self.hasAccessibility,
             "screen_recording": VirtualDisplayCapture.hasScreenRecording,
             "display_active": display.isActive,
@@ -475,7 +479,7 @@ final class GUISandbox: ObservableObject {
             // The pane closed, or the user paused it, while the capture started.
             guard isLive(session), !session.paused, !session.apps.isEmpty else {
                 if let left = await recorder.finish().value { try? FileManager.default.removeItem(at: left.file) }
-                return Self.failure(.paused, "The recording didn't start: the user paused the agent, or the app is gone.")
+                return Self.failure(.paused, "The recording didn't start: the user took the app over, or it is gone.")
             }
             let earlier = session.recorder
             session.recorder = recorder

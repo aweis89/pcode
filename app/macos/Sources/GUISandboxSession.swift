@@ -41,13 +41,38 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     @Published var paused = false {
         didSet {
             // Pausing refuses screenshots, so a recording can't carry on either.
-            if paused { recorder?.finish(note: takenOver ? "The user took the app over." : "The user paused the agent.") }
+            if paused {
+                recorder?.finish(note: "The user took the app over.")
+                needsLook = true
+            }
             if paused != oldValue { onUserControl?(paused ? .taken : .released) }
         }
     }
     /// The recording under way, or an ended one the agent hasn't collected yet.
     @Published var recorder: GUIRecorder?
     var startingRecording = false
+    /// The user's clicks and keys would end up in the agent's video: they wait for Take Over.
+    var isRecording: Bool { startingRecording || recorder?.isRecording == true }
+    /// The user just tried to use the apps while they are being recorded: ask if they mean it.
+    @Published private(set) var offersTakeOver = false
+    private var offerEnds: Task<Void, Never>?
+    static let offerHold: Duration = .seconds(5)
+
+    /// Whether the user's input must not reach the apps, offering them Take Over if so.
+    func blocksUser() -> Bool {
+        guard isRecording else { return false }
+        if !offersTakeOver { offersTakeOver = true }
+        offerEnds?.cancel()
+        offerEnds = Task { [weak self] in
+            try? await Task.sleep(for: Self.offerHold)
+            if !Task.isCancelled { self?.offersTakeOver = false }
+        }
+        return true
+    }
+
+    /// The user has used the apps since the agent last saw them, so its next click or key
+    /// would be meant for something that may be gone.
+    var needsLook = false
     /// The user has been shown the agent's apps. Put away while they run, they stay away.
     private var introduced = false
     private var isShown: () -> Bool = { false }
@@ -78,6 +103,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     private(set) lazy var surface = GUISandboxSurface(session: self)
 
     func userActed() {
+        needsLook = true
         if !userDriving {
             userDriving = true
             onUserControl?(.used)
@@ -160,6 +186,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         if apps.isEmpty {
             recorder?.finish(note: "The app is gone.")
             endUserControl()
+            needsLook = false  // Nothing left to have changed.
             // Still watching: closing the empty tab then says nothing about the next app.
             if isShown() { introduced = false }
         }

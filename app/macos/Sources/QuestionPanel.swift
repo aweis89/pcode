@@ -44,7 +44,7 @@ final class QuestionPanel {
         watcher.$panelDepartures
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.panel?.releaseKeyboard() } }
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.panel?.questionLeft() } }
             .store(in: &subscriptions)
     }
 
@@ -162,10 +162,16 @@ final class QuestionPanel {
             }
         }
 
-        /// The question on show is gone. Whoever types next is typing in their own app.
-        func releaseKeyboard() {
-            disclosure.reset()
-            handBackKeyboard()
+        /// The question on show is gone. Answering one goes on to the next, keyboard and all.
+        /// Otherwise whoever types next is typing in their own app.
+        func questionLeft() {
+            if disclosure.goOn(answered: watcher.lastDepartureAnswered, more: !watcher.panelQuestions.isEmpty) {
+                // Not the last card's text field.
+                makeFirstResponder(nil)
+            } else {
+                disclosure.reset()
+                handBackKeyboard()
+            }
         }
 
         /// A click in another window has already taken the keyboard, and is back to reading there.
@@ -195,11 +201,13 @@ final class QuestionPanel {
             let editor = firstResponder as? NSTextView
             if editor?.hasMarkedText() == true { return false }
             if event.keyCode == 53 {
+                // Nor may Esc put away a question that only just opened.
+                guard !event.isARepeat, disclosure.isArmed else { return true }
                 watcher.closeCard(id: question.id)
                 return true
             }
             guard disclosure.state == .held, editor == nil else { return false }
-            if QuestionDraft.Key.isHeldDown(event) { return true }
+            if QuestionDraft.Key.isHeldDown(event) || !disclosure.isArmed { return true }
             if let other = event.charactersIgnoringModifiers.flatMap({ letter in
                 QuestionStack.others(watcher).listed.first { $0.key == letter.lowercased() }
             }) {
@@ -268,6 +276,7 @@ final class QuestionDisclosure: ObservableObject {
     private let dwell: Duration
     private let linger: Duration
     private var inside = false
+    private var armedAt = ContinuousClock.now
     private var pending: Task<Void, Never>?
 
     /// `dwell`: rest this long to open, so crossing it on the way to the menu bar doesn't.
@@ -303,6 +312,18 @@ final class QuestionDisclosure: ObservableObject {
 
     /// Back to one line. A mouse still on it has to leave before it opens the card again.
     func fold() { move(to: .line) }
+
+    /// Keep the card open for the next question after an answer. False if it should fold.
+    func goOn(answered: Bool, more: Bool) -> Bool {
+        guard state == .held, answered, more else { return false }
+        chosenID = nil
+        typing = false
+        armedAt = .now + QuestionPanelView.armDelay
+        return true
+    }
+
+    /// Whether the card has been up long enough for a key to be meant for it.
+    var isArmed: Bool { .now >= armedAt }
 
     /// Another question takes the place of the one that was open, as a line of its own.
     func reset() {
@@ -373,11 +394,11 @@ struct QuestionPanelView: View {
             if let event = watcher.panelQuestion {
                 card(event)
                     .id(event.id)
-                    // Out from under the menu bar.
-                    .offset(y: shownID == event.id || reduceMotion ? 0 : -Self.lineHeight - 8)
+                    // Out from under the menu bar, or in place of the one just answered.
+                    .offset(y: shownID == event.id || reduceMotion || open ? 0 : -Self.lineHeight - 8)
                     .opacity(shownID == event.id ? 1 : 0)
                     .allowsHitTesting(armedID == event.id)
-                if open { others }
+                if open { others.allowsHitTesting(armedID == event.id) }
             }
         }
         // Not the card's own `task` or `onDisappear`: handing the keyboard back orders the panel

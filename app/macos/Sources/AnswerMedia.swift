@@ -660,7 +660,7 @@ final class MediaIconButton: NSButton {
     @objc private func pressed() { perform() }
 }
 
-private final class BlockMenuItem: NSMenuItem {
+final class BlockMenuItem: NSMenuItem {
     private let perform: () -> Void
 
     init(_ title: String, _ perform: @escaping () -> Void) {

@@ -474,6 +474,29 @@ struct GUISandboxLifecycleTests {
         #expect(heard.suffix(2) == [.taken, .released])
     }
 
+    @Test @MainActor func whatTheUserDidMustBeLookedAtBeforeActing() async throws {
+        let sandbox = sandboxMissing(.accessibility)
+        sandbox.isGranted = { _ in true }
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
+        try #require(try? sandbox.display.acquire("test").get())
+        // They are done, but the agent's next click was decided before they started.
+        session.paused = true
+        session.paused = false
+        let refused = await sandbox.perform("press", params: ["key": "nope"], session: session)
+        #expect(refused["code"] as? String == "paused")
+        let tree = await sandbox.perform("tree", params: [:], session: session)
+        #expect(tree["ok"] as? Bool == true && !session.needsLook)
+        // Let through now: only the key itself is refused.
+        let next = await sandbox.perform("press", params: ["key": "nope"], session: session)
+        #expect(next["code"] as? String == "bad_args")
+    }
+
+    @Test func theAgentsClicksIgnoreTheKeysTheUserHolds() throws {
+        let event = try #require(GUIInput.mouse(.leftMouseDown, at: .zero, button: .left, pid: .max))
+        #expect(event.flags.rawValue == 0)
+    }
+
     @Test @MainActor func disabledSandboxRefusesEverythingButStatus() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)

@@ -241,6 +241,21 @@ struct GUISandboxRecordingTests {
         #expect(again["ok"] as? Bool == false)
     }
 
+    @Test @MainActor func theUserIsKeptOutOfARecordingUntilTheyTakeOver() async throws {
+        let (sandbox, session, file) = try Self.recording()
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(!session.offersTakeOver)
+        #expect(session.blocksUser() && session.offersTakeOver)
+        #expect(!session.userDriving)  // Nothing reached the app, so nothing holds the agent off.
+        session.paused = true
+        #expect(!session.blocksUser())
+        #expect(sandbox.status(session)["uncollected"] as? Bool == true)
+        let reply = await sandbox.perform("record", params: ["on": false], session: session)
+        #expect(reply["path"] as? String == file.path)
+        #expect((reply["message"] as? String)?.contains("The user took the app over.") == true)
+        #expect(sandbox.status(session)["uncollected"] as? Bool == false)
+    }
+
     @Test @MainActor func turningTheSandboxOffKeepsTheRecordingForItsSession() async throws {
         let (sandbox, session, file) = try Self.recording()
         defer { try? FileManager.default.removeItem(at: file) }

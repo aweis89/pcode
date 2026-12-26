@@ -147,7 +147,8 @@ enum HostEvent: Equatable {
         mcpServer: String = "",
         mcpTool: String = "",
         outcome: String = "",
-        purpose: String = "")
+        purpose: String = "",
+        picture: String = "")
     case commandOutput(callID: String, command: String, output: String)
     /// `successor` (on a clear, where `path` is empty) is the call that now runs the previewed
     /// arguments: its row takes the preview's place instead of the preview vanishing.
@@ -412,12 +413,12 @@ enum HostEvent: Equatable {
             let lCallID, let lParentCallID, let lName, let lDetail, let lCommand,
             let lFailed, let lElapsed, let lError, let lResult, let lIsBackgroundJob,
             let lExitCode, let lIsJobFinished, let lToolKind, let lMCPServer, let lMCPTool,
-            let lOutcome, let lPurpose):
+            let lOutcome, let lPurpose, let lPicture):
             guard case .toolSummary(
                 let rCallID, let rParentCallID, let rName, let rDetail, let rCommand,
                 let rFailed, let rElapsed, let rError, let rResult, let rIsBackgroundJob,
                 let rExitCode, let rIsJobFinished, let rToolKind, let rMCPServer, let rMCPTool,
-                let rOutcome, let rPurpose) = other else {
+                let rOutcome, let rPurpose, let rPicture) = other else {
                 return false
             }
             return lFailed == rFailed
@@ -436,6 +437,7 @@ enum HostEvent: Equatable {
                 && Self.fastStringEqual(lMCPServer, rMCPServer)
                 && Self.fastStringEqual(lMCPTool, rMCPTool)
                 && Self.fastStringEqual(lOutcome, rOutcome)
+                && Self.fastStringEqual(lPicture, rPicture)
                 && Self.fastStringEqual(lPurpose, rPurpose)
 
         case .commandOutput(let lCallID, let lCommand, let lOutput):
@@ -1043,7 +1045,8 @@ enum HostEventDecoder {
                 mcpServer: (fields["mcp_server"] as? String) ?? "",
                 mcpTool: (fields["mcp_tool"] as? String) ?? "",
                 outcome: (fields["outcome"] as? String) ?? "",
-                purpose: (fields["purpose"] as? String) ?? "")
+                purpose: (fields["purpose"] as? String) ?? "",
+                picture: (fields["picture"] as? String) ?? "")
         case "CommandOutput":
             let callID = (fields["call_id"] as? String) ?? ""
             guard !callID.isEmpty else { return nil }
@@ -2072,7 +2075,7 @@ final class TranscriptEventReducer {
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
             flushOrphans(forParentCallID: callID, reveal: reveal, in: doc)
 
-        case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode, let isJobFinished, let toolKind, _, _, let outcome, let purpose):
+        case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode, let isJobFinished, let toolKind, _, _, let outcome, let purpose, let picture):
             let pendingHandle = callID.isEmpty ? nil : pendingJobHandleStarts.removeValue(forKey: callID)
             // A folded wait or `job_output` leaves no row: the job's row settles from the job's
             // own `JobFinished`, or keeps running if the wait ended first. Helper errors and
@@ -2262,7 +2265,8 @@ final class TranscriptEventReducer {
                 toolKind: resolvedToolKind,
                 workerIdentity: existing?.workerIdentity,
                 workerID: existing?.workerID,
-                workerPrompt: workerPrompt)
+                workerPrompt: workerPrompt,
+                picture: picture)
             toolCallsByID[key] = call
             if call.isDelegate {
                 liveDelegates.remove(key)

@@ -243,7 +243,7 @@ final class WorkWatch: ObservableObject {
     /// The commit checked out in the session's own worktree.
     @Published private(set) var head: String?
     @Published private(set) var glance: WorkGlance?
-    /// What pcode recorded of the session's worktree.
+    /// What pcode recorded of the session's worktrees.
     @Published private(set) var recorded: RecordedChanges?
     /// The pull requests pcode saw the session create, and those with GitHub's word on them.
     @Published private(set) var created = CreatedPRs()
@@ -282,7 +282,7 @@ final class WorkWatch: ObservableObject {
         let base: String?
         let pullRequestMerged: Bool
         let isRunning: Bool
-        /// Where `paths` can't speak for it: its worktree is gone, or has another branch out.
+        /// The worktrees `paths` can't speak for.
         var recorded: RecordedChanges?
         /// Files that may have been edited again since the worktree went.
         var movedPaths: [String] = []
@@ -361,7 +361,10 @@ final class WorkWatch: ObservableObject {
                 in: check.directory, absolutePaths: check.paths, base: check.base,
                 pullRequestMerged: pullRequestMerged)]
             if let recorded = check.recorded {
-                states.append(await provider.mergeState(of: recorded))
+                let asked = await provider.mergeState(of: recorded)
+                // Files merged elsewhere say nothing of those Git can't speak for.
+                if asked == nil { states.removeAll { $0?.distanceFromMerged ?? 0 < 2 } }
+                states.append(asked)
                 let moved = await provider.mergeState(in: recorded.main, absolutePaths: check.movedPaths)
                 if case .uncommitted = moved { states.append(moved) }
             }
@@ -645,11 +648,11 @@ struct WorkWatcher: View {
         return WorkWatch.MergeCheck(
             directory: directory, paths: paths, base: pr.flatMap { $0.base.isEmpty ? nil : $0.base },
             pullRequestMerged: pr?.prState?.uppercased() == "MERGED", isRunning: pane.isTurnInFlight,
-            recorded: watch.recorded.flatMap { $0.hasWorktree && !$0.head.isEmpty ? nil : $0 },
+            recorded: watch.recorded?.toAsk,
             movedPaths: watch.recorded?.movedPaths(changesStore.sessionFiles, in: directory) ?? [],
             lastEdit: changesStore.sessionFiles.map(\.lastModifiedAt).max(),
             lineCount: changes.reduce(0) { $0 + $1.added + $1.removed },
-            hasCommits: watch.recorded?.commits?.isEmpty == false,
+            hasCommits: watch.recorded?.hasCommits == true,
             isEditing: changesStore.sessionFiles.contains(where: \.isStreaming),
             pullRequestHead: watch.head)
     }

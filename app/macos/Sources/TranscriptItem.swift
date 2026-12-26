@@ -19,6 +19,8 @@ struct TranscriptItem: Identifiable, Equatable {
         case prompt
         case prose
         case codeBlock
+        /// A code block drawn as a chart or a comparison (`TranscriptFigure`).
+        case figure
         case table
         case tool
         case toolGroup
@@ -142,11 +144,18 @@ struct TranscriptItem: Identifiable, Equatable {
         return output
     }
 
+    /// The chart or comparison this fenced block describes; one long enough to be split isn't.
+    var figure: TranscriptFigure? {
+        guard case .codeBlock(let language, let code, let fullCode, let showHeader, _, let indent) = payload,
+              showHeader, indent.quoteDepth == 0, code.utf8.count == (fullCode ?? code).utf8.count else { return nil }
+        return .of(language: language, code: code)
+    }
+
     var kind: Kind {
         switch payload {
         case .prompt: return .prompt
         case .prose: return .prose
-        case .codeBlock: return .codeBlock
+        case .codeBlock: return figure == nil ? .codeBlock : .figure
         case .table: return .table
         case .tool: return .tool
         case .toolGroup: return .toolGroup
@@ -203,7 +212,7 @@ struct TranscriptItem: Identifiable, Equatable {
         switch kind {
         case .codeBlock, .table: return true
         case .diff: return depth == 0
-        case .prompt, .prose, .thinking, .note, .status, .continuation, .answerActions, .tool, .toolGroup, .narration: return false
+        case .prompt, .prose, .figure, .thinking, .note, .status, .continuation, .answerActions, .tool, .toolGroup, .narration: return false
         }
     }
 
@@ -297,7 +306,7 @@ struct TranscriptItem: Identifiable, Equatable {
                 isSide: isSidePrompt)
         case .prose:
             self.payload = .prose(markdown: plainText, referenceDefinitions: "", copyMarkdown: nil)
-        case .codeBlock:
+        case .codeBlock, .figure:
             self.payload = .codeBlock(
                 language: secondaryText.isEmpty ? nil : secondaryText,
                 code: plainText,
