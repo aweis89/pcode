@@ -5,8 +5,6 @@ import AppKit
 enum TranscriptFigure: Equatable {
     case chart(ChartSpec)
     case comparison(ComparisonSpec)
-    /// A chart or comparison still being written, before there is enough to draw.
-    case started(isChart: Bool)
 
     /// The figure `code` describes, or nil to show it as code: another language, or not in the
     /// format. Never reads a file, so a row can't change kind because one came or went.
@@ -15,21 +13,11 @@ enum TranscriptFigure: Equatable {
             .filter { !$0.isEmpty }
         switch language?.lowercased() {
         case "chart":
-            if let chart = ChartSpec(lines: lines) {
-                self = .chart(chart)
-            } else if lines.count < 3, lines.first.map({ ChartSpec.heading($0) != nil }) ?? true {
-                self = .started(isChart: true)
-            } else {
-                return nil
-            }
+            guard let chart = ChartSpec(lines: lines) else { return nil }
+            self = .chart(chart)
         case "compare":
-            if let comparison = ComparisonSpec(lines: lines) {
-                self = .comparison(comparison)
-            } else if lines.count < 2, lines.first.map({ ComparisonSpec.side($0) != nil }) ?? true {
-                self = .started(isChart: false)
-            } else {
-                return nil
-            }
+            guard let comparison = ComparisonSpec(lines: lines) else { return nil }
+            self = .comparison(comparison)
         default: return nil
         }
     }

@@ -30,6 +30,8 @@ def keep(event: FunctionToolResultEvent) -> str:
     """The path of the first picture in a tool's result, or "" when it has none."""
     # `read_file` returns a picture in its result; a `ToolReturn`, beside it.
     for part in (event.part.content, event.content):
+        if isinstance(part, BinaryContent):
+            part = (part,)
         if not isinstance(part, Sequence) or isinstance(part, str):
             continue
         for item in part:

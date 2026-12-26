@@ -2376,6 +2376,8 @@ final class ComposerSession: ObservableObject {
         let carriesQuotes = !quotes.isEmpty && Self.canCarryQuotes(text, catalog: completion.catalog)
         isSubmitting = true
         let message = carriesQuotes ? ComposerQuote.prompt(text, about: quotes) : text
+        // Before it shows in the transcript, which asks which pictures came with it.
+        PromptImages.noteSent(text)
         let edit = promptEdit
         let sent = edit.map { submitEdit(message, $0, interrupt: interrupt) } ?? submit(message, interrupt: interrupt)
         isSubmitting = false

@@ -33,6 +33,9 @@ import Testing
         let found = PromptImages.references(in: text)
         #expect(found.map(\.label) == ["Image 1", "Image 2", "Image 1"])
         #expect(found.map { (text as NSString).substring(with: $0.range) } == [one, "\"\(spaced)\"", one])
+        // A path the agent was only told about isn't a picture the message came with.
+        #expect(PromptImages.files(in: text).isEmpty)
+        PromptImages.noteSent(text)
         #expect(PromptImages.files(in: text).map(\.path) == [one, spaced])
         #expect(PromptImages.displayText(text)
             == "Compare (Image 1), Image 2 and Image 1. Not ./near.png or /gone/missing.png")
@@ -67,6 +70,54 @@ import Testing
         #expect(view.string == "See  and ")
     }
 
+    @Test func typingBesideAPictureLeavesItsPathAlone() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let one = try png("one.png")
+        let view = editor("\(one) hi").textView
+        view.allowsUndo = true
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        for key in ["X", "Y"] { view.insertText(key, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        #expect(view.string == "XY \(one) hi")
+        #expect(view.selectedRange().location == 2)
+        #expect(view.images.count == 1)
+        // Return, and a paste, earlier in the line.
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        view.insertNewlineIgnoringFieldEditor(nil)
+        #expect(view.string == "XY \n\(one) hi")
+        #expect(view.selectedRange().location == 4)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.insertText("Some longer pasted words ", replacementRange: NSRange(location: 0, length: 0))
+        #expect(view.selectedRange().location == 25)
+        #expect(view.images.count == 1)
+        // Straight after it.
+        view.setSelectedRange(NSRange(location: NSMaxRange(view.images[0].range), length: 0))
+        view.insertText("s", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(view.string.hasSuffix("\(one) s hi"))
+    }
+
+    @Test func viTakesAPictureWhole() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let one = try png("one.png")
+        let view = editor("a \(one) b").textView
+        view.viReplace(NSRange(location: 2, length: 1), with: "")
+        #expect(view.string == "a  b")
+    }
+
+    @Test func aLongDraftWithAPictureStaysQuick() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let one = try png("one.png")
+        let log = (0..<250).map { "2026-12-26 12:00:00 worker \($0) finished its batch of work" }.joined(separator: "\n")
+        let clock = ContinuousClock()
+        let editor = editor("")
+        let took = clock.measure {
+            editor.replaceText(with: "\(one)\n\(log)")
+            _ = editor.contentHeight
+        }
+        #expect(editor.textView.images.count == 1)
+        // Parsing once per paragraph took over a second.
+        #expect(took < .milliseconds(500))
+    }
+
     @Test func theEditorDrawsAPillAndKeepsThePath() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let one = try png("a-name-long-enough-to-need-another-line-of-its-own-in-any-editor.png")
@@ -82,6 +133,7 @@ import Testing
 
     @Test func aSentPromptShowsThePictureAndKeepsItsHeightWithoutIt() throws {
         let one = try png("one.png")
+        PromptImages.noteSent("Why is \(one) clipped?")
         func height() throws -> (CGFloat, PromptRowView) {
             let scroll = TranscriptScrollView(typography: .shared, theme: .make(background: .black, foreground: .white))
             scroll.frame = CGRect(x: 0, y: 0, width: 720, height: 900)

@@ -279,12 +279,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var nextDiffWriteIndex = 0
     private(set) var lastSkippedDisplayComparisons = 0
 
+    /// The scrollbar marks for `items`, once something asks.
+    private var knownMarks: [TranscriptMark]?
     private(set) var items: [TranscriptItem] = [] {
         // No `oldValue`, so element edits stay in place.
         didSet {
             matchingDisplayPrefix = min(matchingDisplayPrefix, nextDiffWriteIndex)
             nextDiffWriteIndex = 0
             lastMountedState = nil
+            knownMarks = nil
             answerRuleRow = (false, nil)
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
         }
@@ -3914,7 +3917,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     func markTicks(height: CGFloat) -> [TranscriptMarksView.Tick] {
         guard let clip = enclosingScrollView?.contentView.bounds.height, clip > 0,
               layoutEngine.totalHeight > clip * 2 else { return [] }
-        let marks = TranscriptMark.marks(in: items)
+        let marks = knownMarks ?? TranscriptMark.marks(in: items)
+        knownMarks = marks
         guard marks.count > 2 else { return [] }
         return marks.compactMap { mark in
             guard let index = itemIndexByID[mark.rowID], layoutEngine.entries.indices.contains(index) else { return nil }

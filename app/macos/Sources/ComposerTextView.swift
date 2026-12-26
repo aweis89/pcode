@@ -336,8 +336,32 @@ final class ComposerTextView: NSTextView {
 
     // MARK: Pictures
 
-    /// The pictures the draft names, each drawn as one pill over its path.
-    private(set) var images: [PromptImages.Reference] = []
+    /// The pictures the draft names, each drawn as one pill over its path. Always those of the
+    /// text as it is: AppKit moves the caret and lays out text before `didChangeText`.
+    var images: [PromptImages.Reference] {
+        if let parsed { return parsed }
+        let found = PromptImages.references(in: string)
+        parsed = found
+        return found
+    }
+    /// Kept until the characters change, since every paragraph laid out asks.
+    private var parsed: [PromptImages.Reference]?
+    /// As last reported and drawn.
+    private var shownImages: [PromptImages.Reference] = []
+    private var edits: NSObjectProtocol?
+
+    /// Called once the view has its text storage.
+    func trackImages() {
+        edits = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.willProcessEditingNotification, object: textStorage, queue: nil
+        ) { [weak self] note in
+            guard (note.object as? NSTextStorage)?.editedMask.contains(.editedCharacters) == true else { return }
+            self?.parsed = nil
+        }
+    }
+
+    deinit { edits.map(NotificationCenter.default.removeObserver) }
+
     var onImagesChange: (([PromptImages.Reference]) -> Void)?
     var imageAccent = NSColor.controlAccentColor {
         didSet { if imageAccent != oldValue { redrawImages(images) } }
@@ -345,10 +369,14 @@ final class ComposerTextView: NSTextView {
 
     /// Read the draft's pictures again. An edit in one line can renumber the others.
     private func updateImages() {
-        let old = images
-        images = PromptImages.references(in: string)
-        if images.map(\.file) != old.map(\.file) { redrawImages(images) }
-        if images != old { onImagesChange?(images) }
+        let old = shownImages
+        // A file can appear or go between edits; the pills and the thumbnails must agree.
+        parsed = nil
+        shownImages = images
+        guard shownImages != old else { return }
+        // The old places too: one may have stopped being a picture without being edited.
+        if shownImages.map(\.file) != old.map(\.file) { redrawImages(old + shownImages) }
+        onImagesChange?(shownImages)
     }
 
     func redrawImages(_ references: [PromptImages.Reference]) {
@@ -379,6 +407,25 @@ final class ComposerTextView: NSTextView {
         let start = image(holding: range.location)?.range.location ?? range.location
         let end = image(holding: NSMaxRange(range)).map { NSMaxRange($0.range) } ?? NSMaxRange(range)
         return NSRange(location: start, length: end - start)
+    }
+
+    /// Keep words typed against a picture apart from its path, or they would become part of it.
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let words = (string as? NSAttributedString)?.string ?? string as? String ?? ""
+        let caret = selectedRange()
+        guard replacementRange.location == NSNotFound || replacementRange == caret, caret.length == 0,
+              !hasMarkedText(), let first = words.first, let last = words.last else {
+            return super.insertText(string, replacementRange: replacementRange)
+        }
+        if !last.isWhitespace, images.contains(where: { $0.range.location == caret.location }) {
+            super.insertText(words + " ", replacementRange: replacementRange)
+            setSelectedRange(NSRange(location: selectedRange().location - 1, length: 0))
+        } else if first.isLetter || first.isNumber || first == "/",
+                  images.contains(where: { NSMaxRange($0.range) == caret.location }) {
+            super.insertText(" " + words, replacementRange: replacementRange)
+        } else {
+            super.insertText(string, replacementRange: replacementRange)
+        }
     }
 
     /// Delete the picture beside the caret whole. False when there is none.
@@ -597,6 +644,9 @@ extension ComposerTextView: ViBuffer {
     }
 
     func viReplace(_ range: NSRange, with text: String) {
+        // Vi counts characters; a picture is one thing, changed whole or not at all.
+        let range = range.length > 0 ? aroundImages(range)
+            : NSRange(location: image(holding: range.location).map { NSMaxRange($0.range) } ?? range.location, length: 0)
         guard shouldChangeText(in: range, replacementString: text) else { return }
         replaceCharacters(in: range, with: text)
         didChangeText()
@@ -693,6 +743,7 @@ final class ComposerEditorView: NSScrollView {
         textView.setAccessibilityLabel("Message")
         textView.configureVi(.load())
         textView.textContentStorage?.delegate = self
+        textView.trackImages()
         documentView = textView
         // The clip bands (`tile()`) belong to the scroll view: let drops there reach the text.
         registerForDraggedTypes(textView.readablePasteboardTypes)
@@ -898,8 +949,7 @@ extension ComposerEditorView: NSTextContentStorageDelegate {
     /// long as the text it stands for: the pill, then characters with no width.
     func textContentStorage(_ storage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         guard let text = storage.textStorage, NSMaxRange(range) <= text.length else { return nil }
-        // Read here, not taken from `textView.images`: layout can run before `didChangeText`.
-        let images = PromptImages.references(in: text.string)
+        let images = textView.images
             .filter { NSLocationInRange($0.range.location, range) && NSMaxRange($0.range) <= NSMaxRange(range) }
         guard !images.isEmpty else { return nil }
         let shown = NSMutableAttributedString(attributedString: text.attributedSubstring(from: range))

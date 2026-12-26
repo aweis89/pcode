@@ -26,12 +26,13 @@ enum PromptImages {
     private static let wrapping = CharacterSet(charactersIn: "`<([{*_\"'")
     private static let trailing = CharacterSet(charactersIn: "`>)]}.,;:!?*_\"'")
     /// Longer than anyone types: a pasted log is not worth searching on every key.
-    private static let maxLength = 100_000
+    private static let maxLength = 20_000
 
     /// Pictures named by a whole path (`/…`, `~/…`), as a paste or a drop writes them. A path in
     /// the workspace was typed to be read, so it stays as it is.
     /// Quoted lines and fenced blocks don't count, as the host doesn't attach those.
-    static func references(in text: String) -> [Reference] {
+    /// In a `sent` prompt, only the pictures it was sent with.
+    static func references(in text: String, sent: Bool = false) -> [Reference] {
         let whole = text as NSString
         guard whole.length <= maxLength, text.contains("/"),
               suffixes.contains(where: { text.range(of: "." + $0, options: .caseInsensitive) != nil }) else { return [] }
@@ -50,7 +51,8 @@ enum PromptImages {
                 written = whole.substring(with: range)
                     .replacingOccurrences(of: #"\\(.)"#, with: "$1", options: .regularExpression)
             }
-            guard range.length > 0, let file = file(written), exists(file) else { continue }
+            guard range.length > 0, let file = file(written),
+                  isPaste(file) || (sent ? wasSent(file) : exists(file)) else { continue }
             let number = numbers[file.path] ?? numbers.count + 1
             numbers[file.path] = number
             references.append(Reference(range: range, file: file, number: number))
@@ -75,37 +77,53 @@ enum PromptImages {
         return URL(fileURLWithPath: path, isDirectory: false)
     }
 
-    /// Files already found, so a row keeps its height when one is cleaned up later. Text is laid
-    /// out on the main thread only, as is everything that asks.
-    private static var found: Set<String> = []
-
-    /// Whether to show `file`. A paste counts even once it is deleted (after `pasteDays`): the
-    /// message had a picture, and the long path in its place would say less.
-    private static func exists(_ file: URL) -> Bool {
-        let path = file.path
-        if found.contains(path) || path.hasPrefix(PastedImage.pastesDirectory.path + "/") { return true }
-        // Never wait on a disk that may be asleep or gone.
-        guard !path.hasPrefix("/Volumes/"), !path.hasPrefix("/Network/"),
-              FileManager.default.fileExists(atPath: path) else { return false }
-        found.insert(path)
-        return true
+    /// A paste counts even once it is deleted (after `pasteDays`): the message had a picture,
+    /// and the long path in its place would say less.
+    private static func isPaste(_ file: URL) -> Bool {
+        file.path.hasPrefix(PastedImage.pastesDirectory.path + "/")
     }
+
+    private static func exists(_ file: URL) -> Bool {
+        // Never wait on a disk that may be asleep or gone.
+        !file.path.hasPrefix("/Volumes/") && !file.path.hasPrefix("/Network/")
+            && FileManager.default.fileExists(atPath: file.path)
+    }
+
+    // MARK: What was sent
+
+    private static let sentKey = "PcodePromptImagesSent"
+    private static let maxSent = 500
+    private static var sentPaths: [String] = UserDefaults.standard.stringArray(forKey: sentKey) ?? []
+
+    /// Remember the files a message goes with. Whether one exists later says nothing: "save it
+    /// to /tmp/shot.png" must not turn into a picture once the agent has.
+    static func noteSent(_ text: String) {
+        let paths = references(in: text).map(\.file).filter { !isPaste($0) }.map(\.path)
+        guard !paths.isEmpty else { return }
+        sentPaths = Array((sentPaths.filter { !paths.contains($0) } + paths).suffix(maxSent))
+        UserDefaults.standard.set(sentPaths, forKey: sentKey)
+    }
+
+    private static func wasSent(_ file: URL) -> Bool { sentPaths.contains(file.path) }
 
     /// `text` with each picture's path as its label, where only words can be shown.
     static func displayText(_ text: String) -> String {
-        let found = references(in: text)
+        let found = references(in: text, sent: true)
         guard !found.isEmpty else { return text }
         let out = NSMutableString(string: text)
         for reference in found.reversed() { out.replaceCharacters(in: reference.range, with: reference.label) }
         return out as String
     }
 
+    /// The start of a prompt that way, for a line or two of it.
+    static func excerpt(_ text: String) -> String { displayText(String(text.prefix(2_000))) }
+
     /// The same for a sent prompt as it is drawn. `prompt` is its source: the quotes in it no
     /// longer look like quotes in `text`.
     static func label(_ text: NSMutableAttributedString, of prompt: String, color: NSColor) {
-        let numbers = Dictionary(references(in: prompt).map { ($0.file, $0.label) }) { first, _ in first }
+        let numbers = Dictionary(references(in: prompt, sent: true).map { ($0.file, $0.label) }) { first, _ in first }
         guard !numbers.isEmpty else { return }
-        for reference in references(in: text.string).reversed() {
+        for reference in references(in: text.string, sent: true).reversed() {
             guard let label = numbers[reference.file] else { continue }
             var attributes = text.attributes(at: reference.range.location, effectiveRange: nil)
             attributes[.link] = nil
@@ -116,10 +134,10 @@ enum PromptImages {
         }
     }
 
-    /// The pictures `text` names, in order, each once.
+    /// The pictures a sent prompt came with, in order, each once.
     static func files(in text: String) -> [URL] {
         var seen: Set<URL> = []
-        return references(in: text).map(\.file).filter { seen.insert($0).inserted }
+        return references(in: text, sent: true).map(\.file).filter { seen.insert($0).inserted }
     }
 
     // MARK: Pill in the editor

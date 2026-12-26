@@ -12,7 +12,6 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     private(set) var selectableTextLength = 0
 
     private let card = CALayer()
-    private let hint = NSTextField(labelWithString: "")
     private var chart: ChartHost?
     private(set) var comparison: ComparisonView?
     private var shown: (figure: TranscriptFigure, theme: TranscriptTheme)?
@@ -28,10 +27,6 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         card.cornerCurve = .continuous
         card.borderWidth = 1
         layer?.addSublayer(card)
-        hint.font = .systemFont(ofSize: 12)
-        hint.textColor = .tertiaryLabelColor
-        hint.alignment = .center
-        addSubview(hint)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -48,9 +43,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     /// can't move what is below.
     static func height(of figure: TranscriptFigure, sizes: [CGSize?], width: CGFloat) -> CGFloat {
         switch figure {
-        case .chart, .started(isChart: true): return ChartFigure.height
-        // Grows once both pictures are named, which never pulls up what is above.
-        case .started(isChart: false): return 56
+        case .chart: return ChartFigure.height
         case .comparison: return ComparisonView.fitted(sizes, width: width).height
         }
     }
@@ -71,7 +64,6 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         card.backgroundColor = theme.codeBackground.cgColor
         card.borderColor = borderColor
         CATransaction.commit()
-        hint.isHidden = true
         switch figure {
         case .chart(let spec):
             drop(comparison: true)
@@ -93,12 +85,6 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             view.ask = ask
             view.sizes = sizes
             view.frame = CGRect(origin: .zero, size: ComparisonView.fitted(sizes, width: width))
-        case .started(let isChart):
-            drop(chart: true, comparison: true)
-            card.isHidden = false
-            hint.isHidden = false
-            hint.stringValue = isChart ? "Drawing a chart…" : "Comparing two pictures…"
-            hint.frame = CGRect(x: 0, y: (height - 16) / 2, width: width, height: 16)
         }
         return height
     }

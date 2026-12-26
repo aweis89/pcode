@@ -545,3 +545,5 @@ def test_a_tools_picture_is_kept_as_the_model_saw_it(tmp_path, monkeypatch):
     assert tool_pictures.keep(read) == str(kept)
     assert tool_pictures.keep(shot).endswith(".jpg")
     assert tool_pictures.keep(plain) == ""
+    bare = FunctionToolResultEvent(ToolReturnPart("shot", png, tool_call_id="4"))
+    assert tool_pictures.keep(bare) == str(kept)

@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -135,10 +136,16 @@ def save_image(folder: Path, name: str, data: bytes) -> Path:
         except OSError:
             pass
     path = folder / name
+    # Whole or not at all: the app may be reading the same picture for a thumbnail.
     # A screenshot can hold anything that was on screen: readable by you only.
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "wb") as file:
-        file.write(data)
+    descriptor, made = tempfile.mkstemp(prefix=f"{name.partition('-')[0]}-", dir=folder)
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(data)
+        os.replace(made, path)
+    except OSError:
+        Path(made).unlink(missing_ok=True)
+        raise
     return path
 
 

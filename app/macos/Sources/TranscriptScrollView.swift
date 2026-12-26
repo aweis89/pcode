@@ -425,7 +425,6 @@ final class TranscriptScrollView: VirtualizedScrollView {
                 super.isFindBarVisible = newValue
                 tile()
                 transcriptDocumentView.isFinding = newValue
-                transcriptDocumentView.find.contentDidChange()
                 onFindBarChange?(newValue)
             }
         }
@@ -447,9 +446,9 @@ final class TranscriptScrollView: VirtualizedScrollView {
                 if findScopeControl.superview != nil { findScopeControl.removeFromSuperview() }
                 return
             }
+            // The bar needs its field and buttons; in a narrow pane symbols stand for the words.
+            findScopeControl.showsWords = bounds.width > 460
             let size = findScopeControl.fittingSize
-            // The bar needs its field and buttons; in a narrow pane the choice gives way.
-            guard bounds.width > 460 else { return findScopeControl.removeFromSuperview() }
             if findScopeControl.superview !== self { addSubview(findScopeControl) }
             bar.frame.size.width = max(0, bounds.width - size.width - 18)
             findScopeControl.frame = CGRect(

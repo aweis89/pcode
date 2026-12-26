@@ -31,6 +31,7 @@ def test_anything_else_stays_code():
         "bar | t | ms\nroute, p95\ncheckout, fast",
         "pie | t\na, b\nc, 1",
         "bar\na, b\nc, 1, 2",
+        "bar\na, b\nc, inf\nd, 1e400",
     ):
         assert chart_block.parse(body) is None
         assert body.splitlines()[-1] in _render(f"```chart\n{body}\n```")

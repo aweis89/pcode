@@ -5,6 +5,7 @@ which holds the full rules). Anything not in the format stays a code block in bo
 """
 
 import csv
+import math
 from dataclasses import dataclass
 
 from rich import box
@@ -36,15 +37,19 @@ def parse(text: str) -> Chart | None:
     if shape.lower() not in {"bar", "line"} or len(rest) > 2:
         return None
     title, unit = [*rest, "", ""][:2]
-    header, *rows = [
-        [cell.strip() for cell in row] for row in csv.reader(lines[1:], skipinitialspace=True)
-    ]
+    try:
+        header, *rows = [
+            [cell.strip() for cell in row] for row in csv.reader(lines[1:], skipinitialspace=True)
+        ]
+    except csv.Error:
+        return None
     if len(header) < 2 or any(len(row) != len(header) for row in rows):
         return None
     try:
         for row in rows:
             for cell in row[1:]:
-                float(cell or 0)
+                if not math.isfinite(float(cell or 0)):
+                    return None
     except ValueError:
         return None
     return Chart(shape.lower(), title, unit, header, rows)

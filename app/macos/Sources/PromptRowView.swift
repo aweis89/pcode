@@ -233,6 +233,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         promptPayload = ""
         turnActions = nil
         siblingActions = nil
+        imageGrid.show([], width: 0, ask: nil)
         needsOpaqueActionBackdrop = false
         copyButton.cancelCopiedFlash()
         actionBarView.isHidden = true

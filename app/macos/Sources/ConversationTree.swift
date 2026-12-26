@@ -146,7 +146,7 @@ struct ConversationTurnNode: Identifiable, Equatable, Sendable {
     }
 
     var promptExcerpt: String {
-        Self.singleLineExcerpt(PromptImages.displayText(prompt), limit: 120)
+        Self.singleLineExcerpt(PromptImages.excerpt(prompt), limit: 120)
     }
 
     var responseExcerpt: String {

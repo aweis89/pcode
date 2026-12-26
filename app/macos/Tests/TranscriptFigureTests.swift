@@ -25,9 +25,9 @@ import Testing
         #expect(figure("chart", "bar\na, b\nc, 1\nc, 2") == nil)
         #expect(figure("compare", "Before: a.png\nAfter: /b.png") == nil)
         #expect(figure("compare", "Before: /a.sh\nAfter: /b.sh") == nil)
-        // Being written, it holds a place instead of flashing its source.
-        #expect(figure("chart", "bar | t | ms\nroute, p95") == .started(isChart: true))
-        #expect(figure("compare", "Before: /a.png") == .started(isChart: false))
+        // Cut short, it shows what there is.
+        #expect(figure("chart", "bar | t | ms\nroute, p95") == nil)
+        #expect(figure("compare", "Before: /a.png") == nil)
     }
 
     @Test func aTableOfNumbersCanBeCharted() throws {
@@ -67,12 +67,12 @@ import Testing
 
     @Test func aChartKeepsItsHeightAndItsSource() throws {
         let (scroll, doc) = transcript([
-            block("a-1", "chart", chart), block("a-2", "chart", "bar | t | ms\nroute, p95"),
+            block("a-1", "chart", chart),
             block("a-3", "compare", "Before: /gone/a.png\nAfter: /gone/b.png"),
         ])
         defer { withExtendedLifetime(scroll) {} }
         #expect(doc.layoutEngine.entries.map(\.height)
-            == [ChartFigure.height, ChartFigure.height, ComparisonView.fitted([nil, nil], width: 700).height])
+            == [ChartFigure.height, ComparisonView.fitted([nil, nil], width: 700).height])
         #expect(doc.mountedRow(forItemID: "a-1") is FigureRowView)
         #expect(doc.plainTextForCopy(at: 0) == chart)
     }

@@ -42,5 +42,17 @@ final class FindScopeControl: NSSegmentedControl {
         setAccessibilityLabel("Search in")
     }
 
+    var showsWords = true {
+        didSet {
+            guard showsWords != oldValue else { return }
+            for (segment, scope) in FindScope.allCases.enumerated() {
+                setLabel(showsWords ? scope.label : "", forSegment: segment)
+                setImage(showsWords ? nil : NSImage(
+                    systemSymbolName: scope == .conversation ? "text.bubble" : "terminal",
+                    accessibilityDescription: scope.label), forSegment: segment)
+            }
+        }
+    }
+
     @objc private func changed() { onChange(FindScope.allCases[selectedSegment]) }
 }

@@ -15,7 +15,7 @@ struct TranscriptMark: Equatable {
         items.compactMap { item in
             switch item.payload {
             case .prompt(_, let text, false) where item.promptSource.isEmpty:
-                return TranscriptMark(kind: .prompt, rowID: item.id, text: line(PromptImages.displayText(text)))
+                return TranscriptMark(kind: .prompt, rowID: item.id, text: line(PromptImages.excerpt(text)))
             case .prose(let markdown, let definitions, _, _, _, _)
                 where TranscriptMarkdown.localImageCount(markdown, referenceDefinitions: definitions) > 0:
                 return TranscriptMark(kind: .picture, rowID: item.id, text: "Picture")
