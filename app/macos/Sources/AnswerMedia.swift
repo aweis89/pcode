@@ -26,6 +26,10 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private var playerView: AnswerPlayerView?
     private var inkLightness: CGFloat?
     private var dragStart: NSPoint?
+    /// Stands in for the picture until it is decoded, then fades away over it.
+    private var placeholder: NSView?
+    /// Prototype playground only: holds the decode back, as a slow disk would.
+    nonisolated(unsafe) static var debugDecodeDelay: TimeInterval = 0
 
     var player: MediaPlayer? { playerView?.player as? MediaPlayer }
     private var isCard: Bool { preview.extent == .card }
@@ -81,6 +85,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         let mayMove = kind == .image && image == nil
         Self.decoder.async { [weak self, file, isCard] in
             guard self != nil else { return }
+            if Self.debugDecodeDelay > 0 { Thread.sleep(forTimeInterval: Self.debugDecodeDelay) }
             let still = isCard ? nil : MarkdownImage.thumbnail(file, maxPixels: maxPixels)
             let detail = MarkdownImage.detail(file)
             let frames = mayMove ? MarkdownImage.animation(file) : nil
@@ -96,6 +101,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         guard still != nil || isCard else {
             // A bigger copy that failed leaves the first one showing.
             if image == nil { showUnavailable() }
+            clearPlaceholder()
             return
         }
         self.inkLightness = inkLightness
@@ -125,6 +131,32 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         }
         applyBacking()
         needsLayout = true
+        clearPlaceholder()
+    }
+
+    // MARK: Arriving smoothly
+
+    private var isSmooth: Bool { transcript?.reveals.look.smoothMedia == true }
+
+    private func showPlaceholder() {
+        guard isSmooth, placeholder == nil, image == nil, !isCard, preview.extent != .unavailable else { return }
+        let view = MediaPlaceholder(frame: bounds)
+        view.autoresizingMask = [.width, .height]
+        addSubview(view)
+        placeholder = view
+    }
+
+    private func clearPlaceholder() {
+        guard let view = placeholder else { return }
+        placeholder = nil
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return view.removeFromSuperview() }
+        // Above the picture and everything on it, so they all arrive together.
+        addSubview(view)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22 / Double(max(0.01, transcript?.reveals.speedMultiplier ?? 1))
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            view.animator().alphaValue = 0
+        } completionHandler: { view.removeFromSuperview() }
     }
 
     // MARK: Appearance
@@ -300,6 +332,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         animated?.update()
+        if window != nil { showPlaceholder() }
     }
 
     @discardableResult func openLarge() -> Bool {
@@ -454,6 +487,16 @@ final class MediaPlayer: AVPlayer {
         let place = time ?? currentTime()
         Self.places[path] = isEnd(place) ? nil : (version, place)
     }
+}
+
+/// The quiet panel held where a picture is about to be.
+private final class MediaPlaceholder: NSView {
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        layer?.backgroundColor = NSColor(white: isDark ? 0.17 : 0.92, alpha: 1).cgColor
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// The player inside an answer. Scrolling over it moves the transcript, not the playhead.

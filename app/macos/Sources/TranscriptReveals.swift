@@ -28,6 +28,8 @@ final class TranscriptReveals {
         /// Whether curtain reveals (diffs, code, tools, and all blocks in Rows pace) get the
         /// effect too.
         var appliesToBlocks = false
+        /// Prototype: pictures and clips wait their turn, hold a quiet placeholder and fade in.
+        var smoothMedia = false
 
         /// Effect for curtain edges; rise never applies there (it would nudge a whole block).
         var blockEffect: RevealEffect { appliesToBlocks ? effect : .feather }
@@ -92,7 +94,10 @@ final class TranscriptReveals {
             style = .curtain
         case .typed:
             // Ghostty Smooth parity: ink-sweep for prose, curtain for code/tables/tools/diffs/prompts.
-            style = (row.kind == .prose) ? .inkSweep : .curtain
+            // A row that is only a picture has no text to sweep, so it would show at once,
+            // ahead of the words above it still typing out.
+            style = row.kind == .prose && !(look.smoothMedia && MarkdownImage.isOnlyMedia(row.plainText))
+                ? .inkSweep : .curtain
         }
         queue.enqueue(
             itemID: row.id,

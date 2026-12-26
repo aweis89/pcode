@@ -192,6 +192,13 @@ enum MarkdownImage {
         }
     }
 
+    /// Whether a prose row's Markdown is a local picture or clip and nothing else.
+    static func isOnlyMedia(_ markdown: String) -> Bool {
+        let text = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.hasPrefix("![") && text.hasSuffix(")") && !text.contains("\n")
+            && TranscriptMarkdown.localImageCount(text, referenceDefinitions: "") == 1
+    }
+
     /// Whether `text` is nothing but the alt text of `images`, all of which can be shown. A
     /// linked image keeps its text, which is the only way to follow the link.
     static func replacesText(_ text: NSAttributedString, with images: [Preview]) -> Bool {
