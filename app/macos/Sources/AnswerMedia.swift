@@ -28,8 +28,6 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private var dragStart: NSPoint?
     /// Stands in for the picture until it is decoded, then fades away over it.
     private var placeholder: NSView?
-    /// Prototype playground only: holds the decode back, as a slow disk would.
-    nonisolated(unsafe) static var debugDecodeDelay: TimeInterval = 0
 
     var player: MediaPlayer? { playerView?.player as? MediaPlayer }
     private var isCard: Bool { preview.extent == .card }
@@ -85,7 +83,6 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         let mayMove = kind == .image && image == nil
         Self.decoder.async { [weak self, file, isCard] in
             guard self != nil else { return }
-            if Self.debugDecodeDelay > 0 { Thread.sleep(forTimeInterval: Self.debugDecodeDelay) }
             let still = isCard ? nil : MarkdownImage.thumbnail(file, maxPixels: maxPixels)
             let detail = MarkdownImage.detail(file)
             let frames = mayMove ? MarkdownImage.animation(file) : nil
@@ -136,10 +133,10 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     // MARK: Arriving smoothly
 
-    private var isSmooth: Bool { transcript?.reveals.look.mediaPace != nil }
-
-    private func showPlaceholder() {
-        guard isSmooth, placeholder == nil, image == nil, !isCard, preview.extent != .unavailable else { return }
+    /// Only for a row still being uncovered: one scrolled back to must not fade in again.
+    private func showPlaceholderIfArriving() {
+        guard placeholder == nil, image == nil, !isCard, preview.extent != .unavailable,
+              let row = superview, transcript?.isUncovering(row) == true else { return }
         let view = MediaPlaceholder(frame: bounds)
         view.autoresizingMask = [.width, .height]
         addSubview(view)
@@ -332,7 +329,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         animated?.update()
-        if window != nil { showPlaceholder() }
+        if window != nil { showPlaceholderIfArriving() }
     }
 
     @discardableResult func openLarge() -> Bool {
@@ -490,7 +487,7 @@ final class MediaPlayer: AVPlayer {
 }
 
 /// The quiet panel held where a picture is about to be.
-private final class MediaPlaceholder: NSView {
+final class MediaPlaceholder: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua

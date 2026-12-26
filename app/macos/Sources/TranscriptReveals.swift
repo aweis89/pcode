@@ -28,14 +28,14 @@ final class TranscriptReveals {
         /// Whether curtain reveals (diffs, code, tools, and all blocks in Rows pace) get the
         /// effect too.
         var appliesToBlocks = false
-        /// Prototype: pictures and clips wait their turn, hold a quiet placeholder and uncover
-        /// this many times faster than a code block. Nil: they show at once.
-        var mediaPace: CGFloat?
 
         /// Effect for curtain edges; rise never applies there (it would nudge a whole block).
         var blockEffect: RevealEffect { appliesToBlocks ? effect : .feather }
         fileprivate var settleWidth: CGFloat { RevealEffectRenderer.settleWidth(effect, params) }
     }
+
+    /// How many times faster than a code block a picture or clip starts to uncover.
+    static let mediaPace: CGFloat = 3
 
     var look = Look() {
         didSet {
@@ -88,17 +88,21 @@ final class TranscriptReveals {
         _ row: TranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, alreadyShown: CGFloat? = nil
     ) -> Bool {
         let style: RevealQueue.Style
-        let mediaPace = row.kind == .prose && MarkdownImage.isOnlyMedia(row.plainText) ? look.mediaPace : nil
+        // It has no words to sweep, so a sweep would show it at once, ahead of the text above
+        // it still typing out. A row still being written is never a picture yet.
+        let isMedia = if !isOpen, case .prose(let markdown, let definitions, _, _, _, _) = row.payload {
+            MarkdownImage.isOnlyMedia(markdown, referenceDefinitions: definitions)
+        } else {
+            false
+        }
         switch paceMode {
         case .off:
             return false
         case .rows:
             style = .curtain
         case .typed:
-            // Ghostty Smooth parity: ink-sweep for prose, curtain for code/tables/tools/diffs/prompts.
-            // A row that is only a picture has no text to sweep, so it would show at once,
-            // ahead of the words above it still typing out.
-            style = row.kind == .prose && mediaPace == nil ? .inkSweep : .curtain
+            // Ghostty Smooth parity: ink-sweep for prose, curtain for media/code/tables/tools/diffs/prompts.
+            style = row.kind == .prose && !isMedia ? .inkSweep : .curtain
         }
         queue.enqueue(
             itemID: row.id,
@@ -109,7 +113,7 @@ final class TranscriptReveals {
             featherMargin: look.settleWidth,
             isOpen: isOpen,
             progress: alreadyShown.map { $0 + look.settleWidth } ?? 0,
-            pace: mediaPace ?? 1)
+            pace: isMedia ? Self.mediaPace : 1)
         return true
     }
 

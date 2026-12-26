@@ -13,7 +13,6 @@ final class RevealPlaygroundModel: ObservableObject {
     enum Layout: String, CaseIterable, Identifiable {
         case compare = "Compare all"
         case single = "Single"
-        case media = "Media"
         var id: String { rawValue }
     }
 
@@ -33,29 +32,9 @@ final class RevealPlaygroundModel: ObservableObject {
 
     let frameMeter = RevealFrameMeter()
 
-    var shownPanes: [Pane] {
-        switch layout {
-        case .compare: RevealEffect.allCases.map { Pane(effect: $0) }
-        case .single: [Pane(effect: singleEffect)]
-        case .media: [
-            Pane(effect: .feather, label: "Now"),
-            Pane(effect: .feather, mediaPace: 1, label: "Smoother"),
-            Pane(effect: .feather, mediaPace: 3, label: "Quicker"),
-        ]
-        }
+    var effects: [RevealEffect] {
+        layout == .compare ? RevealEffect.allCases : [singleEffect]
     }
-
-    /// One transcript on screen: a reveal effect, or the way media arrives.
-    struct Pane: Hashable, Identifiable {
-        let effect: RevealEffect
-        var mediaPace: CGFloat?
-        var label: String?
-        var id: Self { self }
-        var title: String { label ?? effect.title }
-    }
-
-    /// `media=/a.png,/b.mp4`: what the Media layout shows. Without any, it isn't offered.
-    private(set) var mediaFiles: [String] = []
 
     private struct PaneEntry {
         weak var scrollView: TranscriptScrollView?
@@ -63,7 +42,7 @@ final class RevealPlaygroundModel: ObservableObject {
     }
 
     /// Document views currently on screen, keyed by effect.
-    private var panes: [Pane: PaneEntry] = [:]
+    private var panes: [RevealEffect: PaneEntry] = [:]
     private var activeDocs: [TranscriptDocumentView] { panes.values.compactMap(\.doc) }
     private var tokens: [String] = []
     private var nextToken = 0
@@ -111,10 +90,6 @@ final class RevealPlaygroundModel: ObservableObject {
             case "blur": if let number { params.blurRadius = CGFloat(number) }
             case "rise": if let number { params.rise = CGFloat(number) }
             case "tint": if let number { params.tintStrength = CGFloat(number) }
-            case "media":
-                mediaFiles = value.split(separator: ",").map(String.init)
-                layout = .media
-            case "decode": if let number { MarkdownImageButton.debugDecodeDelay = number }
             case "effect":
                 if let effect = RevealEffect(rawValue: value) {
                     singleEffect = effect
@@ -125,14 +100,12 @@ final class RevealPlaygroundModel: ObservableObject {
         }
     }
 
-    func register(_ scrollView: TranscriptScrollView, for pane: Pane) {
-        let effect = pane.effect
+    func register(_ scrollView: TranscriptScrollView, for effect: RevealEffect) {
         let doc = scrollView.transcriptDocumentView
-        panes[pane] = PaneEntry(scrollView: scrollView, doc: doc)
+        panes[effect] = PaneEntry(scrollView: scrollView, doc: doc)
         doc.reveals.paceMode = .typed
         doc.reveals.look.appliesToBlocks = true
         doc.reveals.look.effect = effect
-        doc.reveals.look.mediaPace = pane.mediaPace
         doc.reveals.look.params = RevealEffectParams.effective(for: effect, tuned: params)
         doc.reveals.speedMultiplier = CGFloat(revealSpeed)
     }
@@ -149,9 +122,9 @@ final class RevealPlaygroundModel: ObservableObject {
 
     private func applySettings(params: RevealEffectParams, speed: Double) {
         // Like Settings, the "Feather (current)" pane keeps the shipped values.
-        for (pane, entry) in panes {
+        for (effect, entry) in panes {
             guard let doc = entry.doc else { continue }
-            doc.reveals.look.params = RevealEffectParams.effective(for: pane.effect, tuned: params)
+            doc.reveals.look.params = RevealEffectParams.effective(for: effect, tuned: params)
             doc.reveals.speedMultiplier = CGFloat(speed)
         }
     }
@@ -165,7 +138,7 @@ final class RevealPlaygroundModel: ObservableObject {
         runID += 1
         let samples = RevealPlaygroundSamples.all
         let clampedIndex = min(max(0, sampleIndex), samples.count - 1)
-        let sample = layout == .media ? RevealPlaygroundSamples.media(mediaFiles) : samples[clampedIndex]
+        let sample = samples[clampedIndex]
         tokens = Self.tokenize(sample.markdown)
         nextToken = 0
         tokenCredit = 0
@@ -182,17 +155,6 @@ final class RevealPlaygroundModel: ObservableObject {
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
-    }
-
-    /// Play each pane's clip in turn, left first: only one ever plays at a time.
-    func playClips() {
-        func clips(in view: NSView) -> [MarkdownImageButton] {
-            ((view as? MarkdownImageButton).map { [$0] } ?? []) + view.subviews.flatMap(clips)
-        }
-        let docs = shownPanes.compactMap { panes[$0]?.doc }
-        for (index, clip) in docs.flatMap(clips).filter({ $0.kind == .video }).enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4 * Double(index)) { clip.performClick(nil) }
-        }
     }
 
     func stop() {
@@ -349,7 +311,7 @@ struct RevealPlaygroundView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 14) {
                 Picker("Layout", selection: $model.layout) {
-                    ForEach(RevealPlaygroundModel.Layout.allCases.filter { $0 != .media || !model.mediaFiles.isEmpty }) { Text($0.rawValue).tag($0) }
+                    ForEach(RevealPlaygroundModel.Layout.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -366,7 +328,6 @@ struct RevealPlaygroundView: View {
                     }
                 }
                 .frame(width: 220)
-                if model.layout == .media { Button("Play Clips") { model.playClips() } }
                 Toggle("Dark", isOn: $model.dark)
                 Toggle("Bursty", isOn: $model.bursty)
                 Button(model.isStreaming ? "Restart" : "Play") { model.restart() }
@@ -406,24 +367,24 @@ struct RevealPlaygroundView: View {
 
     @ViewBuilder
     private var panes: some View {
-        let effects = model.shownPanes
-        let columns = model.layout == .media ? effects.count : effects.count > 1 ? 2 : 1
+        let effects = model.effects
+        let columns = effects.count > 1 ? 2 : 1
         let rows = stride(from: 0, to: effects.count, by: columns).map { Array(effects[$0..<min($0 + columns, effects.count)]) }
         VStack(spacing: 1) {
             ForEach(rows.indices, id: \.self) { r in
                 HStack(spacing: 1) {
-                    ForEach(rows[r]) { pane in
-                        RevealPlaygroundPane(model: model, pane: pane, dark: model.dark)
+                    ForEach(rows[r]) { effect in
+                        RevealPlaygroundPane(model: model, effect: effect, dark: model.dark)
                             .background(Color(nsColor: RevealPlaygroundPane.theme(dark: model.dark).background))
                             .overlay(alignment: .topTrailing) {
-                                Text(pane.title)
+                                Text(effect.title)
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(.ultraThinMaterial, in: Capsule())
                                     .padding(8)
                             }
-                            .id("\(pane)-\(model.dark)")
+                            .id("\(effect.rawValue)-\(model.dark)")
                     }
                 }
             }
@@ -438,7 +399,7 @@ struct RevealPlaygroundView: View {
 
 private struct RevealPlaygroundPane: NSViewRepresentable {
     let model: RevealPlaygroundModel
-    let pane: RevealPlaygroundModel.Pane
+    let effect: RevealEffect
     let dark: Bool
 
     static func theme(dark: Bool) -> TranscriptTheme {
@@ -470,7 +431,7 @@ private struct RevealPlaygroundPane: NSViewRepresentable {
             let onScreen = scrollView?.window.map { $0.isVisible && !$0.isMiniaturized } ?? false
             return PaneActivity(isActive: onScreen, isOnScreen: onScreen, isCovered: false)
         }
-        model.register(scrollView, for: pane)
+        model.register(scrollView, for: effect)
         return scrollView
     }
 
@@ -493,7 +454,7 @@ final class RevealPlaygroundWindow: NSObject, NSWindowDelegate {
 
     private func present(_ window: NSWindow) {
         if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
-            if model.mediaFiles.isEmpty { window.orderBack(nil) } else { window.orderFrontRegardless() }
+            window.orderBack(nil)
         } else {
             window.makeKeyAndOrderFront(nil)
         }
@@ -554,20 +515,6 @@ enum RevealPlaygroundSamples {
         let title: String
         let prompt: String
         let markdown: String
-    }
-
-    static func media(_ files: [String]) -> Sample {
-        let lines = [
-            "The export page is done. Orders now download as a CSV with one row per line item, and the "
-                + "totals match what the customer paid. Here is how it looks:",
-            "And here it is running, from opening the app to the finished file:",
-        ]
-        let body = files.enumerated().map { index, file in
-            "\(lines[min(index, lines.count - 1)])\n\n![Preview](<\(file)>)"
-        }.joined(separator: "\n\n")
-        return Sample(
-            title: "Media", prompt: "Build the export page and show me.",
-            markdown: body + "\n\nBoth files are saved in the project, and all the tests pass.")
     }
 
     static let all: [Sample] = [

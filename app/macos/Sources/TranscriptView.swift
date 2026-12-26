@@ -1053,6 +1053,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         mountedViews[id]
     }
 
+    /// Whether `row` is still waiting for its turn to be shown, or part way through it.
+    func isUncovering(_ row: NSView) -> Bool {
+        mountedViews.contains { $0.value === row && reveals.state(of: $0.key) != nil }
+    }
+
     func item(withID id: String) -> TranscriptItem? {
         guard let index = itemIndexByID[id], items.indices.contains(index) else { return nil }
         return items[index]

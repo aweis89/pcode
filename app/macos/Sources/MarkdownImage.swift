@@ -192,11 +192,13 @@ enum MarkdownImage {
         }
     }
 
-    /// Whether a prose row's Markdown is a local picture or clip and nothing else.
-    static func isOnlyMedia(_ markdown: String) -> Bool {
-        let text = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.hasPrefix("![") && text.hasSuffix(")") && !text.contains("\n")
-            && TranscriptMarkdown.localImageCount(text, referenceDefinitions: "") == 1
+    /// Whether a prose row's Markdown is local pictures, clips and the like, with no words.
+    static func isOnlyMedia(_ markdown: String, referenceDefinitions: String) -> Bool {
+        guard markdown.contains("![") else { return false }
+        let document = Document(parsing: markdown + "\n\n" + referenceDefinitions)
+        guard document.childCount == 1, let paragraph = document.child(at: 0) as? Paragraph else { return false }
+        let lines = paragraph.children.split { $0 is SoftBreak || $0 is LineBreak }
+        return !lines.isEmpty && imageLineCount(paragraph) == lines.count
     }
 
     /// Whether `text` is nothing but the alt text of `images`, all of which can be shown. A
