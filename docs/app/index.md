@@ -88,6 +88,6 @@ brew install --cask aweis89/tap/pcode
 ```
 
 That installs both Pcode.app and the `pcode` CLI. Sign in under **Settings >
-Profiles > AI Logins** (`⌘,`) and press `⇧⌘N` to open a repository. See
+Providers** (`⌘,`) and press `⇧⌘N` to open a repository. See
 [getting started](../getting-started.md) and
 [settings, profiles and usage](settings.md).

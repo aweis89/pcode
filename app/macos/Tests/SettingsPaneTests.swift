@@ -9,6 +9,7 @@ struct SettingsPaneTests {
         #expect(SettingsPane(tag: LSPSettingsPane.tab) == .languageServers)
         #expect(SettingsPane(tag: EditorSettingsPane.tab) == .editor)
         #expect(SettingsPane(tag: "profiles") == .profiles)
+        #expect(SettingsPane(tag: ProvidersSettingsPane.tab) == .providers)
     }
 
     /// Tags saved by older builds still open somewhere sensible.

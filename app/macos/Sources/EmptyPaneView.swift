@@ -97,6 +97,7 @@ struct EmptyPaneView: View {
     private func column(recents: [SessionInfo]) -> some View {
         VStack(alignment: .leading, spacing: 22) {
             identity
+            if pane.composer.state.model.isEmpty { ProviderSetupNotice() }
             if !recents.isEmpty {
                 recentList(recents)
             }

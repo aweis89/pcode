@@ -119,6 +119,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case editor
     case speech
     case shortcuts
+    case providers
     case extensions
     case profiles
     case agents
@@ -128,8 +129,10 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
     static let storageKey = "PCodeSettingsTab"
 
-    /// Sidebar groups, separated by a gap: the app, who answers, what's around it.
+    /// Sidebar groups, separated by a gap: providers first, since nothing works without one,
+    /// then the app, who answers, and what's around it.
     static let groups: [[SettingsPane]] = [
+        [.providers],
         [.general, .appearance, .transcript, .editor, .speech, .shortcuts],
         [.profiles, .agents],
         [.extensions, .browser, .notifications, .languageServers],
@@ -154,6 +157,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .editor: "Editor"
         case .speech: "Speech"
         case .shortcuts: "Keyboard Shortcuts"
+        case .providers: "Providers"
         case .profiles: "Profiles"
         case .agents: "Agents"
         case .extensions: "Extensions"
@@ -171,6 +175,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .editor: "keyboard"
         case .speech: "mic"
         case .shortcuts: "command"
+        case .providers: "sparkles"
         case .profiles: "person.crop.circle"
         case .agents: "person.2"
         case .extensions: "puzzlepiece.extension"
@@ -189,6 +194,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .editor: .teal
         case .speech: .pink
         case .shortcuts: .mint
+        case .providers: .blue
         case .profiles: .orange
         case .agents: .purple
         case .extensions: .brown
@@ -341,6 +347,7 @@ struct SettingsView: View {
         case .editor: EditorSettingsPane()
         case .speech: SpeechSettingsPane()
         case .shortcuts: ShortcutsSettingsPane()
+        case .providers: ProvidersSettingsPane()
         case .profiles: ProfilesSettingsPane()
         case .agents: AgentsSettingsPane()
         case .extensions: ExtensionsSettingsPane()

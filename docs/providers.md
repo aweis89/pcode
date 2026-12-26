@@ -22,8 +22,8 @@ ChatGPT account in the browser (no Codex CLI required). Credentials save to
 - `openai-codex:` never falls back to `OPENAI_API_KEY`.
 
 For API providers, export the provider's key (`OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, etc.), store it in **Settings > Profiles > Environment &
-Secrets** in [Pcode.app](app/settings.md), or save named profiles with
+`ANTHROPIC_API_KEY`, etc.), add it in **Settings > Providers** in
+[Pcode.app](app/settings.md#providers-connect-a-model), or save named profiles with
 `/login PROVIDER@PROFILE`. Use exact model IDs; pcode does not remap aliases.
 Every provider below works out of the box except `claude:` (needs the
 [`claude` extra](#claude-code-provider)), `antigravity:` (needs the

@@ -4,7 +4,7 @@ Pcode.app is built for running several models and agents side by side rather tha
 
 ## One app, every subscription, working together
 
-Sign in once under **Settings > Profiles > AI Logins** (`⌘,`) or with `/login`, and every subscription appears in the same model picker (`⌘L`):
+Sign in once under **Settings > Providers** (`⌘,`) or with `/login`, and every subscription appears in the same model picker (`⌘L`):
 
 | Provider | Prefix | How it connects |
 | --- | --- | --- |

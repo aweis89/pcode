@@ -255,13 +255,6 @@ struct ProfilesConfig: Codable, Equatable, Sendable {
     }
 }
 
-/// Auth status for one AI provider inside a profile.
-struct ProviderAuthStatus: Equatable, Sendable {
-    let signedIn: Bool
-    let detail: String
-    let canSignOut: Bool
-}
-
 /// One MCP server as seen from a profile (`pcode --profile-auth mcp-status`).
 struct ProfileMCPServer: Decodable, Equatable, Identifiable, Sendable {
     let name: String
@@ -476,12 +469,6 @@ final class ProfileStore: ObservableObject {
     /// Posted (main thread, `userInfo["profileID"]` = UUID) right before a profile is deleted.
     static let profileWillBeDeletedNotification = Notification.Name("PCodeProfileWillBeDeleted")
 
-    static let orderedAuthProviders: [(id: String, label: String)] = [
-        ("claude", "Claude"),
-        ("openai-codex", "OpenAI Codex"),
-        ("antigravity", "Antigravity"),
-    ]
-
     nonisolated static let credentialEnvKeys: [String] = [
         "CLAUDE_CONFIG_DIR",
         "PCODE_CODEX_CREDENTIALS_FILE",
@@ -497,14 +484,6 @@ final class ProfileStore: ObservableObject {
     /// generation: the sidebar resolves every folder row on each recompute.
     private var resolvedCache: [String: ResolvedProfile] = [:]
     private var resolvedCacheGeneration = -1
-    @Published private(set) var authStatusByProfile: [UUID: [String: ProviderAuthStatus]] = [:]
-    @Published private(set) var loadingStatusProfiles: Set<UUID> = []
-    @Published private(set) var activeSignIn: (profileID: UUID, provider: String)?
-    @Published private(set) var signInMessage: String?
-    @Published private(set) var signInError: String?
-    @Published private(set) var signInErrorProfileID: UUID?
-    @Published var pendingAntigravityCode = false
-
     @Published private(set) var mcpStatusByProfile: [UUID: MCPStatus] = [:]
     @Published private(set) var loadingMCPProfiles: Set<UUID> = []
     /// Last failed MCP command per profile (stderr of the CLI).
@@ -528,9 +507,6 @@ final class ProfileStore: ObservableObject {
     private let fileURL: URL?
     private let configDirURL: URL
     private let onDelete: @MainActor (UUID) -> Void
-    private var signInGeneration = 0
-    private var signInProcess: Process?
-    private var signInStdinPipe: Pipe?
     private let cliRunner: CLIRunner
     private var mcpRefreshGeneration: [UUID: Int] = [:]
     private var envRefreshGeneration: [UUID: Int] = [:]
@@ -702,12 +678,6 @@ final class ProfileStore: ObservableObject {
 
     func deleteProfile(_ id: UUID) {
         guard id != Profile.defaultID, config.profile(id: id) != nil else { return }
-        if activeSignIn?.profileID == id {
-            cancelSignIn()
-        }
-        if signInErrorProfileID == id {
-            clearSignInError()
-        }
         if activeMCPSignIn?.profileID == id {
             cancelMCPSignIn()
         }
@@ -717,7 +687,6 @@ final class ProfileStore: ObservableObject {
             cfg.profiles.removeAll { $0.id == id }
             cfg.projectOverrides = cfg.projectOverrides.filter { $0.value != id }
         }
-        authStatusByProfile.removeValue(forKey: id)
         mcpStatusByProfile.removeValue(forKey: id)
         mcpErrorByProfile.removeValue(forKey: id)
         envVarsByProfile.removeValue(forKey: id)
@@ -906,88 +875,7 @@ final class ProfileStore: ObservableObject {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    // MARK: - Provider auth status & sign-in / sign-out
-
-    func clearSignInError() {
-        signInError = nil
-        signInErrorProfileID = nil
-    }
-
-    func refreshAuthStatus(for profileID: UUID) {
-        guard !loadingStatusProfiles.contains(profileID) else { return }
-        loadingStatusProfiles.insert(profileID)
-        let idString = profileID.uuidString
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            WorkspaceMode.awaitLoginShellCache(timeout: 3)
-            let launch = WorkspaceMode.launchConfig(
-                ["--profile-auth", "status", "--profile", idString],
-                directory: NSHomeDirectory()
-            )
-            let output = Self.runSubprocess(command: launch.command, env: launch.env, timeout: 20)
-            let parsed = Self.parseAuthStatusJSON(output.stdout)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.loadingStatusProfiles.remove(profileID)
-                if let parsed, self.profile(id: profileID) != nil {
-                    self.authStatusByProfile[profileID] = parsed
-                }
-            }
-        }
-    }
-
-    func signIn(provider: String, profileID: UUID) {
-        cancelSignIn()
-        signInGeneration += 1
-        let generation = signInGeneration
-        activeSignIn = (profileID, provider)
-        signInMessage = "Opening browser sign-in…"
-        clearSignInError()
-        pendingAntigravityCode = false
-
-        Self.runStreamingCLI(
-            ["--profile-auth", "login", provider, "--profile", profileID.uuidString],
-            register: { [weak self] process, stdinPipe in
-                guard let self, self.signInGeneration == generation else { return false }
-                self.signInProcess = process
-                self.signInStdinPipe = stdinPipe
-                return true
-            },
-            onLines: { [weak self] lines in
-                guard let self, self.signInGeneration == generation else { return }
-                for line in lines {
-                    if line == "PCODE_NEEDS_CODE" {
-                        self.pendingAntigravityCode = true
-                        self.signInMessage = "Paste the authorization code from your browser."
-                    } else {
-                        self.signInMessage = line
-                    }
-                }
-            },
-            onExit: { [weak self] status, errText in
-                guard let self else { return }
-                if self.signInGeneration == generation {
-                    self.activeSignIn = nil
-                    self.signInProcess = nil
-                    self.signInStdinPipe = nil
-                    self.pendingAntigravityCode = false
-                    if status == Self.launchFailedStatus {
-                        self.signInError = "Could not start sign-in."
-                        self.signInErrorProfileID = profileID
-                        return
-                    }
-                    if status != 0 {
-                        self.signInError = errText.isEmpty ? "Sign-in did not complete." : errText
-                        self.signInErrorProfileID = profileID
-                    } else {
-                        self.signInMessage = nil
-                    }
-                }
-                if self.profile(id: profileID) != nil {
-                    self.refreshAuthStatus(for: profileID)
-                }
-            }
-        )
-    }
+    // MARK: - Browser sign-ins
 
     /// Exit status `runStreamingCLI` reports when the process could not be started.
     nonisolated static let launchFailedStatus: Int32 = -1
@@ -998,7 +886,7 @@ final class ProfileStore: ObservableObject {
     /// with the process and its stdin pipe; returning false skips the run (a
     /// newer attempt superseded it). `onExit` gets the exit status (or
     /// `launchFailedStatus`) and the trimmed stderr.
-    nonisolated private static func runStreamingCLI(
+    nonisolated static func runStreamingCLI(
         _ args: [String],
         register: @escaping @MainActor (Process, Pipe) -> Bool,
         onLines: @escaping @MainActor ([String]) -> Void,
@@ -1091,48 +979,6 @@ final class ProfileStore: ObservableObject {
 
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { onExit(status, errText) }
-            }
-        }
-    }
-
-    func submitAntigravityCode(_ code: String) {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let pipe = signInStdinPipe else { return }
-        if let data = (trimmed + "\n").data(using: .utf8) {
-            try? pipe.fileHandleForWriting.write(contentsOf: data)
-            try? pipe.fileHandleForWriting.close()
-        }
-        pendingAntigravityCode = false
-        signInMessage = "Completing Antigravity sign-in…"
-    }
-
-    func cancelSignIn() {
-        signInGeneration += 1
-        if let process = signInProcess, process.isRunning {
-            process.terminate()
-        }
-        signInProcess = nil
-        signInStdinPipe = nil
-        activeSignIn = nil
-        pendingAntigravityCode = false
-        signInMessage = nil
-    }
-
-    func signOut(provider: String, profileID: UUID) {
-        if signInErrorProfileID == profileID {
-            clearSignInError()
-        }
-        let idString = profileID.uuidString
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            WorkspaceMode.awaitLoginShellCache(timeout: 3)
-            let launch = WorkspaceMode.launchConfig(
-                ["--profile-auth", "logout", provider, "--profile", idString],
-                directory: NSHomeDirectory()
-            )
-            _ = Self.runSubprocess(command: launch.command, env: launch.env, timeout: 20)
-            DispatchQueue.main.async {
-                guard let self, self.profile(id: profileID) != nil else { return }
-                self.refreshAuthStatus(for: profileID)
             }
         }
     }
@@ -1529,7 +1375,7 @@ final class ProfileStore: ObservableObject {
     // MARK: - Parsing and validation
 
     /// Decode the last JSON object line of `stdout` (earlier lines may be progress output).
-    nonisolated private static func decodeLastJSONLine<T: Decodable>(_ type: T.Type, from stdout: String) -> T? {
+    nonisolated static func decodeLastJSONLine<T: Decodable>(_ type: T.Type, from stdout: String) -> T? {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         for line in stdout.components(separatedBy: .newlines).reversed() {
@@ -1664,24 +1510,5 @@ final class ProfileStore: ObservableObject {
             return nil
         }
         return trimmed
-    }
-
-    nonisolated static func parseAuthStatusJSON(_ stdout: String) -> [String: ProviderAuthStatus]? {
-        for line in stdout.components(separatedBy: .newlines).reversed() {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8) else { continue }
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let providers = json["providers"] as? [String: [String: Any]]
-            else { continue }
-            var result: [String: ProviderAuthStatus] = [:]
-            for (key, value) in providers {
-                let signedIn = value["signed_in"] as? Bool ?? false
-                let detail = value["detail"] as? String ?? (signedIn ? "Signed in" : "Not signed in")
-                let canSignOut = value["can_sign_out"] as? Bool ?? signedIn
-                result[key] = ProviderAuthStatus(signedIn: signedIn, detail: detail, canSignOut: canSignOut)
-            }
-            return result
-        }
-        return nil
     }
 }
