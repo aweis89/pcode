@@ -5,6 +5,7 @@ import re
 import sysconfig
 import traceback
 from pathlib import Path
+from types import ModuleType
 from urllib.parse import urlsplit, urlunsplit
 
 RESTART = "Restart pcode to load it; /resume picks this conversation back up."
@@ -31,6 +32,26 @@ def stale_install() -> str | None:
     except OSError:
         changed = True  # A file vanished mid-scan: the source is changing.
     return f"pcode's source changed since this session started. {RESTART}" if changed else None
+
+
+def mixed_code_error(error: BaseException) -> bool:
+    """Whether `error` is one of pcode's modules lacking what another expects of it.
+
+    With `stale_install`, that means old modules met new ones, and a fresh
+    process gets past it. Other errors may have the same cause, but nothing says so.
+    """
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        name = ""
+        if isinstance(error, ImportError):
+            name = error.name
+        elif isinstance(error, AttributeError) and isinstance(error.obj, ModuleType):
+            name = error.obj.__name__
+        if (name or "").partition(".")[0] == "pcode":
+            return True
+        error = error.__cause__
+    return False
 
 
 def home_relative(path: Path) -> str:
@@ -67,6 +88,9 @@ def redact(text: str) -> str:
     Not for the screen: the model has already seen what pcode displays, and
     keyword matching rewrites ordinary code.
     """
+    from pcode.session_secrets import STORE
+
+    text = STORE.redact(text)
     for name, value in os.environ.items():
         if len(value) >= 8 and re.search(r"TOKEN|SECRET|PASSWORD|API_KEY|ACCESS_KEY", name):
             text = text.replace(value, "[redacted]")

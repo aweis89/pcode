@@ -195,6 +195,33 @@ def test_stale_install_names_a_merge_or_reinstall_since_startup(tmp_path, monkey
     assert "reinstalled" in stale_install()
 
 
+def test_mixed_code_error_is_only_about_pcodes_own_modules():
+    import json as other
+
+    import pcode.sessions
+    from pcode.diagnostics import mixed_code_error
+    from pcode.live import error_message
+
+    def raised(code):
+        with pytest.raises(Exception) as caught:
+            exec(code, {"sessions": pcode.sessions, "other": other})
+        return caught.value
+
+    missing = raised("from pcode.sessions import no_such_name")
+    assert mixed_code_error(missing)
+    message = error_message(missing)
+    assert "no_such_name" in message and "Provider" not in message and "(/" not in message
+    assert mixed_code_error(raised("import pcode.no_such_module"))
+    assert mixed_code_error(raised("sessions.no_such_name"))
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = missing
+    assert mixed_code_error(wrapped)
+    assert not mixed_code_error(raised("import no_such_package"))
+    assert not mixed_code_error(raised("other.no_such_name"))
+    assert not mixed_code_error(raised("''.no_such_name"))
+    assert not mixed_code_error(AttributeError("bare"))
+
+
 def test_failed_slash_command_blames_the_command_not_the_provider(tmp_path, monkeypatch):
     from io import StringIO
 

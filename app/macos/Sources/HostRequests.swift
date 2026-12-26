@@ -5,7 +5,7 @@ import Foundation
 ///
 /// The host hands a terminal-side command back with `run_command` (anything in
 /// `TERMINAL_COMMANDS`, `pcode.controller`), and asks its latest client for popups:
-/// `choose_model`, `read_secret`, `browse_jobs`, `read_asides`. Every request gets a
+/// `choose_model`, `read_secret`, `share_secret`, `browse_jobs`, `read_asides`. Every request gets a
 /// reply, or the host's command would wait on it forever.
 ///
 /// Terminal commands and popups go to the native router (`NativeCommands`); what
@@ -88,6 +88,13 @@ enum HostRequests {
             readSecret(title: title, prompt: prompt, detail: detail, session: session) { secret in
                 client.reply(id: id, result: secret)
             }
+        case "share_secret":
+            shareSecret(args.first as? [String: Any] ?? [:], session: session) {
+                client.reply(id: id, result: $0)
+            }
+        case "dismiss_secret":
+            dismissSecret(token: args.first as? String ?? "", session: session)
+            client.reply(id: id, result: nil)
         case "mcp_confirm":
             mcpConfirm(args: args, session: session) { client.reply(id: id, result: $0) }
         case "mcp_dismiss":
@@ -167,6 +174,12 @@ enum HostRequests {
         }
     }
 
+    /// The window a session's prompt belongs on, if the app has one for it.
+    static func promptWindow(for session: ComposerSession) -> NSWindow? {
+        session.textView?.window
+            ?? WorkspaceController.existing?.workspace.commandPane(for: session)?.commandWorkspace?.window
+    }
+
     /// The host needs a secret (an API key, a sign-in code): ask for it in a sheet on the
     /// workspace window, naming the pane it is for (it may not be the one shown). Closing
     /// the pane cancels it (`ComposerSession.stop`), which answers nil.
@@ -174,10 +187,7 @@ enum HostRequests {
         title: String, prompt: String, detail: String, session: ComposerSession,
         completion: @escaping (String?) -> Void
     ) {
-        guard session.secretAlert == nil,
-              let window = session.textView?.window
-                ?? WorkspaceController.existing?.workspace.commandPane(for: session)?.commandWorkspace?.window
-        else {
+        guard session.secretPrompt == nil, let window = promptWindow(for: session) else {
             // One prompt at a time, and never an app-modal one with no window to own it.
             completion(nil)
             return
@@ -191,9 +201,9 @@ enum HostRequests {
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
-        session.secretAlert = alert
+        session.secretPrompt = OpenSecretPrompt(alert: alert, window: window)
         alert.beginSheetModal(for: window) { [weak session] response in
-            session?.secretAlert = nil
+            session?.secretPrompt = nil
             completion(response == .alertFirstButtonReturn ? field.stringValue : nil)
         }
     }
