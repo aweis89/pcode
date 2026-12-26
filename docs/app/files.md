@@ -1,6 +1,6 @@
 # Files and changes
 
-Open the inspector's **Files** tab (`⌥⌘1`, `/diffs`, or **Files** under the `+N −M` status in the title bar) to watch diffs render live as the model writes them, drop exact `@path:Lstart-Lend` line references straight into [the composer](composer.md) with `⌘L`, or edit source files with language-server support. Every session's inspector points at its own working directory (its [git worktree](../workspace.md#one-git-worktree-per-session) when enabled), so switching sessions swaps diffs, open files, and the workspace tree together.
+Open **Files** in the title bar (`⌥⌘1`, `/diffs`, or **Files** under the `+N −M` status in the title bar) to watch diffs render live as the model writes them, drop exact `@path:Lstart-Lend` line references straight into [the composer](composer.md) with `⌘L`, or edit source files with language-server support. Every session's inspector points at its own working directory (its [git worktree](../workspace.md#one-git-worktree-per-session) when enabled), so switching sessions swaps diffs, open files, and the workspace tree together.
 
 ![Inspector Files tab in Session Diff mode showing syntax-highlighted unified diffs for acme/orders.py and tests/test_orders.py](../assets/screenshots/app/hero-light.png#only-light)
 ![Inspector Files tab in Session Diff mode showing syntax-highlighted unified diffs for acme/orders.py and tests/test_orders.py](../assets/screenshots/app/hero-dark.png#only-dark)

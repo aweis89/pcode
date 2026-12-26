@@ -298,4 +298,20 @@ import Testing
         session.userActed()
         #expect(session.userDriving)
     }
+
+    @Test func theAgentAtWorkInItsAppsShows() {
+        let session = GUISandboxSession(id: "s", directory: "/tmp")
+        #expect(!session.agentActive)
+        session.agentActed()
+        #expect(session.agentActive && !session.userDriving)
+    }
+
+    /// What the title bar's switcher says about a tab that isn't on screen.
+    @Test func aPanelTabSaysWhatIsHappeningInIt() {
+        #expect(PanelTabStatus(count: 2).accessibilityLabel(for: .files) == "Files, 2 changed")
+        #expect(PanelTabStatus(count: 1, running: true).accessibilityLabel(for: .gui) == "Apps, agent working")
+        #expect(PanelTabStatus(count: 1).accessibilityLabel(for: .gui) == "Apps, 1 open")
+        #expect(PanelTabStatus(running: true, needsYou: true).accessibilityLabel(for: .live) == "Browser, the agent needs you")
+        #expect(PanelTabStatus.activity(agents: [], commands: []) == PanelTabStatus())
+    }
 }

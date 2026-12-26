@@ -10,6 +10,10 @@ struct ComposerCompactionTests {
         #expect(ModelPlacement.aboveEditor.showsAboveEditor(hasTitleControls: false))
         #expect(ModelPlacement.titleBar.showsAboveEditor(hasTitleControls: false))
         #expect(!ModelPlacement.titleBar.showsAboveEditor(hasTitleControls: true))
+        // Side is in exactly one place, and it follows the model.
+        #expect(!ModelPlacement.aboveEditor.showsSideInTitleBar(hasTitleControls: true))
+        #expect(ModelPlacement.titleBar.showsSideInTitleBar(hasTitleControls: true))
+        #expect(!ModelPlacement.titleBar.showsSideInTitleBar(hasTitleControls: false))
     }
 
     @Test func compactLabelsKeepProvidersAndProfilesDistinct() {

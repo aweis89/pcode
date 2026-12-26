@@ -18,7 +18,7 @@ Pcode.app ──────── frames, input ────────► Chr
   the Inspector's Browser tab. `LiveStage.swift` holds what it shares with the GUI
   Sandbox's Apps tab ([gui-sandbox.md](gui-sandbox.md)).
 - The host points the app at a browser with `browser_action("live_open", ...)`.
-- The title bar button (`⌥⌘L`) calls the host's `set_live_browser`. It works before the
+- **Browser** in the title bar (`⌥⌘L`) calls the host's `set_live_browser`. It works before the
   session has a model and in the middle of a turn: the browser opens at once, and the
   agent gets its tools at the next reload.
 

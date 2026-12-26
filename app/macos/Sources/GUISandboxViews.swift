@@ -6,7 +6,7 @@ import SwiftUI
 struct GUISandboxTabButton<Content: View>: View {
     @ObservedObject private var sandbox = GUISandbox.shared
     let paneKey: String
-    @ViewBuilder let content: (Int) -> Content
+    @ViewBuilder let content: (_ apps: Int, _ agentActive: Bool) -> Content
 
     var body: some View {
         if let session = sandbox.sessions[paneKey] {
@@ -16,10 +16,10 @@ struct GUISandboxTabButton<Content: View>: View {
 
     private struct Observed: View {
         @ObservedObject var session: GUISandboxSession
-        let content: (Int) -> Content
+        let content: (Int, Bool) -> Content
 
         var body: some View {
-            if !session.apps.isEmpty { content(session.apps.count) }
+            if !session.apps.isEmpty { content(session.apps.count, session.agentActive) }
         }
     }
 }

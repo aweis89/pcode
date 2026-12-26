@@ -1,7 +1,7 @@
 # The browser
 
 A real Chrome that you and the session's agent share, beside the conversation. Press
-`⌥⌘L`, click the window button in the title bar, or type `/browser` to show it, and again to put it away. It
+`⌥⌘L`, click **Browser** in the title bar, or type `/browser` to show it, and again to put it away. It
 keeps running while hidden. Close its last tab or choose **… > Quit Browser** to end it.
 
 - **Start from what's running:** a new tab lists the dev servers on your Mac, this
@@ -12,8 +12,8 @@ keeps running while hidden. Close its last tab or choose **… > Quit Browser** 
   agent uses it. Put it away and it stays away.
   Its cursor moves to what it uses and says what it is doing, with a highlight around the
   button or field. What it types is never in a caption. Pcode draws all this over the page,
-  so sites can't see it. While the browser is hidden, a dot on its title bar button shows
-  the agent is using it.
+  so sites can't see it. A dot on **Browser** in the title bar shows the agent is using
+  it, even while it's hidden. The dot is orange when it needs you.
 - **Cut in:** click or type to hold it off for a moment, or press **Take Over** to keep it
   off until **Hand Back**.
 - **Know when it's your turn:** when the agent needs you, to sign in for example, the
@@ -46,7 +46,7 @@ like Chrome here. Vivaldi is refused, because it draws pages at the wrong size.
 
 The browser starts signed out, and its logins are deleted when it closes. To stay signed in
 to the sites a project needs, sign in, then choose **Save Logins** in the bar that appears
-above the page, or from the key button in the toolbar at any time. New browsers in that
+above the page, or from the **…** menu at any time. New browsers in that
 project, its worktrees included, start with those logins. The key is filled in once a project
 has some.
 

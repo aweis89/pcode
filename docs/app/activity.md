@@ -2,7 +2,7 @@
 
 Activity keeps the history of delegations. For live work, select a worker in the editor toolbar or click the agent count to open the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
 
-For the session's full history, open **Activity** from the toolbar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
+For the session's full history, click **Activity** in the title bar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
 
 Choose a session's worker model under **Workers** in the `⌘L` picker. See [Sub-agents](../subagents.md).
 

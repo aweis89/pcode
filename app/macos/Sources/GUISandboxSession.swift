@@ -67,6 +67,21 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         userStops = timer
     }
 
+    /// The agent just did something in its apps. Held a while, since it thinks between actions.
+    @Published private(set) var agentActive = false
+    private var agentStops: Task<Void, Never>?
+    static let agentHold: Duration = .seconds(4)
+
+    func agentActed() {
+        if !agentActive { agentActive = true }
+        agentStops?.cancel()
+        agentStops = Task { [weak self] in
+            try? await Task.sleep(for: Self.agentHold)
+            guard !Task.isCancelled else { return }
+            self?.agentActive = false
+        }
+    }
+
     private(set) var allowlist = GUIAllowlist()
     /// `Process` handles for launched executables, to terminate them on close.
     var processes: [pid_t: Process] = [:]

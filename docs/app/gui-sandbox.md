@@ -68,8 +68,9 @@ Pcode from the list and add it again.
 
 ## Watching it work
 
-The Inspector's **Apps** tab opens the first time the agent launches an app, so you can watch
-and click in it yourself. Put it away while the app runs and it stays away.
+**Apps** appears in the title bar when the agent launches an app, with the number open and a dot
+while the agent is working in one. It opens by itself the first time, so you can watch and click in
+the app yourself. Click **Apps** to put it away, and again to bring it back.
 
 ## What the agent can touch
 
@@ -111,8 +112,7 @@ request.
 
 ## Watching and taking over
 
-While a session has apps on the display, its Inspector gets an **Apps** tab that
-shows them live. Click, scroll and type in an app right there; the agent waits
+While a session has apps on the display, **Apps** in the title bar shows them live. Click, scroll and type in an app right there; the agent waits
 until you stop. The picture streams only while the tab is showing.
 
 | Control | What it does |

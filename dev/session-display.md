@@ -37,6 +37,17 @@ The heading scrolls away, and there is none while text or a thought streams, so 
 
 The native editor grows with its text, not focus or turn state. Model and effort controls default to the row above it. Settings → Editor can move them into the selected session’s title bar. Panes without their own title controls keep them with the editor. The composer style (`ComposerStyle`, also in Settings → Editor) decides whether that row shares the editor's card, floats above it, or sits under the text.
 
+### The side panel is run from the title bar
+
+Files, Activity, Apps and Browser are one switcher in the title bar (`PanelSwitcher.swift`), and the panel has no tab row of its own. Before, an open browser lit three controls: its own title-bar icon, the inspector's and the panel's tab.
+
+- **A click opens a tab, and a click on the lit one closes the panel.** Closing never quits the browser or an app.
+- **Each tab says what is happening in it while it is closed**: changed files, running workers and jobs, the agent at work in the browser or an app, and an orange dot when one needs you. Dots take no width, and ordinary commands don't count, so the title bar doesn't twitch during a turn.
+- **Apps is there only while the agent has apps open.** The others always are, so Browser can start one.
+- **The panel has one row on top**, the tab's own toolbar, with Expand and Close lying over its end (`PanelControls`).
+- **Side lives above the editor**: it starts a conversation rather than showing the session's work. With the model in the title bar that row comes and goes, so Side goes up with it.
+- The Pane Layout menu is not the place for these. It arranges Sessions, Board and Terminal, and a menu would hide what is running.
+
 ## The result
 
 The result is what came out of the session, and nothing else. It should be readable in a few seconds. Three places show it:

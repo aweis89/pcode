@@ -268,6 +268,7 @@ final class GUISandbox: ObservableObject {
                 ? "The user took the app over and is using it themselves."
                 : "The user paused the agent's GUI control.")
         }
+        session.agentActed()
         if action == "launch" { return await launch(params, session: session) }
         pruneExited(session)
         guard !session.apps.isEmpty else {

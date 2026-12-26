@@ -24,8 +24,8 @@ struct PanelSwitcher: View {
         HStack(spacing: 0) {
             FilesSegment(changes: pane.changesStore, files: pane.filesStore) { segment(.files, $0) }
             ActivitySegment(agents: pane.agentsStore, commands: pane.commandsStore) { segment(.activity, $0) }
-            GUISandboxTabButton(paneKey: pane.guiSandboxKey) { count in
-                segment(.gui, PanelTabStatus(count: count))
+            GUISandboxTabButton(paneKey: pane.guiSandboxKey) { apps, agentActive in
+                segment(.gui, PanelTabStatus(count: apps, running: agentActive))
             }
             if let browser = pane.liveBrowser {
                 BrowserSegment(browser: browser) { segment(.live, $0) }
@@ -61,7 +61,7 @@ struct PanelSwitcher: View {
         case .files: ShortcutAction.inspectorFiles.help(name)
         case .activity: ShortcutAction.inspectorActivity.help(name)
         case .live: ShortcutAction.toggleLiveBrowser.help(name)
-        case .gui: name
+        case .gui: shown ? name : "Apps the agent opened"
         }
     }
 
@@ -116,7 +116,7 @@ struct PanelTabStatus: Equatable {
         case .files: count > 0 ? "Files, \(count) changed" : "Files"
         case .activity:
             if needsYou { "Activity, a sub-agent is waiting for you" } else { running ? "Activity, \(count) running" : "Activity" }
-        case .gui: count > 0 ? "Apps, \(count) running" : "Apps"
+        case .gui: running ? "Apps, agent working" : "Apps, \(count) open"
         case .live:
             if needsYou { "Browser, the agent needs you" } else { running ? "Browser, agent working" : "Browser" }
         }
