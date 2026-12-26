@@ -39,7 +39,7 @@ from pydantic_ai_harness.shell import (
 # Private: pcode's job tools turn errors into retries exactly as Harness's do.
 from pydantic_ai_harness.shell._policy import recoverable
 
-from pcode import change_events, session_prs
+from pcode import change_events, own_worktrees, session_prs
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
 from pcode.review_bot import BotShell
 from pcode.session_secrets import STORE, StreamRedactor
@@ -165,6 +165,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         """
         self._check_command(command)
         wait = self._wait_seconds(timeout)
+        adding = None
         try:
             values = STORE.command_values(secrets or ())
             env = await anyio.to_thread.run_sync(
@@ -175,6 +176,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             )
             if receipt and receipt.marker:
                 env = dict(os.environ if env is None else env, GIT_REFLOG_ACTION=receipt.marker)
+            adding = await anyio.to_thread.run_sync(own_worktrees.expect, command, self._workdir)
             job = self._jobs.launch(
                 command,
                 cwd=self._workdir,
@@ -186,7 +188,11 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 secrets=values,
             )
             job.receipt = receipt
+            job.worktrees = own_worktrees.session_directory(adding)
+            if adding:
+                adding.job = job
         except ValueError as exc:
+            own_worktrees.cancel(adding)
             raise ModelRetry(str(exc)) from exc
         if not background:
             job.waiting = True

@@ -630,16 +630,16 @@ def unmerged_commits(worktree: Worktree) -> int:
     return count
 
 
-def _squashed_into(path: Path, ref: str) -> bool:
-    """Whether merging `HEAD` into `ref` would change nothing, though it has changes.
+def _squashed_into(path: Path, ref: str, head: str = "HEAD") -> bool:
+    """Whether merging `head` into `ref` would change nothing, though it has changes.
 
     A branch that undid its own work changes nothing either, but its commits
     were never merged, so that does not count. Anything unclear says no.
     """
-    base = _git(path, "merge-base", ref, "HEAD", check=False).stdout.strip()
-    if not base or _git(path, "diff", "--quiet", base, "HEAD", check=False).returncode != 1:
+    base = _git(path, "merge-base", ref, head, check=False).stdout.strip()
+    if not base or _git(path, "diff", "--quiet", base, head, check=False).returncode != 1:
         return False
-    merged = _git(path, "merge-tree", "--write-tree", "--no-messages", ref, "HEAD", check=False)
+    merged = _git(path, "merge-tree", "--write-tree", "--no-messages", ref, head, check=False)
     tree = _git(path, "rev-parse", "--verify", f"{ref}^{{tree}}", check=False)
     return merged.returncode == tree.returncode == 0 and merged.stdout == tree.stdout
 

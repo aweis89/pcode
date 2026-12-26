@@ -138,6 +138,8 @@ class Job:
     receipt: change_events.CommitReceipt | None = field(default=None, repr=False)
     # The session directory to save a pull request to, for a command that could create one.
     pulls: Path | None = None
+    # The session directory to save worktrees to, for a command that could change the session's.
+    worktrees: Path | None = None
     # Names of the shared secrets it was given (`pcode.session_secrets`), never values.
     secrets: tuple[str, ...] = ()
 
@@ -602,6 +604,11 @@ class JobRegistry:
             if job.pulls is not None:
                 self._recording = [t for t in self._recording if t.is_alive()]
                 self._recording.append(session_prs.record_in_background(job))
+            if job.worktrees is not None:
+                from pcode import session_changes  # Not at startup: it needs the session store.
+
+                self._recording = [t for t in self._recording if t.is_alive()]
+                self._recording.append(session_changes.record_made_in_background(job.worktrees))
             finished.append(job)
         if new_ticket:
             self._save()
