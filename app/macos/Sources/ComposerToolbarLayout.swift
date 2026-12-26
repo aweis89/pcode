@@ -53,6 +53,8 @@ struct ComposerToolbarLayout: Equatable {
     /// What the toolbar would show with unlimited room.
     struct Content: Equatable {
         var model: ComposerModelPillDisplay?
+        /// Unshortened model id for hybrid logo lookup (falls back to `model?.model`).
+        var logoModel: String?
         var isFallback = false
         var showsModelChevron = true
         var effort: String?
@@ -134,7 +136,8 @@ struct ComposerToolbarLayout: Equatable {
     /// are its own). `truncated` is its narrowest useful width.
     static func modelWidth(
         _ display: ComposerModelPillDisplay, showsProvider: Bool, showsWorker: Bool,
-        isFallback: Bool, showsChevron: Bool, showsLogo: Bool = true, truncated: Bool = false
+        isFallback: Bool, showsChevron: Bool, showsLogo: Bool = true, truncated: Bool = false,
+        logoModel: String? = nil
     ) -> CGFloat {
         var parts: [CGFloat] = []
         if isFallback { parts.append(9) }
@@ -143,7 +146,7 @@ struct ComposerToolbarLayout: Equatable {
         }
         if display.isAuto { parts.append(textWidth(ComposerModelPillDisplay.autoPrefix, size: 10.5)) }
         if showsProvider, let provider = display.provider {
-            if showsLogo, ProviderLogo(provider: provider, model: display.model) != nil {
+            if showsLogo, ProviderLogo(provider: provider, model: logoModel ?? display.model) != nil {
                 parts.append(ComposerModelPillLabel.logoSize)
             }
             parts.append(textWidth(ComposerCompaction.providerLabel(provider), size: 10.5))
@@ -175,7 +178,8 @@ struct ComposerToolbarLayout: Equatable {
             let full = modelWidth(
                 model, showsProvider: layout.showsProvider, showsWorker: layout.showsWorker,
                 isFallback: content.isFallback, showsChevron: content.showsModelChevron,
-                showsLogo: layout.showsLogo, truncated: layout.tier >= .narrow)
+                showsLogo: layout.showsLogo, truncated: layout.tier >= .narrow,
+                logoModel: content.logoModel)
             items.append((layout.tier == .compact ? min(full, compactModelCap) : full)
                 + ComposerModelPillLabel.effortWidth(layout.effortLabel(content.effort)))
         }

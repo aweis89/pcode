@@ -50,8 +50,10 @@ struct ClosedSessionComposerTray: View {
     static func toolbarContent(
         seed: SessionSeed, modelDisplay: ComposerModelPillDisplay?, effortLabel: String?
     ) -> ComposerToolbarLayout.Content {
-        ComposerToolbarLayout.Content(
+        let activeModel = seed.servedModel.isEmpty ? seed.model : seed.servedModel
+        return ComposerToolbarLayout.Content(
             model: modelDisplay,
+            logoModel: SessionMetadataDisplay.splitModel(activeModel).name,
             isFallback: !seed.rateLimitFallbackFrom.isEmpty || !seed.servedModel.isEmpty,
             effort: effortLabel,
             context: seed.context.isEmpty ? "" : NativeSessionPaneContent.contextLabel(seed.context),

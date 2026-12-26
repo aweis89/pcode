@@ -37,10 +37,12 @@ struct ProviderIconTests {
         #expect(ProviderLogo(provider: "bedrock", model: "anthropic.claude-3-5-sonnet-20241022-v2:0") == .claude)
         #expect(ProviderLogo(provider: "bedrock-mantle", model: "openai.gpt-oss-120b-1:0") == .openai)
 
-        // Azure, Copilot, Groq, Fireworks, Ollama
+        // Azure, Copilot, Groq, Fireworks, Snowflake, Ollama
         #expect(ProviderLogo(provider: "azure", model: "gpt-4.1-mini") == .openai)
         #expect(ProviderLogo(provider: "azure", model: "o3-mini") == .openai)
         #expect(ProviderLogo(provider: "azure", model: "o4-mini-high") == .openai)
+        #expect(ProviderLogo(provider: "snowflake", model: "openai-gpt-5.6-luna") == .openai)
+        #expect(ProviderLogo(provider: "snowflake", model: "openai-gpt-6-astra") == .openai)
         #expect(ProviderLogo(provider: "github-copilot", model: "claude-sonnet-4") == .claude)
         #expect(ProviderLogo(provider: "github-copilot", model: "gpt-4.1") == .openai)
         #expect(ProviderLogo(provider: "github-copilot", model: "gemini-2.5-pro") == .google)
@@ -107,12 +109,28 @@ struct ProviderIconTests {
         #expect(widthWith > widthWithHidden)
         #expect(widthWithout == widthWithoutHidden)
 
-        // Shortened Claude labels (`Opus 4.6`, `Sonnet 4`) still resolve for toolbar width.
-        let copilot = NativeSessionPaneContent.modelPillDisplay(
-            model: "github-copilot:claude-sonnet-4-6", team: nil)!
-        #expect(copilot.model == "Sonnet 4.6")
-        #expect(ProviderLogo(provider: "github-copilot", model: copilot.model) == .claude)
-        #expect(ProviderLogo(model: "opus-preview") == nil)
-        #expect(ProviderLogo(model: "sonneteer") == nil)
+        // Shortened labels (paired-worker GPT/Gemini or other Claude families) still reserve
+        // logo width when `logoModel` carries the raw model ID.
+        let paired = NativeSessionPaneContent.modelPillDisplay(
+            model: "azure:gpt-4.1-mini", team: nil,
+            worker: EffectiveWorker(spec: "azure:gpt-4.1", source: .session))!
+        #expect(paired.model == "Mini 4.1")
+        let pairedWithLogo = ComposerToolbarLayout.modelWidth(
+            paired, showsProvider: true, showsWorker: true, isFallback: false, showsChevron: true,
+            showsLogo: true, logoModel: "gpt-4.1-mini")
+        let pairedWithoutLogo = ComposerToolbarLayout.modelWidth(
+            paired, showsProvider: true, showsWorker: true, isFallback: false, showsChevron: true,
+            showsLogo: false, logoModel: "gpt-4.1-mini")
+        #expect(pairedWithLogo > pairedWithoutLogo)
+
+        let fable = NativeSessionPaneContent.modelPillDisplay(
+            model: "heroku:claude-fable-5-1", team: nil)!
+        #expect(fable.model == "Fable 5.1")
+        let fableContent = ComposerToolbarLayout.Content(model: fable, logoModel: "claude-fable-5-1")
+        let wide = ComposerToolbarLayout.preset(.wide)
+        #expect(
+            ComposerToolbarLayout.requiredWidth(fableContent, layout: wide, scale: 1)
+                > ComposerToolbarLayout.requiredWidth(
+                    ComposerToolbarLayout.Content(model: fable), layout: wide, scale: 1))
     }
 }

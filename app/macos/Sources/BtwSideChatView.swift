@@ -606,6 +606,7 @@ struct BtwSideChatCard: View {
                             isTeam: false, worker: nil),
                         isFallback: false, showsChevron: true, isDark: isDark, aboveEditor: true,
                         activity: isThreadRunning ? .responding : nil,
+                        logoProvider: modelParts.provider,
                         logoModel: modelParts.name)
                 }
                 .modifier(ComposerControl())
