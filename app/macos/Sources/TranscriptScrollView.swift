@@ -267,7 +267,11 @@ final class WorkspacePreview: NSView {
     ) -> Bool {
         guard let root = source.window?.contentView?.superview, files.indices.contains(index),
               localFile(files[index]) != nil else { return false }
-        let viewer = MediaViewer(files: files, index: index, player: player, ask: ask)
+        show(MediaViewer(files: files, index: index, player: player, ask: ask), in: root)
+        return true
+    }
+
+    private static func show(_ viewer: MediaViewer, in root: NSView) {
         let overlay = WorkspacePreview(frame: .zero)
         viewer.onDismiss = { [weak overlay] in overlay?.dismiss() }
         overlay.closeContent = { [weak viewer] in viewer?.close() }
@@ -280,11 +284,30 @@ final class WorkspacePreview: NSView {
             viewer.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
         overlay.place(in: root, background: .black.withAlphaComponent(0.92), focus: viewer.focusTarget)
+    }
+
+    /// A chart large, on the transcript's own background.
+    static func showChart(_ spec: ChartSpec, theme: TranscriptTheme, from source: NSView) {
+        let chart = NSHostingView(rootView: ChartFigure(spec: spec, theme: theme, isLarge: true)
+            .padding(.horizontal, 48).padding(.vertical, 32)
+            .frame(maxWidth: 1200, maxHeight: 760)
+            .frame(maxWidth: .infinity, maxHeight: .infinity))
+        chart.sizingOptions = []
+        present(chart, from: source, focus: chart, background: theme.background)
+    }
+
+    /// Two pictures large, zoomed and panned as one.
+    static func showComparison(
+        _ spec: ComparisonSpec, sizes: [CGSize?], ask: ((ComposerQuote) -> Void)?, from source: NSView
+    ) -> Bool {
+        guard let root = source.window?.contentView?.superview else { return false }
+        show(MediaViewer(comparison: spec, sizes: sizes, ask: ask), in: root)
         return true
     }
 
     private static func present(
-        _ content: NSView, from source: NSView, focus: NSView, onClose: @escaping () -> Void = {}
+        _ content: NSView, from source: NSView, focus: NSView, background: NSColor = .windowBackgroundColor,
+        onClose: @escaping () -> Void = {}
     ) {
         guard let root = source.window?.contentView?.superview else { return }
         let overlay = WorkspacePreview(frame: .zero)
@@ -303,7 +326,7 @@ final class WorkspacePreview: NSView {
             content.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
-        overlay.place(in: root, background: .windowBackgroundColor, focus: focus)
+        overlay.place(in: root, background: background, focus: focus)
     }
 
     /// Cover `root`, the window's frame view. Above the content view, never inside it:

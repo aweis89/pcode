@@ -105,6 +105,8 @@ struct TranscriptHeightEstimator {
             let images = TranscriptMarkdown.localImageCount(markdown, referenceDefinitions: definitions)
             return CGFloat(lines) * typography.lineHeight() + ProseRowView.textInsetY * 2
                 + CGFloat(images) * MarkdownImage.estimatedHeight
+        case .codeBlock where item.figure != nil:
+            return FigureRowView.height(of: item.figure!, sizes: [CGSize(width: 640, height: 400)], width: 640)
         case .codeBlock(_, let code, _, let showHeader, _, _):
             let lineCount = Self.utf8LineCount(of: code)
             return (showHeader ? CodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)

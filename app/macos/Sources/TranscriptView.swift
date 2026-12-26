@@ -672,7 +672,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 if current is HorizontalBlockScrollView {
                     return current
                 }
-                if current is AnswerPlayerView { return hit }
+                if current is AnswerPlayerView || current is TranscriptControl { return hit }
                 ancestor = current.superview
             }
         }
@@ -5287,6 +5287,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 documentView: self,
                 selectedRange: localSel)
 
+        case (let view as FigureRowView, .codeBlock(_, let code, _, _, _, _)):
+            guard let figure = item.figure else { return 0 }
+            return view.configure(
+                figure: figure,
+                sourceLength: (code as NSString).length,
+                sizes: figureSizes(figure, row: item.id),
+                width: width,
+                theme: theme,
+                draws: !attributedCache.isMeasuringOffscreen,
+                ask: onAskAbout)
+
         case (let view as TableBlockView, .table(let table)):
             let localSel = selection?.localRange(forItem: index, utf16Length: (table.plainText as NSString).length)
             return view.configure(
@@ -5444,6 +5455,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         shrinkHolds.readerResized(id)
         appliedStates.removeValue(forKey: id)
         mountViews(in: pcodeClipViewportRect)
+    }
+
+    /// A comparison's pictures as first measured, nil for one that can't be shown.
+    private func figureSizes(_ figure: TranscriptFigure, row: String) -> [CGSize?] {
+        guard case .comparison(let spec) = figure else { return [] }
+        return imagePreviews(spec.files, row: row).map { preview in
+            if case .size(let size) = preview.extent { return size }
+            return nil
+        }
     }
 
     /// Every file the answer around `row` shows, in order, for the large view to step through.
@@ -5673,6 +5693,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         case .prompt: return PromptRowView()
         case .prose: return ProseRowView()
         case .codeBlock: return CodeBlockView()
+        case .figure: return FigureRowView()
         case .table: return TableBlockView()
         case .tool: return ToolCardView()
         case .toolGroup: return ToolGroupCardView()

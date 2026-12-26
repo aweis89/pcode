@@ -151,7 +151,7 @@ enum PromptImages {
 // MARK: - Thumbnail
 
 /// A small picture of a file: click for the large view, drag it out, right-click for the rest.
-final class ThumbnailView: NSView, NSDraggingSource {
+final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     private static let reader = DispatchQueue(label: "pcode.thumbnails", qos: .userInitiated)
     private static let cache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()

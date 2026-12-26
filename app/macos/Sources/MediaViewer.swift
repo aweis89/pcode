@@ -45,7 +45,10 @@ final class MediaViewer: NSView {
     /// What fills the middle, for tests.
     var shown: (file: URL, view: NSView?) { (file, stage) }
 
-    init(files: [URL], index: Int, player: MediaPlayer?, ask: ((ComposerQuote) -> Void)?) {
+    init(
+        files: [URL], index: Int, player: MediaPlayer?, ask: ((ComposerQuote) -> Void)?,
+        comparison: (spec: ComparisonSpec, sizes: [CGSize?])? = nil
+    ) {
         self.files = files
         self.index = index
         borrowed = player
@@ -75,7 +78,36 @@ final class MediaViewer: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityModal(true)
-        load()
+        if let comparison { load(comparison.spec, sizes: comparison.sizes) } else { load() }
+    }
+
+    /// Two pictures under one divider, zoomed as one.
+    private var comparison: (canvas: ComparisonCanvas, labels: [NSTextField])?
+
+    convenience init(comparison spec: ComparisonSpec, sizes: [CGSize?], ask: ((ComposerQuote) -> Void)?) {
+        self.init(files: spec.files, index: 0, player: nil, ask: ask, comparison: (spec, sizes))
+    }
+
+    private func load(_ spec: ComparisonSpec, sizes: [CGSize?]) {
+        let canvas = ComparisonCanvas(spec)
+        canvas.sizes = sizes
+        canvas.load(maxPixels: 8192)
+        let zoom = ZoomView()
+        let labels = [spec.before.label, spec.after.label].map(ComparisonView.pill)
+        comparison = (canvas, labels)
+        title.stringValue = "\(spec.before.label) and \(spec.after.label)"
+        setAccessibilityLabel(title.stringValue)
+        trimButton.isHidden = true
+        areaButton.isHidden = true
+        moreButton.isHidden = true
+        previous.isHidden = true
+        next.isHidden = true
+        let shapes = sizes.map { $0.map { "\(Int($0.width)) × \(Int($0.height))" } ?? "missing" }
+        detail.stringValue = (shapes[0] == shapes[1] ? shapes[0] : "sizes differ: \(shapes[0]) and \(shapes[1])")
+            + " · ← and → flip between them"
+        show(zoom)
+        zoom.show(canvas, size: ComparisonView.whole(sizes))
+        labels.forEach { addSubview($0) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -247,6 +279,9 @@ final class MediaViewer: NSView {
         previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
         next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
         stage?.frame = stageFrame(in: area)
+        if let comparison, let stage {
+            ComparisonView.place(comparison.labels, in: showing(in: stage))
+        }
         if let selector = self.area, let stage {
             selector.frame = bounds
             selector.limits = showing(in: stage)
@@ -299,6 +334,8 @@ final class MediaViewer: NSView {
         case 53 where trimmingFrom != nil: cancelTrim()
         case 53 where area != nil: endArea()
         case 53: onDismiss()
+        case 123 where comparison != nil: comparison?.canvas.split = 1
+        case 124 where comparison != nil: comparison?.canvas.split = 0
         // In a clip the arrows step through its frames.
         case 123 where !(stage is AVPlayerView): step(-1)
         case 124 where !(stage is AVPlayerView): step(1)
@@ -342,6 +379,7 @@ final class MediaViewer: NSView {
     private var time: CMTime? { MarkdownImage.Kind(file).plays ? player?.currentTime() : nil }
 
     private func askAbout() {
+        if let comparison { return ComparisonView.quote(comparison.canvas.spec).map(finish(asking:)) ?? () }
         guard let quote = selectedText.flatMap({ quoted($0) }) ?? MediaActions.quote(file, at: time) else { return }
         finish(asking: quote)
     }
@@ -566,8 +604,8 @@ final class ZoomView: NSScrollView {
     private var fittedDragStart: NSPoint?
     private var isDragging = false
 
-    var pictureView: NSView { picture }
-    var pictureBounds: CGRect { picture.bounds }
+    var pictureView: NSView { documentView ?? picture }
+    var pictureBounds: CGRect { pictureView.bounds }
     func add(_ text: PictureText) { picture.add(text) }
 
     init() {
@@ -593,8 +631,22 @@ final class ZoomView: NSScrollView {
         fit()
     }
 
+    /// The document is a comparison: a drag moves its divider.
+    private var comparison: ComparisonCanvas?
+
+    func show(_ canvas: ComparisonCanvas, size: CGSize) {
+        canvas.setFrameSize(size)
+        documentView = canvas
+        comparison = canvas
+        fit()
+    }
+
+    override var magnification: CGFloat {
+        didSet { comparison?.magnification = magnification }
+    }
+
     private var fitting: CGFloat {
-        let size = picture.frame.size
+        let size = pictureView.frame.size
         guard size.width > 0, bounds.width > 0, bounds.height > 0 else { return 1 }
         return MarkdownImage.enlarged(size, in: bounds.size).width / size.width
     }
@@ -611,6 +663,7 @@ final class ZoomView: NSScrollView {
         let wanted = min(maxMagnification, max(min(fitting, 1), magnification * factor))
         let center = point ?? CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
         setMagnification(wanted, centeredAt: center)
+        comparison?.magnification = wanted
         isFitted = abs(wanted - fitting) < 0.001
     }
 
@@ -621,24 +674,30 @@ final class ZoomView: NSScrollView {
 
     override func magnify(with event: NSEvent) {
         super.magnify(with: event)
+        comparison?.magnification = magnification
         isFitted = false
         if event.phase == .ended, magnification <= fitting { fit() }
     }
 
     override func scrollWheel(with event: NSEvent) {
         guard event.modifierFlags.contains(.command) else { return super.scrollWheel(with: event) }
-        zoom(by: 1 + event.scrollingDeltaY / 100, at: picture.convert(event.locationInWindow, from: nil))
+        zoom(by: 1 + event.scrollingDeltaY / 100, at: pictureView.convert(event.locationInWindow, from: nil))
     }
 
     override func mouseDown(with event: NSEvent) {
-        let point = picture.convert(event.locationInWindow, from: nil)
-        guard picture.bounds.contains(point) else { return superview?.mouseDown(with: event) ?? () }
+        let point = pictureView.convert(event.locationInWindow, from: nil)
+        guard pictureBounds.contains(point) else { return superview?.mouseDown(with: event) ?? () }
         fittedDragStart = isFitted && event.clickCount == 1 ? event.locationInWindow : nil
         guard event.clickCount == 2 else { return }
         if isFitted { zoom(by: 2.5, at: point) } else { fit() }
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let comparison {
+            let x = comparison.convert(event.locationInWindow, from: nil).x
+            comparison.split = x / max(1, comparison.bounds.width)
+            return
+        }
         if let start = fittedDragStart, let onFittedDrag {
             let moved = hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y)
             guard isDragging || moved > 4 else { return }
