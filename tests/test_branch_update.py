@@ -119,6 +119,28 @@ def test_someone_elses_merge_survives(repo, remote, monkeypatch):
     assert git(repo, "rev-parse", "MERGE_HEAD") == git(repo, "rev-parse", "origin/main")
 
 
+@pytest.mark.parametrize("stop", ["signature", "hook"])
+def test_a_merge_that_cannot_be_committed_is_undone(repo, remote, stop):
+    git(repo, "checkout", "-q", "-b", "topic")
+    commit(repo, "mine")
+    head = git(repo, "rev-parse", "HEAD")
+    if stop == "signature":
+        git(repo, "config", "commit.gpgsign", "true")
+        git(repo, "config", "gpg.program", "false")
+    else:
+        hook = repo / ".git/hooks/commit-msg"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho no ticket >&2\nexit 1\n")
+        hook.chmod(0o755)
+    with pytest.raises(worktree.WorktreeError) as failed:
+        update(repo)
+    assert not isinstance(failed.value, branch_update.Conflicts)
+    assert stop == "signature" or "no ticket" in str(failed.value)
+    assert git(repo, "rev-parse", "HEAD") == head
+    assert not git(repo, "status", "--porcelain")
+    assert not branch_update._merge_head(repo)
+
+
 def test_landing_work_notices_the_mainline_switching(repo, remote, monkeypatch):
     tree = worktree.create(repo, "topic", base="main")
     commit(tree.path, "mine")

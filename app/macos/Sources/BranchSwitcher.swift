@@ -135,6 +135,11 @@ private enum BranchChanges {
 }
 
 extension Workspace {
+    /// Look again for sessions at work in terminals, which is otherwise done twice a minute.
+    @MainActor fileprivate func refreshSessions() async {
+        await withCheckedContinuation { done in reloadHistory { _ in done.resume() } }
+    }
+
     /// The sessions running in the same checkout as `directory`, and whether any is at work.
     @MainActor func sessions(sharing directory: String) -> (ids: Set<String>, isWorking: Bool) {
         guard let root = GitHead.root(of: directory) else { return ([], false) }
@@ -147,9 +152,9 @@ extension Workspace {
         // Those with no pane here: other windows, sessions running in the background, and
         // pcode at work in a terminal, which only its session's lock tells of.
         for (id, host) in resources.allHostStatuses {
-            let saved = resources.sessionHistory.historyByID[id]?.workspace
-            guard let place = host.workspace.isEmpty ? saved : host.workspace,
-                  GitHead.root(of: place) == root else { continue }
+            // Either can be behind the other after a session moves to another checkout.
+            let places = [host.workspace, resources.sessionHistory.historyByID[id]?.workspace ?? ""]
+            guard places.contains(where: { !$0.isEmpty && GitHead.root(of: $0) == root }) else { continue }
             ids.insert(id)
             if host.isWorking || host.runningCommands > 0 { isWorking = true }
         }
@@ -314,6 +319,9 @@ private struct BranchCard: View {
     @State private var focused = 0
     @State private var hoveredAction: String?
     @State private var standing: BranchStanding?
+    /// The pull request's base `standing` was read against. Updating uses that one, so it
+    /// merges what the button says.
+    @State private var standingBase: String?
     @State private var uncommitted = 0
     @State private var others = 0
     /// Why nothing can be changed now.
@@ -359,7 +367,10 @@ private struct BranchCard: View {
         }
         .padding(FloatingCard.padding)
         .frame(width: 340)
-        .task { await load() }
+        .task { if canSwitch { await loadBranches() } }
+        // Again once the pull request is known to be this branch's.
+        .task(id: pullRequestBase) { await loadStanding() }
+        .task { await workspace.refreshSessions() }
         .task {
             while !Task.isCancelled {
                 check()
@@ -382,7 +393,7 @@ private struct BranchCard: View {
                 action(
                     base.isEmpty ? "Update from Base" : branch == base ? "Pull Latest" : "Update from \(base)",
                     symbol: "arrow.down.to.line", detail: updateDetail,
-                    enabled: blocked == nil && work == nil && standing?.dirty == false,
+                    enabled: blocked == nil && work == nil && standing?.dirty == false && standingBase == pullRequestBase,
                     help: branch == base
                         ? "Fetch and fast-forward \(base)" : "Fetch, then merge \(base) into \(branch)",
                     run: update)
@@ -437,7 +448,7 @@ private struct BranchCard: View {
 
     private func update() {
         guard work == nil, check() else { return }
-        let (project, directory, branch, base) = (project, directory, branch, pullRequestBase)
+        let (project, directory, branch, base) = (project, directory, branch, standingBase)
         // Not tied to the card: closing it must not stop Git halfway.
         change(.updating) {
             if let problem = await BranchStanding.fetch(project: project, directory: directory, base: base) {
@@ -445,7 +456,7 @@ private struct BranchCard: View {
                 return
             }
             // Again after the network: a turn may have started meanwhile.
-            guard isFree() else {
+            guard await isFree() else {
                 error = "A session started working here, so nothing was merged."
                 return
             }
@@ -546,6 +557,10 @@ private struct BranchCard: View {
         guard check(), canPick(branch) else { return }
         let directory = directory
         change(.switching) {
+            guard await isFree() else {
+                error = "A session started working here, so the branch stayed."
+                return
+            }
             do {
                 try await GitDiffProvider().switchBranch(to: branch, in: directory)
                 workspace.checkoutChanged(directory)
@@ -567,17 +582,20 @@ private struct BranchCard: View {
         .padding(.horizontal, 4)
     }
 
-    private func load() async {
+    private func loadBranches() async {
         let provider = GitDiffProvider()
-        if canSwitch {
-            let found = await provider.branches(in: directory)
-            guard !Task.isCancelled else { return }
-            branches = found
-            uncommitted = await provider.uncommittedCount(in: directory)
-        }
-        let found = await BranchStanding.load(project: project, directory: directory, base: pullRequestBase)
+        let found = await provider.branches(in: directory)
+        guard !Task.isCancelled else { return }
+        branches = found
+        uncommitted = await provider.uncommittedCount(in: directory)
+    }
+
+    private func loadStanding() async {
+        let base = pullRequestBase
+        let found = await BranchStanding.load(project: project, directory: directory, base: base)
         guard !Task.isCancelled else { return }
         standing = found ?? BranchStanding(branch: name)
+        standingBase = base
     }
 
     /// Whether the checkout is free to change under every session in it.
@@ -593,7 +611,10 @@ private struct BranchCard: View {
         return blocked == nil
     }
 
-    private func isFree() -> Bool { !workspace.sessions(sharing: directory).isWorking }
+    private func isFree() async -> Bool {
+        await workspace.refreshSessions()
+        return !workspace.sessions(sharing: directory).isWorking
+    }
 }
 
 extension Workspace {

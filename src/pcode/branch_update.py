@@ -7,6 +7,7 @@ left halfway.
 """
 
 import json
+import subprocess
 from pathlib import Path
 
 from pcode import worktree as wt
@@ -114,20 +115,35 @@ def _merge(path: Path, branch: str, base: str) -> str:
         raise wt.WorktreeError("A merge is already in progress here.")
     if wt.is_dirty(path):
         raise wt.WorktreeError("There are uncommitted changes. Commit them first.")
-    before = wt._git(path, "rev-parse", "HEAD").stdout
-    how = "--ff-only" if branch == base else "--no-edit"
-    result = wt._git(path, "merge", how, source, check=False)
-    if result.returncode:
-        # 1 is a merge of ours that conflicts. Git gives another code when it refuses to
-        # start, and then a merge in progress is someone else's work.
-        if result.returncode == 1 and _merge_head(path) == commit:
-            files = wt.conflicted_files(path)
-            wt._git(path, "merge", "--abort")
-            raise Conflicts(base, files)
-        raise wt.WorktreeError((result.stderr or result.stdout).strip() or "Git could not merge.")
-    if wt._git(path, "rev-parse", "HEAD").stdout == before:
+    if not wt._git(path, "merge-base", "--is-ancestor", commit, "HEAD", check=False).returncode:
         return f"Already up to date with {base}"
+    behind = wt._git(path, "merge-base", "--is-ancestor", "HEAD", commit, check=False)
+    if branch == base or not behind.returncode:
+        _run(path, "merge", "--ff-only", source)
+        return f"Updated from {base}"
+    # Merged and committed in two steps, to know whose a failure is. Git refuses to start
+    # over someone else's merge with a code above 1, and that one must not be undone. From
+    # here on the merge is ours, also when a hook or a signature then stops the commit.
+    result = wt._git(path, "merge", "--no-ff", "--no-commit", source, check=False)
+    if result.returncode > 1 or _merge_head(path) != commit:
+        raise wt.WorktreeError(_said(result))
+    files = wt.conflicted_files(path)
+    if not result.returncode:
+        result = wt._git(path, "commit", "--no-edit", check=False)
+    if result.returncode:
+        wt._git(path, "merge", "--abort", check=False)
+        raise Conflicts(base, files) if files else wt.WorktreeError(_said(result))
     return f"Updated from {base}"
+
+
+def _run(path: Path, *args: str) -> None:
+    result = wt._git(path, *args, check=False)
+    if result.returncode:
+        raise wt.WorktreeError(_said(result))
+
+
+def _said(result: subprocess.CompletedProcess) -> str:
+    return (result.stderr or result.stdout).strip() or "Git could not merge."
 
 
 def _merge_head(path: Path) -> str:
