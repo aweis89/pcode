@@ -55,7 +55,9 @@ Don't launch `builds/current`: that is the user's app, which `make app`
 replaces.
 
 `launch` waits for a visible window, not a ready session. On a fresh launch,
-choose a throwaway project in the picker. Before judging session UI, verify
+first-run provider setup covers the project picker until a default model is
+saved: write one to the test config's `preferences.json` before launch (or click
+**Skip for Now**), then choose a throwaway project in the picker. Before judging session UI, verify
 `g dump` shows `responder=ComposerTextView` with the composer focused,
 or find `ComposerTextView` in `g views`. Zero terminal surfaces is normal
 until you open the shell split (⌘J), which is a Ghostty surface `text -s ID`

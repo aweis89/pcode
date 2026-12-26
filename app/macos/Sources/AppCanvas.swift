@@ -2,15 +2,21 @@ import AppKit
 import Foundation
 
 /// Pcode's own themes: a background, text and terminal colours made to go with the current
-/// `AppPalette`, in three tones. Written out as Ghostty theme files, so the terminal, the
+/// `AppPalette`, in four tones. Written out as Ghostty theme files, so the terminal, the
 /// transcript, code and the window chrome all take them the way they take any Ghostty theme.
 struct AppCanvas: Equatable, Sendable {
     enum Tone: String, CaseIterable, Sendable {
-        case light, dark
+        case light
+        /// Dark turned inside out: a lighter session inside a darker sidebar and title bar.
+        case softDark = "soft-dark"
+        case dark
         /// Nearly black, for OLED screens and dark rooms.
         case hardDark = "hard-dark"
 
         var isLight: Bool { self == .light }
+
+        /// The window frame (sidebar, title bar) is darker than the session, not lighter.
+        var recessesFrame: Bool { self == .softDark }
     }
 
     let palette: AppPalette
@@ -24,12 +30,17 @@ struct AppCanvas: Equatable, Sendable {
     private var levels: Levels {
         switch tone {
         case .light: Levels(background: 0.982, backgroundChroma: 0.011, foreground: 0.27, foregroundChroma: 0.03)
+        // About as light as Dark's sidebar.
+        case .softDark: Levels(background: 0.275, backgroundChroma: 0.015, foreground: 0.94, foregroundChroma: 0.012)
         case .dark: Levels(background: 0.225, backgroundChroma: 0.014, foreground: 0.92, foregroundChroma: 0.012)
         case .hardDark: Levels(background: 0.135, backgroundChroma: 0.009, foreground: 0.90, foregroundChroma: 0.010)
         }
     }
 
-    var background: ThemeRGB { tinted(levels.background, levels.backgroundChroma) }
+    var background: ThemeRGB {
+        guard !tone.isLight, let ink = palette.ink else { return tinted(levels.background, levels.backgroundChroma) }
+        return OKLab(l: levels.background, chroma: levels.backgroundChroma * ink.richness, hue: ink.hue).gamutMapped
+    }
     var foreground: ThemeRGB { tinted(levels.foreground, levels.foregroundChroma) }
 
     private func tinted(_ lightness: Double, _ chroma: Double) -> ThemeRGB {
@@ -132,9 +143,29 @@ enum ProseColor: String, CaseIterable, Identifiable, Sendable {
 }
 
 extension Typography {
-    /// The appearance choices Settings offers: a window appearance, with the two dark canvases apart.
+    /// The appearance choices Settings offers: a window appearance, with the dark canvases apart.
     enum CanvasMode: String, CaseIterable, Identifiable {
-        case system, light, dark, hardDark
+        case system, light, softDark, dark, hardDark
+
+        init(_ tone: AppCanvas.Tone) {
+            self = switch tone {
+            case .light: .light
+            case .softDark: .softDark
+            case .dark: .dark
+            case .hardDark: .hardDark
+            }
+        }
+
+        /// The canvas this picks; nil for System, which has one for each side.
+        var tone: AppCanvas.Tone? {
+            switch self {
+            case .system: nil
+            case .light: .light
+            case .softDark: .softDark
+            case .dark: .dark
+            case .hardDark: .hardDark
+            }
+        }
 
         var id: String { rawValue }
 
@@ -142,13 +173,14 @@ extension Typography {
             switch self {
             case .system: "System"
             case .light: "Light"
+            case .softDark: "Soft Dark"
             case .dark: "Dark"
             case .hardDark: "Hard Dark"
             }
         }
     }
 
-    /// Hard Dark is one of Pcode's canvases; a Ghostty theme has no second dark side.
+    /// Soft and Hard Dark are Pcode's canvases; a Ghostty theme has only one dark side.
     var canvasModes: [CanvasMode] {
         usesGhosttyThemes ? [.system, .light, .dark] : CanvasMode.allCases
     }
@@ -160,7 +192,7 @@ extension Typography {
             switch windowAppearance ?? (usesGhosttyThemes ? nil : Self.configuredAppearance) {
             case .system: .system
             case .light: .light
-            case .dark: hardDark && !usesGhosttyThemes ? .hardDark : .dark
+            case .dark: usesGhosttyThemes ? .dark : CanvasMode(darkCanvas)
             case nil: nil
             }
         }
@@ -168,8 +200,8 @@ extension Typography {
             switch newValue {
             case .system: windowAppearance = .system
             case .light: windowAppearance = .light
-            case .dark, .hardDark:
-                if !usesGhosttyThemes { hardDark = newValue == .hardDark }
+            case .softDark, .dark, .hardDark:
+                if !usesGhosttyThemes, let tone = newValue?.tone { darkCanvas = tone }
                 windowAppearance = .dark
             case nil: windowAppearance = nil
             }

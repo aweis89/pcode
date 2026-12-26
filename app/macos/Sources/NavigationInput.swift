@@ -228,7 +228,7 @@ struct SwipeMarker: NSViewRepresentable {
 
     @MainActor
     private static func scrubSurface(_ workspace: Workspace, amount: CGFloat, ended: Bool) {
-        let spaces = WorkspaceSurface.available(boardEnabled: TaskBoardVisibility.shared.enabled)
+        let spaces = workspace.tabs()
         guard let index = spaces.firstIndex(of: workspace.spaceLayout.focused) else {
             workspace.spaceSwipe.amount = 0
             return

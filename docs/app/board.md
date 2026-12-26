@@ -1,5 +1,7 @@
 # Task Board
 
+The board is an extension that is off until you add it: click **Add Extension** at the top of the sidebar, or open **Settings > Extensions**, and turn on **Board**.
+
 The Task Board (`⌥⌘B`) is a Kanban board for each project that also acts as a second view of every session running in that project. Agents file side discoveries straight into **Backlog** tagged with the session that spotted them, and any backlog card launches into its own [git worktree](../workspace.md#one-git-worktree-per-session) session with one click, or in batches from a single prompt.
 
 ![Task Board for acme-api showing Backlog with an agent-filed card, Running, Inbox, and Done columns](../assets/screenshots/app/board-overview-light.png#only-light)
@@ -126,4 +128,4 @@ Projects with unstarted tasks show a collapsible **Backlog** section (up to 8 it
 
 Each task is stored as a Markdown file outside the repository under `~/.local/state/pcode/tasks/` (or `$PCODE_TASK_DIR`), grouped per project. Because tasks live outside git, they are never committed accidentally and every worktree of a repository shares one live backlog. Manage the same backlog from any shell with `pcode task` (`add`, `list`, `show`, `edit`, `done`, `reopen`, `delete`).
 
-See [keyboard shortcuts](shortcuts.md) for Task Board shortcuts (`⌥⌘B`, `⇧⌘T`, `⌘E`, `⌘↩`). To hide the board and `/todo` while keeping your tasks, turn off **Settings > General > Task Board** or run `pcode config set task_board off`.
+See [keyboard shortcuts](shortcuts.md) for Task Board shortcuts (`⌥⌘B`, `⇧⌘T`, `⌘E`, `⌘↩`). To hide the board and `/todo` while keeping your tasks, turn off **Board** in **Settings > Extensions** or run `pcode config set task_board off`.

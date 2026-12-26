@@ -47,8 +47,8 @@ You can switch models mid-turn without losing context, send a diff review or
 test sweep to a worker on another provider, or open a `/side` thread on a second
 model while the main turn keeps running.
 
-**In Pcode.app:** open **Settings…** (`⌘,`) → **Profiles** → **AI Logins** to
-sign in or configure API keys per profile, then press `⌘L` in any session to
+**In Pcode.app:** the first launch asks you to connect a provider. Add more in
+**Settings…** (`⌘,`) → **Providers**, then press `⌘L` in any session to
 pick a model. See [Settings, profiles and usage](app/settings.md).
 
 **In the terminal:** run `/login claude`, `/login antigravity` (requires the

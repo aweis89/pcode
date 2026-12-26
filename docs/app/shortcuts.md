@@ -120,7 +120,7 @@ first use of the gesture.
 | `⌘J` | Toggle the shell drawer or move the focused Terminal back below its session |
 | `⇧⌘U` | Open or close **Plan Usage** |
 | `⌥⌘K` | Show or hide **Conductor** |
-| `⌥⌘B` | Show or hide the **Task Board** |
+| `⌥⌘B` | Show or hide the **Task Board** (once [added](board.md)) |
 | `⌃⌘R` | [Review session work](sessions.md#session-work-in-the-inbox) for the current session or the next one needing action. Opens the Inbox if none need action. |
 | `⌘[` / `⌘]` in review | Previous / next review |
 | `⌘R` in review | Refresh the reviewed changes and status |

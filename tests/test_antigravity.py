@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -6118,3 +6119,218 @@ def test_antigravity_executes_deferred_bundled_extensions_without_load_capabilit
         assert "not available yet" not in output
         assert "load_capability" not in output
         assert "tool said:" in output
+
+
+SHARED = "s3cr3t/Value+with=odd"
+
+
+def secret_agent(tmp_path, ask, *, model=None, worker=False):
+    from pcode.agent import create_coder
+    from pcode.ext import ExtensionAPI, ExtensionUI
+    from pcode.extensions import share_secret
+
+    api = ExtensionAPI("share_secret", tmp_path, ExtensionUI(share_secret=ask), is_worker=worker)
+    share_secret.setup(api)
+    return Agent(
+        model or AcpModel("fake-neon", worker=worker),
+        model_settings={CWD_SETTING: str(tmp_path)},
+        capabilities=[create_coder(tmp_path), *api.capabilities()],
+    )
+
+
+@pytest.fixture
+def secrets_store():
+    from pcode.session_secrets import STORE
+
+    STORE.clear()
+    yield STORE
+    STORE.clear()
+
+
+def test_a_shared_secret_works_in_a_bridged_command_and_stays_hidden(
+    fake_agy, tmp_path, secrets_store, subagent_models
+):
+    async def ask(request):
+        return {"status": "shared", "value": SHARED}
+
+    async def go():
+        agent = secret_agent(tmp_path, ask)
+        asked = await streamed(
+            agent, mcp_prompt("request_secret", {"name": "API_KEY", "reason": "Try it"})
+        )
+        ran = await streamed(
+            agent,
+            mcp_prompt("shell", {"command": 'echo "key=$API_KEY"', "secrets": ["API_KEY"]}),
+            asked.all_messages(),
+        )
+        plain = await streamed(
+            agent, mcp_prompt("shell", {"command": "echo hi"}), ran.all_messages()
+        )
+        return asked.output, ran.output, plain.output
+
+    asked, ran, plain = run(go())
+    assert "API_KEY is available" in asked
+    assert "key=[secret:API_KEY]" in ran
+    assert "your own terminal tool" in plain
+    assert SHARED not in json.dumps(fake_agy())
+    listed = next(e for e in fake_agy() if "mcp_tools" in e)
+    tools = {tool["name"]: tool for tool in listed["mcp_tools"]}
+    assert {"request_secret", "secret_request", "shell", "wait_for_job"} <= set(tools)
+    assert "secrets" in tools["shell"]["inputSchema"]["required"]
+
+
+def test_the_bridged_shell_goes_with_the_secret_tools(fake_agy, tmp_path, subagent_models):
+    from pcode.agent import create_coder
+
+    async def go(agent):
+        return (await streamed(agent, mcp_prompt("shell", {"command": "echo hi"}))).output
+
+    without = Agent(
+        AcpModel("fake-neon"),
+        model_settings={CWD_SETTING: str(tmp_path)},
+        capabilities=[create_coder(tmp_path)],
+    )
+    assert "no tool named 'shell'" in run(go(without))
+
+
+def request_tool(tmp_path, ask):
+    from pcode.ext import ExtensionAPI, ExtensionUI
+    from pcode.extensions import share_secret
+
+    api = ExtensionAPI("share_secret", tmp_path, ExtensionUI(share_secret=ask))
+    share_secret.setup(api)
+    [tool] = [
+        tool
+        for capability in api.capabilities()
+        for tool in capability.wrapped.tools
+        if tool.name == "request_secret"
+    ]
+
+    def call(name="API_KEY", run="r1", **options):
+        ctx = SimpleNamespace(model=AcpModel("fake-neon"), run_id=run, agent=None, capabilities={})
+        return tool.function(ctx, name, "Try it", **options)
+
+    return call
+
+
+def test_a_prompt_outlives_the_call_that_opened_it(tmp_path, secrets_store, monkeypatch):
+    monkeypatch.setattr("pcode.extensions.share_secret.MAX_WAIT_SECONDS", 0.05)
+
+    async def go():
+        prompts, answers = [], asyncio.Queue()
+
+        async def ask(request):
+            prompts.append(request["name"])
+            return await answers.get()
+
+        call = request_tool(tmp_path, ask)
+        assert "still open" in await call()
+        # Another secret waits its turn, and leaves nothing behind to pop up later.
+        assert "wasn't asked for OTHER_KEY" in await call("OTHER_KEY")
+        answers.put_nowait({"status": "shared", "value": SHARED})
+        await asyncio.sleep(0.02)
+        assert "is available" in await call()
+        assert prompts == ["API_KEY"]
+
+        # An answer nobody collected isn't replayed to a later turn, or once forgotten.
+        assert "still open" in await call(replace=True)
+        answers.put_nowait({"status": "declined"})
+        await asyncio.sleep(0.02)
+        answers.put_nowait({"status": "shared", "value": SHARED})
+        assert "is available" in await call(run="r2", replace=True)
+        secrets_store.forget("API_KEY")
+        assert "still open" in await call(run="r2")
+        answers.put_nowait({"status": "shared", "value": SHARED})
+        await asyncio.sleep(0.02)
+        secrets_store.forget("API_KEY")
+        assert "still open" in await call(run="r2")
+        assert prompts == ["API_KEY"] * 5
+
+    run(go())
+
+
+def test_identical_calls_share_a_prompt_and_the_last_to_leave_closes_it(tmp_path, secrets_store):
+    async def go():
+        prompts, closed = [], []
+
+        async def ask(request):
+            prompts.append(request["name"])
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                closed.append(request["name"])
+                raise
+
+        call = request_tool(tmp_path, ask)
+        calls = [asyncio.create_task(call(replace=True)) for _ in range(2)]
+        await asyncio.sleep(0.02)
+        calls[0].cancel()
+        await asyncio.sleep(0.02)
+        assert prompts == ["API_KEY"] and not closed
+        calls[1].cancel()
+        await asyncio.sleep(0.02)
+        assert closed == ["API_KEY"]
+
+    run(go())
+
+
+def test_a_shared_worker_uses_secrets_but_cannot_ask(fake_agy, tmp_path, subagent_models):
+    async def go():
+        agent = secret_agent(tmp_path, None, model=AcpModel("fake-neon", worker=True))
+        return (
+            await streamed(agent, mcp_prompt("shell", {"command": "x", "secrets": "[]"}))
+        ).output
+
+    assert "your own terminal tool" in run(go())
+    listed = next(e for e in fake_agy() if "mcp_tools" in e)
+    names = {tool["name"] for tool in listed["mcp_tools"]}
+    assert "request_secret" not in names and {"shell", "secret_request"} <= names
+
+
+def test_steering_and_replay_hide_a_shared_value(fake_agy, tmp_path, secrets_store):
+    from pcode.session_secrets import Secret
+
+    secrets_store.put(Secret("API_KEY", SHARED, commands=True))
+    queue: list = []
+
+    async def go():
+        history = [
+            ModelRequest(parts=[UserPromptPart("cat .env")]),
+            ModelResponse(
+                parts=[
+                    NativeToolCallPart("run_command", {"command": "cat .env"}, tool_call_id="1"),
+                    NativeToolReturnPart("run_command", f"KEY={SHARED}", tool_call_id="1"),
+                    TextPart("Read it."),
+                ]
+            ),
+        ]
+        agent = steering_agent(AcpModel("fake-neon"), tmp_path, queue)
+        turn = asyncio.create_task(streamed(agent, "SLOW", history))
+        for _ in range(200):
+            if prompts(fake_agy):
+                break
+            await asyncio.sleep(0.02)
+        queue.append(f"use {SHARED}")
+        await turn
+
+    run(go())
+    sent = json.dumps(fake_agy())
+    assert "use [secret:API_KEY]" in sent and "KEY=[secret:API_KEY]" in sent
+    assert SHARED not in sent
+
+
+def test_bridged_waits_end_before_the_cli_gives_up():
+    from pcode.bridged_shell import MAX_WAIT_SECONDS, narrow_arguments
+
+    def timeout(name, **arguments):
+        return narrow_arguments(name, arguments)["timeout"]
+
+    assert timeout("wait_for_job", job_id="j1") == MAX_WAIT_SECONDS
+    assert timeout("wait_for_job", job_id="j1", timeout="5") == 5
+    for asked in (270, "270", float("nan")):
+        assert timeout("shell", command="x", secrets=["A"], timeout=asked) == MAX_WAIT_SECONDS
+    assert timeout("secret_request", url="x") == 30
+    assert timeout("secret_request", url="x", timeout=270) == MAX_WAIT_SECONDS
+    assert "timeout" not in narrow_arguments("job_output", {"job_id": "j1"})
+    with pytest.raises(RuntimeError, match="number"):
+        timeout("shell", command="x", secrets=["A"], timeout="soon")

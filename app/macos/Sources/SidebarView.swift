@@ -11,7 +11,7 @@ struct SidebarView: View {
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
     let folderDrag: SidebarFolderDragState
-    @ObservedObject private var taskBoard = TaskBoardVisibility.shared
+    @ObservedObject private var extensions = ExtensionStore.shared
     @AppStorage(WorkspaceSurface.orderKey) private var surfaceOrder = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
@@ -26,9 +26,7 @@ struct SidebarView: View {
 
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
-            SpaceSwitcher(workspace: workspace,
-                               spaces: WorkspaceSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder),
-                               compact: false)
+            ExtensionStrip(workspace: workspace, spaces: workspace.tabs(order: surfaceOrder))
             if browserSidebarActive {
                 BrowserSidebarAddress(browser: workspace.browser, store: workspace.browser.displayedStore)
                 if showsConductor { conductorButton }
@@ -139,7 +137,7 @@ struct SidebarView: View {
                 .padding(.vertical, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(surfaceColors.sidebarBackground)
+        .background(surfaceColors.frame)
         .sheet(item: $workTarget) { target in
             WorkTypesSheet(workspace: workspace, target: target).id(target.id)
         }
@@ -194,13 +192,6 @@ struct SidebarView: View {
             }
         }
         return accepted
-    }
-}
-
-private extension SurfaceColors {
-    /// Solid, a shade off the terminal's background: no vibrancy behind it.
-    var sidebarBackground: Color {
-        ChromeStyle.frameBackground(for: NSColor(background))
     }
 }
 
@@ -524,7 +515,7 @@ private struct SidebarSessionList: View, Equatable {
             orderKeys: orderKeys,
             sectionPaths: sectionPaths,
             now: now,
-            sidebarBackground: surfaceColors.sidebarBackground,
+            sidebarBackground: surfaceColors.frame,
             folderMenu: { folderMenu(group, sectionPaths: sectionPaths) },
             rowMenu: { rowMenu($0) }
         )

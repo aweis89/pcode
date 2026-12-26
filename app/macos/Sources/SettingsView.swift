@@ -119,6 +119,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case editor
     case speech
     case shortcuts
+    case providers
+    case extensions
     case profiles
     case agents
     case browser
@@ -127,11 +129,13 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
     static let storageKey = "PCodeSettingsTab"
 
-    /// Sidebar groups, separated by a gap: the app, who answers, what's around it.
+    /// Sidebar groups, separated by a gap: providers first, since nothing works without one,
+    /// then the app, who answers, and what's around it.
     static let groups: [[SettingsPane]] = [
+        [.providers],
         [.general, .appearance, .transcript, .editor, .speech, .shortcuts],
         [.profiles, .agents],
-        [.browser, .notifications, .languageServers],
+        [.extensions, .browser, .notifications, .languageServers],
     ]
 
     /// Resolves any saved or requested tag, including retired ones, to a pane.
@@ -153,8 +157,10 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .editor: "Editor"
         case .speech: "Speech"
         case .shortcuts: "Keyboard Shortcuts"
+        case .providers: "Providers"
         case .profiles: "Profiles"
         case .agents: "Agents"
+        case .extensions: "Extensions"
         case .browser: "Browser"
         case .notifications: "Notifications"
         case .languageServers: "Language Servers"
@@ -169,8 +175,10 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .editor: "keyboard"
         case .speech: "mic"
         case .shortcuts: "command"
+        case .providers: "sparkles"
         case .profiles: "person.crop.circle"
         case .agents: "person.2"
+        case .extensions: "puzzlepiece.extension"
         case .browser: "globe"
         case .notifications: "bell.badge"
         case .languageServers: "curlybraces"
@@ -186,8 +194,10 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .editor: .teal
         case .speech: .pink
         case .shortcuts: .mint
+        case .providers: .blue
         case .profiles: .orange
         case .agents: .purple
+        case .extensions: .brown
         case .browser: .cyan
         case .notifications: .red
         case .languageServers: .green
@@ -337,8 +347,10 @@ struct SettingsView: View {
         case .editor: EditorSettingsPane()
         case .speech: SpeechSettingsPane()
         case .shortcuts: ShortcutsSettingsPane()
+        case .providers: ProvidersSettingsPane()
         case .profiles: ProfilesSettingsPane()
         case .agents: AgentsSettingsPane()
+        case .extensions: ExtensionsSettingsPane()
         case .browser: BrowserSettingsPane(onManageProfiles: { selectedTag = SettingsPane.profiles.rawValue })
         case .notifications: NotificationSettingsPane()
         case .languageServers: LSPSettingsPane()

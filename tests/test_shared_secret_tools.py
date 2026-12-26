@@ -131,6 +131,15 @@ def test_scrubbing_a_file_keeps_its_size(tmp_path):
     redactor.scrub_file(tmp_path / "empty")
 
 
+def test_a_value_shorter_than_its_label_still_reads_as_a_secret(tmp_path):
+    log = tmp_path / "log"
+    log.write_text("key abcdefgh1 end")
+    redactor = Redactor([("A_RATHER_LONG_NAME", "abcdefgh1")])
+    redactor.scrub_file(log)
+    assert log.read_text() == "key [secret*] end"
+    assert redactor.redact(log.read_text()) == "key [secret] end"
+
+
 def test_structured_results_are_redacted_and_clean_ones_untouched():
     hold()
     clean = {"a": ["b", ("c", 1)], "d": None}
