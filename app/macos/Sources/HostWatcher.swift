@@ -29,6 +29,8 @@ struct HostStatus: Equatable {
     /// The session this one was forked from (`/fork`), if any.
     let forkedFrom: String?
     let updated: Double
+    /// Where the session runs.
+    let workspace: String
 
     init(
         hostID: String,
@@ -43,7 +45,8 @@ struct HostStatus: Equatable {
         waitingForUser: Bool = false,
         runningCommands: Int = 0,
         quietSince: Date? = nil,
-        forkedFrom: String? = nil
+        forkedFrom: String? = nil,
+        workspace: String = ""
     ) {
         self.hostID = hostID
         self.pid = pid
@@ -58,6 +61,7 @@ struct HostStatus: Equatable {
         self.quietSince = quietSince
         self.forkedFrom = forkedFrom.flatMap { $0.isEmpty ? nil : $0 }
         self.updated = updated
+        self.workspace = workspace
     }
 
     var isWorking: Bool { state == "working" }
@@ -87,7 +91,8 @@ struct HostStatus: Equatable {
             runningCommands: max(0, (obj["running_commands"] as? NSNumber)?.intValue ?? 0),
             quietSince: (obj["quiet_since"] as? NSNumber).map(\.doubleValue)
                 .flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil },
-            forkedFrom: obj["forked_from"] as? String)
+            forkedFrom: obj["forked_from"] as? String,
+            workspace: (obj["workspace"] as? String) ?? "")
     }
 
     /// Remembered idle-stopped host metadata (`hosts/stopped/<session_id>.json`) for a host
