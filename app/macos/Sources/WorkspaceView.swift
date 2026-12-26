@@ -329,9 +329,7 @@ struct WorkspaceView: View {
                     let detailLeadingInset: CGFloat = sidebarVisible
                         ? (search.reflows ? panelWidth : sidebarWidth)
                         : ChromeStyle.panelOuterInset
-                    let frameBackground = ChromeStyle.frameBackground(
-                        for: NSColor(surfaceColors.background)
-                    )
+                    let frameBackground = surfaceColors.frame
                     ZStack(alignment: .leading) {
                         // Snap detailPane straight to its target width/position so transcript
                         // reflow and terminal resize happen once instead of jumping through

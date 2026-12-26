@@ -160,7 +160,7 @@ enum SettingsSearch {
                 Entry(.appearance, "appearance.palette", "Colors", in: "Theme",
                       ["colours", "palette", "accent", "purple", "violet", "blue", "highlight", "buttons", "spinner"]),
                 Entry(.appearance, "appearance.windowAppearance", "Appearance", in: "Theme",
-                      ["dark mode", "light mode", "system appearance", "theme", "hard dark", "black", "oled"]),
+                      ["dark mode", "light mode", "system appearance", "theme", "soft dark", "hard dark", "black", "oled", "dim"]),
                 Entry(.appearance, "appearance.proseColor", "Agent prose", in: "Theme",
                       ["prose color", "text color", "answer color", "contrast", "foreground"]),
                 Entry(.appearance, "appearance.usesGhosttyThemes", "Use Ghostty themes", in: "Ghostty Themes",
