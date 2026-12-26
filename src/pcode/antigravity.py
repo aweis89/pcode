@@ -74,6 +74,7 @@ from pydantic_ai.usage import RequestUsage
 
 from pcode.acp_backend import AcpBackend
 from pcode.review_policy import known_instruction
+from pcode.secret_redaction import redact_value
 from pcode.steering import steering_pending
 from pcode.user_messages import MESSAGE_USER, message_text
 
@@ -1779,7 +1780,8 @@ class AcpModel(Model):
             intro = SIDE_REPLAY_INTRO if self._side else REPLAY_INTRO
             spill = _spill_replay if allow_spill else None
             text = (
-                replay_text(earlier, intro=intro, max_bytes=budget, spill=spill)
+                # The CLI's own tools print past pcode, so history can hold a value.
+                replay_text(redact_value(earlier), intro=intro, max_bytes=budget, spill=spill)
                 if budget > 0
                 else ""
             )
@@ -2689,6 +2691,8 @@ class AcpStream(StreamedResponse):
             if isinstance(capability, RequestCheckpoint) and capability.messages:
                 requests.append(capability.messages[-1])
         messages, commit = await take_user_steering_deferred(ctx)
+        # Sent past the agent's own request, where shared secrets are hidden.
+        messages = redact_value(messages)
         if messages:
             self.pending_steer_commits.append(commit)
         # All recorded before anything is awaited, so a cancel partway leaves the

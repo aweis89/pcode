@@ -93,6 +93,7 @@ WORKER_EXCLUDED_TOOLS = (
         {
             "task_worktree",
             "advisor",
+            "request_secret",
             "ask_host",
             "send_to_host",
             "project_resources",
@@ -545,7 +546,8 @@ class LoadBridgedCapabilities(AbstractCapability):
         return request_context
 
     def _load(self, ctx, model) -> None:
-        if unwrap(model) is None:
+        # A failover chain (a worker's) loads for the candidate it is on.
+        if unwrap(getattr(model, "active_model", model)) is None:
             return
         active = ctx.active_capability_ids
         for cap_id, capability in (ctx.capabilities or {}).items():
@@ -979,7 +981,7 @@ class ToolBridge:
                     _delegation_schema(schema, ctx),
                     self._backend.phrase(intro) + description,
                 )
-            elif name in bridged_shell.TOOLS:
+            elif name in bridged_shell.NARROWED:
                 schema = bridged_shell.narrow_schema(name, schema)
                 if name == "shell":
                     description = bridged_shell.SHELL_DESCRIPTION
@@ -1035,7 +1037,7 @@ class ToolBridge:
         arguments = dict(arguments)
         if name == "delegate_task":
             arguments = _delegation_arguments(arguments)
-        elif name in bridged_shell.TOOLS:
+        elif name in bridged_shell.NARROWED:
             arguments = bridged_shell.narrow_arguments(name, arguments)
         call = ToolCallPart(name, arguments, tool_call_id=f"agy_{uuid4().hex}")
 

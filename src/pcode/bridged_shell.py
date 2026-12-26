@@ -8,12 +8,18 @@ and no wait outlasts the CLI's own limit on an MCP call.
 
 from __future__ import annotations
 
+import json
+import math
+
 # `agy` gives up on an MCP call after three minutes.
 MAX_WAIT_SECONDS = 150.0
 TOOLS = ("shell", "wait_for_job", "job_output", "stop_job")
 # Offered with this one, so `/extensions off share_secret` removes them all, and a
 # worker, which can't ask for a secret, can still use one.
 OFFERED_WITH = "secret_request"
+NARROWED = frozenset({*TOOLS, OFFERED_WITH})
+# Those that wait, with how long when the call doesn't say.
+WAITS = {"shell": MAX_WAIT_SECONDS, "wait_for_job": MAX_WAIT_SECONDS, OFFERED_WITH: 30.0}
 
 SHELL_DESCRIPTION = """\
 Run a shell command that needs a secret the user shared (`request_secret`).
@@ -51,22 +57,38 @@ def narrow_schema(name: str, schema: dict) -> dict:
         }
         schema["required"] = [*schema.get("required", []), "secrets"]
     if "timeout" in properties:
-        properties["timeout"]["description"] = (
-            f"Seconds to wait before handing back a job (max {MAX_WAIT_SECONDS:.0f})."
-        )
+        what = "Seconds" if name == OFFERED_WITH else "Seconds to wait before handing back a job"
+        properties["timeout"]["description"] = f"{what} (max {MAX_WAIT_SECONDS:.0f})."
     return schema
 
 
 def narrow_arguments(name: str, arguments: dict) -> dict:
     """The call as pcode's tool should get it. `RuntimeError` when it needs no secret."""
-    if name == "shell" and not arguments.get("secrets"):
+    if name == "shell" and not _names(arguments.get("secrets")):
         raise RuntimeError(
             "This shell is only for commands that use a shared secret (`secrets`). "
             "Run this one with your own terminal tool."
         )
-    if name in ("shell", "wait_for_job"):
-        asked = arguments.get("timeout")
-        # Anything that isn't a number is left for the tool's own validation to refuse.
-        if asked is None or (isinstance(asked, (int, float)) and asked > MAX_WAIT_SECONDS):
-            arguments["timeout"] = MAX_WAIT_SECONDS
+    if name in WAITS:
+        arguments["timeout"] = _seconds(arguments.get("timeout"), WAITS[name])
     return arguments
+
+
+def _names(value: object) -> object:
+    """`secrets` as pcode's tool reads it: models send a list as JSON text too."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _seconds(value: object, default: float) -> float:
+    if value is None:
+        return default
+    try:
+        seconds = float(value)  # type: ignore[arg-type]
+    except TypeError, ValueError:
+        raise RuntimeError("`timeout` must be a number of seconds.") from None
+    return min(seconds, MAX_WAIT_SECONDS) if math.isfinite(seconds) else default
