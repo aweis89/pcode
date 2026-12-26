@@ -18,7 +18,7 @@ def tree(tmp_path):
     root = tmp_path / "Sources"
     root.mkdir()
     (root / "Workspace.swift").write_text("final class Workspace {}\n")
-    (root / "BrowserTab.swift").write_text("struct BrowserTab { let w: Workspace }\n")
+    (root / "LSPTab.swift").write_text("struct LSPTab { let w: Workspace }\n")
     baseline = tmp_path / "boundaries.json"
     assert boundaries.main(["--root", str(root), "--baseline", str(baseline), "--update"]) == 0
     return root, baseline
@@ -30,26 +30,26 @@ def check(root, baseline):
 
 def test_the_baseline_records_cross_area_references(tree):
     _, baseline = tree
-    assert json.loads(baseline.read_text())["edges"] == {"Browser -> Core": ["Workspace"]}
+    assert json.loads(baseline.read_text())["edges"] == {"LSP -> Core": ["Workspace"]}
 
 
 def test_a_new_cross_area_reference_fails_until_the_baseline_is_updated(tree, capsys):
     root, baseline = tree
     (root / "SidebarView.swift").write_text(
-        '// BrowserTab in a comment is fine\nstruct S { let t = "BrowserTab" }\n'
+        '// LSPTab in a comment is fine\nstruct S { let t = "LSPTab" }\n'
     )
     assert check(root, baseline) == 0
-    (root / "SidebarView.swift").write_text("struct S { let t: BrowserTab }\n")
+    (root / "SidebarView.swift").write_text("struct S { let t: LSPTab }\n")
     assert check(root, baseline) == 1
-    assert "new Core -> Browser reference: BrowserTab" in capsys.readouterr().err
+    assert "new Core -> LSP reference: LSPTab" in capsys.readouterr().err
     boundaries.main(["--root", str(root), "--baseline", str(baseline), "--update"])
     assert check(root, baseline) == 0
 
 
 def test_references_within_an_area_and_removed_ones_pass(tree):
     root, baseline = tree
-    (root / "BrowserTab.swift").write_text("struct BrowserTab {}\n")
-    (root / "BrowserSplit.swift").write_text("struct BrowserSplit { let t: BrowserTab }\n")
+    (root / "LSPTab.swift").write_text("struct LSPTab {}\n")
+    (root / "LSPSplit.swift").write_text("struct LSPSplit { let t: LSPTab }\n")
     assert check(root, baseline) == 0
 
 
@@ -63,12 +63,12 @@ def test_views_read_theme_colours_instead_of_observing_the_app(tree, capsys):
 @pytest.mark.parametrize(
     "source",
     [
-        'let r = #/a"b/#\nlet t: BrowserTab\n',
-        'let g = "src/*.swift"\nlet t: BrowserTab\nlet z = "a*/b"\n',
-        'let u = "https://x"; let t: BrowserTab\n',
-        'let s = "tab \\(BrowserTab.self) open"\n',
-        'let m = """\n  a " quote\n  """\nlet t: BrowserTab\n',
-        "/* outer /* nested */ still a comment */ let t: BrowserTab\n",
+        'let r = #/a"b/#\nlet t: LSPTab\n',
+        'let g = "src/*.swift"\nlet t: LSPTab\nlet z = "a*/b"\n',
+        'let u = "https://x"; let t: LSPTab\n',
+        'let s = "tab \\(LSPTab.self) open"\n',
+        'let m = """\n  a " quote\n  """\nlet t: LSPTab\n',
+        "/* outer /* nested */ still a comment */ let t: LSPTab\n",
     ],
 )
 def test_literals_and_comments_never_hide_code_after_them(tree, source):
@@ -80,8 +80,7 @@ def test_literals_and_comments_never_hide_code_after_them(tree, source):
 def test_names_only_in_comments_and_strings_are_not_references(tree):
     root, baseline = tree
     (root / "SidebarView.swift").write_text(
-        '/* BrowserTab */ // BrowserTab\nlet a = "BrowserTab \\(1 + (2)) x"\n'
-        'let b = """\nBrowserTab\n"""\n'
+        '/* LSPTab */ // LSPTab\nlet a = "LSPTab \\(1 + (2)) x"\nlet b = """\nLSPTab\n"""\n'
     )
     assert check(root, baseline) == 0
 

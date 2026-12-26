@@ -1,10 +1,10 @@
 """Keep Pcode.app's Swift from growing new couplings (`make lint`).
 
-All of app/macos/Sources compiles into one module, so nothing stops a Browser file from
+All of app/macos/Sources compiles into one module, so nothing stops an LSP file from
 reaching into Core or the other way round. This checks three rules against a checked-in
 baseline (app/macos/boundaries.json), which may shrink freely but grows only on purpose:
 
-- Type references between areas (Core, Browser, LSP, GUISandbox, Speech; areas come from
+- Type references between areas (Core, LSP, GUISandbox, Speech; areas come from
   file names) must already be in the baseline.
 - Only the baseline's files may observe `Ghostty.App` as an environment object; a view
   that only needs theme colours reads `\\.pcodeSurfaceColors` instead.
