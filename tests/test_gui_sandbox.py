@@ -8,11 +8,11 @@ import pytest
 from pydantic_ai import BinaryContent, ToolReturn
 
 from pcode.ext import BUNDLED_DIR, Extension, ExtensionUI, load_extension
-from pcode.gui_sandbox import format_gui_error, gui_sandbox_capability
+from pcode.gui_sandbox import format_gui_error, gui_app_first, gui_sandbox_capability
 from pcode.host import HostView
 from pcode.rpc import RemoteError
 
-CTX = SimpleNamespace(tool_call_id="c", capabilities={})
+CTX = SimpleNamespace(tool_call_id="c", run_id="r", capabilities={})
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 
 
@@ -307,7 +307,7 @@ class _Host:
 
 
 def _client(peer, headless=False):
-    return SimpleNamespace(peer=peer, headless=headless)
+    return SimpleNamespace(peer=peer, headless=headless, has_gui_apps=False)
 
 
 def test_host_gui_action_routes_to_the_app_and_waits_only_for_launch():
@@ -380,6 +380,29 @@ def test_an_app_that_never_answers_does_not_hold_up_the_one_that_does(monkeypatc
     host = _Host(_client(Hung()), _client(good))
     reply = asyncio.run(asyncio.wait_for(HostView(host).gui_action("tree"), 5))
     assert reply["ok"]
+
+    # The one that ran the apps when it last answered is only busy, not without them.
+    busy = _client(Hung())
+    busy.has_gui_apps = True
+    empty = _client(_Peer({"ok": True, "apps": []}))
+    assert asyncio.run(gui_app_first([empty, busy])) == [busy, empty]
+
+
+def test_a_sub_agents_wait_does_not_hold_up_the_main_agent():
+    async def app(action, params=None):
+        if action == "launch":
+            await asyncio.sleep(60)
+        return {"ok": True, "tree": ""}
+
+    async def scenario():
+        made = tools(app)
+        worker = SimpleNamespace(tool_call_id="w", run_id="worker", capabilities={})
+        waiting = asyncio.create_task(made["gui_launch"].function(worker, "/tmp/My.app"))
+        await asyncio.sleep(0)
+        await asyncio.wait_for(made["gui_tree"].function(CTX), 5)
+        waiting.cancel()
+
+    asyncio.run(scenario())
 
 
 def test_calls_made_together_run_in_order():

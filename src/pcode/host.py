@@ -495,6 +495,8 @@ class _Client:
         # Advertised in `hello` once the client's `confirm` takes `code` (the command) as
         # its sixth argument; older clients get the command as the message instead.
         self.confirm_code = False
+        # Whether it ran this session's GUI Sandbox apps when last asked (`gui_app_first`).
+        self.has_gui_apps = False
         # The view calls this client wants broadcast (`hello`'s `notifications`); None is
         # all of them. Pcode.app's composer draws no transcript (its observer connection
         # does), so it skips the per-delta encode and send of every streamed event.

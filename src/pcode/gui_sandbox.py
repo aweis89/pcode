@@ -7,6 +7,7 @@ display, the per-session allowlist and the user's approval. The protocol
 
 import asyncio
 import base64
+import weakref
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -75,7 +76,8 @@ async def gui_app_first(clients: list) -> list:
     """The host's `clients`, with the one running this session's sandbox apps in front.
 
     An old Pcode.app can stay attached beside a new one, and only the one that launched an
-    app can see or close it. Asked each time, since a reconnect makes a new client.
+    app can see or close it. Asked each time, since a reconnect makes a new client; one too
+    busy to answer is as it last said.
     """
     from pcode.rpc import RemoteError
 
@@ -83,10 +85,15 @@ async def gui_app_first(clients: list) -> list:
         try:
             async with asyncio.timeout(_STATUS_SECONDS):
                 status = await client.peer.request("gui_action", "status", {})
-        except ConnectionError, RemoteError, TimeoutError:
+        except TimeoutError:
+            return client.has_gui_apps
+        except ConnectionError, RemoteError:
             return False
         # A recording outlives its app until the agent collects it.
-        return isinstance(status, dict) and bool(status.get("apps") or status.get("uncollected"))
+        client.has_gui_apps = isinstance(status, dict) and bool(
+            status.get("apps") or status.get("uncollected")
+        )
+        return client.has_gui_apps
 
     owners = await asyncio.gather(*map(has_apps, clients))
     ranked = sorted(zip(owners, clients, strict=True), key=lambda pair: not pair[0])
@@ -145,8 +152,9 @@ def gui_sandbox_capability(pcode: Any):
     from pydantic_ai.capabilities import Capability
 
     # Calls made together run one at a time, in order: a screenshot beside a launch is of the
-    # app it launched, and one beside a click shows what the click did.
-    in_order = asyncio.Lock()
+    # app it launched, and one beside a click shows what the click did. Per run: a sub-agent
+    # shares these tools, and its wait for the user must not hold up the main agent.
+    in_order: weakref.WeakValueDictionary[Any, asyncio.Lock] = weakref.WeakValueDictionary()
 
     async def _handed_back() -> dict[str, Any]:
         # `status` answers whoever has the app, and touches nothing (a `tree` replaces refs).
@@ -158,7 +166,8 @@ def gui_sandbox_capability(pcode: Any):
         """Send an action with unset params dropped; a failure comes back worded."""
         sent = {k: v for k, v in params.items() if v is not None}
         since = steering_mark(ctx)
-        async with in_order:
+        lock = in_order.setdefault(ctx.run_id, asyncio.Lock())
+        async with lock:
             return await _send(ctx, action, sent, since)
 
     async def _send(ctx, action: str, sent: dict[str, Any], since: int) -> dict[str, Any] | str:
@@ -180,13 +189,13 @@ def gui_sandbox_capability(pcode: Any):
                 return CONTROL.with_recording(_HANDED_BACK)
             result = await pcode.ui.gui_action(action, sent)
         if not result.get("ok"):
-            if action == "record" and not sent["on"]:
-                CONTROL.recording = False  # Nothing left to collect.
+            if action == "record" and not sent["on"] and result.get("code") != "unavailable":
+                CONTROL.recorded(False)  # Nothing left to collect.
             return format_gui_error(result)
         if action == "record":
-            CONTROL.recording = sent["on"]
+            CONTROL.recorded(sent["on"])
         elif action == "close" and result.get("path"):
-            CONTROL.recording = False
+            CONTROL.recorded(False)
         if action in _LOOKS:
             CONTROL.looked()
         elif action != "record":  # Collecting one works even while the user has the apps.

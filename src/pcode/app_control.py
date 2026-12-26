@@ -24,16 +24,20 @@ USED = (
     "there again, take a fresh look."
 )
 RECORDING_ENDED = (
-    " The user taking over ended your recording. What it had is saved: `gui_record` with `stop` "
-    "collects it. Once the apps are yours again, record again if the video still needs it."
+    " Your recording has ended, as taking over ends one. What it had is saved: `gui_record` with "
+    "`stop` collects it. Once the apps are yours again, record again if the video still needs it."
 )
 
 
 class AppControl:
     def __init__(self) -> None:
-        self.recording = False  # The agent started one and hasn't collected it.
-        self._recording_ended = False  # By a take-over, and not yet told.
+        self.recorded(False)
         self._clear()
+
+    def recorded(self, on: bool) -> None:
+        """The agent started a recording, or has collected it."""
+        self._recording = on
+        self._recording_ended = False  # By a take-over, and not yet told.
 
     def _clear(self) -> None:
         self.held = False
@@ -53,7 +57,8 @@ class AppControl:
         self._used = True
         if event == "taken":
             self.held = True
-            self._recording_ended = self.recording
+            self._recording_ended |= self._recording
+            self._recording = False
         elif event == "released":
             self.held = self._told = False
             self._returned, self._blocked = self._blocked, False
@@ -100,8 +105,8 @@ class AppControl:
         self._used = self._returned = False
 
     def with_recording(self, note: str) -> str:
-        """`note`, plus that their taking over ended the agent's recording, said once."""
-        ended, self._recording_ended = self._recording_ended and self.recording, False
+        """`note`, plus that the agent's recording ended when they took over, said once."""
+        ended, self._recording_ended = self._recording_ended, False
         return note + RECORDING_ENDED if ended else note
 
 
