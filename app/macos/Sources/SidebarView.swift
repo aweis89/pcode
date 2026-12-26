@@ -11,7 +11,7 @@ struct SidebarView: View {
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
     let folderDrag: SidebarFolderDragState
-    @ObservedObject private var taskBoard = TaskBoardVisibility.shared
+    @ObservedObject private var extensions = ExtensionStore.shared
     @AppStorage(WorkspaceSurface.orderKey) private var surfaceOrder = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
@@ -26,9 +26,7 @@ struct SidebarView: View {
 
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
-            SpaceSwitcher(workspace: workspace,
-                               spaces: WorkspaceSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder),
-                               compact: false)
+            ExtensionStrip(workspace: workspace, spaces: workspace.tabs(order: surfaceOrder))
             if browserSidebarActive {
                 BrowserSidebarAddress(browser: workspace.browser, store: workspace.browser.displayedStore)
                 if showsConductor { conductorButton }

@@ -492,9 +492,9 @@ SETTINGS = {
     # points. Replaces the retired `experimental` gate, which is ignored, so a saved
     # `experimental off` from before the board shipped does not hide it.
     "task_board": Setting(
-        "on",
+        "off",
         ("on", "off"),
-        description="Pcode.app: show the Task Board (⌥⌘B), its sidebar Backlog section "
+        description="Pcode.app: add the Board extension (⌥⌘B), its sidebar Backlog section "
         "and /todo; off hides them",
     ),
     # 0 by default: a stopped host costs nothing, since /attach still lists one

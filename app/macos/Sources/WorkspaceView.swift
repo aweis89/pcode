@@ -254,6 +254,7 @@ struct WorkspaceView: View {
     @State private var spaceEditor: SpaceDraft?
     @StateObject private var folderDrag = SidebarFolderDragState()
     @ObservedObject private var taskBoard = TaskBoardVisibility.shared
+    @ObservedObject private var extensions = ExtensionStore.shared
     @ObservedObject private var quickKeys = QuickKeysStore.shared
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
@@ -271,7 +272,7 @@ struct WorkspaceView: View {
             detailWidth: windowWidth - detailMinX - ChromeStyle.panelOuterInset,
             leading: WindowTitleBarMetrics.leadingClearance(
                 windowInset: WindowTitleBar.windowInset(for: workspace),
-                sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled),
+                sidebarVisible: sidebar.visible, tabCount: workspace.tabs().count),
             trailing: windowWidth - WindowTitleBarMetrics.trailingClearance(
                 sessionVisible: true, showingBrowserToolbar: false,
                 hasQuickKeys: quickKeys.showsHints))
@@ -517,6 +518,12 @@ struct WorkspaceView: View {
             if !enabled {
                 workspace.closeBoard()
                 workspace.showingQuickAddTask = false
+            }
+        }
+        .onChange(of: extensions.added) { before, after in
+            // Removing an extension closes its page, which would otherwise keep its tab.
+            for item in before.subtracting(after) where item != .board {
+                workspace.closeExtension(item)
             }
         }
         .onAppear {
@@ -1280,8 +1287,9 @@ enum DestinationLayout {
         !autoHide || revealed
     }
 
-    static func compactWidth(sidebarVisible: Bool, boardEnabled: Bool) -> CGFloat {
-        sidebarVisible ? 0 : toggleWidth * CGFloat(WorkspaceSurface.available(boardEnabled: boardEnabled).count) + dividerWidth
+    /// Room for the tabs beside the window controls. A lone tab has nothing to switch to, so it isn't drawn.
+    static func compactWidth(sidebarVisible: Bool, tabCount: Int) -> CGFloat {
+        sidebarVisible || tabCount < 2 ? 0 : toggleWidth * CGFloat(tabCount) + dividerWidth
     }
 }
 

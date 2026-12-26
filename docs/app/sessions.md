@@ -97,7 +97,15 @@ For a quick second opinion in the middle of a conversation, use a [side thread](
 
 ## Work side by side
 
-Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. To put another surface alongside the current one, right-click its icon and choose **Open in Split**, Option-click it, or drag it to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
+Sessions is the whole app until you add more. Click **Add Extension** at the top of the sidebar (or open **Settings > Extensions**) and turn on the pages you want:
+
+- **[Board](board.md):** a Kanban board for each project, with a Backlog section in the sidebar.
+- **[Browser](browser.md):** web pages and tabs beside your sessions.
+- **Terminal:** shell tabs with their own page.
+
+Each one gets a tab next to **Sessions**. Drag tabs to reorder them, or right-click one to remove it. Removing an extension keeps its data. Browser and Terminal still open from links and shortcuts when they aren't added: their tab stays while the page is open, and **Keep in Sidebar** in its right-click menu adds it for good.
+
+Switch pages by clicking a tab or with `⌃⌘1` through `⌃⌘4` (`⌃⌘3`, Board, works once you add it). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. To put another surface alongside the current one, right-click its icon and choose **Open in Split**, Option-click it, or drag it to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
 
 **Use the same terminal below, beside, or instead of Sessions.** Press `⌘J` for the bottom drawer under Sessions. Press `⌃⌥⌘4` to move the live terminal beside Sessions, or `⌃⌘4` to give it the whole workspace. Use the maximize button in its corner if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below Sessions. Moving the terminal preserves running commands and scrollback.
 
@@ -105,7 +113,7 @@ Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the s
 
 Closing the Terminal pane leaves the shells running; use `⌘W` while focused inside a terminal (or click a tab's `×`) to close a tab.
 
-To jump to a surface from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal`. Pcode comes to the front on that surface, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
+To jump to a surface from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal` (Board has to be added first). Pcode comes to the front on that surface, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
 
 ```lua
 hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()

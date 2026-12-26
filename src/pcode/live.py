@@ -64,6 +64,7 @@ from pcode.conversation_ids import model_conversation
 from pcode.conversation_tree import ConversationTree
 from pcode.diagnostics import (
     error_details,
+    mixed_code_error,
     provider_context,
     quota_message,
     transient,
@@ -2641,6 +2642,8 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
             # `/show-thinking activity-panel` and `scrollback` ask for.
             suffix += " `/show-thinking off` stops asking for them."
         return f"Provider request failed (HTTP {status}).{suffix}"
+    if mixed_code_error(error):
+        return f"Part of pcode did not load: {str(error).partition(' (/')[0]}."
     if isinstance(error, ImportError):
         return "Provider dependency missing. Install its pydantic-ai-slim extra and try again."
     if (exhausted := retry_ceiling(error)) is not None:
