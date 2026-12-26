@@ -78,7 +78,7 @@ struct AskedQuestionTests {
         #expect(sent.texts.count == 1)
     }
 
-    @Test func severalQuestionsStepThroughAndWaitForTheButton() async {
+    @Test func aPickAnyAnswerWaitsForTheButton() async {
         let (draft, sent) = draft([store, checks])
         draft.pick(0)
         #expect(draft.step == 1)
@@ -87,7 +87,7 @@ struct AskedQuestionTests {
         draft.pick(0)
         draft.pick(1)
         draft.pick(1)
-        #expect(!draft.continues)
+        #expect(draft.buttonTitle == "Done")
         #expect(sent.texts.isEmpty)
         draft.advance()
         await settle(draft)
@@ -98,15 +98,43 @@ struct AskedQuestionTests {
         let (draft, sent) = draft([store, checks])
         draft.show(1)
         draft.pick(0)
-        #expect(draft.continues)
+        #expect(draft.buttonTitle == "Next")
         draft.advance()
         #expect(draft.step == 0)
-        // The last open question: answering it stays put, ready to send.
+        // The last open question: answering it sends them all.
         draft.pick(1)
-        #expect(draft.step == 0)
-        draft.advance()
         await settle(draft)
         #expect(sent.texts == ["Which store? → Postgres\nWhich checks? → Lint"])
+    }
+
+    @Test func skippingLeavesItToTheAgent() async {
+        let (one, sentOne) = draft([store])
+        #expect(one.buttonTitle == "Skip")
+        one.pressButton()
+        await settle(one)
+        #expect(sentOne.texts == [QuestionDraft.skipped])
+
+        let (two, sentTwo) = draft([store, checks])
+        #expect(two.handle(.skip))
+        #expect(two.step == 1)
+        #expect(sentTwo.texts.isEmpty)
+        two.pick(1)
+        // Ticked answers are not thrown away by the skip key.
+        #expect(!two.handle(.skip))
+        two.pressButton()
+        await settle(two)
+        #expect(sentTwo.texts == ["Which store? → \(QuestionDraft.skipped)\nWhich checks? → Tests"])
+    }
+
+    @Test func aSkippedPartCanStillBeAnswered() async {
+        let (draft, sent) = draft([store, checks])
+        draft.skip()
+        draft.show(0)
+        draft.pick(0)
+        #expect(draft.step == 1)
+        draft.skip()
+        await settle(draft)
+        #expect(sent.texts == ["Which store? → SQLite\nWhich checks? → \(QuestionDraft.skipped)"])
     }
 
     @Test func typedWordsReplaceAPickButAddToAPickAny() {
@@ -131,7 +159,8 @@ struct AskedQuestionTests {
         await settle(draft)
         #expect(draft.phase == .failed)
         #expect(draft.answer.typed == "Neither")
-        draft.advance()
+        #expect(draft.buttonTitle == "Try Again")
+        draft.pressButton()
         await settle(draft)
         #expect(sent.texts == ["Neither", "Neither"])
     }

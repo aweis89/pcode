@@ -35,6 +35,12 @@ final class QuestionShortcut: ObservableObject {
 }
 
 extension QuestionDraft.Key {
+    /// A key held down, which must not answer the questions after this one.
+    @MainActor
+    static func isHeldDown(_ event: NSEvent) -> Bool {
+        event.isARepeat && !(123...126).contains(event.keyCode)
+    }
+
     @MainActor
     init?(_ event: NSEvent) {
         switch event.keyCode {
@@ -44,6 +50,10 @@ extension QuestionDraft.Key {
         case 124: self = .right
         case 36, 76: self = .enter
         default:
+            if event.charactersIgnoringModifiers?.lowercased() == "s" {
+                self = .skip
+                return
+            }
             guard let digit = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return nil }
             self = .digit(digit)
         }
@@ -110,7 +120,7 @@ struct QuestionKeyHints: View {
         if hidden { return [("↩", "Show"), later] }
         // Return picks the highlighted answer, or moves on once there is one.
         let next = draft.highlighted != nil && !typing
-            ? [("↩", "Choose")] : draft.canAdvance ? [("↩", draft.continues ? "Continue" : "Send")] : []
+            ? [("↩", "Choose")] : draft.canAdvance ? [("↩", draft.buttonTitle)] : []
         if typing { return next + [later] }
         let count = min(draft.current.options.count, 9)
         var hints: [(String, String)] = []
@@ -272,6 +282,7 @@ struct SessionQuestionCard: View {
 
     private func handle(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else { return false }
+        if QuestionDraft.Key.isHeldDown(event) { return true }
         switch event.keyCode {
         case 53: fold()
         case 48: keys.typeRequests += 1

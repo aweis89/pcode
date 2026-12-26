@@ -199,6 +199,7 @@ final class QuestionPanel {
                 return true
             }
             guard disclosure.state == .held, editor == nil else { return false }
+            if QuestionDraft.Key.isHeldDown(event) { return true }
             if let other = event.charactersIgnoringModifiers.flatMap({ letter in
                 QuestionStack.others(watcher).listed.first { $0.key == letter.lowercased() }
             }) {
