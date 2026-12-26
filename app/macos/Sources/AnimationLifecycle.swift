@@ -314,13 +314,6 @@ final class RepeatingAnimationController {
         sync()
     }
 
-    /// Reinstalls the animation if currently running (e.g. after layer bounds changed).
-    func restartIfRunning() {
-        guard appliedTier != .stopped else { return }
-        appliedTier = .stopped
-        sync()
-    }
-
     func detach() {
         if let monitor, let token = monitorToken {
             monitor.removeObserver(token)
