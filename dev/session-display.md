@@ -46,7 +46,7 @@ Files, Activity, Apps and Browser are one switcher in the title bar (`PanelSwitc
 - **Apps is there only while the agent has apps open.** The others always are, so Browser can start one.
 - **The panel has one row on top**, the tab's own toolbar, with Expand and Close lying over its end (`PanelControls`).
 - **Side lives above the editor**: it starts a conversation rather than showing the session's work. With the model in the title bar that row comes and goes, so Side goes up with it.
-- The Pane Layout menu is not the place for these. It arranges Sessions, Board and Terminal, and a menu would hide what is running.
+- There is no layout menu. It repeated what a tab's and a pane's own right-click menus have, and was empty without an extension added.
 
 ## The result
 

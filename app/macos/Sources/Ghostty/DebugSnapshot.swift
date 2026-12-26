@@ -98,7 +98,8 @@ enum DebugSnapshot {
             if let image = image(of: contents) {
                 // Terminals use top-left gravity: pixels at contentsScale from the top.
                 let scale = max(layer.contentsScale, 1)
-                let size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+                let size = layer.contentsGravity == .resize ? bounds.size  // A sandboxed app's picture.
+                    : CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
                 ctx.clip(to: bounds)
                 ctx.draw(image, in: CGRect(x: bounds.minX, y: bounds.maxY - size.height,
                                            width: size.width, height: size.height))

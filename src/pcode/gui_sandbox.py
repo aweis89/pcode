@@ -143,6 +143,7 @@ def gui_sandbox_capability(pcode: Any):
             if "paused" not in status:  # An older app: there is no telling when they are done.
                 return format_gui_error(result)
             if action in _INPUT:
+                CONTROL.take_note()  # This says it.
                 return _HANDED_BACK
             result = await pcode.ui.gui_action(action, sent)
         if not result.get("ok"):

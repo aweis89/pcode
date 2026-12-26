@@ -56,8 +56,10 @@ def test_looking_waits_for_the_hand_back(control):
 
 
 def test_a_click_meant_for_what_was_there_before_is_not_made(control):
+    control.report("used")
     app = App(polls=3)
     assert call(app, "gui_click", ref="@g3").startswith("Nothing was done")
+    assert control.take_note() is None  # Said once.
     assert app.done == []
 
 

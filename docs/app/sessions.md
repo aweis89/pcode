@@ -122,7 +122,7 @@ Hover in the gap between panes to reveal the resize handle. Drag to resize or do
 
 Every pane has the same two buttons in its top right corner. The diagonal arrows maximize it, and restore the split when you click them again. The `×` closes the pane and nothing else: sessions and shells keep running. `⌘W` closes the focused pane the same way (in Terminal, it closes the current tab first). It ends a session only when that session is alone in the window.
 
-The top of a pane is its handle. Drag it to the other side, double-click it to maximize, or right-click it for the rest. The layout menu next to the notification bell goes back to a single pane, picks what sits side by side, and swaps or evens out the two sides.
+The top of a pane is its handle. Drag it to the other side, double-click it to maximize, or right-click it for the rest. The right-click menu also swaps or evens out the two sides. To put Board or Terminal beside your sessions, right-click its tab and choose **Open in Split**.
 
 Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1`, `⌃⌥⌘3` and `⌃⌥⌘4`.
 

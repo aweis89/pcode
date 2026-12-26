@@ -62,7 +62,7 @@ enum WindowTitleBarMetrics {
         restoresSplit: Bool = false,
         hasQuickKeys: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 1 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
+        let toggles = CGFloat(1 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 1 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
         return trailingInset + toggles
     }
 
@@ -217,7 +217,7 @@ struct WindowTitleBar: View {
                 }
 
                 Spacer(minLength: 0)
-                // Leftmost, so the layout menu and bell stay put when leaving Sessions removes it.
+                // Leftmost, so the bell stays put when leaving Sessions removes it.
                 if sessionVisible {
                     titleBarToggle(
                         "terminal", active: workspace.isTerminalDrawerMounted,
@@ -230,7 +230,6 @@ struct WindowTitleBar: View {
                     ) { workspace.toggleMaximize(workspace.focusedPane) }
                 }
                 if quickKeys.showsHints { QuickKeysButton(workspace: workspace) }
-                SpaceLayoutMenu(workspace: workspace, spaces: spaces)
                 // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
                 NotificationBell(watcher: workspace.resources.attention.notificationWatcher, workspace: workspace)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
@@ -437,39 +436,6 @@ struct SpaceReorderDrop: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         MainActor.assumeIsolated { Self.active = nil }
         return true
-    }
-}
-
-private struct SpaceLayoutMenu: View {
-    @ObservedObject var workspace: Workspace
-    let spaces: [WorkspaceSurface]
-
-    var body: some View {
-        let layout = workspace.spaceLayout
-        return Menu {
-            Button("Single Pane") { workspace.closeOtherPanes() }
-                .disabled(!workspace.isSplit(workspace.focusedPane))
-            Menu("Side by Side With") {
-                ForEach(spaces.filter { !layout.visible.contains($0) }, id: \.rawValue) { space in
-                    Button(space.rawValue.capitalized) { workspace.splitWith(space) }
-                }
-            }
-            .disabled(spaces.allSatisfy { layout.visible.contains($0) })
-            Divider()
-            Group {
-                Button("Swap Sides") { workspace.swapSpaces() }
-                Button("Equal Widths") { workspace.equalizeSpaces() }
-            }
-            .disabled(!layout.isSplit)
-        } label: {
-            Image(systemName: "rectangle.split.2x1")
-                .font(ChromeStyle.titleBarIconFont)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: WindowTitleBarMetrics.toggleWidth, height: ChromeStyle.titleBarControlHeight)
-        .accessibilityLabel("Pane Layout")
-        .help("Pane Layout")
     }
 }
 
