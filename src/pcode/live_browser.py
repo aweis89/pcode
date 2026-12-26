@@ -247,7 +247,9 @@ class LiveBrowser:
         self._unseen: set[Any] = set()  # Viewers that said the browser isn't on screen.
         self._used_at = time.monotonic()
         self._used_tabs: set[str] = set()  # By either side; the rest are extensions'.
-        self._last_shown = ""
+        self._agents_tabs: set[str] = set()
+        self.front = ""  # The tab the app last showed.
+        self._guarded = threading.Event()  # Pages can't open without `live_passkeys`.
         self._rested: live_browser_rest.Rested | None = None  # Chrome is closed until needed.
         self._resting: asyncio.Task | None = None
         self.reopened = False  # Since the agent last acted.
@@ -285,7 +287,7 @@ class LiveBrowser:
                 started = await self._ensure()
                 if started and self._rested is not None:
                     await self._bring_back()
-                if self._resting is None:
+                if self._resting is None and not self._closed:
                     self._resting = asyncio.create_task(self._rest_when_idle())
                 return started
             except BaseException:
@@ -312,7 +314,10 @@ class LiveBrowser:
         self.process = live_chrome.start(executable, self.profile, agent)
         self.chrome_url = await live_chrome.ready(self.process, self.profile, lambda: self._closed)
         if self._loop is not None:  # On the relay's loop, which lasts as long as the browser.
-            asyncio.run_coroutine_threadsafe(live_passkeys.refuse(self.chrome_url), self._loop)
+            guarded = self._guarded = threading.Event()
+            asyncio.run_coroutine_threadsafe(
+                live_passkeys.refuse(self.chrome_url, guarded.set), self._loop
+            )
         return True
 
     # Closing Chrome while nobody needs it.
@@ -343,26 +348,52 @@ class LiveBrowser:
             await self._stop_chrome()
 
     async def _bring_back(self) -> None:
-        rested, self._rested = self._rested, None
         try:
-            tabs = await live_browser_rest.bring_back(self.chrome_url, rested)
+            await asyncio.to_thread(self._guarded.wait, 5)
+            tabs = await live_browser_rest.bring_back(self.chrome_url, self._rested)
         except Exception as error:  # noqa: BLE001 - a blank browser still works.
-            _log.warning("Could not reopen the browser's pages: %s", error)
+            _log.warning("Could not reopen the browser's pages: %s", type(error).__name__)
             tabs = {}
+        except BaseException:
+            # Stopped half way: without this Chrome, the next start brings everything back.
+            process, self.process = self.process, None
+            if process is not None:
+                process.kill()
+            raise
+        self._rested = None
         self.reopened = True
         self._used_tabs = set(tabs.values())
-        # The app shows this one, and the agent goes on in it.
-        self.control.target = tabs.get(self.control.target) or tabs.get(self._last_shown, "")
+        self._agents_tabs = {tabs[old] for old in self._agents_tabs if old in tabs}
+        self.control.target = tabs.get(self.control.target, "")
+        self.front = tabs.get(self.front) or self.control.target
         self.control.users_tab = ""
 
     async def _stop_chrome(self) -> None:
-        process, self.process = self.process, None
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                await asyncio.to_thread(process.wait, 5)
-            except subprocess.TimeoutExpired:
+        process = self.process
+        if process is None:
+            return
+        try:
+            if process.poll() is None:
+                process.terminate()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    await asyncio.to_thread(process.wait, 5)
+        finally:  # Cancelled too: nobody else would.
+            if process.poll() is None:
                 process.kill()
+            self.process = None
+
+    def for_app(self, *, reveal: bool) -> dict[str, Any]:
+        """What Pcode.app needs to show it: a new Chrome's tabs mean nothing to it yet."""
+        return {
+            "chrome": self.chrome_url,
+            "control": self.control_url,
+            "reveal": reveal,
+            "front": self.front,
+            "tabs": sorted(self._used_tabs),
+        }
+
+    def is_agents(self, target: str) -> bool:
+        return target in self._agents_tabs
 
     async def wait_for_agent_turn(self) -> bool:
         """Return once the user isn't driving; True if they were since the last action."""
@@ -412,6 +443,7 @@ class LiveBrowser:
 
     async def set_target(self, target: str) -> None:
         self._used_tabs.add(target)
+        self._agents_tabs.add(target)
         await self._change(lambda: setattr(self.control, "target", target))
 
     async def answer_next_dialog(self, *, accept: bool, text: str | None = None) -> None:
@@ -443,7 +475,7 @@ class LiveBrowser:
             await self._close()
 
     async def _close(self) -> None:
-        if self._loop is not None and self._stop is not None:
+        if self._loop is not None and self._stop is not None and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(self._stop.set)
         if self._thread is not None:
             await asyncio.to_thread(self._thread.join, 3)
@@ -589,7 +621,7 @@ class LiveBrowser:
                 elif message.get("type") == "shown":
                     self.control.show(str(message.get("target") or ""))
                     if self.control.shown:
-                        self._last_shown = self.control.shown
+                        self.front = self.control.shown
                         self._used_tabs.add(self.control.shown)
                     if self._agent_targets.get(self._users_dialog or "") != self.control.shown:
                         await self._cancel_users_dialog()

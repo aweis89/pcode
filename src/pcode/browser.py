@@ -620,8 +620,9 @@ def _toolset_class():
             """Work in the tab the user was looking at when they sent their message, or in the
             agent's own once Chrome has been closed and reopened."""
             session = self._session
+            afresh = session.page is None
             offered, live.control.offered = live.control.offered, ""
-            if session.page is None:
+            if afresh:
                 offered = offered or live.control.target
             elif offered == live.control.target:
                 return
@@ -629,10 +630,14 @@ def _toolset_class():
                 return
             try:
                 before = await session.ensure_page()
+                found = None
                 for page in list(before.context.pages):
-                    if await self._target_id(page) == offered:
-                        break
-                else:
+                    target = await self._target_id(page)
+                    if target == offered:
+                        found = page
+                    elif afresh and live.is_agents(target) and page not in session.pages:
+                        session.adopt(page)
+                if (page := found) is None:
                     return  # Closed since.
                 if page not in session.pages:
                     session.adopt(page)

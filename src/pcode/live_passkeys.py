@@ -32,8 +32,11 @@ _SCRIPT = """(() => {
 })()"""
 
 
-async def refuse(chrome_url: str) -> None:
-    """Take passkeys away from every page and frame, as each opens, until Chrome goes."""
+async def refuse(chrome_url: str, ready=lambda: None) -> None:
+    """Take passkeys away from every page and frame, as each opens, until Chrome goes.
+
+    `ready` is called once no page can open without that.
+    """
     from websockets.asyncio.client import connect
     from websockets.exceptions import WebSocketException
 
@@ -59,6 +62,8 @@ async def refuse(chrome_url: str) -> None:
             await watch()
             async for raw in socket:
                 event = json.loads(raw)
+                if event.get("id") == 1:
+                    ready()
                 if event.get("method") == "Target.attachedToTarget":
                     session = event["params"]["sessionId"]
                     await call("Page.enable", session)  # Or the script goes with its document.

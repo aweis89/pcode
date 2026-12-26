@@ -12,21 +12,24 @@ from pcode.live_browser_logins import COOKIE_FIELDS, ask
 REST_SECONDS = 30 * 60.0
 CHECK_SECONDS = 60.0
 
-# Whether a page holds something typed. Any filled field counts, saved or not: a framework's
-# fields look the same either way, and leaving Chrome open loses nothing. Not a search box,
-# which a page of results always fills.
+# Whether a frame holds something typed. Any filled field counts, saved or not, on screen or not:
+# a framework's fields look the same either way, and leaving Chrome open loses nothing. Not a
+# search box, which a page of results always fills.
 _TYPED = """(() => {
-  const search = '[type=search], [role=search], [role=searchbox], [role=combobox], [name=q]';
-  const text = ':is(input:not([type]), input[type=text], input[type=email], input[type=url],'
-    + ' input[type=tel], input[type=number], input[type=password], textarea)';
-  const typed = (doc) =>
-    [...doc.querySelectorAll(text)].some((e) =>
-      e.value.trim() && !e.readOnly && !e.disabled && e.checkVisibility() && !e.closest(search)) ||
-    [...doc.querySelectorAll('[contenteditable]:not([contenteditable=false])')].some((e) =>
-      e.innerText.trim() && e.checkVisibility() && !e.closest(search)) ||
-    [...doc.querySelectorAll('input[type=file]')].some((e) => e.files.length) ||
-    [...doc.querySelectorAll('iframe')].some((e) => e.contentDocument && typed(e.contentDocument));
-  return typed(document);
+  const search = '[type=search], [role=search], [role=searchbox], [name=q]';
+  const other = ['hidden', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range',
+    'color'];
+  const filled = (e) => {
+    if (e.closest(search)) return false;
+    if (e.localName === 'input' && other.includes(e.type)) return false;
+    if (e.type === 'file') return e.files.length > 0;
+    if (e.localName === 'input' || e.localName === 'textarea')
+      return !!e.value.trim() && !e.readOnly && !e.disabled;
+    return e.isContentEditable && !!e.innerText.trim();
+  };
+  const typed = (root) => [...root.querySelectorAll('*')].some(
+    (e) => filled(e) || (e.shadowRoot && typed(e.shadowRoot)));
+  return document.designMode === 'on' || typed(document);
 })()"""
 
 
@@ -48,10 +51,12 @@ async def look(chrome_url: str, ours: set[str]) -> Rested | None:
     rested = Rested(cookies=stored["cookies"])
     for target in listed["targetInfos"]:
         url, kind = target["url"], target["type"]
-        if kind not in ("page", "iframe") or url.startswith(("chrome", "about:", "edge")):
-            continue  # Blank, or an extension's own.
+        if kind not in ("page", "iframe") or url.startswith(("chrome", "edge")):
+            continue
         if kind == "page" and target["targetId"] not in ours and not target.get("openerId"):
             continue
+        if url.startswith("about:") and not target.get("openerId"):
+            continue  # Blank. In a popup, whatever opened it may have filled it in.
         if not url.startswith(("http://", "https://", "file:")):
             return None  # Made by a script, so its address leads nowhere.
         if await _typed(chrome_url, target["targetId"]):
@@ -63,10 +68,24 @@ async def look(chrome_url: str, ours: set[str]) -> Rested | None:
 
 async def _typed(chrome_url: str, target: str) -> bool:
     page = chrome_url.partition("/devtools/")[0] + f"/devtools/page/{target}"
-    params = {"expression": _TYPED, "returnByValue": True}
-    # One that can't answer (a dialog holds it, say) can't be called safe either.
-    (reply,) = await ask(page, ("Runtime.evaluate", params), seconds=5)
-    return reply["result"].get("value") is not False
+    # Each frame by itself: a page can't look into those of another origin. One that can't
+    # answer (a dialog holds it, say) can't be called safe either, and ends the look.
+    (tree,) = await ask(page, ("Page.getFrameTree", {}), seconds=5)
+    frames = [tree["frameTree"]]
+    for frame in frames:
+        frames.extend(frame.get("childFrames", ()))
+        (world,) = await ask(
+            page, ("Page.createIsolatedWorld", {"frameId": frame["frame"]["id"]}), seconds=5
+        )
+        params = {
+            "expression": _TYPED,
+            "returnByValue": True,
+            "contextId": world["executionContextId"],
+        }
+        (reply,) = await ask(page, ("Runtime.evaluate", params), seconds=5)
+        if reply["result"].get("value") is not False:
+            return True
+    return False
 
 
 async def bring_back(chrome_url: str, rested: Rested) -> dict[str, str]:
@@ -79,7 +98,7 @@ async def bring_back(chrome_url: str, rested: Rested) -> dict[str, str]:
     restored = [("Storage.setCookies", {"cookies": [cookie]}) for cookie in cookies]
     pages = [("Target.createTarget", {"url": url}) for _, url in rested.pages]
     blank = await ask(chrome_url, ("Target.getTargets", {}))
-    replies = await ask(chrome_url, *restored, *pages, strict=False)
+    replies = await ask(chrome_url, *restored, *pages, strict=False, seconds=60)
     opened = {
         old: reply["targetId"]
         for (old, _), reply in zip(rested.pages, replies[len(cookies) :], strict=True)

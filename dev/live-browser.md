@@ -78,8 +78,9 @@ relay, the profile and the addresses of its pages stay, and `ensure` starts it a
   again after. They are held in memory only.
 - Any filled field keeps it open, bar a search box: frameworks keep `defaultValue` in step with
   what is typed, so an edited field can't be told from an untouched one.
-- Tabs get new ids. The agent's own is mapped to the new one, and `adopt_offered_tab` takes it,
-  since Playwright's page went with the old Chrome. Its next result says the pages reloaded.
+- Tabs get new ids. The agent's own are mapped to the new ones, and `adopt_offered_tab` takes
+  them, since Playwright's pages went with the old Chrome. Its next result says they reloaded.
+  The app is told which tabs are ours and which to show (`for_app`). `sessionStorage` is lost.
 - To the app it is a browser that closed: **Browser** in the title bar asks for it again.
 
 ## Saved logins

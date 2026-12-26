@@ -4,9 +4,9 @@ A real Chrome that you and the session's agent share, beside the conversation. P
 `⌥⌘L`, click **Browser** in the title bar, or type `/browser` to show it, and again to put it away. It
 keeps running while hidden. Close its last tab or choose **… > Quit Browser** to end it.
 
-Hidden and unused for 30 minutes, it closes to free memory. The next time you or the agent needs
-it, it opens again on the same pages, still signed in. It stays open while a page has something
-typed in a form, or while you have it.
+Hidden and unused for 30 minutes, it closes to free memory. Click **Browser**, or let the
+agent use it, and it opens again on the same pages. They load afresh, and you stay signed in to
+nearly every site. It stays open while a page has something typed in a form, or while you have it.
 
 - **Start from what's running:** a new tab lists the dev servers on your Mac, this
   project's first.

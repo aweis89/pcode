@@ -69,7 +69,9 @@ final class SessionPane: ObservableObject, Identifiable {
         }
         if liveBrowser?.matches(chrome: chrome, control: control) != true {
             liveBrowser?.close()
-            let browser = LiveBrowser(chrome: chrome, control: control)
+            let browser = LiveBrowser(
+                chrome: chrome, control: control, front: params["front"] as? String ?? "",
+                tabs: params["tabs"] as? [String] ?? [])
             browser.onPicked = { [weak self] draft in self?.composer.insert(draft) }
             browser.onHandedBack = { [weak self] in MainActor.assumeIsolated { self?.onLiveHandedBack?() } }
             browser.onLastTabClosed = { [weak self] in self?.quitLiveBrowser() }

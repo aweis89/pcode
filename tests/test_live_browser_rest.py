@@ -32,7 +32,12 @@ async def live(monkeypatch, tmp_path):
         return {"old": "new"}
 
     monkeypatch.setattr(live_browser_rest, "look", look)
+
+    async def refuse(url, ready):
+        ready()
+
     monkeypatch.setattr(live_browser_rest, "bring_back", bring_back)
+    monkeypatch.setattr("pcode.live_passkeys.refuse", refuse)
     browser = LiveBrowser()
     await browser.ensure()
     yield browser
@@ -114,8 +119,10 @@ async def test_use_that_begins_during_the_look_wins(live, monkeypatch):
 )
 async def test_what_can_be_brought_back(monkeypatch, url, typed, kept):
     async def chrome_says(address, *commands, **_):
-        if commands[0][0] == "Runtime.evaluate":
+        if commands[0][0].startswith("Page."):
             assert address == "ws://127.0.0.1:9/devtools/page/t"
+            return [{"frameTree": {"frame": {"id": "f"}}, "executionContextId": 1}]
+        if commands[0][0] == "Runtime.evaluate":
             return [{"result": {} if typed is None else {"value": typed}}]
         return [
             {"targetInfos": [{"targetId": "t", "type": "page", "url": url}]},
@@ -129,6 +136,8 @@ async def test_what_can_be_brought_back(monkeypatch, url, typed, kept):
 
 async def test_a_tab_only_an_extension_opened_is_left_to_it(monkeypatch):
     async def chrome_says(address, *commands, **_):
+        if commands[0][0].startswith("Page."):
+            return [{"frameTree": {"frame": {"id": "f"}}, "executionContextId": 1}]
         if commands[0][0] == "Runtime.evaluate":
             return [{"result": {"value": False}}]
         tab = {"type": "page", "url": "https://a.example/"}
@@ -140,14 +149,49 @@ async def test_a_tab_only_an_extension_opened_is_left_to_it(monkeypatch):
     assert found.pages == [("popup", "https://a.example/")]
 
 
-async def test_the_app_comes_back_to_the_tab_it_last_showed(live):
+async def test_the_app_comes_back_to_the_tab_it_last_showed_and_the_agent_leaves_it(live):
     async with connect(live.control_url) as viewer:
         await viewer.send(json.dumps({"type": "shown", "target": "old"}))
-        await viewer.send(json.dumps({"type": "shown", "target": ""}))
         await ask(viewer, id=1, type="take", held=False)
-    await live._rest()
+        live.control.release()
+        await viewer.send(json.dumps({"type": "visible", "on": False}))
+        await ask(viewer, id=2, type="take", held=False)
+        live.control.release()
+        await live._rest()
+    assert not live.running
     await live.ensure()
-    assert live.control.target == "new"
+    shown = live.for_app(reveal=True)
+    assert shown["front"] == "new" and shown["tabs"] == ["new"]
+    assert live.control.target == "" and not live.is_agents("new")
+
+
+async def test_a_reopen_cut_short_is_done_again(live, monkeypatch):
+    real, begun = live_browser_rest.bring_back, asyncio.Event()
+
+    async def slow(url, rested):
+        begun.set()
+        await asyncio.sleep(60)
+
+    await live._rest()
+    monkeypatch.setattr(live_browser_rest, "bring_back", slow)
+    starting = asyncio.create_task(live.ensure())
+    await begun.wait()
+    starting.cancel()
+    await asyncio.wait({starting})
+    assert not live.running
+    monkeypatch.setattr(live_browser_rest, "bring_back", real)
+    assert await live.ensure() is True and live.reopened
+
+
+async def test_closing_during_the_rest_leaves_no_chrome(live, monkeypatch):
+    process, asked = live.process, asyncio.Event()
+    monkeypatch.setattr(process, "terminate", asked.set)  # One slow to quit.
+    monkeypatch.setattr(live_browser_rest, "CHECK_SECONDS", 0)
+    live._resting.cancel()
+    live._resting = asyncio.create_task(live._rest_when_idle())
+    await asked.wait()
+    await live.close()
+    process.wait(5)
 
 
 async def test_session_cookies_come_back_without_an_expiry(monkeypatch):

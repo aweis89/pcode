@@ -40,8 +40,7 @@ async def _open(controller) -> None:
         STATE.open()
         await STATE.arm()
         await STATE.ensure_chrome()
-        params = {"chrome": live.chrome_url, "control": live.control_url, "reveal": True}
-        shown = await action("live_open", params)
+        shown = await action("live_open", live.for_app(reveal=True))
         if not (isinstance(shown, dict) and shown.get("ok")):
             raise RuntimeError(str((shown or {}).get("error") or "Could not show the browser."))
     except Exception:

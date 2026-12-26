@@ -130,9 +130,7 @@ async def _start(pcode, *, acting: bool = False) -> None:
 async def _show_live(pcode, *, reveal: bool) -> str | None:
     """Point Pcode.app at the live browser; why it couldn't, or None."""
     live = STATE.live
-    result = await pcode.ui.browser_action(
-        "live_open", {"chrome": live.chrome_url, "control": live.control_url, "reveal": reveal}
-    )
+    result = await pcode.ui.browser_action("live_open", live.for_app(reveal=reveal))
     return _refusal(result)
 
 
@@ -362,6 +360,8 @@ def _capability(pcode, toolset):
             return worker is not None and (notif.messages_sent() != sent or bool(worker.inbox))
 
         await _start(pcode)
+        if STATE.session.page is None:  # Its own page, if Chrome was closed meanwhile.
+            await toolset.adopt_offered_tab(STATE.live)
         if STATE.session.page is None:
             await toolset.navigate("about:blank")
         try:
@@ -403,11 +403,7 @@ def _capability(pcode, toolset):
                         "The browser stopped before the user was done. Open the page and ask again."
                     )
                 if asking is None:
-                    params = {
-                        "chrome": live.chrome_url,
-                        "control": live.control_url,
-                        "reveal": True,
-                    }
+                    params = live.for_app(reveal=True)
                     asking = asyncio.create_task(pcode.ui.browser_action("live_request", params))
                 elif asking.done():
                     if error := _refusal(asking.result()):

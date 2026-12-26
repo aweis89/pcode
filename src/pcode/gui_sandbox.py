@@ -150,7 +150,7 @@ def gui_sandbox_capability(pcode: Any):
             return format_gui_error(result)
         if action in _LOOKS:
             CONTROL.looked()
-        else:
+        elif action != "record":  # Collecting one works even while the user has the apps.
             CONTROL.acted()
         return result
 

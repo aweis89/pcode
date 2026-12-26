@@ -127,7 +127,8 @@ final class LiveBrowser: ObservableObject {
     @Published private(set) var stats = ""
 
     /// Tabs either of us opened. Chrome's extensions open some of their own (`strayPages`).
-    private var ours: Set<String> = []
+    private var ours: Set<String>
+    private let front: String
 
     /// The tabs worth listing. A blank one is only worth it while it is on screen.
     var listedPages: [Page] {
@@ -193,9 +194,13 @@ final class LiveBrowser: ObservableObject {
     private let decoder = LiveBrowserFrameDecoder()
     private var meter = LiveBrowserMeter()
 
-    init(chrome: URL, control: URL) {
+    /// `front` and `tabs` are what the host brought back in a Chrome it had closed: the tab to
+    /// show first, and those that are ours rather than an extension's.
+    init(chrome: URL, control: URL, front: String = "", tabs: [String] = []) {
         chromeURL = chrome
         controlURL = control
+        self.front = front
+        ours = Set(tabs)
         surface.browser = self
         decoder.onFrame = { [weak self] image in self?.show(image) }
     }
@@ -229,7 +234,7 @@ final class LiveBrowser: ObservableObject {
     /// last looked: it may have restarted since.
     private func showFirstPage() {
         guard shownID == nil, status != .closed else { return }
-        let first = pages.first { $0.id == agentPageID } ?? pages.first(where: \.isBlank) ?? pages.first
+        let first = pages.first { $0.id == front } ?? pages.first { $0.id == agentPageID } ?? pages.first(where: \.isBlank) ?? pages.first
         if let first { attach(first.id) } else { newTab() }
     }
 
