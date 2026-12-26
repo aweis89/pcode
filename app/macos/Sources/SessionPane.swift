@@ -177,6 +177,8 @@ final class SessionPane: ObservableObject, Identifiable {
     /// A new native session nothing has been sent from yet (`BlankPane`): it shows
     /// the empty-pane block and is listed as a draft. Once false, it stays false.
     @Published private(set) var isBlank = false
+    /// Its unread reply was read since it was opened (`Workspace.settleReadSessions`).
+    var readThisVisit = false
     private var blankSubscription: AnyCancellable?
     /// Called when `isBlank` turns false, so the sidebar regroups the row.
     var onBlankEnded: (() -> Void)?

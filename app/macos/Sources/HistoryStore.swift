@@ -563,10 +563,19 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    /// The user's own decision. It keeps what was delivered, so that can't undo a reopening.
-    func setDone(_ done: Bool, sessionID: String, needsAction: Bool = false, now: Date = Date()) {
+    /// Settings' choice, off unless turned on: a verified delivery marks its session done.
+    /// Landed work isn't the same as an answer the user has finished with.
+    static let doneWhenDeliveredKey = "PCodeWorkspaceDoneWhenDelivered"
+    /// Settings' choice, off unless turned on: leaving a reply that was just read marks its
+    /// session done (`Workspace.settleReadSessions`).
+    static let doneAfterReadingKey = "PCodeWorkspaceDoneAfterReading"
+
+    /// The user's own decision, or `automatic` when a setting made it. It keeps what was delivered, so that can't undo a reopening.
+    func setDone(
+        _ done: Bool, sessionID: String, needsAction: Bool = false, automatic: Bool = false, now: Date = Date()
+    ) {
         doneMarks[sessionID] = DoneMark(
-            done: done, at: now, turns: savedTurns(sessionID), needsAction: needsAction,
+            done: done, at: now, turns: savedTurns(sessionID), automatic: automatic, needsAction: needsAction,
             delivery: doneMarks[sessionID]?.delivery)
     }
 
@@ -577,7 +586,7 @@ final class HistoryStore: ObservableObject {
     }
 
     /// Follow what a check of each session's change found: whether a mark's session already
-    /// needed the user, and changes verified as delivered.
+    /// needed the user, and, if the user chose so, changes verified as delivered.
     func reviewed(_ items: some Sequence<ReviewItem>) {
         var marks = doneMarks
         for item in items {
@@ -585,7 +594,8 @@ final class HistoryStore: ObservableObject {
                 marks[item.id]?.needsAction = item.snapshot.status.needsAction
             }
         }
-        for item in items where item.snapshot.status == .done && item.snapshot.source != .session {
+        let marksDelivered = UserDefaults.standard.bool(forKey: Self.doneWhenDeliveredKey)
+        for item in items where marksDelivered && item.snapshot.status == .done && item.snapshot.source != .session {
             // Not loaded yet: the next check tries again.
             guard historyByID[item.id] != nil, marks[item.id]?.delivery != item.changeKey else { continue }
             let date = item.snapshot.changedAt.map(Date.init(timeIntervalSince1970:)) ?? item.checkedAt

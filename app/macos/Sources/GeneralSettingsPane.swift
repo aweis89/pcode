@@ -10,6 +10,8 @@ struct GeneralSettingsPane: View {
 
     @State private var sandboxDefaultOn: Bool = SandboxState.fromPreferences().defaultEnabled
     @State private var doneAfterDays: Int = HistoryStore.savedDoneAfterDays
+    @AppStorage(HistoryStore.doneWhenDeliveredKey) private var doneWhenDelivered = false
+    @AppStorage(HistoryStore.doneAfterReadingKey) private var doneAfterReading = false
     @State private var menuBarItem: Bool = StatusMenu.isEnabled
     @State private var conductorModel: String = Conductor.loadModel()
     @State private var conductorEffort: String = Conductor.loadEffort()
@@ -49,6 +51,24 @@ struct GeneralSettingsPane: View {
                     HistoryStore.saveDoneAfterDays(
                         next, open: WorkspaceController.existing?.workspace.resources.sessionHistory)
                 }
+                Toggle(isOn: $doneWhenDelivered) {
+                    SettingLabel(
+                        "Mark done when delivered",
+                        detail: "Moves a session to Done once its change is verified as delivered, such as "
+                            + "a merged pull request, even if you haven't read the reply.")
+                }
+                .settingsAnchor("general.doneWhenDelivered")
+                .onChange(of: doneWhenDelivered) { _, on in
+                    guard on, let resources = WorkspaceController.existing?.workspace.resources else { return }
+                    resources.sessionHistory.reviewed(resources.reviewItems.values)
+                }
+                Toggle(isOn: $doneAfterReading) {
+                    SettingLabel(
+                        "Mark done after reading",
+                        detail: "Moves a session to Done when you read its unread reply and then switch to "
+                            + "another session. Pinned sessions, drafts and anything that needs you stay.")
+                }
+                .settingsAnchor("general.doneAfterReading")
             }
 
             Section {

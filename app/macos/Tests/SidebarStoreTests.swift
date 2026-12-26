@@ -229,6 +229,43 @@ struct SidebarStoreTests {
         }
     }
 
+    /// Mark done after reading: off by default, and then only once the reader leaves.
+    @Test func leavingAReadReplyMarksItDoneOnlyWhenTurnedOn() throws {
+        let key = HistoryStore.doneAfterReadingKey, saved = UserDefaults.standard.object(forKey: key)
+        let fixture = try Fixture(mode: .todo)
+        defer {
+            UserDefaults.standard.set(saved, forKey: key)
+            fixture.tearDown()
+        }
+        let (workspace, history) = (fixture.workspace, fixture.workspace.resources.sessionHistory)
+        let (pane, other) = (fixture.panes[0], fixture.panes[1])
+        let id = try #require(pane.sessionID)
+        defer {
+            history.setStarred(false, sessionID: id)
+            history.forgetDone([id])
+        }
+        func visit(read: Bool = true) {
+            workspace.selected = pane.id
+            pane.readThisVisit = read
+            #expect(history.doneMarks[id] == nil)
+            workspace.selected = other.id
+            #expect(!pane.readThisVisit)
+        }
+        UserDefaults.standard.removeObject(forKey: key)
+        visit()
+        #expect(history.doneMarks[id] == nil)
+
+        UserDefaults.standard.set(true, forKey: key)
+        visit(read: false)
+        #expect(history.doneMarks[id] == nil)
+        history.setStarred(true, sessionID: id)
+        visit()
+        #expect(history.doneMarks[id] == nil)
+        history.setStarred(false, sessionID: id)
+        visit()
+        #expect(history.doneMarks[id]?.done == true && history.doneMarks[id]?.automatic == true)
+    }
+
     @Test func windowChangesTheListDoesNotDrawLeaveItAlone() async throws {
         let fixture = try Fixture(mode: .status)
         let workspace = fixture.workspace
