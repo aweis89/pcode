@@ -1053,9 +1053,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         mountedViews[id]
     }
 
-    /// Whether `row` is still waiting for its turn to be shown, or part way through it.
+    /// Whether `row` is waiting behind a curtain for its turn to be shown, or part way through
+    /// it. Not one whose words are swept in, which hides nothing else in the row.
     func isUncovering(_ row: NSView) -> Bool {
-        mountedViews.contains { $0.value === row && reveals.state(of: $0.key) != nil }
+        mountedViews.contains { $0.value === row && reveals.state(of: $0.key)?.style == .curtain }
     }
 
     func item(withID id: String) -> TranscriptItem? {

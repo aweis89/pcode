@@ -148,6 +148,7 @@ import Testing
     /// A picture arriving holds a quiet panel until it is decoded, and nothing below it moves.
     /// One already in the answer, as after scrolling back, has no panel to fade.
     @Test func onlyAnArrivingPictureHoldsAPlaceholder() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
         func placeholders(_ doc: TranscriptDocumentView, _ id: String) throws -> (MarkdownImageButton, Int) {
             let row = try #require(doc.mountedRow(forItemID: id) as? ProseRowView)
             let button = try #require(row.imageButtons.first)
@@ -178,6 +179,28 @@ import Testing
         #expect(button.image != nil)
         #expect(!button.subviews.contains { $0 is MediaPlaceholder })
         #expect(doc.layoutEngine.entries[index + 1].yOffset == below)
+    }
+
+    @Test func aPictureStaysPutWhenAnotherIsWrittenAfterIt() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try png("one.png", width: 40, height: 40)
+        _ = try png("two.png", width: 60, height: 40)
+        let (scroll, doc) = transcript(["- ![One](one.png)"])
+        defer { withExtendedLifetime(scroll) {} }
+        func update(_ markdown: String) {
+            doc.upsertItem(TranscriptItem(
+                id: "p0", payload: .prose(markdown: markdown, referenceDefinitions: "", copyMarkdown: nil)), reveal: false)
+            doc.layoutSubtreeIfNeeded()
+        }
+        let row = try #require(doc.mountedRow(forItemID: "p0") as? ProseRowView)
+        let first = try #require(row.imageButtons.first)
+        update("- ![One](one.png)\n- ![Two](two.png)")
+        #expect(row.imageButtons.map(\.file.lastPathComponent) == ["one.png", "two.png"])
+        #expect(row.imageButtons.first === first)
+        update("- ![Two](two.png)")
+        #expect(row.imageButtons.map(\.file.lastPathComponent) == ["two.png"])
+        #expect(first.superview == nil)
+        #expect(row.subviews.filter { $0 is MarkdownImageButton }.count == 1)
     }
 
     @Test func askingNamesTheFileAndTheMoment() throws {
