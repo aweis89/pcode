@@ -132,6 +132,14 @@ import Testing
         }
         #expect(try press(124))
         #expect(viewer.shown.file.path == second.path)
+        // A click the document has no use for stays in the large view.
+        viewer.layoutSubtreeIfNeeded()
+        let stage = try #require(viewer.shown.view)
+        viewer.mouseDown(with: try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: stage.convert(CGPoint(x: stage.bounds.midX, y: stage.bounds.midY), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)))
+        #expect(WorkspacePreview.active(in: window) === preview)
         // Escape has to work over a document too, which takes the keyboard.
         #expect(try press(53))
         #expect(WorkspacePreview.active(in: window) == nil)

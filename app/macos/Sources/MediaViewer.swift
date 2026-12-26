@@ -243,7 +243,13 @@ final class MediaViewer: NSView {
             width: size.width, height: size.height)
     }
 
-    override func mouseDown(with event: NSEvent) { onDismiss() }
+    override func mouseDown(with event: NSEvent) {
+        // Players and documents pass on clicks they don't use, and a missed trim handle is not
+        // a click outside. A picture only passes on the ones beside it.
+        let point = convert(event.locationInWindow, from: nil)
+        if let stage, !(stage is ZoomView), stage.frame.contains(point) { return }
+        onDismiss()
+    }
     override func cancelOperation(_ sender: Any?) { onDismiss() }
     override func scrollWheel(with event: NSEvent) {}
 
