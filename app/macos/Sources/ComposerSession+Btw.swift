@@ -286,8 +286,7 @@ extension ComposerSession {
     /// for the request. Nothing is sent.
     func referenceBtwInNewSession(_ thread: String) {
         guard let reference = Self.btwReference(
-            to: asideList.compactMap(AsideState.init(json:)).filter { $0.thread == thread },
-            sessionID: state.sessionID)
+            to: asideList.compactMap(AsideState.init(json:)).filter { $0.thread == thread })
         else { return showToast("This side thread isn't saved yet.") }
         guard let composer = onNewSession?() else { return }
         // Asked for first: `replaceText` does nothing before the editor is made.
@@ -299,14 +298,15 @@ extension ComposerSession {
 
     /// Where another session finds a side thread: its saved turns, for `read_session`. A
     /// quoted line, where the host looks for no `$model` or `+effort` in the question.
-    /// Nil until the thread has an answer in a saved session.
-    static func btwReference(to asides: [AsideState], sessionID: String) -> String? {
+    /// The session is the one the thread began in, which `/new` may have replaced here since.
+    /// Nil until an answer is saved; one asked before the first turn never is.
+    static func btwReference(to asides: [AsideState]) -> String? {
         let turns = asides.filter {
-            !$0.isRunning && !$0.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            $0.recorded && !$0.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        guard !sessionID.isEmpty, let first = asides.first, !turns.isEmpty else { return nil }
+        guard let first = asides.first, !first.conversation.isEmpty, !turns.isEmpty else { return nil }
         let ids = turns.map { "`\($0.id)`" }.joined(separator: ", ")
-        return "> Side thread “\(BtwDrawerContent.excerpt(first.question))” from session `\(sessionID)`. "
+        return "> Side thread “\(BtwDrawerContent.excerpt(first.question))” from session `\(first.conversation)`. "
             + "Read it first with `read_session`, \(turns.count == 1 ? "turn" : "turns in order") \(ids)."
     }
 

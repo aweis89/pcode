@@ -2236,6 +2236,8 @@ class SessionHost:
             "queued": list(aside.queued),
             # Whether it can be followed up: a reply held here, or a saved node.
             "replied": aside.continuable,
+            # Whether another session can read it in `conversation`'s journal.
+            "recorded": aside.recorded,
             "read": aside.read,
         }
 

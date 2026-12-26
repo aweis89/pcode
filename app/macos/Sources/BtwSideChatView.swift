@@ -437,7 +437,7 @@ struct BtwSideChatCard: View {
             } label: {
                 Label("Reference in new session", systemImage: "square.and.pencil")
             }
-            .disabled(!hasSettledAnswer)
+            .disabled(ComposerSession.btwReference(to: asides) == nil)
 
             Button {
                 session.copyBtwAnswer(model.thread)

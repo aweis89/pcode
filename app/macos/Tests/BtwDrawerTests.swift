@@ -231,14 +231,16 @@ struct BtwDrawerTests {
     @Test func referenceGoesInANewSessionsDraftUnsent() {
         let session = ComposerSession(
             directory: FileManager.default.temporaryDirectory.path,
-            resumeSessionID: "saved-1", launchHostID: "deadbeef", existingHostID: "deadbeef")
+            resumeSessionID: "after-new", launchHostID: "deadbeef", existingHostID: "deadbeef")
         let fresh = Self.openSession()
         defer { session.stop(); fresh.stop() }
         session.asideOrder = ["a1", "b1", "a2"]
         session.asides = [
-            "a1": Self.stateJSON(["id": "a1", "thread": "t1", "question": "Why $openai:gpt-5?\nMore", "answer": "So."]),
+            "a1": Self.stateJSON(["id": "a1", "thread": "t1", "question": "Why $openai:gpt-5?\nMore", "answer": "So.",
+                                  "conversation": "saved-1", "recorded": true]),
             "b1": Self.stateJSON(["id": "b1", "thread": "t2", "question": "Other?", "answer": "No."]),
-            "a2": Self.stateJSON(["id": "a2", "thread": "t1", "question": "And?", "answer": "Then."]),
+            "a2": Self.stateJSON(["id": "a2", "thread": "t1", "question": "And?", "answer": "Then.",
+                                  "conversation": "", "recorded": true]),
         ]
         session.onNewSession = { fresh }
         session.referenceBtwInNewSession("t1")
@@ -249,14 +251,18 @@ struct BtwDrawerTests {
     }
 
     @Test func referenceNeedsASavedAnswer() throws {
-        let answered = try #require(AsideState(json: Self.stateJSON(["id": "a", "answer": "Yes."])))
+        let saved = try #require(AsideState(json: Self.stateJSON([
+            "id": "a", "answer": "Yes.", "conversation": "s", "recorded": true,
+        ])))
+        // Answered, but asked before the session's first turn.
+        var unsaved = saved
+        unsaved.recorded = false
         let running = try #require(AsideState(json: Self.stateJSON(["id": "b", "status": "running", "answer": "Par"])))
-        let empty = try #require(AsideState(json: Self.stateJSON(["id": "c", "status": "failed", "answer": ""])))
-        #expect(ComposerSession.btwReference(to: [answered], sessionID: "") == nil)
-        #expect(ComposerSession.btwReference(to: [], sessionID: "s") == nil)
-        #expect(ComposerSession.btwReference(to: [running, empty], sessionID: "s") == nil)
-        let reference = try #require(
-            ComposerSession.btwReference(to: [answered, empty, running], sessionID: "s"))
+        let empty = try #require(AsideState(json: Self.stateJSON(["id": "c", "status": "failed", "answer": "", "recorded": true])))
+        #expect(ComposerSession.btwReference(to: []) == nil)
+        #expect(ComposerSession.btwReference(to: [unsaved]) == nil)
+        #expect(ComposerSession.btwReference(to: [running, empty]) == nil)
+        let reference = try #require(ComposerSession.btwReference(to: [saved, empty, running]))
         #expect(reference.hasSuffix("`read_session`, turn `a`."))
     }
 

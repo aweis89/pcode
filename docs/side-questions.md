@@ -154,7 +154,9 @@ In Pcode.app, choose **Reference in new session** from the drawer's `⋯` menu t
 take a side thread somewhere fresh. It opens a new session in the same project
 with a pointer to the thread in the composer. Type your request above it and
 send: the new session's agent reads the thread from the saved session. The
-original conversation and its side thread stay as they are.
+original conversation and its side thread stay as they are. The item is dimmed
+until the thread has a saved answer; a thread asked before the conversation's
+first turn is never saved.
 
 ### Saved with the session
 

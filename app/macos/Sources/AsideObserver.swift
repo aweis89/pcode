@@ -19,6 +19,10 @@ struct AsideState: Equatable {
     var thread = ""
     var bridged = ""
     var read = false
+    /// The session a thread's first question was asked in; empty for its follow-ups.
+    var conversation = ""
+    /// Saved in that session's journal, so another session can read it.
+    var recorded = false
     /// Follow-ups sent while it runs: steering its next model request, or waiting for it to end.
     var steers: [String] = []
     var queued: [String] = []
@@ -60,6 +64,8 @@ struct AsideState: Equatable {
         thread = text("thread")
         bridged = text("bridged")
         read = (json["read"] as? Bool) ?? false
+        conversation = text("conversation")
+        recorded = (json["recorded"] as? Bool) ?? false
         steers = (json["steers"] as? [String]) ?? []
         queued = (json["queued"] as? [String]) ?? []
     }
