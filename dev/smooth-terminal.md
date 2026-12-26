@@ -28,6 +28,23 @@ The `smooth_scroll` setting is `off` by default. On `auto`, pcode asks the
 terminal at launch (`ESC _ smooth;? ESC \`) and glides only if it answers with
 a protocol version it knows, so other terminals are unaffected.
 
+## kitty
+
+kitty after 0.51.1 has its own protocol, [OSC 2254](https://github.com/kovidgoyal/kitty/blob/master/docs/smooth-scrolling-protocol.rst).
+It scrolls a region by pixels only when told to, so pcode runs the animation
+itself (`src/pcode/conveyor.py`), with Glide's motion but not its edge fades or
+reveals. The same `smooth_scroll = auto` turns it on.
+
+- It must stay off the event loop: 30 ms of work per batch there froze about 7%
+  of frames, and a second thread alone still wobbled until Python's switch
+  interval came down from 5 ms.
+- Measured frame by frame it is as even as Glide locally and on a good SSH
+  link. Packet loss breaks it (1% froze about 15% of frames), since a lost
+  packet holds up every step behind it.
+- An editor that grows a row still jumps the text by that row.
+- kitty draws nothing while its window is hidden or on a display that is not
+  being captured, so an empty frame capture says nothing about pcode.
+
 ## Trying it
 
 ```sh

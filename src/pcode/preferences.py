@@ -694,7 +694,7 @@ SETTINGS = {
         "off",
         ("auto", "off"),
         description="Experimental: glide new rows into view; auto uses it in terminals that "
-        "answer for it (a patched Ghostty) and needs paced_scrollback not off",
+        "answer for it (kitty after 0.51.1, a patched Ghostty) and needs paced_scrollback not off",
     ),
     # Read at launch. Needs Glide's reader mode (protocol 10), which
     # the smooth_scroll probe asks after. Off by default: a park puts the

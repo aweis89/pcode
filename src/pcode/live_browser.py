@@ -304,7 +304,7 @@ class LiveBrowser:
             return False
         await asyncio.to_thread(sweep_stale, live_root())
         self._executable = executable = live_chrome.executable(self._app)
-        self.managed = live_chrome.managed(executable)
+        self.managed = await asyncio.to_thread(live_chrome.managed, executable)
         if self.logins is not None and not self.profile.exists():
             self.profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             await self.logins.copy_to(self.profile)

@@ -47,6 +47,8 @@ _ambiguous_wide: bool | None = None
 _cursor_row: int | None = None
 # The smooth-scroll protocol version the terminal reported; None if it didn't.
 _glide_protocol: int | None = None
+# Whether it scrolls regions by pixels when told to (kitty; `pcode.conveyor`).
+_conveyor: bool = False
 # The drawer protocol the startup probe heard (`pcode.drawer`), or None.
 _drawer_protocol: int | None = None
 # The overlay popup protocol it heard (`pcode.popup_surface`), or None.
@@ -81,6 +83,11 @@ def glide_supported() -> bool:
         _glide_protocol is not None
         and smooth_scroll.MIN_PROTOCOL <= _glide_protocol <= smooth_scroll.PROTOCOL
     )
+
+
+def conveyor_supported() -> bool:
+    """Whether the startup probe found a terminal pcode can scroll by pixels itself (kitty)."""
+    return _conveyor
 
 
 def marks_supported() -> bool:
@@ -261,7 +268,7 @@ def _query_background(
     probe_drawer: bool = False,
     probe_kitty: bool = False,
 ) -> str | None:
-    global _unanswered_cprs, _cursor_row, _glide_protocol, _kitty_graphics
+    global _unanswered_cprs, _cursor_row, _glide_protocol, _kitty_graphics, _conveyor
     _cursor_row = None
     if probe_kitty:
         _kitty_graphics = None
@@ -281,8 +288,11 @@ def _query_background(
     # fallback serves `--print`, which lays nothing out.
     probe_width = probe_width and handle is None
     probe_cursor = (probe_cursor and not probe_width) and handle is None
-    from pcode import drawer, smooth_scroll
+    from pcode import conveyor, drawer, smooth_scroll
 
+    conveyor_query = (
+        conveyor.QUERY if probe_glide and handle is None and conveyor.maybe_kitty() else b""
+    )
     # Only Ghostty is asked for either: see `drawer.maybe_ghostty`.
     glide_query = (
         smooth_scroll.QUERY if probe_glide and handle is None and drawer.maybe_ghostty() else b""
@@ -303,7 +313,8 @@ def _query_background(
     measured = expected_cprs == 0
     # Only with a capability query, which goes to Ghostty and kitty alone:
     # without one, the background reply is all there is to wait for.
-    fence = b"" if not (glide_query or drawer_query or kitty_query) else _FENCE
+    asked = glide_query + conveyor_query + drawer_query + kitty_query
+    fence = _FENCE if asked else b""
     fenced = not fence
     detected = None
     try:
@@ -327,7 +338,7 @@ def _query_background(
             probe = _WIDTH_PROBE if probe_width else _CURSOR_PROBE if probe_cursor else b""
             os.write(
                 query_fd,
-                glide_query + drawer_query + kitty_query + b"\x1b]11;?\x1b\\" + probe + fence,
+                asked + b"\x1b]11;?\x1b\\" + probe + fence,
             )
             if timeout is None:
                 # The fence ends the wait as soon as the terminal has answered,
@@ -359,6 +370,9 @@ def _query_background(
             if glide_query:
                 _glide_protocol = None
                 _take_glide_reply(response)
+            if conveyor_query:
+                _conveyor = conveyor.supports(response)
+                response[:] = conveyor.REPLY.sub(b"", response)
             if drawer_query:
                 _take_drawer_reply(response)
             if kitty_query:
