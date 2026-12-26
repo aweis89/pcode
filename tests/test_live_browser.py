@@ -627,13 +627,17 @@ def test_vivaldi_is_refused(chosen_browser):
     ],
 )
 def test_a_managed_browser_is_named_with_one_to_use_instead(monkeypatch, tmp_path, policy, warns):
-    def app(name, bundle_id):
+    def app(name, bundle_id, runs="echo Microsoft Edge 159.0.4402.72"):
         contents = tmp_path / "Applications" / f"{name}.app" / "Contents"
         (contents / "MacOS").mkdir(parents=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
-        return contents / "MacOS" / name
+        program = contents / "MacOS" / name
+        program.write_text(f"#!/bin/sh\n{runs}\n")
+        program.chmod(0o755)
+        return program
 
     chrome, edge = app("Google Chrome", "com.google.Chrome"), app("Microsoft Edge", "com.ms.Edge")
+    app("Chromium", "org.chromium.Chromium", runs="exit 1")  # Damaged, so never offered.
     policies = tmp_path / "Managed"
     policies.mkdir()
     (policies / "com.google.Chrome.plist").write_bytes(plistlib.dumps(policy))

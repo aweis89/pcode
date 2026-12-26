@@ -82,8 +82,8 @@ def _plist(path: Path) -> dict:
 
 # Where macOS keeps what an organization's device management sets, for the Mac and per user.
 MANAGED_PREFERENCES = Path("/Library/Managed Preferences")
-# Browsers to offer in place of a managed one, the closest to Chrome first.
-_UNMANAGED = ("Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser")
+# Browsers to offer in place of a managed one, those that update themselves first.
+_UNMANAGED = ("Google Chrome", "Microsoft Edge", "Chromium", "Brave Browser")
 APPLICATIONS = Path("/Applications")
 
 
@@ -118,7 +118,10 @@ def managed(executable: str) -> dict[str, str] | None:
     for name in () if fixed else _UNMANAGED:
         app = APPLICATIONS / f"{name}.app"
         bundle_id = str(_plist(app / "Contents" / "Info.plist").get("CFBundleIdentifier") or "")
-        if bundle_id and not _forces_extensions(bundle_id):
+        if not bundle_id or _forces_extensions(bundle_id):
+            continue
+        # One macOS won't open, damaged or quarantined, can't say its version either.
+        if user_agent(str(app / "Contents" / "MacOS" / name)):
             instead = str(app)
             break
     app = _bundle(executable)
