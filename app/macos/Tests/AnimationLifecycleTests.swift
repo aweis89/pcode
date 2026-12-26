@@ -435,7 +435,7 @@ struct AnimationLifecycleTests {
         monitor.setStateForTesting(nil)
     }
 
-    @MainActor @Test func shimmerLabelRecoversSweepWidthAfterTransientZeroWidthLayout() {
+    @MainActor @Test func breathingLabelFadesOnlyWhileTheWindowIsActive() throws {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 200, height: 60),
             styleMask: [.titled],
@@ -444,40 +444,29 @@ struct AnimationLifecycleTests {
         )
         let monitor = WindowActivityMonitor.forWindow(window)
         monitor.setStateForTesting(.active)
+        defer { monitor.setStateForTesting(nil) }
 
-        let view = ShimmerLabelNSView(frame: NSRect(x: 0, y: 0, width: 120, height: 16))
+        let view = BreathingLabelNSView(frame: NSRect(x: 0, y: 0, width: 120, height: 16))
         window.contentView?.addSubview(view)
         view.update(
             text: "Waiting for model",
             font: .systemFont(ofSize: 11.5, weight: .medium),
-            baseColor: .secondaryLabelColor,
-            highlightColor: .white,
-            glintColor: .white,
-            steadyColor: .labelColor,
+            color: .labelColor,
             isLight: false,
-            shimmerEnabled: true,
             environmentOnScreen: true
         )
-        view.layout()
+        #expect(view.intrinsicContentSize.width > 0)
 
-        // Transient zero-width layout pass must not leave the sweep pinned to 1pt once width returns.
-        view.frame = NSRect(x: 0, y: 0, width: 0, height: 16)
-        view.layout()
-        view.frame = NSRect(x: 0, y: 0, width: 120, height: 16)
-        view.layout()
+        let layer = try #require(view.subviews.first?.layer)
+        let breath = try #require(
+            layer.animation(forKey: BreathingLabelNSView.breathKey) as? CABasicAnimation)
+        #expect(breath.keyPath == "opacity")
+        #expect(breath.autoreverses)
 
-        let gradientLayer = view.layer?.sublayers?.first?.sublayers?.first
-        let anim = gradientLayer?.animation(forKey: "pcode.shimmer.sweep") as? CABasicAnimation
-        #expect(anim != nil)
-        let toVal = (anim?.toValue as? Double) ?? 0
-        #expect(abs(toVal - 1.7 * 120.0) < 1.0)
-        // The text is only drawn where the gradient is, so it covers it at both ends.
-        let fromVal = (anim?.fromValue as? Double) ?? 0
-        let half = Double(gradientLayer?.bounds.width ?? 0) / 2
-        #expect(toVal - half <= 0)
-        #expect(fromVal + half >= 120)
+        monitor.setStateForTesting(.inactiveVisible)
+        #expect(layer.animation(forKey: BreathingLabelNSView.breathKey) == nil)
+        #expect(layer.opacity == 1)
 
         view.teardown()
-        monitor.setStateForTesting(nil)
     }
 }

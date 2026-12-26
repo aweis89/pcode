@@ -47,7 +47,7 @@ def test_defaults_and_path_do_not_create_files():
         "subagent_models": "",
         "advisor_model": None,
         "session_host": "off",
-        "task_board": "on",
+        "task_board": "off",
         "session_host_idle_minutes": "0",
         "spare_host": "on",
         "email_owner": None,

@@ -55,8 +55,8 @@ attaches the window to it.
 
 - **[Spaces and windows](sessions.md#spaces-and-windows):** group projects and
   tabs into Spaces like Work and Personal. Switch Spaces at the bottom of the
-  sidebar or open them in separate windows. At the top, choose a surface:
-  Sessions, Browser, Board, or Terminal (`⌃⌘1`–`4`).
+  sidebar or open them in separate windows. At the top, **Add Extension**
+  puts Browser, Board or Terminal beside Sessions (`⌃⌘1`–`4`).
 - **Sidebar (`⌥⌘S`):** projects, status-grouped sessions, Unread filter
   (`⌃⌘U`), session search (`⇧⌘O`), and floating **Peek** cards. See
   [projects and sessions](sessions.md).
@@ -77,7 +77,7 @@ attaches the window to it.
   the bottom drawer under Sessions without ending it; `⌃⌘4` or `⌃⌥⌘4` shows it
   full width or side by side; `⌘W` inside it closes the active tab).
 - **Quick access:** [Conductor](conductor.md) (`⌥⌘K`),
-  [Task Board](board.md) (`⌥⌘B`), and [Browser](browser.md) (`⌥⌘G`).
+  [Task Board](board.md) (`⌥⌘B`, once added), and [Browser](browser.md) (`⌥⌘G`).
 
 ## Install
 
