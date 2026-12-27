@@ -25,10 +25,15 @@ Messages are one JSON object per frame. From the server:
     {"type": "model", "session": id, "model": str, "choice": str, "effort": str}
                                                         # `choice` is what was picked: the
                                                         # model, "auto" or "team:NAME"
+    {"type": "changes", "session": id, "added": int, "removed": int, "count": int,
+     "state": str, "base": str, "files": [...], "pulls": [...]}     # `pcode.mobile_changes`,
+                                                        # and again as that changes
     {"type": "done", "tag": str, "error": str}          # "" when the host took it;
                                                         # for a start, "session": id too;
                                                         # for an upload's end, "file": how
-                                                        # a message's text names it
+                                                        # a message's text names it;
+                                                        # for a diff, "patch": str and
+                                                        # "cut": whether there is more
 
 From the app:
 
@@ -42,6 +47,7 @@ From the app:
                                                         # either may be left out
     {"type": "upload", "file": id, "tag": str, "data": base64}    # its pieces in order;
                                                         # "name" on the last one saves it
+    {"type": "diff", "session": id, "tag": str, "file": id}       # one of its `changes`
 
 A session is named by its own ID or its host's. One that is not running is shown from
 its journal, and a message (or another model) starts it again.
@@ -81,10 +87,12 @@ from pcode.host_protocol import (
     socket_path,
 )
 from pcode.host_protocol import _alive as alive
+from pcode.mobile_changes import SessionChanges, follow
 from pcode.mobile_network import CHALLENGE, REFUSAL, proof
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
+from pcode.sessions import session_root
 
 logger = logging.getLogger(__name__)
 
@@ -457,6 +465,9 @@ class _Connection:
         self._index = index
         self._keeper = keeper
         self._following: asyncio.Task | None = None
+        # What the open session changed, once that was looked up.
+        self._changes: SessionChanges | None = None
+        self._following_changes: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
         self._uploads = Uploads()
@@ -502,8 +513,11 @@ class _Connection:
                 if message.get("type") == "open":
                     identity = str(message.get("session", ""))
                     self._following = self._spawn(self._follow(identity))
+                    self._following_changes = self._spawn(self._follow_changes(identity))
                 elif message.get("type") == "start":
                     self._keeper.run(self._start(message, [p["path"] for p in projects]))
+                elif message.get("type") == "diff":
+                    self._spawn(self._send_diff(message))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") in ("send", "stop", "tune"):
@@ -618,10 +632,11 @@ class _Connection:
         return ""
 
     async def _stop_following(self) -> None:
-        if self._following is not None:
-            self._following.cancel()
-            await asyncio.gather(self._following, return_exceptions=True)
-            self._following = None
+        tasks = [task for task in (self._following, self._following_changes) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._following = self._following_changes = self._changes = None
 
     async def _watch_sessions(self) -> None:
         sent = None
@@ -660,6 +675,40 @@ class _Connection:
             logger.exception("Could not follow session %s", identity)
             message = "pcode could not show this session."
         await self.send(type="ended", session=identity, message=message)
+
+    async def _follow_changes(self, identity: str) -> None:
+        """Send what session `identity` changed, for as long as it is open. The conversation
+        carries on without it if that fails."""
+        try:
+            # A new one is saved, and so has an ID of its own, a moment after it starts.
+            while (info := (await asyncio.to_thread(self._index.find, identity)).info) is None:
+                await asyncio.sleep(SESSION_POLL_SECONDS)
+            self._changes = SessionChanges(session_root() / info.id, info)
+
+            async def send(**now) -> None:
+                await self.send(type="changes", session=identity, **now)
+
+            await follow(self._changes, send)
+        except ConnectionClosed:
+            raise
+        except Exception:
+            logger.exception("Could not follow the changes of session %s", identity)
+
+    async def _send_diff(self, message: dict) -> None:
+        patch, cut, error = "", False, ""
+        try:
+            found = self._changes and await asyncio.to_thread(
+                self._changes.diff, str(message.get("file", ""))
+            )
+            if found:
+                patch, cut = found
+            else:
+                error = "This file isn't among the session's changes any more."
+        except OSError, subprocess.SubprocessError:
+            logger.exception("Could not read a file's diff")
+            error = "Your Mac could not read this diff."
+        tag = str(message.get("tag", ""))
+        await self.send(type="done", tag=tag, error=error, patch=patch, cut=cut)
 
     async def _send_saved(self, identity: str, found: Found, working: bool) -> None:
         """The conversation of a session with no host."""
