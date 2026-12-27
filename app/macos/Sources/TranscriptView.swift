@@ -968,7 +968,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                             actions.append(action("Open large view of \(name)") { [weak button] in button?.openLarge() })
                         }
                         if onAskAbout != nil {
-                            actions.append(action("Ask about \(name)") { [weak button] in button?.askAbout() })
+                            actions.append(action("Add \(name) to message") { [weak button] in button?.askAbout() })
                         }
                     }
                     if button.canExpand {

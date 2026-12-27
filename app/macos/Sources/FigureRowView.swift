@@ -183,7 +183,7 @@ private final class ChartHost: NSView, TranscriptControl {
         menu.addItem(BlockMenuItem("Open Large View") { [weak self] in self?.openLarge() })
         menu.addItem(.separator())
         if let ask {
-            menu.addItem(BlockMenuItem("Ask About This") {
+            menu.addItem(BlockMenuItem("Add to Message") {
                 let name = spec.title.isEmpty ? "the chart" : "the chart “\(spec.title)”"
                 ComposerQuote(text: "\(name)\n\(spec.csv)", origin: .reply).map(ask)
             })
@@ -461,7 +461,7 @@ final class ComparisonView: NSView, TranscriptControl {
         }
         menu.addItem(.separator())
         if let ask {
-            menu.addItem(BlockMenuItem("Ask About This") { [spec] in ComparisonView.quote(spec).map(ask) })
+            menu.addItem(BlockMenuItem("Add to Message") { [spec] in ComparisonView.quote(spec).map(ask) })
         }
         for side in [spec.before, spec.after] {
             menu.addItem(BlockMenuItem("Copy \(side.label)") { MediaActions.copy(side.file) })

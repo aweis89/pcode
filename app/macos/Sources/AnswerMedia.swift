@@ -716,7 +716,7 @@ final class BlockMenuItem: NSMenuItem {
 /// What can be done with a file an answer shows, in its menu and in the large view.
 @MainActor enum MediaActions {
     static func askTitle(at time: CMTime?) -> String {
-        time.map { "Ask About \(MarkdownImage.timestamp($0.seconds))" } ?? "Ask About This"
+        time.map { "Add \(MarkdownImage.timestamp($0.seconds)) to Message" } ?? "Add to Message"
     }
 
     /// The file as the composer's quote: the agent opens it by path, at the moment picked.
