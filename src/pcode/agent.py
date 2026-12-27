@@ -277,6 +277,7 @@ def coding_capabilities(
         Capability(instructions=CODER_INSTRUCTIONS, id="coding_guidance"),
         file_tools,
         shell,
+        *withheld_notice(),
         create_repo_context(workspace, authority=authority),
         output_limits,
         *tool_call_repairs(),
@@ -307,9 +308,11 @@ def tool_call_repairs() -> list:
     ]
 
 
-def _job_shell(workspace: Path) -> JobShell:
+def _job_shell(workspace: Path, *, opening: bool = True) -> JobShell:
     """A persistent shell whose commands are named jobs the session can wait on,
     report and stop. See `pcode.shell_tools`.
+
+    `opening` is False when this isn't for the session the process opened.
 
     Built as a `Shell` first for its defaults, then copied field by field
     (including `id`) because a capability binds its instructions to its id in
@@ -325,6 +328,7 @@ def _job_shell(workspace: Path) -> JobShell:
     # Commands inherit the whole host environment (see `JobShell`), so keep
     # provider credentials out of it. The env must be explicit: Harness applies
     # `denied_env_patterns` only to an explicit env, never to `None`.
+    from pcode import direnv_env, inherited_secrets
     from pcode.profile_secrets import VAULT_ENV_PATTERNS, command_env, denied_names
 
     # `!command` also uses this environment directly, without Harness's filter.
@@ -338,7 +342,26 @@ def _job_shell(workspace: Path) -> JobShell:
         *VAULT_ENV_PATTERNS,
         *denied_names(),
     ]
-    return JobShell(**values, workdir=workspace)
+    # pcode's own requests can carry these too, so hide them before the first one.
+    inherited_secrets.observe(os.environ)
+    if opening:
+        direnv_env.DIRENV.prime(workspace, load=direnv_env.enabled())
+    return JobShell(**values, workdir=workspace, direnv=True)
+
+
+def withheld_notice() -> list[Capability]:
+    """Which variables commands lack until they ask, when `inherited_secrets` withholds them."""
+    from pcode.profile_secrets import denied_names, withheld_names
+
+    names = sorted(set(withheld_names()) - set(denied_names()))
+    if not names:
+        return []
+    text = (
+        "These environment variables hold credentials and are withheld from shell commands: "
+        f"{', '.join(names)}. A command that needs one (such as `gh` or `git push` with GH_TOKEN) "
+        "must name it in the shell tool's `secrets`; without it, it may fail or use another login."
+    )
+    return [Capability(instructions=text, id="withheld_variables")]
 
 
 def _ensure_bundled_rg() -> None:
@@ -1171,6 +1194,7 @@ def create_conductor_capabilities(
         LocalWorkspace(workspace, authority=workspace_authority(workspace)),
         file_tools,
         shell,
+        *withheld_notice(),
         *tool_call_repairs(),
         ClaudeWorkspace(workspace),
         ProviderCacheSettings(),

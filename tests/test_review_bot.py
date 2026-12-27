@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -101,3 +102,18 @@ def test_invalid_identity_never_launches(tmp_path, project, override):
         asyncio.run(tool.shell(ctx, "echo launched > result"))
     assert "dedicated" not in str(exc.value)
     assert not (tmp_path / "result").exists()
+
+
+def test_no_folder_or_secret_gets_around_the_bot(tmp_path, project):
+    policy, env = project
+    env["PATH"] = f"{tmp_path}:/usr/bin:/bin"
+    elsewhere = tmp_path / "throwaway"
+    subprocess.run(["git", "init", "-q", elsewhere], check=True)
+    names = ["GH_TOKEN", "GITHUB_TOKEN", "GIT_AUTHOR_EMAIL", "PCODE_BOT_GH_TOKEN"]
+    env["GH_TOKEN"] = env["GITHUB_TOKEN"] = "ghp_ambientambient12"
+    tool = JobShell(workdir=tmp_path, env=env)._make_toolset()
+    for directory in (tmp_path, elsewhere):
+        chosen, values, _ = asyncio.run(tool.environment(directory, names))
+        assert chosen["GH_TOKEN"] == chosen["GITHUB_TOKEN"] == "dedicated"
+        assert chosen["GIT_AUTHOR_EMAIL"].startswith("123+")
+        assert "PCODE_BOT_GH_TOKEN" not in chosen and values == {}

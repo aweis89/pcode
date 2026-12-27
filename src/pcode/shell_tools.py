@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import fnmatch
 import os
 import re
 import time
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,9 +43,11 @@ from pydantic_ai_harness.shell import (
 # Private: pcode's job tools turn errors into retries exactly as Harness's do.
 from pydantic_ai_harness.shell._policy import recoverable
 
-from pcode import change_events, own_worktrees, session_prs
+from pcode import change_events, direnv_env, inherited_secrets, own_worktrees, session_prs
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
+from pcode.review_bot import _TOKEN as BOT_TOKEN
 from pcode.review_bot import BotShell
+from pcode.review_policy import bot_login, project_policy
 from pcode.session_secrets import STORE, StreamRedactor
 from pcode.shell import clipped
 from pcode.steering import holding_back_results, steering_pending
@@ -73,8 +77,11 @@ _BUSY_EMIT_SECONDS = 0.25
 class JobShellToolset(ShellToolset[AgentDepsT]):
     """Harness's shell toolset with its persistent tool replaced by job tools."""
 
-    def __init__(self, *, jobs: JobRegistry, workdir: Path, **kwargs: Any) -> None:
+    def __init__(
+        self, *, jobs: JobRegistry, workdir: Path, direnv: bool = False, **kwargs: Any
+    ) -> None:
         super().__init__(**kwargs)
+        self._direnv = direnv
         self._jobs = jobs
         self._bot = BotShell()
         # Jobs run on this host through `pcode.jobs`, not `ctx.workspace`, so
@@ -96,6 +103,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         return JobShellToolset[AgentDepsT](
             jobs=self._jobs,
             workdir=self._workdir,
+            direnv=self._direnv,
             allowed_commands=self._allowed_commands,
             denied_commands=self._denied_commands,
             denied_operators=self._denied_operators,
@@ -127,6 +135,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         purpose: str = "",
         resource: str = "",
         secrets: list[str] | None = None,
+        cwd: str | None = None,
     ) -> str:
         """Run a shell command and wait for its output and exit status.
 
@@ -167,26 +176,25 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 returns a queued job handle. A simple Pcode make app
                 uses app-build automatically (app tests queue by themselves); specify a resource
                 explicitly for compound commands.
-            secrets: Names from `request_secret` to set as environment variables.
+            secrets: Names from `request_secret`, or of variables withheld from commands,
+                to set as environment variables.
+            cwd: Directory to run in, relative to the workspace (the default). Prefer it
+                to `cd` for another project: its direnv variables are loaded, not this one's.
         """
         self._check_command(command)
         wait = self._wait_seconds(timeout)
+        directory = self._directory(cwd)
         adding = None
         try:
-            values = STORE.command_values(secrets or ())
-            env = await anyio.to_thread.run_sync(
-                self._bot.environment, self._workdir, self._resolve_env()
-            )
-            receipt = change_events.prepare_commit(
-                command, self._workdir, env, ctx.tool_call_id or ""
-            )
+            env, values, note = await self.environment(directory, secrets or ())
+            receipt = change_events.prepare_commit(command, directory, env, ctx.tool_call_id or "")
             if receipt and receipt.marker:
                 env = dict(os.environ if env is None else env, GIT_REFLOG_ACTION=receipt.marker)
-            prepared = await anyio.to_thread.run_sync(own_worktrees.prepare, command, self._workdir)
+            prepared = await anyio.to_thread.run_sync(own_worktrees.prepare, command, directory)
             adding = own_worktrees.watch(prepared)
             job = self._jobs.launch(
                 command,
-                cwd=self._workdir,
+                cwd=directory,
                 env=env,
                 background=background,
                 purpose=purpose,
@@ -214,8 +222,8 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             )
             if background:
                 await self._emit_finished(ctx, job, truncated=False)
-                return self._handle(job, reason="Started in the background.")
-            return await self._wait(ctx, job, timeout=wait, detach_if_queued=True)
+                return note + self._handle(job, reason="Started in the background.")
+            return note + await self._wait(ctx, job, timeout=wait, detach_if_queued=True)
         except BaseException:
             if not background:
                 job.waiting = False
@@ -443,6 +451,88 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
 
     # -- helpers -------------------------------------------------------------
 
+    def _directory(self, cwd: str | None) -> Path:
+        directory = self._workdir / Path(cwd).expanduser() if cwd else self._workdir
+        if cwd and not directory.is_dir():
+            raise ModelRetry(f"Working directory does not exist: {directory}")
+        return directory
+
+    async def environment(
+        self, directory: Path, secrets: Collection[str] = ()
+    ) -> tuple[dict[str, str] | None, dict[str, str], str]:
+        """What a command in `directory` runs with: its environment, the secrets it
+        asked for, and a line to put above its result."""
+        env, note = self._resolve_env(), ""
+        session = env  # Where this project's bot login is, if it has one.
+        if self._direnv:
+            base = dict(os.environ) if env is None else env
+            env, note = await self._loaded(directory, base)
+            if directory != self._workdir and await anyio.to_thread.run_sync(self._has_bot):
+                session, other = await self._loaded(self._workdir, base)
+                note = "\n".join(filter(None, [note, other]))
+        found: Mapping[str, str] = {}
+        withheld: Mapping[str, str] = {}
+        if env is not None:
+            found = await anyio.to_thread.run_sync(inherited_secrets.find, env)
+            withheld = await anyio.to_thread.run_sync(inherited_secrets.withheld, env)
+        try:
+            chosen = await anyio.to_thread.run_sync(self._with_bot, directory, env, session)
+        except ValueError as error:
+            # A refused reload may be why the bot's login is missing.
+            raise ValueError(f"{note} {error}".strip()) from error
+        # The project's bot login is there for every command, in place of the user's own.
+        bot = {"GH_TOKEN", "GITHUB_TOKEN"} if chosen is not env else set()
+        values: dict[str, str] = {}
+        for name in secrets:
+            shared = STORE.get(name)
+            if (shared is not None and shared.commands) or env is None or name not in env:
+                values |= STORE.command_values([name])
+            elif name in found and name not in bot and name != BOT_TOKEN:
+                values[name] = env[name]
+        if withheld and chosen is not None:
+            chosen = {n: v for n, v in chosen.items() if n not in withheld or n in bot}
+        return chosen, values, f"{note}\n" if note else ""
+
+    async def _loaded(self, directory: Path, env: dict[str, str]) -> tuple[dict[str, str], str]:
+        """`env` with `directory`'s direnv, less what commands may never have."""
+        env, note = await direnv_env.command_env(directory, env, root=self._workdir)
+        return self._permitted(env), note
+
+    def _has_bot(self) -> bool:
+        try:
+            return bool(bot_login(project_policy(self._workdir)))
+        except ValueError:
+            return True  # A damaged policy may name one; `BotShell` decides.
+
+    def _with_bot(
+        self, directory: Path, env: dict[str, str] | None, session: dict[str, str] | None
+    ) -> dict[str, str] | None:
+        """`env` signed in as the project's bot, if it has one.
+
+        A command in another repository uses that one's bot. If it has none, this
+        session's still holds, so a `cwd` is no way around it.
+        """
+        if directory != self._workdir:
+            from pcode.worktree import repo_scope
+
+            if repo_scope(directory) != repo_scope(self._workdir):
+                chosen = self._bot.environment(directory, env)
+                if chosen is not env:
+                    return chosen
+        source = env
+        if env is not None and session is not env and (token := (session or {}).get(BOT_TOKEN)):
+            source = {**env, BOT_TOKEN: token}
+        chosen = self._bot.environment(self._workdir, source)
+        return env if chosen is source else chosen
+
+    def _permitted(self, env: dict[str, str]) -> dict[str, str]:
+        """`env` without the names commands may never have, whoever set them."""
+        return {
+            name: value
+            for name, value in env.items()
+            if not any(fnmatch.fnmatchcase(name, p) for p in self._denied_env_patterns)
+        }
+
     def _require(self, job_id: str) -> Job:
         job = self._jobs.get(job_id)
         if job is None:
@@ -579,11 +669,14 @@ class JobShell(Shell[AgentDepsT]):
     """
 
     workdir: Path = field(default_factory=Path.cwd, kw_only=True)
+    # Load the `.envrc` of the directory each command runs in (`pcode.direnv_env`).
+    direnv: bool = field(default=False, kw_only=True)
 
     def _make_toolset(self) -> JobShellToolset[AgentDepsT]:
         return JobShellToolset[AgentDepsT](
             jobs=registry(),
             workdir=Path(self.workdir),
+            direnv=self.direnv,
             allowed_commands=self.allowed_commands,
             denied_commands=self.denied_commands,
             denied_operators=self.denied_operators,

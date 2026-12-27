@@ -18,7 +18,7 @@ from pathlib import Path
 
 from pydantic_ai import ModelRetry, RunContext
 
-from pcode import sandbox
+from pcode import direnv_env, sandbox
 from pcode.jobs import COMMAND_SANDBOX
 
 # `save_file` and `upload_file` are the browser's: one writes what a page
@@ -113,9 +113,11 @@ def setup(pcode) -> None:
             )
         current = enforced(policy)
         token = COMMAND_SANDBOX.set(lambda directory: sandbox.command_prefix(current, directory))
+        asking = direnv_env.CONFIRM.set(pcode.ui.confirm)
         try:
             return await handler(args)
         finally:
+            direnv_env.CONFIRM.reset(asking)
             COMMAND_SANDBOX.reset(token)
 
     def allow_writes(argument: str) -> None:
@@ -221,13 +223,18 @@ def setup(pcode) -> None:
                 "Stay within the sandbox or ask the user to run it manually with `!command`."
             )
         pcode.ui.notify(f"Running outside sandbox: {command}", "info")
-        from pcode.profile_secrets import command_env
+        from pcode.profile_secrets import command_env, withheld_names
 
+        env, note = await direnv_env.command_env(
+            directory, command_env(), root=workspace, confirm=pcode.ui.confirm
+        )
+        # Again: an `.envrc` may have set what these commands must not see.
+        env = command_env(env, extra_denied=withheld_names(env))
         process = await asyncio.create_subprocess_shell(
             command,
             cwd=str(directory),
             # What the shell tool's commands see: no LLM keys or hidden profile secrets.
-            env=command_env(),
+            env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,

@@ -425,11 +425,11 @@ def _record_turn(session_id: str, turn: int) -> None:
 
 
 def child_env() -> dict[str, str]:
-    from pcode.profile_secrets import denied_names
+    from pcode.profile_secrets import denied_names, withheld_names
 
     # `agy` runs its own shell tool, so profile secrets kept from pcode's
     # shell are kept from it too.
-    hidden = set(denied_names())
+    hidden = {*denied_names(), *withheld_names()}
     return {
         k: v
         for k, v in os.environ.items()

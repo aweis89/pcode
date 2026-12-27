@@ -238,9 +238,25 @@ def hidden_names(env: Mapping[str, str] | None = None) -> list[str]:
 
 
 def denied_names(env: Mapping[str, str] | None = None) -> list[str]:
-    """Everything commands the agent runs must not see: hidden variables, and the
-    markers, whose value fingerprints would let a command test guesses offline."""
-    return [*hidden_names(env), APPLIED_ENV, HIDDEN_ENV]
+    """Everything commands the agent runs must not see: hidden variables, the
+    markers, whose value fingerprints would let a command test guesses offline, and
+    direnv's own variables, which hold every value it loaded. With direnv support
+    off those stay, because a command's own `direnv exec` needs them to switch."""
+    from pcode import direnv_env
+
+    source = os.environ if env is None else env
+    names = [*hidden_names(source), APPLIED_ENV, HIDDEN_ENV]
+    if direnv_env.enabled():
+        names += [name for name in source if name.startswith("DIRENV_")]
+    return names
+
+
+def withheld_names(env: Mapping[str, str] | None = None) -> list[str]:
+    """What a command must ask for by name (`inherited_secrets`), for agents that run
+    their own shell and so can't ask."""
+    from pcode import inherited_secrets
+
+    return list(inherited_secrets.withheld(os.environ if env is None else env))
 
 
 # Set for every command an agent runs, for the few pcode commands that are the user's to give.

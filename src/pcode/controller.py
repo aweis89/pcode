@@ -2441,6 +2441,7 @@ class SessionController:
         prompt, as a `shell` tool call, so ask a follow-up to discuss it.
         """
         # Lazy: pcode.shell pulls in the agent stack, which startup avoids.
+        from pcode.session_secrets import STORE
         from pcode.shell import preview_text
 
         command = shell_command(text)
@@ -2466,6 +2467,12 @@ class SessionController:
 
         run = None
         try:
+            if env is not None:
+                from pcode import direnv_env
+
+                env, note = await direnv_env.command_env(cwd, env, root=self.workspace)
+                if note:
+                    self.view.warning(note)
             run = await execute(command, cwd=cwd, env=env, on_output=show)
         except asyncio.CancelledError:
             pass
@@ -2494,7 +2501,7 @@ class SessionController:
                 )
                 self.view.redraw()
                 return False
-            reduced = not isinstance(visible, str) or visible != run.tool_result()
+            reduced = not isinstance(visible, str) or visible != STORE.redact(run.tool_result())
             seen = "a shortened version of this" if reduced else "this"
             self.view.flash(f"The model sees {seen} with your next message.")
         self.activity.finish_prompt("done")

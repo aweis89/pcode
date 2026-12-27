@@ -12,14 +12,18 @@ final class Gateway {
     }
 
     /// `VERSION` in `src/pcode/mobile.py`.
-    static let version = 1
+    static let version = 2
 
     private(set) var status = Status.disconnected
     private(set) var sessions: [Session] = []
     private(set) var transcript: Transcript?
+    /// Unsent text by session, kept while other screens show and after a session ends.
+    var drafts: [String: String] = [:]
 
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
+    /// Requests the Mac has not answered yet, by tag.
+    private var waiting: [String: CheckedContinuation<String?, Never>] = [:]
 
     /// Connect, and keep reconnecting until `disconnect`.
     func connect(to server: Server) {
@@ -39,6 +43,7 @@ final class Gateway {
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         status = .disconnected
+        dropWaiting()
     }
 
     /// Disconnect, and drop what this Mac sent: the next server may be another one.
@@ -46,6 +51,7 @@ final class Gateway {
         disconnect()
         sessions = []
         transcript = nil
+        drafts = [:]
     }
 
     func open(_ session: String) {
@@ -58,6 +64,34 @@ final class Gateway {
         guard transcript?.session == session else { return }
         transcript = nil
         send(["type": "close"])
+    }
+
+    /// Send `text` to `session`. Nil once the session has it, else why not.
+    func send(_ text: String, to session: String) async -> String? {
+        await request(["type": "send", "session": session, "text": text])
+    }
+
+    /// Stop what `session` is doing. Nil once it was told to, else why not.
+    func stop(_ session: String) async -> String? {
+        await request(["type": "stop", "session": session])
+    }
+
+    private func request(_ message: [String: String]) async -> String? {
+        guard status == .connected else { return "Not connected to your Mac." }
+        let tag = UUID().uuidString
+        return await withCheckedContinuation { continuation in
+            waiting[tag] = continuation
+            send(message.merging(["tag": tag]) { $1 })
+        }
+    }
+
+    private func dropWaiting() {
+        let dropped = waiting.values
+        waiting = [:]
+        for continuation in dropped {
+            continuation.resume(
+                returning: "The connection dropped. Check whether it arrived before trying again.")
+        }
     }
 
     /// One connection, start to end. False when trying again would end the same way.
@@ -84,6 +118,7 @@ final class Gateway {
             guard !Task.isCancelled else { return false }
             let refused = (socket.response as? HTTPURLResponse)?.statusCode == 401
             status = .failed(refused ? "The Mac refused this token." : error.localizedDescription)
+            dropWaiting()
             return !refused
         }
     }
@@ -100,6 +135,8 @@ final class Gateway {
             if let session = transcript?.session { open(session) }
         case .sessions(let sessions):
             self.sessions = sessions
+        case .done(let tag, let error):
+            waiting.removeValue(forKey: tag)?.resume(returning: error.isEmpty ? nil : error)
         default:
             transcript?.apply(message)
         }

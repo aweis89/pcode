@@ -111,6 +111,7 @@ from pcode.runtime import (
     ToolSummary,
     WorkerStatus,
 )
+from pcode.session_secrets import STORE
 from pcode.sessions import SavedSession, SessionError, SessionInfo
 from pcode.shell_mode import ShellRun, reduce_result, shell_exchange
 from pcode.shell_tools import JobShell
@@ -1220,7 +1221,8 @@ class AgentRuntime:
         Returns what the model will see, reduced by the agent's output limits.
         """
         call_id = f"shell_mode_{uuid4().hex[:12]}"
-        content: str | ToolReturn = run.tool_result()
+        # What the user's own command printed is saved and sent like any tool result.
+        content: str | ToolReturn = STORE.redact(run.tool_result())
         limits = next(
             (c for c in self.agent.root_capability.capabilities if isinstance(c, ToolOutputLimits)),
             None,

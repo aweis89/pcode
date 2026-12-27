@@ -72,7 +72,7 @@ Persistent grants live in `sandbox.json` beside `preferences.json`, where you ca
 What the sandbox does not cover:
 
 - Network access is unrestricted.
-- Exported environment variables (such as direnv tokens) still reach shell commands (use [profile variables](configuration.md#profile-variables-and-secrets) without `--shell` to hide secrets).
+- Exported environment variables (such as direnv tokens) still reach shell commands. Their values are hidden from the model, and `inherited_secrets withhold` keeps them from commands that don't ask; see [keys already in your environment](guide/sharing-secrets.md#keys-already-in-your-environment).
 - MCP servers run as their own processes outside the sandbox unless configured with `"sandbox": true` for stdio servers.
 - Files executed later outside the sandbox (`Makefile`, `.envrc`, `.git/config`, shared build caches) are not isolated.
 - Single-file grants allow `edit_file`, but atomic-rename shell tools (`sed -i`) need the parent directory.
