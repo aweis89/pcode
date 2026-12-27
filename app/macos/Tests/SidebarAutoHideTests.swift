@@ -86,6 +86,12 @@ final class SidebarAutoHideTests {
         #expect(host.didHide == 1)
     }
 
+    @Test func slidingEdgesStepOverWholePixels() {
+        #expect(SlidingLeadingEdge.snapped(103.3, scale: 2) == 103.5)
+        #expect(SlidingLeadingEdge.snapped(-103.3, scale: 2) == -103.5)
+        #expect(SlidingLeadingEdge.snapped(103.3, scale: 1) == 103)
+    }
+
     @Test func loadsAndPersistsTheAutoHideSetting() {
         let (sidebar, _, defaults) = make(autoHide: true)
         #expect(sidebar.autoHide)
