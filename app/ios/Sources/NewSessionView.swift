@@ -8,6 +8,7 @@ struct NewSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var project = ""
     @State private var text = ""
+    @State private var choice = ModelChoice()
     @State private var isStarting = false
     @State private var problem: String?
 
@@ -29,6 +30,12 @@ struct NewSessionView: View {
                     }
                 }
                 .pickerStyle(.navigationLink)
+                if !gateway.models.isEmpty {
+                    ModelPill(title: "Model", choice: choice) { new in
+                        choice = new
+                        return nil
+                    }
+                }
                 Section {
                     TextField("What should it do?", text: $text, axis: .vertical)
                         .lineLimit(4...12)
@@ -64,7 +71,7 @@ struct NewSessionView: View {
         isStarting = true
         problem = nil
         Task {
-            let reply = await gateway.start(text, in: project)
+            let reply = await gateway.start(text, in: project, on: choice)
             isStarting = false
             if let error = reply.error {
                 problem = error

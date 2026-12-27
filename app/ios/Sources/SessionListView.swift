@@ -18,6 +18,7 @@ struct SessionListView: View {
                 Section(store.selected?.name ?? "") {
                     ForEach(gateway.sessions) { session in
                         NavigationLink(value: session.id) { SessionRow(session: session) }
+                            .accessibilityIdentifier("session")
                     }
                 }
                 .textCase(nil)

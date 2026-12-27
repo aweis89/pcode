@@ -63,6 +63,28 @@ struct ModelsTests {
             == "a.example.ts.net")
     }
 
+    @Test func aSessionSaysWhatItRunsOn() throws {
+        var transcript = Transcript(session: "s")
+        transcript.apply(try decode("""
+            {"type": "model", "session": "s", "model": "claude:claude-opus-5-6",
+             "choice": "team:pair", "effort": "high"}
+            """))
+        #expect(transcript.choice == ModelChoice(model: "team:pair", effort: "high"))
+        #expect(try decode("""
+            {"type": "models", "efforts": ["low", "default"],
+             "models": [{"id": "auto", "detail": "Now x", "effort": true}]}
+            """) == .models([Model(id: "auto", detail: "Now x", effort: true)],
+                            efforts: ["low", "default"]))
+    }
+
+    @Test func modelNamesAreShortened() {
+        #expect(ModelName.short("claude:claude-opus-5-6") == "opus-5-6")
+        #expect(ModelName.short("grok:claude-haiku-5-5") == "haiku-5-5")
+        #expect(ModelName.short("team:pair") == "pair")
+        #expect(ModelName.provider("openai-codex:gpt-6-luna") == "openai-codex")
+        #expect(ModelName.provider("auto") == "")
+    }
+
     @Test func aStartedSessionsAnswerHasItsID() throws {
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "session": "s"}"#)
             == .done(tag: "t", error: "", session: "s"))

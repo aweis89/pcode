@@ -20,6 +20,10 @@ Messages are one JSON object per frame. From the server:
     {"type": "status", "session": id, "working": bool, "queued": [str]}
     {"type": "ended", "session": id, "message": str}
     {"type": "projects", "projects": [{"path", "name"}]}  # where a session can start
+    {"type": "models", "models": [{"id", "detail", "effort": bool}], "efforts": [str]}
+    {"type": "model", "session": id, "model": str, "choice": str, "effort": str}
+                                                        # `choice` is what was picked: the
+                                                        # model, "auto" or "team:NAME"
     {"type": "done", "tag": str, "error": str}          # "" when the host took it;
                                                         # for a start, "session": id too
 
@@ -29,7 +33,10 @@ From the app:
     {"type": "close"}
     {"type": "send", "session": id, "tag": str, "text": str}
     {"type": "stop", "session": id, "tag": str}
-    {"type": "start", "project": path, "tag": str, "text": str}   # its first message
+    {"type": "start", "project": path, "tag": str, "text": str}   # its first message;
+                                                        # "model" and "effort" are optional
+    {"type": "tune", "session": id, "tag": str, "model": str, "effort": str}
+                                                        # either may be left out
 
 A message sent while the session works joins the running turn, as Enter does on
 the Mac; `queued` lists it until then.
@@ -72,6 +79,8 @@ KEEP_SECONDS = 3600.0
 KEEP_CHECK_SECONDS = 30.0
 # Making a worktree and running its setup script can take minutes.
 START_SECONDS = 300.0
+# Switching to a model builds its agent, which can mean a first import of its SDK.
+TUNE_SECONDS = 60.0
 
 
 def token_path() -> Path:
@@ -128,11 +137,70 @@ def list_projects() -> list[dict]:
     return list(found.values())
 
 
+def list_models() -> list[dict]:
+    """What a session can run on: Auto and teams, then the newest of each model family,
+    the provider last used first."""
+    from pcode import auto_model
+    from pcode.models import active_providers, latest_models, model_catalog
+    from pcode.preferences import effort_setting
+    from pcode.teams import list_teams
+
+    providers = active_providers(None)
+    found = []
+    if choice := auto_model.preview(providers):
+        found.append({"id": auto_model.AUTO, "detail": f"Now {choice['model']}", "effort": True})
+    for team in list_teams().values():
+        found.append(
+            {"id": team.spec, "detail": f"{team.lead} \u2192 {team.worker}", "effort": True}
+        )
+    for model in latest_models(model_catalog(providers)):
+        found.append({"id": model, "detail": "", "effort": effort_setting(model) is not None})
+    return found
+
+
+def model_message(state: dict) -> dict:
+    """What a session runs on, from its host's welcome or a `session_metadata` call."""
+    choice = state.get("model") or ""
+    if state.get("auto"):
+        choice = "auto"
+    elif team := state.get("team"):
+        choice = f"team:{team['name']}"
+    effort = state.get("effort") or ""
+    return {
+        "model": state.get("model") or "",
+        "choice": choice,
+        "effort": "" if effort == "n/a" else effort,
+    }
+
+
+async def tune(entry: HostEntry, model: str = "", effort: str = "") -> str:
+    """Change a session's model, effort or both; why it did not work, or ""."""
+    from pcode.auto_model import is_auto
+    from pcode.preferences import EFFORTS
+    from pcode.remote import request_host
+    from pcode.teams import is_team_spec
+
+    # They become a command line, so nothing else may come along.
+    if len(model.split()) > 1 or model.startswith("-") or (effort and effort not in EFFORTS):
+        return "That is not a model or effort pcode knows."
+    if model:
+        await request_host(entry, "run", f"/model {model}", timeout=TUNE_SECONDS)
+        now = (await request_host(entry, "peek"))["model"]
+        if now != model and not (is_auto(model) or is_team_spec(model)):
+            return f"Could not switch to {model}, so this session stays on {now}."
+    if effort:
+        await request_host(entry, "run", f"/effort {effort}", timeout=TUNE_SECONDS)
+        now = (await request_host(entry, "peek"))["effort"]
+        if now != effort:
+            return f"Could not set the effort to {effort}; it is {now}."
+    return ""
+
+
 class StartError(Exception):
     """Why a session could not be started, for the phone to show."""
 
 
-async def _spawn_session(project: str) -> dict:
+async def _spawn_session(project: str, model: str = "") -> dict:
     """Start a host in `project` as a new pane in Pcode.app would; what it printed.
 
     In a process of its own: a project's profile and settings are applied to the
@@ -154,6 +222,7 @@ async def _spawn_session(project: str) -> dict:
             "--spawn-only",
             "--workspace",
             project,
+            *(("--model", model) if model else ()),
         ),
         cwd=project,
         env=env,
@@ -181,12 +250,12 @@ async def _spawn_session(project: str) -> dict:
     return reply
 
 
-async def start_session(project: str) -> HostEntry:
+async def start_session(project: str, model: str = "") -> HostEntry:
     """A new session in `project`, once it has finished starting."""
     from pcode.remote import HostError, request_host, stop_entry
     from pcode.rpc import RemoteError
 
-    spawned = await _spawn_session(project)
+    spawned = await _spawn_session(project, model)
     deadline = time.monotonic() + START_SECONDS
     listed = False
     while time.monotonic() < deadline:
@@ -449,6 +518,7 @@ class _Connection:
             projects = []  # The sessions still work.
         await self.send(type="projects", projects=projects)
         sessions = self._spawn(self._watch_sessions())
+        self._spawn(self._send_models())
         try:
             async for frame in self.socket:
                 try:
@@ -464,7 +534,7 @@ class _Connection:
                     self._following = self._spawn(self._follow(identity))
                 elif message.get("type") == "start":
                     self._keeper.run(self._start(message, [p["path"] for p in projects]))
-                elif message.get("type") in ("send", "stop"):
+                elif message.get("type") in ("send", "stop", "tune"):
                     identity = str(message.get("session", ""))
                     previous = self._acting.get(identity)
                     self._acting[identity] = self._spawn(self._answer(message, previous))
@@ -476,21 +546,35 @@ class _Connection:
                 task.cancel()
             await asyncio.gather(*self._acting.values(), return_exceptions=True)
 
+    async def _send_models(self) -> None:
+        from pcode.preferences import EFFORTS
+
+        try:
+            models = await asyncio.to_thread(list_models)
+        except Exception:
+            logger.exception("Could not list the models")
+            return  # Sessions keep the one they have.
+        await self.send(type="models", models=models, efforts=EFFORTS)
+
     async def _start(self, message: dict, projects: list[str]) -> None:
         """Start a session with its first message. A phone that goes away meanwhile
         finds it in its list, so this outlives the connection."""
         identity, error = "", ""
         text = message.get("text")
+        model, effort = str(message.get("model") or ""), str(message.get("effort") or "")
         try:
             if message.get("project") not in projects:
                 error = "This project isn't on your Mac any more."
             elif not isinstance(text, str) or not text.strip():
                 error = "There was nothing to send."
             else:
-                entry = await start_session(message["project"])
+                entry = await start_session(message["project"], model)
                 identity = entry.id
                 self._keeper.keep(entry)
-                error = await self._act({"type": "send", "session": identity, "text": text})
+                if effort:
+                    error = await self._act({"type": "tune", "session": identity, "effort": effort})
+                if not error:
+                    error = await self._act({"type": "send", "session": identity, "text": text})
         except StartError as failure:
             error = str(failure)
         except Exception:
@@ -521,6 +605,10 @@ class _Connection:
         try:
             if message["type"] == "stop":
                 await request_host(entry, "cancel")
+            elif message["type"] == "tune":
+                return await tune(
+                    entry, str(message.get("model") or ""), str(message.get("effort") or "")
+                )
             elif isinstance(text := message.get("text"), str) and text.strip():
                 # A session that failed to start takes messages only to drop them.
                 if startup_error := (await request_host(entry, "peek")).get("startup_error"):
@@ -595,6 +683,7 @@ class _Connection:
                 welcome["queued_prompts"],
             )
             await self.send(type="status", session=identity, working=working, queued=queued)
+            await self.send(type="model", session=identity, **model_message(welcome))
             flusher = self._spawn(self._flush(identity, transcript))
             while (message := await read_message(reader)) is not None:
                 if message.get("type") != "notify":
@@ -607,6 +696,8 @@ class _Connection:
                         await self.send(
                             type="status", session=identity, working=working, queued=queued
                         )
+                elif method == "session_metadata":
+                    await self.send(type="model", session=identity, **model_message(args[0]))
                 elif transcript.call(method, args, message["kwargs"]):
                     await self._send_transcript(identity, transcript)
             await self._send_changed(identity, transcript)

@@ -24,6 +24,9 @@ final class Gateway {
     private(set) var sessions: [Session] = []
     /// Where a session can start. Empty for a pcode too old to start one from here.
     private(set) var projects: [Project] = []
+    /// What sessions can run on, and at which efforts.
+    private(set) var models: [Model] = []
+    private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
@@ -62,6 +65,7 @@ final class Gateway {
         disconnect()
         sessions = []
         projects = []
+        models = []
         transcript = nil
     }
 
@@ -87,9 +91,20 @@ final class Gateway {
         await request(["type": "stop", "session": session]).error
     }
 
+    /// Change what `session` runs on, from its next request. Empty parts stay as they
+    /// are. Nil once done, else why not.
+    func tune(_ session: String, to choice: ModelChoice) async -> String? {
+        await request([
+            "type": "tune", "session": session, "model": choice.model, "effort": choice.effort,
+        ]).error
+    }
+
     /// Start a session in `project` with its first message.
-    func start(_ text: String, in project: String) async -> Reply {
-        await request(["type": "start", "project": project, "text": text])
+    func start(_ text: String, in project: String, on choice: ModelChoice) async -> Reply {
+        await request([
+            "type": "start", "project": project, "text": text,
+            "model": choice.model, "effort": choice.effort,
+        ])
     }
 
     private func request(_ message: [String: String]) async -> Reply {
@@ -153,6 +168,10 @@ final class Gateway {
             self.sessions = sessions
         case .projects(let projects):
             self.projects = projects
+        case .models(let models, let efforts):
+            // Weakest first, after the model's own.
+            self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
+            self.models = models
         case .done(let tag, let error, let session):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,

@@ -52,7 +52,7 @@ struct TranscriptView: View {
             if let transcript, transcript.isLoaded {
                 Composer(
                     session: session, isWorking: transcript.isWorking,
-                    hasEnded: transcript.ended != nil)
+                    hasEnded: transcript.ended != nil, choice: transcript.choice)
             }
         }
         .navigationTitle(gateway.sessions.first { $0.id == session }?.title ?? "Session")

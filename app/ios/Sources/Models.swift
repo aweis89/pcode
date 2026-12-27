@@ -23,6 +23,15 @@ struct Project: Decodable, Identifiable, Hashable {
     var id: String { path }
 }
 
+/// What a session can run on: a model, `auto` or `team:NAME`.
+struct Model: Decodable, Identifiable, Hashable {
+    let id: String
+    /// What Auto or a team stands for.
+    let detail: String
+    /// Whether it takes an effort.
+    let effort: Bool
+}
+
 /// One row of a conversation. A row sent again with the same `id` replaces the first.
 struct Row: Decodable, Identifiable, Equatable {
     let id: String
@@ -38,6 +47,8 @@ enum ServerMessage: Decodable, Equatable {
     case hello(version: Int)
     case sessions([Session])
     case projects([Project])
+    case models([Model], efforts: [String])
+    case model(session: String, choice: ModelChoice)
     case transcript(session: String, rows: [Row], truncated: Bool)
     case rows(session: String, rows: [Row])
     case status(session: String, working: Bool, queued: [String])
@@ -49,6 +60,7 @@ enum ServerMessage: Decodable, Equatable {
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
+        case models, efforts, choice, effort
     }
 
     init(from decoder: Decoder) throws {
@@ -60,6 +72,16 @@ enum ServerMessage: Decodable, Equatable {
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
         case "projects":
             self = .projects(try values.decode([Project].self, forKey: .projects))
+        case "models":
+            self = .models(
+                try values.decode([Model].self, forKey: .models),
+                efforts: try values.decode([String].self, forKey: .efforts))
+        case "model":
+            self = .model(
+                session: try values.decode(String.self, forKey: .session),
+                choice: ModelChoice(
+                    model: try values.decode(String.self, forKey: .choice),
+                    effort: try values.decode(String.self, forKey: .effort)))
         case "transcript":
             self = .transcript(
                 session: try values.decode(String.self, forKey: .session),
@@ -98,6 +120,8 @@ struct Transcript: Equatable {
     private(set) var isWorking = false
     /// Messages sent but not yet seen by the model.
     private(set) var queued: [String] = []
+    /// Nil until the Mac says, and with a pcode too old to.
+    private(set) var choice: ModelChoice?
     /// Why it stopped updating, once it has.
     private(set) var ended: String?
 
@@ -122,6 +146,8 @@ struct Transcript: Equatable {
         case .status(session, let working, let queued):
             isWorking = working
             self.queued = queued
+        case .model(session, let choice):
+            self.choice = choice
         case .ended(session, let message):
             ended = message
             isWorking = false

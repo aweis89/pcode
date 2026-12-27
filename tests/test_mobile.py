@@ -322,7 +322,7 @@ def test_a_phone_starts_a_session_which_stays_up_with_no_terminal(tmp_path, host
     async def run():
         host = None
 
-        async def spawn(asked: str) -> dict:
+        async def spawn(asked: str, model: str = "") -> dict:
             nonlocal host
             assert asked == project
             host = await start_host("aaaa1111", tmp_path, Script())
@@ -399,3 +399,63 @@ def test_a_session_is_kept_until_an_hour_after_its_last_turn(tmp_path, host_dir,
             await stop_host(host)
 
     asyncio.run(run())
+
+
+def test_a_phone_sees_and_changes_the_model(tmp_path, host_dir, monkeypatch):
+    models = [{"id": "function:other", "detail": "", "effort": False}]
+    monkeypatch.setattr(mobile, "list_models", lambda: models)
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        switched = []
+
+        async def switch(model, *, save=False):
+            if model == "function:broken":
+                raise ValueError("no such model")
+            switched.append((model, save))
+            host.controller.session_model.start_on(model)
+            host.push_state()
+
+        monkeypatch.setattr(host.controller.session_model, "switch", switch)
+        try:
+            async with mobile.listen("secret", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                headers = {"Authorization": "Bearer secret"}
+                async with connect(url, additional_headers=headers) as socket:
+                    listed = await receive(socket, "models")
+                    assert listed["models"] == models and "high" in listed["efforts"]
+                    await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
+                    now = await receive(socket, "model")
+                    assert (now["choice"], now["effort"]) == ("function:script", "")
+
+                    async def tune(**change) -> str:
+                        message = {"type": "tune", "session": "aaaa1111", "tag": "t", **change}
+                        await socket.send(json.dumps(message))
+                        return (await receive(socket, "done"))["error"]
+
+                    await socket.send(
+                        json.dumps({"type": "tune", "session": "aaaa1111", "tag": "t",
+                                    "model": "function:other"})
+                    )  # fmt: skip
+                    assert (await receive(socket, "model"))["model"] == "function:other"
+                    assert (await receive(socket, "done"))["error"] == ""
+                    assert "stays on function:other" in await tune(model="function:broken")
+                    assert "not a model" in await tune(model="x --save")
+                    assert "not a model" in await tune(effort="high; rm")
+                    # This model takes none.
+                    assert "Could not set the effort" in await tune(effort="high")
+                    assert switched == [("function:other", False)]
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_a_team_or_auto_is_the_choice_and_not_only_its_model():
+    state = {"model": "claude:m", "effort": "high"}
+    assert mobile.model_message(state) == {
+        "model": "claude:m", "choice": "claude:m", "effort": "high",
+    }  # fmt: skip
+    assert mobile.model_message({**state, "auto": {"model": "m"}})["choice"] == "auto"
+    assert mobile.model_message({**state, "team": {"name": "a"}})["choice"] == "team:a"
+    assert mobile.model_message({**state, "effort": "n/a"})["effort"] == ""
