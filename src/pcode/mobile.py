@@ -69,6 +69,7 @@ PROJECT_LIMIT = 40
 SCRATCH = Path("/tmp")
 # How long a session stays up after a phone last opened, messaged or started it.
 KEEP_SECONDS = 3600.0
+KEEP_CHECK_SECONDS = 30.0
 # Making a worktree and running its setup script can take minutes.
 START_SECONDS = 300.0
 
@@ -141,7 +142,8 @@ async def _spawn_session(project: str) -> dict:
 
     env, problem = await asyncio.to_thread(workspace_env, Path(project))
     if problem:
-        logger.warning("Starting a session without its direnv: %s", problem)
+        # Without it the session would run on this process's keys and tokens.
+        raise StartError(f"This project's environment did not load: {problem}")
     process = await asyncio.create_subprocess_exec(
         *(
             sys.executable,
@@ -232,15 +234,24 @@ class _Keeper:
         if entry.id not in self._tasks:
             self._tasks[entry.id] = asyncio.create_task(self._hold(entry))
 
+    def renew(self, identity: str) -> None:
+        """A phone is still showing this session."""
+        if identity in self._until:
+            self._until[identity] = time.monotonic() + KEEP_SECONDS
+
     async def _hold(self, entry: HostEntry) -> None:
         from pcode.remote import HostError, _host_peer
 
         try:
-            async with _host_peer(entry) as peer:
-                while (left := self._until[entry.id] - time.monotonic()) > 0:
+            async with _host_peer(entry, hold=True) as peer:
+                while time.monotonic() < self._until[entry.id]:
                     with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(peer.closed.wait(), left)
+                        await asyncio.wait_for(peer.closed.wait(), KEEP_CHECK_SECONDS)
                         return
+                    # The time runs from the end of its last turn, however long that took.
+                    entries = await asyncio.to_thread(list_hosts)
+                    if any(now.id == entry.id and now.state == "working" for now in entries):
+                        self.renew(entry.id)
         except HostError, OSError:
             pass
         finally:
@@ -431,7 +442,11 @@ class _Connection:
 
     async def run(self) -> None:
         await self.send(type="hello", version=VERSION)
-        projects = await asyncio.to_thread(list_projects)
+        try:
+            projects = await asyncio.to_thread(list_projects)
+        except Exception:
+            logger.exception("Could not list the projects")
+            projects = []  # The sessions still work.
         await self.send(type="projects", projects=projects)
         sessions = self._spawn(self._watch_sessions())
         try:
@@ -615,6 +630,7 @@ class _Connection:
     async def _flush(self, identity: str, transcript: Transcript) -> None:
         while True:
             await asyncio.sleep(FLUSH_SECONDS)
+            self._keeper.renew(identity)
             await self._send_changed(identity, transcript)
 
 

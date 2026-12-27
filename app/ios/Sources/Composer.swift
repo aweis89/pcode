@@ -9,7 +9,11 @@ struct Composer: View {
 
     @Environment(Gateway.self) private var gateway
     @State private var isSending = false
-    @State private var problem: String?
+
+    private var problem: String? {
+        get { gateway.problems[session] }
+        nonmutating set { gateway.problems[session] = newValue }
+    }
 
     private var draft: String {
         get { gateway.drafts[session] ?? "" }

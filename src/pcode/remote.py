@@ -1258,8 +1258,12 @@ async def restart_and_report(entry: HostEntry, *, interrupt: bool = False) -> tu
 
 
 @asynccontextmanager
-async def _host_peer(entry: HostEntry, timeout: float = 5.0):
-    """A connection to a host for one call, not an attached terminal."""
+async def _host_peer(entry: HostEntry, timeout: float = 5.0, *, hold: bool = False):
+    """A connection to a host for one call, not an attached terminal.
+
+    With `hold` it is there to keep the host running, so Pcode.app does not
+    hibernate the session meanwhile.
+    """
 
     async def hello():
         reader, writer = await asyncio.open_unix_connection(str(entry.socket), limit=LINE_LIMIT)
@@ -1271,6 +1275,7 @@ async def _host_peer(entry: HostEntry, timeout: float = 5.0):
                         "protocol": PROTOCOL,
                         "prompt_source": True,
                         "confirm_code": True,
+                        "hold": hold,
                     }
                 )
             )

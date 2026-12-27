@@ -2815,11 +2815,10 @@ def test_a_handshake_or_a_running_command_keeps_a_host_from_idling(tmp_path, hos
     "stored,minutes", [(None, 0), ("0", 0), ("5", 5), ("off", None), ("soon", 0)]
 )
 def test_idle_minutes_setting(stored, minutes):
-    from pcode.host import _idle_minutes
-    from pcode.preferences import SETTINGS
+    from pcode.host_protocol import host_idle_minutes
 
     preferences = {} if stored is None else {"session_host_idle_minutes": stored}
-    assert _idle_minutes(preferences, SETTINGS) == minutes
+    assert host_idle_minutes(preferences) == minutes
 
 
 def test_attach_to_a_stopped_host_finds_its_session(host_dir, tmp_path, monkeypatch):

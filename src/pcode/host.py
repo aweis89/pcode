@@ -795,10 +795,13 @@ class _Client:
     def release(self, cancel: bool = False) -> bool:
         """Pcode.app hibernated this session's pane (see `SessionHost.release`).
 
-        `cancel` takes it back: the pane was shown again before it let go.
+        `cancel` takes it back: the pane was shown again before it let go. False
+        while a phone uses the session, so the app asks again later.
         """
         if cancel:
             self.host.cancel_release()
+        elif self.host.holding:
+            return False
         else:
             self.host.release()
         return True
@@ -1327,6 +1330,8 @@ class SessionHost:
         # Open connections, counted from hello on: a terminal mid-handshake is not
         # a client yet, and must not find the host gone.
         self.connections = 0
+        # Connections that are there to keep the host running (`pcode mobile`).
+        self.holding: set[int] = set()
         # In-flight headless `ask_aside` RPCs, counted in `busy_with()`.
         self._host_asides = 0
         # A remote profile's per-turn wall clock, while a turn runs.
@@ -1563,11 +1568,14 @@ class SessionHost:
             client.mirror = MirrorSource()
             self._start_mirror_timer()
         client.peer = Peer(reader, writer, client, allowed=INTENTS | HOST_CALLS)
+        if hello.get("hold"):
+            self.holding.add(client.number)
         try:
             await client.peer.serve()
         except ValueError, ConnectionError:
             pass
         finally:
+            self.holding.discard(client.number)
             client.peer.close()
             if self.clients.pop(client.number, None) is not None:
                 self.active_at = time.monotonic()
@@ -2856,8 +2864,8 @@ def move_into(workspace: Path) -> None:
 async def _serve(args: argparse.Namespace) -> dict | None:
     """Run the host until it stops; `spawn_host` arguments for its successor, if any."""
     from pcode.app import _enter_worktree, _resume_workspace
+    from pcode.host_protocol import host_idle_minutes
     from pcode.preferences import (
-        SETTINGS,
         load_preferences,
         set_project_root,
         thinking_mode_preference,
@@ -3057,7 +3065,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         # Before boot adopts what an earlier pcode left running.
         host.own_jobs()
         await host.boot()
-        idle_minutes = _idle_minutes(load_preferences(), SETTINGS)
+        idle_minutes = host_idle_minutes(load_preferences())
         host.active_at = time.monotonic()  # A slow boot is not idle time.
         if idle_minutes is not None:
             watcher = asyncio.create_task(host.stop_when_idle(idle_minutes))
@@ -3151,17 +3159,6 @@ def start_successor(successor: dict) -> None:
                 write_carry(carry, successor["identity"], host_dir())
         return
     print(f"restarted as {identity} (log: {log})", file=sys.stderr, flush=True)
-
-
-def _idle_minutes(preferences: dict, settings: dict) -> int | None:
-    """`session_host_idle_minutes` as minutes; None for off. A bad value is the default."""
-    key = "session_host_idle_minutes"
-    for value in (preferences.get(key), settings[key].default):
-        if value == "off":
-            return None
-        if isinstance(value, str) and value.isascii() and value.isdecimal():
-            return int(value)
-    return 0
 
 
 def _ignore_signal(signum, frame) -> None:

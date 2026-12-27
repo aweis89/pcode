@@ -348,7 +348,10 @@ def test_a_phone_starts_a_session_which_stays_up_with_no_terminal(tmp_path, host
                 await until(lambda: not host.busy_with())
                 # The phone has gone, and the host still has a reason to run.
                 assert not host.idle() and host.entry.attached == 0
+                # Nor does Pcode.app put it to sleep: it is told to ask again later.
+                assert await request_host(host.entry, "release") is False
             await until(host.idle)
+            assert await request_host(host.entry, "release") is True
         finally:
             if host is not None:
                 await stop_host(host)
@@ -374,3 +377,25 @@ def test_an_untrusted_project_is_not_started(tmp_path, monkeypatch):
         monkeypatch.setattr(mobile.asyncio, "create_subprocess_exec", execute)
         with pytest.raises(mobile.StartError, match=expected):
             asyncio.run(mobile._spawn_session(str(tmp_path)))
+
+
+def test_a_session_is_kept_until_an_hour_after_its_last_turn(tmp_path, host_dir, monkeypatch):
+    monkeypatch.setattr(mobile, "KEEP_SECONDS", 0.2)
+    monkeypatch.setattr(mobile, "KEEP_CHECK_SECONDS", 0.01)
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        keeper = mobile._Keeper()
+        try:
+            await request_host(host.entry, "send", "hang on", "steering")
+            await until(lambda: host.entry.state == "working")
+            keeper.keep(host.entry)
+            await asyncio.sleep(0.6)
+            assert host.holding
+            await request_host(host.entry, "cancel")
+            await until(lambda: not host.holding)
+        finally:
+            await keeper.close()
+            await stop_host(host)
+
+    asyncio.run(run())

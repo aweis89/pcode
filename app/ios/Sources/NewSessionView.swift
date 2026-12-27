@@ -47,7 +47,8 @@ struct NewSessionView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    // Closing it now would lose the text if the start fails.
+                    Button("Cancel") { dismiss() }.disabled(isStarting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start", action: start).disabled(!canStart)
@@ -70,6 +71,7 @@ struct NewSessionView: View {
                 // It is running, only without the message: show it, and keep the text.
                 guard let session = reply.session else { return }
                 gateway.drafts[session] = text
+                gateway.problems[session] = error
                 onStart(session)
             } else if let session = reply.session {
                 onStart(session)

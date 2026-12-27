@@ -41,6 +41,8 @@ final class ServerStore {
 
     private(set) var servers: [Server] = []
     private(set) var selected: Server?
+    /// Computers whose token the keychain would not give now, kept for the next launch.
+    private var unreadable: [Saved] = []
     private let defaults: UserDefaults
     private let tokens: Keychain
 
@@ -49,9 +51,15 @@ final class ServerStore {
         tokens = Keychain(service: keychainService)
         if let data = defaults.data(forKey: Self.serversKey),
            let saved = try? JSONDecoder().decode([Saved].self, from: data) {
-            servers = saved.compactMap { item in
-                tokens.read(item.id.uuidString).flatMap {
-                    Server(id: item.id, name: item.name, address: item.address, token: $0)
+            for item in saved {
+                switch tokens.read(item.id.uuidString) {
+                case .found(let token):
+                    if let server = Server(
+                        id: item.id, name: item.name, address: item.address, token: token) {
+                        servers.append(server)
+                    }
+                case .missing: break
+                case .unreadable: unreadable.append(item)
                 }
             }
         }
@@ -112,6 +120,7 @@ final class ServerStore {
 
     private func save() {
         let saved = servers.map { Saved(id: $0.id, name: $0.name, address: $0.url.absoluteString) }
+            + unreadable
         defaults.set(try? JSONEncoder().encode(saved), forKey: Self.serversKey)
         defaults.set(selected?.id.uuidString, forKey: Self.selectedKey)
     }
@@ -124,13 +133,23 @@ private struct Keychain {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
     }
 
-    func read(_ account: String) -> String? {
+    enum Token {
+        case found(String)
+        case missing
+        /// It is there, but not now: the phone is locked, say.
+        case unreadable
+    }
+
+    func read(_ account: String) -> Token {
         var query = item(account)
         query[kSecReturnData] = true
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        switch SecItemCopyMatching(query as CFDictionary, &result) {
+        case errSecSuccess:
+            return (result as? Data).map { .found(String(decoding: $0, as: UTF8.self)) } ?? .missing
+        case errSecItemNotFound: return .missing
+        default: return .unreadable
+        }
     }
 
     func write(_ token: String, for account: String) -> Bool {

@@ -27,6 +27,8 @@ final class Gateway {
     private(set) var transcript: Transcript?
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
+    /// Why the last message or stop failed, by session.
+    var problems: [String: String] = [:]
 
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
