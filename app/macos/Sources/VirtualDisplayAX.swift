@@ -49,15 +49,25 @@ struct GUIAXTree {
     static let visitBudget = 1500
     static let maxText = 80
 
+    /// Where to start walking, and the part of the display its elements can be seen in.
+    struct Root {
+        let node: GUIAXNode
+        let clip: CGRect
+    }
+
     static func build(
         windows: [GUIAXNode], display: CGRect, query: String?, maxNodes: Int
     ) -> Result {
+        build(roots: windows.map { Root(node: $0, clip: display) }, display: display, query: query, maxNodes: maxNodes)
+    }
+
+    static func build(roots: [Root], display: CGRect, query: String?, maxNodes: Int) -> Result {
         let limit = max(1, min(maxNodes, 400))
         let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         var result = Result(lines: [], refs: [:], truncated: false)
         var visited = 0
 
-        func visit(_ node: GUIAXNode, depth: Int) {
+        func visit(_ node: GUIAXNode, clip: CGRect, depth: Int) {
             guard !result.truncated else { return }
             visited += 1
             if visited > visitBudget || depth > maxDepth {
@@ -65,8 +75,8 @@ struct GUIAXTree {
                 return
             }
             let frame = node.frame
-            // Off the display: neither it nor (in practice) its children are visible.
-            if !frame.isNull, !frame.isEmpty, !VirtualDisplayGeometry.overlaps(frame, display) { return }
+            // Out of sight: neither it nor (in practice) its children are visible.
+            if !frame.isNull, !frame.isEmpty, !VirtualDisplayGeometry.overlaps(frame, clip) { return }
             let shown = show(node, needle: needle)
             if shown {
                 if result.refs.count >= limit {
@@ -78,10 +88,10 @@ struct GUIAXTree {
                 let indent = needle.isEmpty ? String(repeating: "  ", count: min(depth, 12)) : ""
                 result.lines.append(indent + line(ref: ref, node: node, display: display))
             }
-            for child in node.children { visit(child, depth: depth + (shown ? 1 : 0)) }
+            for child in node.children { visit(child, clip: clip, depth: depth + (shown ? 1 : 0)) }
         }
 
-        for window in windows { visit(window, depth: 0) }
+        for root in roots { visit(root.node, clip: root.clip.intersection(display), depth: 0) }
         if result.truncated {
             result.lines.append("… truncated at \(result.refs.count) elements; narrow with query.")
         }
@@ -189,6 +199,58 @@ final class AXElement: GUIAXNode {
         return AXElement(element, pid: pid)
     }
 
+    var mainWindow: AXElement? {
+        guard let value = attribute(kAXMainWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return AXElement(value as! AXUIElement, pid: pid)
+    }
+    func makeMain() { AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue) }
+
+    var identifier: String { string(kAXIdentifierAttribute) }
+    var placeholder: String { string(kAXPlaceholderValueAttribute) }
+
+    private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private static let getWindow: GetWindow? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
+        .map { unsafeBitCast($0, to: GetWindow.self) }
+
+    /// The window server's number for the window this is, or is in. Undocumented.
+    var windowID: CGWindowID? {
+        var id: CGWindowID = 0
+        guard Self.getWindow?(element, &id) == .success, id != 0 else { return nil }
+        return id
+    }
+
+    /// Everything below this, in order and within `visitBudget`, not entering what `skipping` matches.
+    func descendants(maxDepth: Int, limit: Int = GUIAXTree.visitBudget, skipping: (AXElement) -> Bool = { _ in false }) -> [AXElement] {
+        var found: [AXElement] = []
+        func visit(_ element: AXElement, _ depth: Int) {
+            for child in element.elements(kAXChildrenAttribute) where found.count < limit && !skipping(child) {
+                found.append(child)
+                if depth < maxDepth { visit(child, depth + 1) }
+            }
+        }
+        visit(self, 1)
+        return found
+    }
+
+    func firstDescendant(maxDepth: Int = GUIAXTree.maxDepth, where matches: (AXElement) -> Bool) -> AXElement? {
+        var budget = GUIAXTree.visitBudget
+        func visit(_ element: AXElement, _ depth: Int) -> AXElement? {
+            for child in element.elements(kAXChildrenAttribute) where budget > 0 {
+                budget -= 1
+                if matches(child) { return child }
+                if depth < maxDepth, let found = visit(child, depth + 1) { return found }
+            }
+            return nil
+        }
+        return visit(self, 1)
+    }
+
+    /// Press this window's close button.
+    func closeWindow() {
+        guard let value = attribute(kAXCloseButtonAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return }
+        _ = AXElement(value as! AXUIElement, pid: pid).perform(kAXPressAction as String)
+    }
+
     private func elements(_ name: String) -> [AXElement] {
         guard let array = attribute(name) as? [AXUIElement] else { return [] }
         return array.map { AXElement($0, pid: pid) }
@@ -242,6 +304,8 @@ final class AXElement: GUIAXNode {
         return AXElement(value as! AXUIElement, pid: pid)
     }
 
+    func setValue(_ text: String) -> Bool { set(kAXValueAttribute, to: text) }
+
     private func set(_ name: String, to text: String) -> Bool {
         var settable: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success, settable.boolValue else { return false }
@@ -288,37 +352,28 @@ final class AXElement: GUIAXNode {
 
 /// Moves the sandboxed apps' windows: onto the virtual display, or back to a real one.
 enum GUIWindowMover {
-    /// Put every window of `pids` that isn't fully on `display` onto it. Returns how many
-    /// windows those apps have.
-    @discardableResult
-    static func gather(_ pids: [pid_t], onto display: CGRect) -> Int {
-        var count = 0
-        for pid in pids {
-            for (index, window) in AXElement.application(pid).windows.enumerated() {
-                count += 1
-                let frame = window.frame
-                guard !frame.isNull else { continue }
-                let target = VirtualDisplayGeometry.placement(for: frame, on: display, index: index)
-                if target != frame { window.setFrame(target) }
-            }
+    /// Put every one of `windows` that isn't fully on `display` onto it.
+    static func gather(_ windows: [AXElement], onto display: CGRect) {
+        for (index, window) in windows.enumerated() {
+            let frame = window.frame
+            guard !frame.isNull else { continue }
+            let target = VirtualDisplayGeometry.placement(for: frame, on: display, index: index)
+            if target != frame { window.setFrame(target) }
         }
-        return count
     }
 
-    /// Bring every window of `pids` that touches `display` onto the main display.
-    static func rescue(_ pids: [pid_t], from display: CGRect?) {
+    /// Bring every one of `windows` that touches `display` onto the main display.
+    static func rescue(_ windows: [AXElement], from display: CGRect?) {
         guard let main = NSScreen.screens.first else { return }
         // Cocoa's main-screen visible frame, flipped into global display space.
         let height = main.frame.height
         let visible = main.visibleFrame
         let target = CGRect(x: visible.minX, y: height - visible.maxY, width: visible.width, height: visible.height)
-        for pid in pids {
-            for (index, window) in AXElement.application(pid).windows.enumerated() {
-                let frame = window.frame
-                guard !frame.isNull else { continue }
-                if let display, !VirtualDisplayGeometry.overlaps(frame, display) { continue }
-                window.setFrame(VirtualDisplayGeometry.placement(for: frame, on: target, index: index))
-            }
+        for (index, window) in windows.enumerated() {
+            let frame = window.frame
+            guard !frame.isNull else { continue }
+            if let display, !VirtualDisplayGeometry.overlaps(frame, display) { continue }
+            window.setFrame(VirtualDisplayGeometry.placement(for: frame, on: target, index: index))
         }
     }
 }
