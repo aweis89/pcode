@@ -1,7 +1,7 @@
 # iPhone app
 
 Status: first step (2026-12-26). It lists the running sessions and follows one
-live, in the simulator. It cannot send anything yet.
+live, sends it messages and stops it, in the simulator.
 
 ```
 app/ios (SwiftUI) ── WebSocket, bearer token ── pcode mobile (src/pcode/mobile.py) ── session hosts
@@ -30,14 +30,17 @@ yet, which is not a crash.
 - **It observes, it does not attach.** An attached terminal marks the session
   seen, and approvals go to the terminal attached last, falling back only when
   that connection drops. A suspended phone would hold one up.
+- **A message joins the running turn** (`steering`), and the app shows it as
+  waiting until the model has it. Slash commands are not run: they need a terminal.
+- **The token can run commands on the Mac,** since a message can ask for one.
 - **Loopback only.** Reaching it from a phone is Tailscale's job (`tailscale
   serve` in front of it), not a port opened here. The token is required anyway,
   and requests from web pages are refused.
 
 ## Next
 
-1. Send and stop. Then approvals and questions, asked of every device at once
-   with the first answer winning.
+1. Approvals and questions, asked of every device at once with the first answer
+   winning.
 2. A real iPhone: signing, `tailscale serve`, and pairing with a QR code and one
    token per device in place of the shared one. Before then: send a streaming
    answer's new text only (each flush now repeats the whole row, which is fine on
