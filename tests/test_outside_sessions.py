@@ -405,6 +405,18 @@ def test_catch_up_waits_for_the_running_turn_and_needs_a_link(claude, project, t
     session.close()
 
 
+def test_opening_an_untouched_import_reopens_the_original(claude, project, tmp_path, monkeypatch):
+    session = saved_import(project, tmp_path / "sessions")
+    controller = controller_for(session, project)
+    opened = asyncio.run(controller.outside.open_in_claude())
+    home = tmp_path / "claude"
+    assert opened["command"] == f"env CLAUDE_CONFIG_DIR={home} claude --resume {CLAUDE_ID}"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    opened = asyncio.run(controller.outside.open_in_claude())
+    assert opened["command"] == f"env -u CLAUDE_CONFIG_DIR claude --resume {CLAUDE_ID}"
+    session.close()
+
+
 def test_opening_in_claude_code_forks_the_session_with_the_last_answer(
     project, tmp_path, monkeypatch
 ):
@@ -480,7 +492,7 @@ def test_the_offer_is_for_projects_new_to_pcode(claude, project, tmp_path):
     now = datetime.now().timestamp()
     os.utime(claude.path, (now, now))
     offered = asyncio.run(store.offer_for_new_project(project, root))
-    assert offered == "1 recent Claude Code session"
+    assert offered == "1 Claude Code session"
     saved_import(project, root).close()
     assert asyncio.run(store.offer_for_new_project(project, root)) == ""
 

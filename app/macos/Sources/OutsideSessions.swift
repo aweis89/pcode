@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// A session saved by another coding tool in this project, as `pcode import --json` lists it.
 struct OutsideSession: Decodable, Equatable {
@@ -68,7 +68,7 @@ enum OutsideSessions {
         }
     }
 
-    /// "3 recent Claude Code sessions" in a project pcode has no sessions in, else "".
+    /// "3 Claude Code sessions" in a project pcode has no sessions in, else "".
     static func offer(project: String, completion: @escaping (String) -> Void) {
         run(["--offer"], project: project, as: Offer.self) { result in
             completion((try? result.get())?.offer ?? "")
@@ -155,51 +155,5 @@ extension HistoryStore {
     /// Whether pcode has sessions of its own in `project`, or cannot tell yet.
     func hasSessions(in project: String) -> Bool {
         !hasLoaded || (allHistory + archivedHistory).contains { $0.normalizedProjectPath == project }
-    }
-}
-
-/// In a new session of a project pcode has not been used in: the sessions other tools
-/// left here, one click from the list `/import` shows.
-struct OutsideSessionsOffer: View {
-    let project: String
-    /// Whether pcode has saved sessions here, so there is nothing to look for.
-    let isKnownProject: Bool
-    @ObservedObject var session: ComposerSession
-    @State private var found = ""
-
-    var body: some View {
-        // A view that is always there, so the look runs while there is nothing to show.
-        ZStack {
-            if session.isUnusedDraft, !isKnownProject, !found.isEmpty {
-                Button {
-                    HostRequests.runTerminalCommand("/import", session: session, client: nil)
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        label(found)
-                        label(nil)
-                    }
-                }
-                .modifier(ComposerControl())
-                .help("Found \(found) here. Copy one into pcode and continue it.")
-                .accessibilityLabel("Import \(found)")
-            }
-        }
-        .task(id: isKnownProject ? "" : project) {
-            found = ""
-            guard session.isUnusedDraft, !isKnownProject else { return }
-            let answer = await withCheckedContinuation { done in
-                OutsideSessions.offer(project: project) { done.resume(returning: $0) }
-            }
-            if !Task.isCancelled { found = answer }
-        }
-    }
-
-    private func label(_ title: String?) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "square.and.arrow.down")
-            if let title { Text(title) }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 3.5)
-        .contentShape(Capsule())
     }
 }

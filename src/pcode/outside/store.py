@@ -44,12 +44,11 @@ class Listing:
 
 
 def offer(listing: Listing, now: float | None = None) -> str:
-    """What to say of a new project's outside sessions, e.g. "3 recent Claude Code sessions"."""
+    """What to say of a new project's outside sessions, e.g. "3 Claude Code sessions"."""
     oldest = (time.time() if now is None else now) - RECENT_DAYS * 86_400
     counts = Counter(item.found.label for item in listing.sessions if item.found.updated >= oldest)
     return " and ".join(
-        f"{count} recent {label} session{'s' if count != 1 else ''}"
-        for label, count in counts.items()
+        f"{count} {label} session{'s' if count != 1 else ''}" for label, count in counts.items()
     )
 
 

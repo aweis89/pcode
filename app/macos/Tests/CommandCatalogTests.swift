@@ -91,6 +91,11 @@ struct CommandCatalogTests {
 
     // MARK: Completion
 
+    @Test func openInClaudeRunsHereAndCatchingUpInTheSession() throws {
+        #expect(try catalog().handling(for: "/open-in-claude") == .native)
+        #expect(try catalog().handling(for: "/catch-up") == .session)
+    }
+
     @Test func namePrefixIncludesAliases() throws {
         let catalog = try catalog()
         #expect(texts(catalog.completions(before: "/co")) == ["/help", "/config", "/copy", "/compact"])

@@ -257,6 +257,8 @@ struct CommandCatalog: Equatable, Sendable {
         // Bare `/browser` shows or hides the browser; `/browser attach|off`
         // are the host's.
         if name == "/browser", parts.count == 1 || parts[1].allSatisfy(\.isWhitespace) { return .native }
+        // The host prepares it, but a terminal tab here runs it.
+        if name == "/open-in-claude" { return .native }
         // Bare `/agents` opens the Sub-agent Overview; `/agents ...`
         // with arguments goes to the host for policy changes and status.
         if name == "/agents" {

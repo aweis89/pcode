@@ -59,10 +59,6 @@ struct DraftProjectControls: View {
                     .help(workspace.info(for: pane)?.workspace ?? pane.directory)
             }
             CompareModelsControl(session: session)
-            OutsideSessionsOffer(
-                project: workspace.projectPath(for: pane),
-                isKnownProject: history.hasSessions(in: workspace.projectPath(for: pane)),
-                session: session)
         }
         .font(.system(size: 12, weight: .medium))
         .controlSize(.small)

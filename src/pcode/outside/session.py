@@ -151,14 +151,29 @@ class OutsideSessions:
         return last, branched
 
     async def open_in_claude(self) -> dict[str, str]:
-        """Fork this conversation for Claude Code: the command that opens it, and where."""
-        from claude_agent_sdk import fork_session, get_session_messages
-
+        """The command that opens this conversation in Claude Code, and where to run it."""
         saved = self.saved
         if saved is None or not saved.tree.active:
             raise ValueError("Nothing to open yet: send a message first.")
         self._require_idle("/open-in-claude")
         cwd = str(self.controller.workspace)
+        shared = self.link
+        if shared and shared["tool"] == "claude" and shared["node"] == saved.tree.active:
+            identity = shared["id"]  # It has all of this already.
+        else:
+            identity = await self._fork_for_claude(cwd)
+        # The session is in this process's Claude profile. Pcode.app runs the command in a
+        # shell of its own, which may be set to another, or set to one when this has none.
+        profile = os.environ.get("CLAUDE_CONFIG_DIR")
+        setting = f"CLAUDE_CONFIG_DIR={shlex.quote(profile)}" if profile else "-u CLAUDE_CONFIG_DIR"
+        return {"command": f"env {setting} claude --resume {identity}", "directory": cwd}
+
+    async def _fork_for_claude(self, cwd: str) -> str:
+        """A Claude Code session of its own holding this conversation; its ID."""
+        from claude_agent_sdk import fork_session, get_session_messages
+
+        saved = self.saved
+        node = saved.tree.active
         history = self.controller.runtime.history
         last = history[-1] if history else None
         answer = None
@@ -170,25 +185,20 @@ class OutsideSessions:
                 "Claude Code can only open a conversation whose last answer came from a "
                 "claude: model. Switch with /model, send one message, then try again."
             )
+        source, upto = answer
         title = saved.info.name or saved.info.title
 
         def fork() -> tuple[str, str]:
-            source, upto = answer
-            made = fork_session(
-                source, directory=cwd, up_to_message_id=upto, title=title
-            ).session_id
-            return made, get_session_messages(made)[-1].uuid
+            made = fork_session(source, directory=cwd, up_to_message_id=upto, title=title)
+            return made.session_id, get_session_messages(made.session_id)[-1].uuid
 
         try:
             identity, seen = await asyncio.to_thread(fork)
         except (OSError, ValueError, IndexError) as error:
             raise ValueError(f"Could not prepare the session for Claude Code: {error}") from error
-        saved.info.outside = link("claude", identity, seen, saved.tree.active, imported=False)
+        saved.info.outside = link("claude", identity, seen, node, imported=False)
         saved.save_info()
-        command = f"claude --resume {identity}"
-        if profile := os.environ.get("CLAUDE_CONFIG_DIR"):
-            command = f"CLAUDE_CONFIG_DIR={shlex.quote(profile)} {command}"
-        return {"command": command, "directory": cwd}
+        return identity
 
     async def open_in_claude_command(self, argument: str) -> None:
         """`/open-in-claude` in a terminal, which shows the command to run."""
