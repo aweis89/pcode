@@ -355,6 +355,50 @@ def _cleanup(target: Path, existed: bool, created_root: Path | None) -> None:
             return
 
 
+def _start_git(target: Path) -> str:
+    """`git init` the empty `target` with an empty first commit; a note if that commit failed.
+
+    Without a commit there is nothing to start a session's worktree from. It is
+    pcode's own and empty, so the user's commit hooks and signing prompts are skipped.
+    """
+    try:
+        result = _run(["git", "init", "-q", str(target)], timeout=30)
+    except FileNotFoundError:
+        raise ProjectError("`git` is not installed or not on PATH.") from None
+    if result.returncode != 0:
+        raise ProjectError(f"git init failed: {(result.stderr or result.stdout).strip()}")
+    reason = _first_commit(target)
+    if not reason:
+        return ""
+    return (
+        "The first commit failed, so sessions share the project folder until there is one: "
+        f"{reason}"
+    )
+
+
+def _first_commit(target: Path) -> str:
+    """Make an empty commit in `target` as its own direnv says who the author is; why not, or ""."""
+    from pcode.remote import workspace_env
+
+    env, problem = workspace_env(target)
+    if problem:
+        # The caller's environment can name another project's author.
+        return problem
+    commit = ["commit", "-q", "--allow-empty", "--no-verify", "--no-gpg-sign"]
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(target), *commit, "-m", "Initial commit"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return str(error)
+    return (result.stderr or result.stdout).strip() if result.returncode else ""
+
+
 def create_project(
     *,
     git_url: str = "",
@@ -421,15 +465,14 @@ def create_project(
 
     already_existed = target.is_dir()
     target.mkdir(parents=True, exist_ok=True)
-    initialized = False
+    initialized, note = False, ""
     if init_git and not _is_git_repo(target):
-        try:
-            result = _run(["git", "init", "-q", str(target)], timeout=30)
-        except FileNotFoundError:
-            raise ProjectError("`git` is not installed or not on PATH.") from None
-        if result.returncode != 0:
-            raise ProjectError(f"git init failed: {(result.stderr or result.stdout).strip()}")
+        note = _start_git(target)
         initialized = True
     return ProjectResult(
-        display, str(target), git_initialized=initialized, already_existed=already_existed
+        display,
+        str(target),
+        git_initialized=initialized,
+        already_existed=already_existed,
+        note=note,
     )

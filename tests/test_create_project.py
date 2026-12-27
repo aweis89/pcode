@@ -11,7 +11,7 @@ import pytest
 from pydantic_ai import ModelRetry
 from pydantic_ai.exceptions import ToolFailed
 
-from pcode import project_create
+from pcode import project_create, worktree
 from pcode.conductor_tools import PARENT_ONLY_TOOLS, WorkspaceControlCapability
 from pcode.preferences import save_preferences
 from pcode.project_create import (
@@ -77,16 +77,32 @@ def test_repo_name_and_redaction() -> None:
     assert redact("https://user:tok@github.com/o/r") == "https://***@github.com/o/r"
 
 
-def test_local_project_is_created_and_git_initialized(tmp_path: Path) -> None:
+def test_local_project_is_created_and_git_initialized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
     result = create_project(name="fresh", projects_dir=str(tmp_path / "p"))
     target = tmp_path / "p" / "fresh"
     assert result.path == str(target)
     assert result.git_initialized and not result.cloned and not result.already_existed
     assert (target / ".git").is_dir()
+    assert git("log", "--format=%s", cwd=target) == "Initial commit"
+    assert worktree.can_branch(target)
 
     plain = create_project(path=str(tmp_path / "plain"), init_git=False)
     assert plain.name == "plain" and not plain.git_initialized
     assert not (tmp_path / "plain" / ".git").exists()
+
+
+def test_project_without_a_git_identity_is_still_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(name, "")
+    result = create_project(path=str(tmp_path / "anonymous"))
+    assert result.git_initialized and "first commit failed" in result.note
 
 
 def test_existing_local_directory_is_reused_untouched(tmp_path: Path) -> None:

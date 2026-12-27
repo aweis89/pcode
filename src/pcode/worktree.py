@@ -216,6 +216,15 @@ def head_commit(path: Path) -> str | None:
     return result.stdout.strip() or None
 
 
+def can_branch(path: Path) -> bool:
+    """Whether `path` is in a repository a worktree can start from.
+
+    False outside git, and in a fresh `git init`, whose branch names no commit yet.
+    """
+    main = project_checkout(path)
+    return main is not None and head_commit(main) is not None
+
+
 def repo_scope(path: Path) -> Path:
     """The identity to group a workspace by: its main checkout, or itself.
 
@@ -362,10 +371,15 @@ def create(
     path = main / WORKTREES_DIR / name
     if path.exists():
         raise WorktreeError(f"{path} already exists")
-    path.parent.mkdir(exist_ok=True)
-    _exclude_worktrees_dir(main)
     branch = branch or name
     exists = _git(main, "show-ref", "--quiet", "--verify", f"refs/heads/{branch}", check=False)
+    if exists.returncode and not base and head_commit(main) is None:
+        raise WorktreeError(
+            f"{main} has no commits yet, so a worktree has nothing to start from. "
+            "Make a first commit, or work in the folder itself."
+        )
+    path.parent.mkdir(exist_ok=True)
+    _exclude_worktrees_dir(main)
     if exists.returncode == 0:
         note = ""
         _git(main, "worktree", "add", str(path), branch)
