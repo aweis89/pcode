@@ -621,6 +621,101 @@
           }
         ]
       }
+    },
+    {
+      "name": "plurals in brackets",
+      "headers": [
+        "File",
+        "Error(s)",
+        "Warnings"
+      ],
+      "rows": [
+        [
+          "x",
+          "3",
+          "4"
+        ],
+        [
+          "y",
+          "5",
+          "6"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "",
+        "axis": "File",
+        "labels": [
+          "x",
+          "y"
+        ],
+        "series": [
+          {
+            "name": "Error(s)",
+            "values": [
+              3,
+              5
+            ]
+          },
+          {
+            "name": "Warnings",
+            "values": [
+              4,
+              6
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the unit most columns share",
+      "headers": [
+        "Test",
+        "Runs",
+        "Before (ms)",
+        "After (ms)"
+      ],
+      "rows": [
+        [
+          "x",
+          "3",
+          "40",
+          "20"
+        ],
+        [
+          "y",
+          "5",
+          "60",
+          "30"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "ms",
+        "axis": "Test",
+        "labels": [
+          "x",
+          "y"
+        ],
+        "series": [
+          {
+            "name": "Before",
+            "values": [
+              40,
+              60
+            ]
+          },
+          {
+            "name": "After",
+            "values": [
+              20,
+              30
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -15,7 +15,7 @@ struct ChartBlock: View {
             .overlay(alignment: .topTrailing) {
                 Menu("Chart Options", systemImage: "ellipsis") {
                     Button("Open Large View", systemImage: "arrow.up.left.and.arrow.down.right") { large = spec }
-                    Button("Copy Data as CSV", systemImage: "tablecells") { UIPasteboard.general.string = spec.csv }
+                    Button("Copy Data as CSV", systemImage: "tablecells") { UIPasteboard.general.string = spec.csvWithUnits }
                     Button("Copy Source", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = "```chart\n\(source)\n```"
                     }
@@ -62,7 +62,7 @@ struct ChartSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Copy CSV") { UIPasteboard.general.string = spec.csv }
+                    Button("Copy CSV") { UIPasteboard.general.string = spec.csvWithUnits }
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }

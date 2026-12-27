@@ -99,8 +99,7 @@ struct ChartSpec: Equatable, Sendable {
         guard headers.count >= 2, (2...Self.maxLabels).contains(rows.count) else { return nil }
         let labels = rows.map { $0.first ?? "" }
         guard Set(labels).count == labels.count else { return nil }
-        var unit: String?
-        var series: [Series] = []
+        var columns: [(unit: String, series: Series)] = []
         for column in 1..<headers.count {
             let read = rows.map { row in column < row.count ? Self.measure(row[column]) : nil }
             let cells = read.compactMap { $0 }
@@ -111,25 +110,29 @@ struct ChartSpec: Equatable, Sendable {
             let (name, headed) = Self.splitUnit(headers[column])
             // Bare numbers are in their heading's unit, and `$5` under "Revenue ($M)" is millions.
             if units == [""] || units == ["$"] && headed.hasPrefix("$") { units = [headed] }
-            // Columns in other units, or of words, have no place on the same axis.
-            guard !cells.isEmpty, cells.count * 4 >= read.count * 3, units.count == 1,
-                  unit == nil || unit == units.first else { continue }
-            unit = units.first
-            series.append(Series(name: headed == unit ? name : headers[column], values: read.map { $0?.value }))
+            guard cells.count * 4 >= read.count * 3, units.count == 1, let unit = units.first else { continue }
+            columns.append((unit, Series(name: headed == unit ? name : headers[column], values: read.map { $0?.value })))
         }
+        // One axis has one unit: the one most columns share, or the first of those.
+        func count(_ unit: String) -> Int { columns.filter { $0.unit == unit }.count }
+        guard let most = columns.map({ count($0.unit) }).max(),
+              let unit = columns.first(where: { count($0.unit) == most })?.unit else { return nil }
+        let series = columns.filter { $0.unit == unit }.map(\.series)
         guard (1...Self.maxSeries).contains(series.count), Set(series.map(\.name)).count == series.count else { return nil }
         // Numbers in the first column run along the axis, so a line reads better.
         let runs = labels.count > 3 && labels.allSatisfy { Self.number($0) != nil }
         self.init(
-            shape: runs ? .line : .bar, title: "", unit: unit ?? "", axis: headers[0], labels: labels,
+            shape: runs ? .line : .bar, title: "", unit: unit, axis: headers[0], labels: labels,
             series: series)
     }
 
     /// `Latency (ms)` as a name and its unit, which is empty when what is in brackets isn't one.
     private static func splitUnit(_ header: String) -> (name: String, unit: String) {
         let header = header.trimmingCharacters(in: .whitespaces)
-        guard let match = header.wholeMatch(of: #/(.*\S)\s*[(\[]([^()\[\]]+)[)\]]/#) else { return (header, "") }
-        let unit = match.2.trimmingCharacters(in: .whitespaces)
+        guard let match = header.wholeMatch(of: #/(.*\S)(\s*)[(\[]([^()\[\]]+)[)\]]/#) else { return (header, "") }
+        let unit = match.3.trimmingCharacters(in: .whitespaces)
+        // "Error(s)" is a plural.
+        if unit == "s", match.2.isEmpty { return (header, "") }
         return ColumnAlignment.isUnit(unit) ? (String(match.1), unit) : (header, "")
     }
 
@@ -147,11 +150,19 @@ struct ChartSpec: Equatable, Sendable {
         return (value, isMoney ? "$" + unit : unit)
     }
 
-    var csv: String {
+    /// The data as a `chart` block holds it, whose first line has the unit.
+    var csv: String { csv(names: series.map(\.name)) }
+
+    /// The data on its own, so its headings say the unit.
+    var csvWithUnits: String {
+        csv(names: series.map { unit.isEmpty || $0.name.hasSuffix("(\(unit))") ? $0.name : "\($0.name) (\(unit))" })
+    }
+
+    private func csv(names: [String]) -> String {
         func field(_ text: String) -> String {
             text.contains { ",\"\n".contains($0) } ? "\"\(text.replacingOccurrences(of: "\"", with: "\"\""))\"" : text
         }
-        let head = ([axis] + series.map(\.name)).map(field).joined(separator: ",")
+        let head = ([axis] + names).map(field).joined(separator: ",")
         let rows = labels.indices.map { index in
             ([field(labels[index])] + series.map { $0.values[index].map(Self.written) ?? "" }).joined(separator: ",")
         }

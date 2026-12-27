@@ -33,7 +33,7 @@ enum ColumnAlignment: Equatable, Sendable {
     /// Whether `text` alone names a unit figures come in: `ms`, `%`, `$M`, `tok/s`.
     static func isUnit(_ text: String) -> Bool {
         // "Option (B)" is a choice far more often than bytes.
-        text != "B" && text.range(
+        text.uppercased() != "B" && text.range(
             of: "^(?:[$€£¥](?:\(unit))?(?:/[a-z]{1,5})?|\(unit)|[A-Za-z]{1,6}/(?:s|sec|min|h|hr|d|day|mo|yr))$",
             options: .regularExpression) != nil
     }
