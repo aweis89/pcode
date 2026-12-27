@@ -487,7 +487,7 @@ private struct SidebarSessionList: View, Equatable {
                     guard SidebarScrollTarget.shouldReveal(
                         unreadFilterOn: list.unreadFilterOn,
                         hasSelection: workspace.selectedPane != nil) else { return }
-                    // Two hops: the new list mounts, then a folded Status section holding the
+                    // Two hops: the new list mounts, then a folded Running tray holding the
                     // selection unfolds (its `onAppear`). Scrolling from the marker's own
                     // `onAppear` instead would still race layout and would fire on every
                     // selection, not just a regroup. Best effort: a selected row inside a
@@ -568,7 +568,7 @@ private struct SidebarSessionList: View, Equatable {
         return RunningFooter(
             count: liveCount, selectedRowKey: selectedRunningKey, revealedRowKey: $revealedRunningKey,
             workspace: workspace,
-            showsOverflowLine: doneCollapsed
+            showsOverflowLine: trayKind.map { trayCollapsed($0).wrappedValue } ?? true
         ) {
             SidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
@@ -613,6 +613,7 @@ private struct SidebarSessionList: View, Equatable {
                 VStack(alignment: .leading, spacing: 2) {
                     if tray.isEmpty, older > 0 {
                         SidebarHistoryButton(title: "Show more (\(older) remaining)", action: list.showOlder)
+                            .quickJump(in: workspace, more: "Show more", reveal: list.showOlder)
                     } else if tray.isEmpty {
                         Text(kind == .done ? "Nothing done yet" : "Nothing read yet")
                             .font(.system(size: 12))
@@ -923,7 +924,7 @@ private struct SidebarSessionList: View, Equatable {
     }
 }
 
-/// Shown once to people whose sidebar was on Status only because that was the default.
+/// Shown once to people whose sidebar was on To Do only because that was the default.
 private struct StatusNote: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let onUseToDo: () -> Void

@@ -329,6 +329,6 @@ Opening a matching passage uncovers the answer without closing side-by-side tool
 
 ## Archiving and scheduled prompts
 
-Archiving hides finished work without deleting anything and happens immediately (only a running session prompts first, since archiving stops it). Restore sessions or permanently delete their transcripts from the **Archived** list at the bottom of the sidebar (in the **To Do** view, open **Done** first). Task Board items tied to an archived session hide and restore with it (see [archiving sessions](../sessions.md#archiving-sessions)).
+Archiving hides finished work without deleting anything and happens immediately (only a running session prompts first, since archiving stops it). Restore sessions or permanently delete their transcripts from the **Archived** list at the bottom of the sidebar (open **Read** first in the **Status** view, or **Done** in **To Do**). Task Board items tied to an archived session hide and restore with it (see [archiving sessions](../sessions.md#archiving-sessions)).
 
 Projects with [scheduled prompts](../schedules.md) display a **Scheduled** group showing each schedule's next run and last outcome. Add project-wide schedules from the project menu, or schedule a prompt inside an existing session from its row menu. Scheduled runs appear as ordinary unread sessions; schedules fire while Pcode.app is open.
