@@ -6,6 +6,8 @@ extension NSAttributedString.Key {
     static let pcodeInlineCodeFill = NSAttributedString.Key("PCodeInlineCodeFill")
     /// Nesting depth (`Int`) for blockquote left accent bars drawn by `TextLayoutFragment`.
     static let pcodeBlockquoteDepth = NSAttributedString.Key("PCodeBlockquoteDepth")
+    /// Colour of the outermost of those bars, for a quote that is a callout.
+    static let pcodeCalloutColor = NSAttributedString.Key("PCodeCalloutColor")
     /// Horizontal rule color drawn by `TextLayoutFragment`.
     static let pcodeThematicBreak = NSAttributedString.Key("PCodeThematicBreak")
     /// Block background color for a code paragraph inside prose, drawn by `TextLayoutFragment`
@@ -147,7 +149,7 @@ final class TextLayoutFragment: NSTextLayoutFragment {
         else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.20).cgColor)
+        let callout = paragraph.attribute(.pcodeCalloutColor, at: 0, effectiveRange: nil) as? NSColor
         // `origin` is the fragment's origin, which TextKit 2 places at the paragraph's
         // indent; bars sit at the column's left edge (container x = level * 14).
         let columnX = origin.x - layoutFragmentFrame.minX
@@ -164,6 +166,7 @@ final class TextLayoutFragment: NSTextLayoutFragment {
                 x: columnX + CGFloat(level) * 14, y: top - above,
                 width: 3, height: bottom - top + above + below)
             let radius = min(1.5, rect.height / 2)
+            context.setFillColor(MarkdownCallout.barColor(callout, level: level).cgColor)
             let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
             context.addPath(path)
             context.fillPath()

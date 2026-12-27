@@ -612,6 +612,7 @@ enum RowPeekContent {
             let fullRange = NSRange(location: 0, length: rendered.length)
             for key: NSAttributedString.Key in [
                 .pcodeBlockquoteDepth,
+                .pcodeCalloutColor,
                 .pcodeCodeBlockFill,
                 .pcodeThematicBreak,
                 .pcodeTableHeaderRule,
