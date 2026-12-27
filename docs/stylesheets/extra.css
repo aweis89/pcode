@@ -1460,7 +1460,15 @@ a.pcode-pill:hover {
   margin: 0;
 }
 
-.md-typeset .pcode-feature-row__media img {
+.md-typeset video {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+}
+
+.md-typeset .pcode-feature-row__media img,
+.md-typeset .pcode-feature-row__media video {
   display: block;
   width: 100%;
   height: auto;

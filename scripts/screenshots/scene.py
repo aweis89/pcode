@@ -17,7 +17,7 @@ import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, UserPromptPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaThinkingPart, DeltaToolCall, FunctionModel
 
 
@@ -57,9 +57,13 @@ def _latest_prompt(messages) -> tuple[str, int]:
         if isinstance(message, ModelResponse):
             responses += 1
         elif isinstance(message, ModelRequest):
+            answers_tools = any(isinstance(part, ToolReturnPart) for part in message.parts)
             for part in message.parts:
                 if isinstance(part, UserPromptPart):
                     content = part.content
+                    # A picture a tool returned follows its result as a user part.
+                    if answers_tools and not isinstance(content, str):
+                        continue
                     text = content if isinstance(content, str) else " ".join(map(str, content))
                     if not REMINDER.match(text):
                         return text, responses

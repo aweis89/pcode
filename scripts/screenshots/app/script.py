@@ -436,7 +436,68 @@ USAGE = {
     },
 }
 
+# --- acme-shop: a Mac app tested on the GUI Sandbox (sandbox_demo.py) ------
+
+SANDBOX_PROMPT = "SAVE25 takes too much off at checkout. Fix it and show me before and after."
+SANDBOX_MEDIA = "~/.local/state/pcode/recordings"
+SANDBOX_FIX = (
+    "    var saved: Double { discount }\n",
+    "    var saved: Double { subtotal * discount / 100 }\n",
+)
+_SHOP = "build/Acme Checkout.app"
+_USE_CODE = [
+    Call("gui_click", x=130, y=203),
+    Call("gui_type", text="SAVE25"),
+    Call("gui_click", x=274, y=203),
+]
+
+
+def sandbox_answer(media: str) -> str:
+    return f"""\
+Fixed. **SAVE25** now takes 25% off, so the $40.00 order comes to **$30.00**. It was taking \
+off 25 dollars, which left $15.00.
+
+```compare
+Before: {media}/before.png
+After: {media}/after.png
+```
+
+Here is the fixed checkout, used the way a customer would:
+
+![Entering SAVE25 at checkout, and the total going from $40 to $30]({media}/checkout.mp4)
+
+The change is one line in `Checkout.swift`. I tested both versions on the virtual display, so \
+nothing opened on your screen.
+"""
+
+
+def sandbox_turn(media: str) -> list[list]:
+    return [
+        [
+            Think("Read how the discount is worked out, then see it happen in the app."),
+            Call("load_capability", id="ext.gui_sandbox"),
+            Call("read_file", path="Checkout.swift", limit=24),
+        ],
+        [Call("shell", command="make build")],
+        [Call("gui_launch", app_path_or_bundle=_SHOP)],
+        _USE_CODE,
+        [Call("gui_screenshot", close_up=True)],
+        [
+            Think("$15.00: 25 came off as dollars, not as a percentage of the subtotal."),
+            Call(
+                "edit_file", path="Checkout.swift", old_text=SANDBOX_FIX[0], new_text=SANDBOX_FIX[1]
+            ),
+        ],
+        [Call("gui_close"), Call("shell", command="make build")],
+        [Call("gui_launch", app_path_or_bundle=_SHOP), Call("gui_record", action="start")],
+        _USE_CODE,
+        [Call("gui_record", action="stop"), Call("gui_close")],
+        [sandbox_answer(media)],
+    ]
+
+
 TURNS: dict[str, list[list]] = {
+    SANDBOX_PROMPT: sandbox_turn(os.path.expanduser(SANDBOX_MEDIA)),
     "25% discount come out wrong": [
         [
             Think(
@@ -619,6 +680,7 @@ TURNS: dict[str, list[list]] = {
 }
 
 TITLES = {
+    SANDBOX_PROMPT: "Fix the SAVE25 discount",
     "25% discount come out wrong": "Fix percentage discounts",
     "Add a CSV export": "Add CSV export",
     "How does total() work out": "How order totals work",

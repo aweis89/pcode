@@ -47,6 +47,49 @@ def install_model() -> None:
     pcode.agent.resolve_model = resolve
     pcode.antigravity.antigravity_model = lambda name, **_: resolve(name)
     install_catalog()
+    install_gui_sandbox()
+
+
+def install_gui_sandbox() -> None:
+    """Answer the scripted session's `gui_*` calls from footage taken beforehand.
+
+    The app being filmed may not use the sandbox itself: that would need its own macOS
+    permissions, and a display inside the one it is on. `checkout/media` was recorded with the
+    real tools, doing what these calls say (see README.md).
+    """
+    import asyncio
+    import base64
+
+    from script import SANDBOX_MEDIA
+
+    from pcode.host import HostView
+
+    media = Path(SANDBOX_MEDIA).expanduser()
+    launches = 0
+
+    async def gui_action(self, action: str, params: dict | None = None) -> dict:
+        nonlocal launches
+        params = params or {}
+        await asyncio.sleep({"launch": 1.2, "status": 0}.get(action, 0.5))
+        if action == "launch":
+            launches += 1
+            return {"ok": True, "pid": 4312, "name": "Acme Checkout", "windows": 1}
+        if action == "screenshot":
+            shot = media / ("before.png" if launches == 1 else "after.png")
+            png = base64.b64encode(shot.read_bytes()).decode()
+            return {"ok": True, "png_base64": png, "width": 800, "height": 918}
+        if action == "record" and not params.get("on"):
+            path = str(media / "checkout.mp4")
+            return {"ok": True, "path": path, "message": f"Saved a 0:08 recording to {path}."}
+        done = {
+            "record": "Recording.",
+            "type": f"Typed {len(params.get('text', ''))} character(s).",
+            "click": f"Clicked ({params.get('x')}, {params.get('y')}).",
+            "close": "Closed 1 app(s).",
+        }
+        return {"ok": True, "message": done.get(action, "Done."), "closed": [4312]}
+
+    HostView.gui_action = gui_action
 
 
 def install_catalog() -> None:

@@ -54,6 +54,25 @@ then set `DOCSHOTS_ROOT` (a new folder under `/tmp`), `DOCSHOTS_BUNDLE_ID` and
   - Settings > Profiles answers `--profile-auth status` with fictional signed-in
     statuses for Claude, OpenAI Codex, and Antigravity.
 
+## GUI Sandbox demo video
+
+`docs/assets/videos/gui-sandbox-demo.mp4` is a recording, made with the sandbox, of a demo
+copy of Pcode in which a scripted session fixes `checkout/Checkout.swift`. In that inner
+session the edits and builds are real. Its `gui_*` calls are answered from `checkout/media`
+(`launcher.install_gui_sandbox`), which was itself recorded beforehand with the real tools, doing
+the same clicks in the app before and after the fix.
+
+1. Only if the checkout app changes: `checkout/build.sh before /tmp/x` and `after`, then in a
+   Pcode session launch each, `gui_record` typing SAVE25 and pressing Apply, and replace
+   `checkout/media` (stills from the last frame, cropped to the window).
+2. Build a copy of Pcode with its own `BUNDLE_ID` and `--out`, set `DOCSHOTS_ROOT`,
+   `DOCSHOTS_BUNDLE_ID` and `DOCSHOTS_APP`, and run `sandbox_demo.py setup`. Wait for it: it stops
+   any copy already running.
+3. `gui_launch` the `run` script it prints, open `$DOCSHOTS_ROOT/acme-shop`, start `gui_record`,
+   and send `script.SANDBOX_PROMPT`. Drive the slider and the player with `scripts/gdbg.py
+   --socket $DOCSHOTS_ROOT/app-debug.sock`, so no click marks land on the video.
+4. Cut it with ffmpeg: crop to the transcript, and speed up the part where the agent works.
+
 ## Traps encountered
 
 - **Foreground required:** Hidden windows (`PCODE_BACKGROUND_LAUNCH=1`) pause

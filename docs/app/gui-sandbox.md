@@ -6,6 +6,16 @@ puts the app on a hidden virtual display, and the agent looks at it with
 screenshots and an accessibility tree, then clicks and types into it there.
 Your pointer, keyboard focus and windows stay where they are.
 
+Here an agent is asked to fix a discount at checkout. It tries the app, makes the fix, and
+answers with a before and after you can slide between and a video of the fixed app:
+
+<video controls muted playsinline preload="none" width="1008" height="1080" poster="../../assets/videos/gui-sandbox-demo.jpg" aria-label="An agent fixes a checkout discount, then shows a before and after slider and a video of the fixed app">
+  <source src="../assets/videos/gui-sandbox-demo.mp4" type="video/mp4">
+</video>
+
+*A staged session with a made-up shop, sped up while the agent works. The pictures and the video
+in its answer were taken with the real GUI Sandbox tools.*
+
 ```text
 gui_launch("build/Debug/MyApp.app")   → Launched MyApp (pid 4312); 1 window(s) on the GUI Sandbox.
 gui_tree()                            → @g1 AXWindow "MyApp" [0,0 1440x810]
