@@ -58,6 +58,8 @@ Session: /delete
     Delete this saved session and start a new conversation
 Session: /resume
     Browse and search saved sessions to resume
+Session: /import
+    Continue a Claude Code, Antigravity, Grok Build or Codex session here
 Session: /todo [...]
     Add a backlog task, or browse the task board: start, open, edit, finish
 Session: /rename [...]
@@ -114,6 +116,10 @@ Session: /sandbox [on | off | default on | default off | ...]
     Filesystem & credential sandbox: on / off / default on|off (bare shows status)
 Session: /trust [yes | no | ...]
     Folder trust: yes / no (bare shows trust status, scope, and discovered assets)
+Session: /open-in-claude
+    Continue this conversation in Claude Code; /catch-up brings the result back
+Session: /catch-up
+    Add the turns made since in the tool this session is shared with
 Session: /secret [... | <provider>]
     Share a secret the agent can use but not see: NAME [HOST ...] / forget NAME
 Inspect: /usage [claude | openai-codex | antigravity | grok | all]

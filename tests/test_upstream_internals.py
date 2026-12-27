@@ -99,6 +99,7 @@ OWN_HELPERS = {
         "_show",
         "_still_needed",
         "_sync_thought_config",
+        "_tell_trimmed",
         "_title_update",
         "_usage_update",
     },
