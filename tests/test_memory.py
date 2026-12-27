@@ -239,7 +239,14 @@ def test_profile_settings_round_trip_and_fail_safe():
     raw = {"id": "A", "name": "A", "own_memory": True, "memory_saving": "auto"}
     assert Profile.from_dict(raw).to_dict() == {**raw, "directories": []}
     assert Profile.from_dict({**raw, "memory_saving": "telepathy"}).memory_saving == "always_ask"
-    assert "memory_saving" not in Profile(id="A", name="A").to_dict()
+    assert Profile.from_dict({**raw, "memory_saving": "ask_global"}).to_dict() == {
+        **raw,
+        "directories": [],
+        "memory_saving": "ask_global",
+    }
+    plain = Profile(id="A", name="A").to_dict()
+    assert "memory_saving" not in plain
+    assert Profile.from_dict(plain).memory_saving == "always_ask"
 
 
 # The session
@@ -316,7 +323,14 @@ def test_snapshot_goes_before_the_prompt_and_only_when_changed(workspace):
     assert session.history[: len(before)] == before
 
 
+def test_project_save_waits_by_default(workspace):
+    session = Session(workspace)
+    [result] = session.turn("go", ("memory_save", {"title": "Trap"}))
+    assert result["status"] == "waiting"
+
+
 def test_project_save_is_live_and_can_be_undone(workspace):
+    profile(workspace, memory_saving="ask_global")
     session = Session(workspace)
     [result] = session.turn("go", ("memory_save", {"title": "Trap"}))
     assert result["status"] == "saved"

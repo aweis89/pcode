@@ -8,15 +8,18 @@ import Foundation
 
 /// When agents may save a memory without asking (`pcode.profiles.MEMORY_SAVING`).
 enum MemorySaving: String, CaseIterable, Identifiable, Sendable {
-    case askGlobal = "ask_global"
     case alwaysAsk = "always_ask"
+    case askGlobal = "ask_global"
     case auto
+
+    /// What a profile that doesn't say uses; must match the first of `MEMORY_SAVING`.
+    static let standard = alwaysAsk
 
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .askGlobal: "Ask before global ones"
         case .alwaysAsk: "Always ask"
+        case .askGlobal: "Ask before global ones"
         case .auto: "Save without asking"
         }
     }
@@ -35,7 +38,7 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
     var fallbackModels: [String] = []
     /// Off: this profile's global memory is the one all profiles share.
     var ownMemory = false
-    var memorySaving = MemorySaving.askGlobal
+    var memorySaving = MemorySaving.standard
 
     var isDefault: Bool { id == Self.defaultID }
 
@@ -83,7 +86,7 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
         // One a newer version wrote never saves more freely than was asked for.
         memorySaving = container.contains(.memorySaving)
             ? (try? container.decode(String.self, forKey: .memorySaving)).flatMap(MemorySaving.init) ?? .alwaysAsk
-            : .askGlobal
+            : .standard
     }
 
     func encode(to encoder: Encoder) throws {
@@ -95,7 +98,7 @@ struct Profile: Codable, Equatable, Identifiable, Sendable {
             try container.encode(fallbackModels, forKey: .fallbackModels)
         }
         if ownMemory { try container.encode(true, forKey: .ownMemory) }
-        if memorySaving != .askGlobal { try container.encode(memorySaving.rawValue, forKey: .memorySaving) }
+        if memorySaving != .standard { try container.encode(memorySaving.rawValue, forKey: .memorySaving) }
     }
 
 }
