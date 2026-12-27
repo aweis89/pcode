@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import AVKit
 import Foundation
 import Testing
 @testable import Pcode
@@ -201,6 +202,86 @@ import Testing
         #expect(row.imageButtons.map(\.file.lastPathComponent) == ["two.png"])
         #expect(first.superview == nil)
         #expect(row.subviews.filter { $0 is MarkdownImageButton }.count == 1)
+    }
+
+    private static func key(_ characters: String, code: UInt16, in window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+
+    /// A tall clip and a wide one: the controls are under the picture, whatever its shape.
+    @Test(arguments: [CGSize(width: 400, height: 860), CGSize(width: 1200, height: 600)])
+    func theLargeViewKeepsAClipsControlsOffItsPicture(_ shape: CGSize) async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("clip.mp4")
+        try await TestClip.write(to: file, width: shape.width, height: shape.height)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let viewer = MediaViewer(files: [file], index: 0, player: nil, ask: { _ in })
+        viewer.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        window.contentView = viewer
+        defer {
+            viewer.close()
+            window.contentView = nil
+        }
+        let view = try #require(viewer.shown.view as? AVPlayerView)
+        let bar = try #require(viewer.bar), player = try #require(viewer.player)
+        player.isMuted = true
+        for _ in 0..<300 where view.videoBounds.isEmpty || view.frame.width > 990 || player.currentItem?.status != .readyToPlay {
+            try await Task.sleep(for: .milliseconds(10))
+            viewer.layoutSubtreeIfNeeded()
+        }
+        let picture = viewer.convert(view.videoBounds, from: view)
+        #expect(picture.width > 200 && picture.height > 200)
+        #expect(bar.frame.minY >= picture.maxY && viewer.bounds.contains(bar.frame))
+        #expect(!view.frame.intersects(bar.frame))
+        #expect(view.controlsStyle == .none && !bar.isHidden)
+
+        // Space and the arrows, which AVKit ignores without controls of its own.
+        #expect(viewer.focusTarget === view && view.acceptsFirstResponder)
+        player.pause()
+        view.keyDown(with: try Self.key("l", code: 37, in: window))
+        #expect(player.rate > 0)
+        view.keyDown(with: try Self.key(" ", code: 49, in: window))
+        #expect(player.rate == 0)
+        await player.seek(to: CMTime(value: 1, timescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
+        view.keyDown(with: try Self.key("\u{F703}", code: 124, in: window))
+        for _ in 0..<200 where player.currentTime().seconds <= 1 { try await Task.sleep(for: .milliseconds(10)) }
+        // Its next frame, where the picture next changes.
+        #expect(player.currentTime().seconds > 1 && player.currentTime().seconds < 2.5)
+
+        // A box to ask about stays on the picture, so never on the controls.
+        viewer.toggleArea()
+        viewer.layoutSubtreeIfNeeded()
+        let limits = try #require(viewer.area?.limits)
+        #expect(limits.maxY <= bar.frame.minY && abs(limits.height - picture.height) < 1)
+        viewer.toggleArea()
+
+        // Trimming is AVKit's, and its handles go under the picture too. Then the bar is back.
+        viewer.trim()
+        let trimmer = try #require(viewer.trimmer)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(bar.isHidden && trimmer.controlsStyle == .inline && trimmer.player === player)
+        #expect(!trimmer.frame.intersects(view.frame) && viewer.bounds.contains(trimmer.frame))
+        #expect(viewer.handles(try Self.key("\u{1B}", code: 53, in: window)))
+        viewer.layoutSubtreeIfNeeded()
+        let again = try #require(viewer.shown.view as? AVPlayerView)
+        #expect(viewer.trimmer == nil && again.controlsStyle == .none)
+        #expect(viewer.bar?.isHidden == false && viewer.player === player)
+    }
+
+    @Test func aSoundKeepsAVKitsControls() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let viewer = MediaViewer(files: [try sound("a.wav")], index: 0, player: nil, ask: nil)
+        defer { viewer.close() }
+        viewer.player?.isMuted = true
+        #expect((viewer.shown.view as? AVPlayerView)?.controlsStyle == .inline)
+        #expect(viewer.bar == nil)
+        let card = MarkdownImage.Preview(file: folder.appendingPathComponent("a.wav"), extent: .card)
+        #expect(card.size(fitting: 900) == MarkdownImage.cardSize)
+        #expect(MarkdownImageButton(preview: card).bar == nil)
     }
 
     @Test func askingNamesTheFileAndTheMoment() throws {

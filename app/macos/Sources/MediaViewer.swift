@@ -27,6 +27,11 @@ final class MediaViewer: NSView {
     private lazy var previous = MediaIconButton("chevron.left", "Previous") { [weak self] in self?.step(-1) }
     private lazy var next = MediaIconButton("chevron.right", "Next") { [weak self] in self?.step(1) }
     private var stage: NSView?
+    /// A clip's controls, under it.
+    private(set) var bar: MediaPlayerBar?
+    /// AVKit's trimming handles, in the bar's place: a player of their own on the same clip,
+    /// since AVKit draws them over the picture.
+    private(set) var trimmer: AVPlayerView?
     /// Shown while the reader draws a box to ask about.
     private(set) var area: AreaSelector?
     /// The picture showing, at the size it was read, and the paper behind it.
@@ -124,6 +129,10 @@ final class MediaViewer: NSView {
         // A trim moves the clip about; go back to where it was before one.
         player?.leave(at: trimmingFrom)
         trimmingFrom = nil
+        removeTrimmer()
+        bar?.player = nil
+        bar?.removeFromSuperview()
+        bar = nil
         (stage as? AVPlayerView)?.player = nil
         (stage as? QLPreviewView)?.close()
         stage?.removeFromSuperview()
@@ -153,11 +162,12 @@ final class MediaViewer: NSView {
             let borrowed = borrowed
             self.borrowed = nil
             guard let player = borrowed ?? MediaPlayer(file) else { return showQuickLook() }
-            let view = AVPlayerView()
-            view.controlsStyle = kind == .audio ? .inline : .floating
+            let view = kind == .audio ? AVPlayerView() : ClipPlayerView()
+            view.controlsStyle = kind == .audio ? .inline : .none
             view.player = player
             if borrowed == nil { player.play() }
             show(view)
+            if kind == .video { showBar(for: player) }
             describe()
             trimButton.isHidden = kind != .video
             areaButton.isHidden = ask == nil || kind != .video
@@ -205,6 +215,20 @@ final class MediaViewer: NSView {
         needsLayout = true
         // Someone stepping with Next on the keyboard stays on that button.
         if let window, !(window.firstResponder is MediaIconButton) { window.makeFirstResponder(focusTarget) }
+    }
+
+    private func showBar(for player: MediaPlayer) {
+        let made = MediaPlayerBar()
+        // Over the scrim, which is dark whatever the window is.
+        made.appearance = NSAppearance(named: .darkAqua)
+        made.wantsLayer = true
+        made.layer?.backgroundColor = NSColor(white: 0.16, alpha: 1).cgColor
+        made.layer?.cornerRadius = 8
+        made.player = player
+        addSubview(made, positioned: .below, relativeTo: header)
+        bar = made
+        let ring = [stage].compactMap { $0 } + made.controls + [askButton]
+        for (view, following) in zip(ring, ring.dropFirst()) { view.nextKeyView = following }
     }
 
     /// A player steps frames with the arrow keys and pauses with Space.
@@ -278,7 +302,15 @@ final class MediaViewer: NSView {
             x: side, y: 44, width: max(1, bounds.width - side * 2), height: max(1, bounds.height - 64))
         previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
         next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
-        stage?.frame = stageFrame(in: area)
+        let stageFrame = stageFrame(in: area)
+        stage?.frame = stageFrame
+        if let controls = trimmer ?? bar {
+            // A narrow clip's may be wider than it: there is room beside it here.
+            let width = min(area.width, max(Self.leastControlsWidth, stageFrame.width))
+            controls.frame = CGRect(
+                x: (stageFrame.midX - width / 2).rounded(), y: stageFrame.maxY + Self.controlsGap,
+                width: width, height: controlsHeight)
+        }
         if let comparison, let stage {
             ComparisonView.place(comparison.labels, in: showing(in: stage))
         }
@@ -289,8 +321,14 @@ final class MediaViewer: NSView {
         }
     }
 
-    private func stageFrame(in area: CGRect) -> CGRect {
+    private static let controlsGap: CGFloat = 6
+    private static let leastControlsWidth: CGFloat = 440
+    private var controlsHeight: CGFloat { trimmer == nil ? MediaPlayerBar.height : 76 }
+
+    private func stageFrame(in whole: CGRect) -> CGRect {
         let size: CGSize
+        var area = whole
+        if bar != nil { area.size.height = max(1, area.height - controlsHeight - Self.controlsGap) }
         switch stage {
         // Zoomed in, a picture may use all the room there is.
         case is ZoomView: return area
@@ -311,6 +349,7 @@ final class MediaViewer: NSView {
         // a click outside. A picture only passes on the ones beside it.
         let point = convert(event.locationInWindow, from: nil)
         if let stage, !(stage is ZoomView), stage.frame.contains(point) { return }
+        if trimmer?.frame.contains(point) == true { return }
         onDismiss()
     }
     override func cancelOperation(_ sender: Any?) { onDismiss() }
@@ -480,8 +519,30 @@ final class MediaViewer: NSView {
 
     /// The system's trimming handles; Trim then asks where to save, and the clip itself is
     /// never written to.
-    private func trim() {
-        guard let view = stage as? AVPlayerView, view.canBeginTrimming, let item = view.player?.currentItem else { return }
+    func trim() {
+        guard trimmer == nil, let bar, let player, let item = player.currentItem else { return }
+        let view = AVPlayerView(frame: bar.frame)
+        // AVKit only trims with controls of its own.
+        view.controlsStyle = .inline
+        view.player = player
+        guard view.canBeginTrimming else { return view.player = nil }
+        endArea()
+        player.pause()
+        // Its own small picture would show around the handles.
+        let cover = NSBox(frame: view.bounds)
+        cover.boxType = .custom
+        cover.borderWidth = 0
+        cover.fillColor = .black
+        cover.autoresizingMask = [.width, .height]
+        view.contentOverlayView?.addSubview(cover)
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 8
+        view.layer?.masksToBounds = true
+        addSubview(view, positioned: .below, relativeTo: header)
+        bar.isHidden = true
+        trimmer = view
+        needsLayout = true
+        layoutSubtreeIfNeeded()
         let time = item.currentTime()
         trimmingFrom = time
         view.beginTrimming { [weak self] result in
@@ -490,11 +551,23 @@ final class MediaViewer: NSView {
             trimmingFrom = nil
             let start = item.reversePlaybackEndTime.isNumeric ? item.reversePlaybackEndTime : .zero
             let end = item.forwardPlaybackEndTime.isNumeric ? item.forwardPlaybackEndTime : item.duration
+            removeTrimmer()
             // Only the copy is cut short, not the clip on screen.
             restore(item, to: time)
             guard result == .okButton else { return }
             save(CMTimeRange(start: start, end: end), of: file)
         }
+    }
+
+    private func removeTrimmer() {
+        guard let trimmer else { return }
+        let hadKeyboard = (window?.firstResponder as? NSView)?.isDescendant(of: trimmer) == true
+        trimmer.player = nil
+        trimmer.removeFromSuperview()
+        self.trimmer = nil
+        bar?.isHidden = false
+        if hadKeyboard { window?.makeFirstResponder(focusTarget) }
+        needsLayout = true
     }
 
     /// AVKit has a Cancel button but no way to press it, and ignores Escape: show the clip afresh.

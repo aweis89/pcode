@@ -285,7 +285,7 @@ final class GUISandbox: ObservableObject {
             pruneExited(session)
             guard !session.apps.isEmpty, !session.takenOver, let bounds = display.bounds, Self.controlsAnyApp else { continue }
             GUIWindowMover.gather(session.windows(), onto: bounds)
-            session.recorder?.follow(session.captureScope())
+            session.recorder?.follow(session.captureScope(), windows: session.onScreenWindows().map(\.frame))
         }
         updateSweep()
     }
@@ -504,7 +504,7 @@ final class GUISandbox: ObservableObject {
         session.startingRecording = true
         defer { session.startingRecording = false }
         do {
-            let recorder = try await GUIRecorder.start(displayID: displayID, scope: session.captureScope())
+            let recorder = try await GUIRecorder.start(displayID: displayID, scope: session.captureScope(), windows: session.onScreenWindows().map(\.frame))
             // The pane closed, or the user paused it, while the capture started.
             guard isLive(session), !session.paused, !session.apps.isEmpty else {
                 if let left = await recorder.finish().value { try? FileManager.default.removeItem(at: left.file) }

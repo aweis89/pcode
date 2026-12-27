@@ -24,6 +24,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private var controls: MediaControls?
     private var animated: AnimatedImageLayer?
     private var playerView: AnswerPlayerView?
+    /// Under a clip's picture, from before it plays.
+    private(set) var bar: MediaPlayerBar?
     private var inkLightness: CGFloat?
     private var dragStart: NSPoint?
     /// Stands in for the picture until it is decoded, then fades away over it.
@@ -48,6 +50,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         self.preview = preview
         kind = MarkdownImage.Kind(preview.file)
         super.init(frame: .zero)
+        cell = StillCell()
         isBordered = false
         // A slot held before the size was known must not blow an icon up to fill it.
         imageScaling = preview.extent == .unknown ? .scaleProportionallyDown : .scaleProportionallyUpOrDown
@@ -63,6 +66,13 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         guard preview.extent != .unavailable else {
             showUnavailable()
             return
+        }
+        if preview.barHeight > 0 {
+            let made = MediaPlayerBar()
+            made.onPlay = { [weak self] in self?.open() }
+            addSubview(made)
+            bar = made
+            (cell as? StillCell)?.below = preview.barHeight
         }
         isEnabled = false
         decode(maxPixels: preview.isExpanded ? 4096 : 1600)
@@ -109,7 +119,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         } else {
             showCard(detail)
         }
-        if let detail, !isCard, badge.superview == nil {
+        if let detail, let bar { bar.length = detail }
+        if let detail, !isCard, bar == nil, badge.superview == nil {
             badge.stringValue = detail
             addSubview(badge)
         }
@@ -185,7 +196,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     /// Put paper behind a see-through drawing whose lines would vanish into the transcript.
     private func applyBacking() {
-        let color: NSColor? = if isCard {
+        let color: NSColor? = if isCard || bar != nil {
             .quaternarySystemFill
         } else {
             Self.backing(inkLightness: inkLightness, isDark: isDark)
@@ -209,7 +220,10 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     override func layout() {
         super.layout()
-        playMark.frame = CGRect(x: bounds.midX - 28, y: bounds.midY - 28, width: 56, height: 56)
+        let picture = pictureFrame
+        playMark.frame = CGRect(x: picture.midX - 28, y: picture.midY - 28, width: 56, height: 56)
+        bar?.frame = CGRect(
+            x: 0, y: isFlipped ? picture.maxY : 0, width: bounds.width, height: bounds.height - picture.height)
         badge.sizeToFit()
         badge.frame.origin = CGPoint(x: 8, y: isFlipped ? bounds.height - badge.frame.height - 8 : 8)
         badge.isHidden = playerView != nil || bounds.width < 120 || bounds.height < 60
@@ -222,7 +236,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
                 width: max(0, min(bounds.width - 28, size.width)), height: size.height)
         }
         // A sound's controls fill its card, so leave the buttons a place beside them.
-        playerView?.frame = isCard ? CGRect(x: 0, y: 0, width: max(0, bounds.width - 72), height: bounds.height) : bounds
+        playerView?.frame = isCard ? CGRect(x: 0, y: 0, width: max(0, bounds.width - 72), height: bounds.height) : picture
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         animated?.frame = bounds
@@ -234,6 +248,13 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
                 x: bounds.width - controls.frame.width - 8,
                 y: isFlipped ? top : bounds.height - controls.frame.height - top)
         }
+    }
+
+    /// All of it but a clip's controls.
+    private var pictureFrame: CGRect {
+        guard bar != nil else { return bounds }
+        let below = min(bounds.height, preview.barHeight)
+        return CGRect(x: 0, y: isFlipped ? 0 : below, width: bounds.width, height: bounds.height - below)
     }
 
     // MARK: Hover
@@ -286,7 +307,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(file.path, forType: .string)
-        [card, playMark, badge].forEach { $0?.removeFromSuperview() }
+        [card, playMark, badge, bar].forEach { $0?.removeFromSuperview() }
         animated?.removeFromSuperlayer()
         title = "Path copied: \(file.path)"
         image = nil
@@ -296,9 +317,11 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     /// Play in the answer.
     private func play() -> Bool {
         guard let player = MediaPlayer(file) else { return false }
-        let view = AnswerPlayerView(frame: bounds)
-        view.controlsStyle = .inline
+        let view = AnswerPlayerView(frame: pictureFrame)
+        // A sound has nothing to cover.
+        view.controlsStyle = bar == nil ? .inline : .none
         view.player = player
+        bar?.player = player
         // Over the still, which AppKit draws in a subview of its own, and under the buttons.
         addSubview(view)
         if let controls { addSubview(controls) }
@@ -311,6 +334,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     /// Take the player out of the answer, which goes back to its still.
     private func detachPlayer() -> MediaPlayer? {
         let player = player
+        bar?.player = nil
         playerView?.player = nil
         playerView?.removeFromSuperview()
         playerView = nil
@@ -486,6 +510,17 @@ final class MediaPlayer: AVPlayer {
     }
 }
 
+/// Draws a clip's still above its controls, not in the middle of both.
+private final class StillCell: NSButtonCell {
+    var below: CGFloat = 0
+
+    override func imageRect(forBounds rect: NSRect) -> NSRect {
+        // Its button is flipped, so the picture starts at the top.
+        super.imageRect(forBounds: CGRect(
+            x: rect.minX, y: rect.minY, width: rect.width, height: max(0, rect.height - below)))
+    }
+}
+
 /// The quiet panel held where a picture is about to be.
 final class MediaPlaceholder: NSView {
     override var wantsUpdateLayer: Bool { true }
@@ -497,7 +532,7 @@ final class MediaPlaceholder: NSView {
 }
 
 /// The player inside an answer. Scrolling over it moves the transcript, not the playhead.
-final class AnswerPlayerView: AVPlayerView {
+final class AnswerPlayerView: ClipPlayerView {
     // The views AVKit puts inside keep a scroll to themselves.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
