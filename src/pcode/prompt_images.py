@@ -50,7 +50,7 @@ _WRAPPING = "`<([{*_\"'"
 _TRAILING = "`>)]}.,;:!?*_\"'"
 # A fenced block is pasted output or code, whose file names are not requests.
 _FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
-# So is a quoted line, such as Pcode.app's "Ask About This" adds.
+# So is a quoted line, such as Pcode.app's "Add to Message" adds.
 _QUOTE = re.compile(r"^ {0,3}>.*$", re.MULTILINE)
 # Dragging macOS's floating screenshot thumbnail types a path in its own
 # temporary folder, which macOS deletes seconds to minutes later and guards

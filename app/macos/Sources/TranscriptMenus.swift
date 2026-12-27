@@ -248,7 +248,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         copyItem.target = textResponder
         menu.addItem(copyItem)
         if click.canAskAboutSelection {
-            menu.addItem(makeItem("Ask About This", #selector(askAboutSelectionFromMenu(_:))))
+            menu.addItem(makeItem("Add to Message", #selector(askAboutSelectionFromMenu(_:))))
         }
         if let quote = click.quote {
             menu.addItem(makeItem("Copy Quote", #selector(copyTextFromMenu(_:)), quote))

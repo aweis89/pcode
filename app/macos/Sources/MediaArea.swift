@@ -14,7 +14,7 @@ final class AreaSelector: NSView {
 
     private let shade = CAShapeLayer()
     private let edge = CAShapeLayer()
-    private let button = NSButton(title: "Ask About This Area", target: nil, action: nil)
+    private let button = NSButton(title: "Add Area to Message", target: nil, action: nil)
     private var start: CGPoint?
     /// Smaller than this is a slip of the hand, not a box.
     private static let least: CGFloat = 8

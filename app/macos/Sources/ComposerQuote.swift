@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Transcript text or a memory picked with "Ask About This", kept above the editor until the
-/// next message takes it along.
+/// Transcript text picked with "Add to Message", or a memory being asked about, kept above
+/// the editor until the next message takes it along.
 struct ComposerQuote: Identifiable, Equatable {
     /// What the text was selected from.
     enum Origin: Equatable, CaseIterable {

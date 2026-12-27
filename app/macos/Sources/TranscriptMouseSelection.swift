@@ -147,7 +147,7 @@ extension TranscriptDocumentView {
     }
 }
 
-/// "Ask About This", floating beside text just selected with the mouse.
+/// "Add to Message", floating beside text just selected with the mouse.
 final class SelectionAskButton: NSButton {
     private static let gap: CGFloat = 6
     private let onPress: () -> Void
@@ -155,7 +155,7 @@ final class SelectionAskButton: NSButton {
     init(onPress: @escaping () -> Void) {
         self.onPress = onPress
         super.init(frame: .zero)
-        title = "Ask About This"
+        title = "Add to Message"
         image = NSImage(systemSymbolName: "text.quote", accessibilityDescription: nil)
         imagePosition = .imageLeading
         imageHugsTitle = true
@@ -165,7 +165,7 @@ final class SelectionAskButton: NSButton {
         font = .systemFont(ofSize: 12, weight: .medium)
         // The keyboard stays with the selection, so Cmd+C still copies it.
         refusesFirstResponder = true
-        toolTip = "Quote this above the editor and ask about it"
+        toolTip = "Quote this above the editor, to go with your next message"
         target = self
         action = #selector(pressed)
         setFrameSize(CGSize(width: ceil(intrinsicContentSize.width) + 22, height: 26))
