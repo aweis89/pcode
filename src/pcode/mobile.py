@@ -30,13 +30,18 @@ import asyncio
 import contextlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import sys
 from http import HTTPStatus
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
+
 from pcode.host_protocol import LINE_LIMIT, HostEntry, dumps, list_hosts, read_message, socket_path
+
+logger = logging.getLogger(__name__)
 
 VERSION = 1
 DEFAULT_PORT = 8790
@@ -93,7 +98,6 @@ class Transcript:
         self._changed: dict[str, dict] = {}
         self._tools: dict[str, dict] = {}
         self._streaming: dict | None = None
-        self._side_runs: set[str] = set()
         self._next = 0
 
     def take_changed(self) -> list[dict]:
@@ -120,16 +124,23 @@ class Transcript:
         """Start over from journal `records`. Row ids keep counting, so none is reused."""
         self.rows, self._changed, self._tools = [], {}, {}
         self._streaming = None
-        self._side_runs = set()
         for record in records:
             self.record(record)
 
+    def trim(self, limit: int) -> bool:
+        """Forget all but the newest `limit` rows; True when there were more.
+
+        A forgotten row no longer changes, so a late job never sends a row the app
+        was not given, which it would take for a new one.
+        """
+        dropped = {row["id"] for row in self.rows[:-limit]}
+        self.rows = self.rows[-limit:]
+        self._tools = {call: row for call, row in self._tools.items() if row["id"] not in dropped}
+        return bool(dropped)
+
     def record(self, record: dict) -> None:
+        # The host sends the selected branch only, so a side question here was merged.
         kind = record.get("kind")
-        if kind == "turn_started" and (record.get("aside") or record.get("side")):
-            self._side_runs.add(record.get("run_id", ""))
-        if record.get("run_id") in self._side_runs:
-            return
         if kind == "turn_started":
             self._turn_started(record.get("prompt", ""), record)
         elif kind == "steering":
@@ -139,8 +150,8 @@ class Transcript:
         elif kind == "turn_failed":
             error = record.get("error")
             if isinstance(error, dict):
-                error = error.get("provider_message") or error.get("message")
-            self._turn_ended("failed", error or "")
+                error = error.get("provider_message") or error.get("message") or error.get("type")
+            self._turn_ended("failed", error or "The turn failed.")
         else:
             self._event(kind, record)
 
@@ -156,8 +167,7 @@ class Transcript:
         if method == "turn_event" and isinstance(first, dict) and "$event" in first:
             self._event(first["$event"]["kind"], first["$event"]["fields"])
         elif method == "turn_started":
-            if not (kwargs.get("side") or kwargs.get("aside")):
-                self._turn_started(first or "", kwargs)
+            self._turn_started(first or "", kwargs)
         elif method == "user":
             self._prompt(first or "", kwargs)
         elif method == "cancelled":
@@ -165,10 +175,9 @@ class Transcript:
         elif method == "after_turn":
             self._turn_ended(first or "completed")
         elif method in ("note", "retained_note", "warning", "error") and first:
-            self._end_text()
+            # Text still streaming carries on above it: its `Message` has the whole answer.
             self._add("note", first, state="failed" if method == "error" else "done")
         elif method == "shell_result":
-            self._end_text()
             state = "failed" if kwargs.get("failed") else "done"
             self._add("tool", first or "", title="shell", state=state)
         return False
@@ -184,7 +193,6 @@ class Transcript:
 
         # Those two are pcode talking to the model, not something the user said.
         if text and fields.get("source") not in (WAKE_SOURCE, HANDBACK_SOURCE):
-            self._end_text()
             self._add("prompt", text)
 
     def _turn_ended(self, outcome: str, error: str = "") -> None:
@@ -203,24 +211,26 @@ class Transcript:
         if kind == "TextDelta":
             if self._streaming is None:
                 self._streaming = self._add("answer", "", state="running")
-            self._update(self._streaming, text=self._streaming["text"] + fields["text"])
+            self._update(self._streaming, text=self._streaming["text"] + fields.get("text", ""))
         elif kind == "Message":
             # The whole text its deltas streamed.
             row, self._streaming = self._streaming, None
+            text = fields.get("markdown", "")
             if row is not None:
-                self._update(row, text=fields["markdown"], state="done")
-            elif fields["markdown"].strip():
-                self._add("answer", fields["markdown"], state="done")
+                self._update(row, text=text, state="done")
+            elif text.strip():
+                self._add("answer", text, state="done")
         elif kind == "ToolStarted" and not fields.get("parent_call_id"):
             self._end_text()
             text = fields.get("purpose") or fields.get("detail") or fields.get("command") or ""
             call_id = fields.get("call_id", "")
-            self._tools[call_id] = self._add("tool", text, title=fields["name"], state="running")
+            self._tools[call_id] = self._add(
+                "tool", text, title=fields.get("name", ""), state="running"
+            )
         elif kind in ("ToolSummary", "JobFinished"):
             if (row := self._tools.get(fields.get("call_id", ""))) is not None:
                 self._update(row, state="failed" if fields.get("failed") else "done")
         elif kind == "RunWarning":
-            self._end_text()
             self._add("note", fields.get("text", ""), state="done")
 
 
@@ -234,9 +244,24 @@ class _Connection:
     async def send(self, **message) -> None:
         await self.socket.send(json.dumps(message, ensure_ascii=False))
 
+    def _spawn(self, coroutine) -> asyncio.Task:
+        """Run it beside the connection, which ends if it fails: the app then reconnects,
+        where one half still running would leave it showing old rows as live."""
+
+        async def supervised():
+            try:
+                await coroutine
+            except ConnectionClosed:
+                pass
+            except Exception:
+                logger.exception("The phone's connection failed")
+                await self.socket.close(1011)
+
+        return asyncio.create_task(supervised())
+
     async def run(self) -> None:
         await self.send(type="hello", version=VERSION)
-        sessions = asyncio.create_task(self._watch_sessions())
+        sessions = self._spawn(self._watch_sessions())
         try:
             async for frame in self.socket:
                 try:
@@ -249,7 +274,7 @@ class _Connection:
                     await self._stop_following()
                 if message.get("type") == "open":
                     identity = str(message.get("session", ""))
-                    self._following = asyncio.create_task(self._follow(identity))
+                    self._following = self._spawn(self._follow(identity))
         finally:
             sessions.cancel()
             await asyncio.gather(sessions, return_exceptions=True)
@@ -277,8 +302,14 @@ class _Connection:
         if any(entry.id == identity for entry in await asyncio.to_thread(list_hosts)):
             try:
                 message = await self._observe(identity) or message
-            except OSError, ValueError:
+            except OSError:
                 pass
+            except ConnectionClosed:
+                raise
+            except Exception:
+                # Reconnecting would only fail on the same conversation again.
+                logger.exception("Could not follow session %s", identity)
+                message = "pcode could not show this session."
         await self.send(type="ended", session=identity, message=message)
 
     async def _observe(self, identity: str) -> str:
@@ -299,7 +330,7 @@ class _Connection:
             for method, args, kwargs in welcome["calls"]:
                 transcript.call(method, args, kwargs)
             await self._send_transcript(identity, transcript)
-            flusher = asyncio.create_task(self._flush(identity, transcript))
+            flusher = self._spawn(self._flush(identity, transcript))
             while (message := await read_message(reader)) is not None:
                 if message.get("type") == "notify" and transcript.call(
                     message["method"], message["args"], message["kwargs"]
@@ -314,9 +345,9 @@ class _Connection:
             writer.close()
 
     async def _send_transcript(self, identity: str, transcript: Transcript) -> None:
+        truncated = transcript.trim(ROW_LIMIT)
         transcript.take_changed()
-        rows = transcript.rows[-ROW_LIMIT:]
-        truncated = len(rows) < len(transcript.rows)
+        rows = transcript.rows
         await self.send(type="transcript", session=identity, rows=rows, truncated=truncated)
 
     async def _send_changed(self, identity: str, transcript: Transcript) -> None:
@@ -330,8 +361,6 @@ class _Connection:
 
 
 async def _handle(socket) -> None:
-    from websockets.exceptions import ConnectionClosed
-
     with contextlib.suppress(ConnectionClosed):
         await _Connection(socket).run()
 

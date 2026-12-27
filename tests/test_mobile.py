@@ -8,7 +8,7 @@ import pytest
 from test_session_host import Script, start_host, stop_host
 from test_session_host import host_dir as host_dir
 from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from pcode import mobile
 from pcode.mobile import Transcript
@@ -51,23 +51,47 @@ def test_tools_settle_by_call_and_a_workers_own_calls_are_left_out():
     ]
 
 
-def test_history_skips_side_questions_and_prompts_the_user_did_not_write():
+def test_history_keeps_merged_side_questions_and_skips_prompts_the_user_did_not_write():
     transcript = Transcript()
     records = [
         {"kind": "turn_started", "run_id": "a", "prompt": "real"},
-        {"kind": "turn_started", "run_id": "b", "prompt": "aside", "aside": True},
-        {"kind": "Message", "run_id": "b", "markdown": "side answer"},
         {"kind": "Message", "run_id": "a", "markdown": "answer"},
         {"kind": "turn_completed", "run_id": "a"},
+        {"kind": "turn_started", "run_id": "b", "prompt": "aside", "aside": True},
+        {"kind": "Message", "run_id": "b", "markdown": "side answer"},
         {"kind": "turn_started", "run_id": "c", "prompt": "job done", "source": "job"},
         {"kind": "turn_failed", "run_id": "c", "error": {"message": "overloaded"}},
+        {"kind": "turn_failed", "run_id": "c", "error": {"type": "TimeoutError", "message": ""}},
     ]
     assert transcript.call("history", [records], {}) is True
     assert shown(transcript) == [
         ("prompt", "real", None),
         ("answer", "answer", "done"),
+        ("prompt", "aside", None),
+        ("answer", "side answer", "done"),
         ("note", "overloaded", "failed"),
+        ("note", "TimeoutError", "failed"),
     ]
+
+
+def test_a_note_while_text_streams_does_not_split_the_answer():
+    transcript = Transcript()
+    transcript.call(*event(TextDelta("Hello ")))
+    transcript.call("note", ["by the way"], {})
+    transcript.call(*event(TextDelta("world")))
+    transcript.call(*event(Message("Hello world")))
+    assert shown(transcript) == [("answer", "Hello world", "done"), ("note", "by the way", "done")]
+
+
+def test_a_job_ending_after_its_row_was_trimmed_sends_nothing():
+    transcript = Transcript()
+    transcript.call(*event(ToolStarted("shell", "old", "c1")))
+    transcript.call(*event(ToolStarted("shell", "new", "c2")))
+    assert transcript.trim(1) is True and transcript.trim(1) is False
+    transcript.take_changed()
+    transcript.call(*event(ToolSummary("shell", "old", call_id="c1")))
+    transcript.call(*event(ToolSummary("shell", "new", call_id="c2")))
+    assert [row["text"] for row in transcript.take_changed()] == ["new"]
 
 
 def test_token_is_private_and_stays_the_same(tmp_path, monkeypatch):
@@ -101,6 +125,32 @@ def test_only_an_app_with_the_token_gets_in():
             assert refused.value.response.status_code == 403
             async with connect(url, additional_headers=good) as socket:
                 assert (await receive(socket, "hello"))["version"] == mobile.VERSION
+
+    asyncio.run(run())
+
+
+def test_a_failure_is_told_to_the_phone_instead_of_leaving_it_stale(
+    tmp_path, host_dir, monkeypatch
+):
+    async def broken(*args):
+        raise KeyError("text")
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        try:
+            async with mobile.listen("secret", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                headers = {"Authorization": "Bearer secret"}
+                monkeypatch.setattr(mobile._Connection, "_observe", broken)
+                async with connect(url, additional_headers=headers) as socket:
+                    await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
+                    assert "could not show" in (await receive(socket, "ended"))["message"]
+                monkeypatch.setattr(mobile._Connection, "_watch_sessions", broken)
+                async with connect(url, additional_headers=headers) as socket:
+                    with pytest.raises(ConnectionClosed):
+                        await receive(socket, "sessions")
+        finally:
+            await stop_host(host)
 
     asyncio.run(run())
 

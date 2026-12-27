@@ -29,7 +29,7 @@ struct PcodeMobileApp: App {
     }
 
     private func reconnect() {
-        if let server { gateway.connect(to: server) } else { gateway.disconnect() }
+        if let server { gateway.connect(to: server) } else { gateway.forget() }
     }
 
     private func forget() {

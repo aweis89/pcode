@@ -41,6 +41,13 @@ final class Gateway {
         status = .disconnected
     }
 
+    /// Disconnect, and drop what this Mac sent: the next server may be another one.
+    func forget() {
+        disconnect()
+        sessions = []
+        transcript = nil
+    }
+
     func open(_ session: String) {
         if transcript?.session != session { transcript = Transcript(session: session) }
         send(["type": "open", "session": session])

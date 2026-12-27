@@ -39,6 +39,8 @@ yet, which is not a crash.
 1. Send and stop. Then approvals and questions, asked of every device at once
    with the first answer winning.
 2. A real iPhone: signing, `tailscale serve`, and pairing with a QR code and one
-   token per device in place of the shared one.
+   token per device in place of the shared one. Before then: send a streaming
+   answer's new text only (each flush now repeats the whole row, which is fine on
+   loopback but not on cellular), and notice a dead connection with pings.
 3. Push notifications (needs a paid developer account).
 4. Sessions whose host has stopped, starting one, earlier history, tables, diffs.
