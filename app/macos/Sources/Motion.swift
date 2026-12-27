@@ -54,6 +54,8 @@ enum Motion {
     static let promptArrivalFadeDuration: CFTimeInterval = 0.10
     static let promptArrivalRise: CGFloat = 14
     static let promptArrivalScale: CGFloat = 0.97
+    /// The most a tall prompt grows, in points of its height.
+    static let promptArrivalMaxGrowth: CGFloat = 6
     /// Hover/pinned Peek card enter, normal fade-away, and expansion into active scrollback.
     static let peekEnterDuration: TimeInterval = 0.16
     static let peekExitDuration: TimeInterval = 0.10

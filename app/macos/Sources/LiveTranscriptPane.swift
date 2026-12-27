@@ -539,6 +539,8 @@ final class LiveTranscriptController: ObservableObject {
         let entry = LocalPrompt(id: "\(LocalPrompt.idPrefix)\(localPromptCounter)", text: text)
         localPrompts.append(entry)
         guard let documentView else { return }
+        // Following first: a row the reader is scrolled away from doesn't animate in.
+        documentView.scrollToBottomAndPin()
         documentView.upsertItem(Self.localPromptItem(entry), reveal: true)
         documentView.scrollToBottomAndPin()
     }

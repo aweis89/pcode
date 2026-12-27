@@ -45,6 +45,21 @@ import Testing
         #expect(abs(echo.beginTime - standIn.beginTime) < 0.001)
     }
 
+    @Test func aPromptSentWhileScrolledUpArrivesToo() throws {
+        let (doc, controller, window) = Self.liveDoc()
+        defer { controller.detach(); window.contentView = nil }
+        doc.setItems(
+            (0..<30).map { .init(id: "note\($0)", payload: .note(text: "Row \($0)", tone: .info), spacingAfter: 12) },
+            pinToBottom: true)
+        doc.unpinFromBottom()
+        let scroll = try #require(doc.enclosingScrollView)
+        scroll.contentView.scroll(to: .zero)
+        #expect(!doc.following.isNearBottom(doc.contentDistanceFromBottom(in: scroll)))
+        controller.showLocalPrompt("Hello")
+        #expect(try Self.arrival(doc) != nil)
+        #expect(doc.following.isNearBottom(doc.contentDistanceFromBottom(in: scroll)))
+    }
+
     @Test func aPromptAppearsAtOnceWithRevealsOff() throws {
         let (doc, controller, window) = Self.liveDoc(pace: .off)
         defer { controller.detach(); window.contentView = nil }
@@ -99,6 +114,12 @@ import Testing
         let start = try #require(rise.fromValue as? CATransform3D)
         #expect((start.m11 < 1) == grows)
         #expect(start.m42 >= Motion.promptArrivalRise)
+
+        row.frame.size.height = 1200
+        row.playArrival(startedAt: CACurrentMediaTime(), reduceMotion: false)
+        let tall = try #require(row.layer?.animation(forKey: CALayer.promptArrivalKey) as? CAAnimationGroup)
+        let tallStart = try #require((tall.animations?.last as? CABasicAnimation)?.fromValue as? CATransform3D)
+        #expect((1 - tallStart.m22) * 1200 <= Motion.promptArrivalMaxGrowth + 0.001)
     }
 
     @Test func theActionsHoldStillWhenTheTurnStarts() {

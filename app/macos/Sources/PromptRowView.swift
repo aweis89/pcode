@@ -217,8 +217,10 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         // reads as a wobble.
         let anchor = CGPoint(x: lastStyle == .rightPill ? bounds.maxX : bounds.minX, y: bounds.maxY)
         let hugsText = lastStyle == .rightPill || lastStyle == .leftWash
+        // The top of a long paste would otherwise travel much further than its bottom.
+        let scale = max(Motion.promptArrivalScale, 1 - Motion.promptArrivalMaxGrowth / max(1, bounds.height))
         layer?.playPromptArrival(
-            startedAt: start, anchor: anchor, scale: hugsText ? Motion.promptArrivalScale : 1,
+            startedAt: start, anchor: anchor, scale: hugsText ? scale : 1,
             reduceMotion: reduceMotion)
     }
 
