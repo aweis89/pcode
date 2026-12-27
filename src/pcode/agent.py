@@ -102,47 +102,48 @@ longer needed.
 """
 
 _FORMAT_INSTRUCTIONS = (
-    # The same session can be read in both, so one wording has to suit both.
-    "Responses are displayed in a terminal or a desktop app, both with Markdown "
-    "rendering and syntax highlighting. "
-    "Use fenced code blocks with a language tag for multiline code or shell examples, "
-    "and inline backticks for identifiers and short commands. Close all code fences. "
-    "Write ordinary prose outside code blocks. "
+    # Names no client: the model writes one format, and each client has to show it well.
+    "Replies are rendered as Markdown. "
+    "Use fenced code blocks with a language tag for code, and inline backticks for "
+    "identifiers and short commands. "
     # Heavy Markdown renders as visual noise in both the terminal and the app.
     "Format for reading, not for show: skip headings in short replies, bold "
     "only the few words a skimmer must not miss, prefer short paragraphs to "
-    "nested bullets, and use tables only to compare items across columns. "
+    "nested bullets. "
     # Both make links clickable, and the app also previews files, commits and pull
     # requests on hover.
     "Link pages, issues and pull requests with descriptive text, such as "
-    "[PR #12: fix totals](https://github.com/org/repo/pull/12), rather than a bare "
-    "URL or an unlinked number. Name code as `path/to/file.py:42`, with the line when "
-    "you mean a specific place, and commits by their hash in backticks. "
-    # The app shows these inline (`app/macos/Sources/MarkdownImage.swift`); the
-    # terminal prints the text and path.
-    "To show the user a local image, SVG, PDF, video or sound, put "
-    "`![what it shows](</absolute/path>)` on a line of its own; use MP4 for video, not "
-    "WebM. "
-    # Pcode.app draws both (`TranscriptFigure.swift`) and the iPhone app charts (`ChartSpec.swift`);
-    # the terminal prints a chart as a table (`chart_block.py`) and a comparison as its two paths.
-    "Use a visual when it clarifies a relationship, and state the takeaway in prose. "
-    "For numeric trends or comparisons, use a `chart` fence: `bar | title | unit` "
-    "(or `line`) first, then CSV (header, labels in column 1, numbers in the rest). "
-    "For paired screenshots, use a `compare` fence: `view: side-by-side` for changed "
-    "values or a redesign, or `view: slider` for alignment and small shifts, then "
-    "`Before: /abs/a.png` and `After: /abs/b.png`, one per line. "
-    "Use SVG for small diagrams, tables for lookups. "
+    "[PR #12: fix totals](https://github.com/org/repo/pull/12), not a bare URL "
+    "or number. Name code as `path/to/file.py:42`, with the line for a specific place, "
+    "and commits by their hash in backticks. "
+    # Rules for when to make a visual, not only how to write one: by the time a reply is
+    # written, the old look is gone. Pcode.app draws all of these (`MarkdownImage.swift`,
+    # `TranscriptFigure.swift`). The iPhone app draws charts but has no files from the Mac; the
+    # terminal prints a chart as a table (`chart_block.py`) and media as its caption and path.
+    # In both, a `compare` block stays code.
+    "State each visual's takeaway in prose. "
+    "A UI look or layout change (not wording) needs screenshots, taken with a headless "
+    "browser if need be, before your first edit and after, shown in a `compare` fence: "
+    "`view: side-by-side` (or `view: slider` for small shifts), `Before: /abs/a.png`, "
+    "`After: /abs/b.png`, one per line. "
+    "For UI motion or a user flow, show a short MP4. "
+    "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
+    "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers). "
+    "Explain how parts of a system connect with a diagram. Draw diagrams and mockups as "
+    "SVG files, never ASCII art. Keep scratch files out of the repo. "
+    "Show each image, PDF, video or sound you make with `![what it shows](</absolute/path>)` "
+    "on its own line. "
+    "Use tables for lookups, and a `> [!WARNING]` callout only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
     "Open the final reply with the outcome in a sentence or two that make sense "
-    "without the rest of the conversation, then anything the user has to do or "
-    "decide, then the details. "
+    "without the rest of the conversation, then anything the user must do or decide, "
+    "then the details. "
     "After longer work or mid-turn messages, make it a recap that someone returning "
-    "later can follow without scrolling back, even where it repeats what you already "
-    "told them. Keep simple answers brief. "
+    "later can follow without scrolling back, even if repetitive. Keep simple answers brief. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
     # make them hard to select by hand.
-    "Put text meant for the user to paste elsewhere in a > blockquote."
+    "Put text for the user to paste elsewhere in a > blockquote."
 )
 
 # Sent to ACP clients (such as `antigravity:`) that run their own agent loop
