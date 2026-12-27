@@ -197,7 +197,7 @@ enum MarkdownBlock: Equatable {
     case rule
 
     static func parse(_ markdown: String) -> [MarkdownBlock] {
-        let lines = markdown.components(separatedBy: "\n")
+        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var text: [String] = []
         /// The columns the open list's levels start at.
@@ -215,7 +215,9 @@ enum MarkdownBlock: Equatable {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
             index += 1
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+            // One with a backtick further on is code within a line.
+            if trimmed.hasPrefix("~~~")
+                || trimmed.hasPrefix("```") && !trimmed.drop(while: { $0 == "`" }).contains("`") {
                 flush()
                 let fence = String(trimmed.prefix { $0 == trimmed.first })
                 var code: [String] = []

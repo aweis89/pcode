@@ -9,6 +9,7 @@ struct Composer: View {
     /// What it runs on, once known.
     let choice: ModelChoice?
     @Binding var isPicking: Bool
+    let onSent: () -> Void
 
     @Environment(Gateway.self) private var gateway
     @State private var isSending = false
@@ -77,7 +78,10 @@ struct Composer: View {
         Task {
             problem = await gateway.send(text, to: session)
             // Kept if it failed, and so is anything typed since.
-            if problem == nil, draft == text { draft = "" }
+            if problem == nil {
+                if draft == text { draft = "" }
+                onSent()
+            }
             isSending = false
         }
     }

@@ -673,3 +673,40 @@ def test_a_long_turn_loses_its_oldest_steps_and_not_what_was_said():
     # Only then what was said, from the start.
     assert transcript.trim(2) is True
     assert [row["text"] for row in transcript.rows] == ["ask 1", "answer 1"]
+
+
+def finals(transcript: Transcript) -> list[tuple]:
+    return [(row["text"], row["final"]) for row in transcript.rows if row["kind"] == "answer"]
+
+
+def test_a_reply_to_what_the_user_said_during_a_turn_is_not_folded_away():
+    transcript = Transcript()
+    transcript.call("turn_started", ["big job"], {})
+    transcript.call(*event(Message("On it.")))
+    transcript.call(*event(ToolStarted("shell", "ls", "c1")))
+    transcript.call("user", ["what is X?"], {})
+    transcript.call(*event(TextDelta("X is 42.")))
+    transcript.call(*event(Message("X is 42.")))
+    transcript.call(*event(ToolStarted("shell", "ls", "c2")))
+    transcript.call(*event(Message("Halfway there.", phase="to_user")))
+    transcript.call(*event(Message("Still going.")))
+    transcript.call(*event(ToolStarted("shell", "ls", "c3")))
+    transcript.call(*event(Message("Done.")))
+    transcript.call("after_turn", [], {})
+    assert finals(transcript) == [
+        ("On it.", False),
+        ("X is 42.", True),
+        ("Halfway there.", True),
+        ("Still going.", False),
+        ("Done.", True),
+    ]
+    timed = [row["text"] for row in transcript.rows if row.get("seconds") is not None]
+    assert timed == ["Done."]
+
+
+def test_side_questions_merged_with_no_turn_running_show_their_answers():
+    transcript = Transcript()
+    for question in ("one", "two"):
+        transcript.call("user", [question], {})
+        transcript.call(*event(Message(f"answer {question}")))
+    assert finals(transcript) == [("answer one", True), ("answer two", True)]

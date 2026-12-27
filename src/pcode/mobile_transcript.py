@@ -38,7 +38,8 @@ class Transcript:
     """A session's conversation as rows: `prompt`, `answer`, `tool` or `note`.
 
     An answer is `final` once its turn ends with it, and then has the `seconds` the turn
-    took. Any other is progress, which the phone folds away with the tools. A tool's
+    took. So is a reply to what the user said meanwhile. Any other is progress, which the
+    phone folds away with the tools. A tool's
     `label` says what it does in words. A prompt's `omitted` counts the steps of its turn
     that were left out.
 
@@ -55,6 +56,9 @@ class Transcript:
         # When the running turn began, and its newest answer.
         self._turn: float | None = None
         self._answer: dict | None = None
+        self._is_running = False
+        # The user said something during it that no text has followed yet.
+        self._was_told = False
         # When what is being applied happened.
         self._now: float | None = None
 
@@ -69,8 +73,14 @@ class Transcript:
         self._changed[row["id"]] = row
         return row
 
-    def _add_answer(self, text: str, state: str) -> dict:
-        self._answer = self._add("answer", text, state=state, final=False)
+    def _add_answer(self, text: str, state: str, phase: str = "") -> dict:
+        if phase == "to_user":
+            # `message_user`: meant to be read now, and not how the turn ends.
+            return self._add("answer", text, state=state, final=True)
+        # With no turn running (a side question merged in), nothing would settle it.
+        final = self._was_told or not self._is_running
+        self._was_told = False
+        self._answer = self._add("answer", text, state=state, final=final)
         return self._answer
 
     def _update(self, row: dict, **fields) -> None:
@@ -86,6 +96,7 @@ class Transcript:
         """Start over from journal `records`. Row ids keep counting, so none is reused."""
         self.rows, self._changed, self._tools = [], {}, {}
         self._streaming = self._turn = self._answer = None
+        self._is_running = self._was_told = False
         for record in records:
             self.record(record)
 
@@ -173,8 +184,10 @@ class Transcript:
         self._end_text()
         self._settle()  # One that was cut off never said it ended.
         self._turn = self._now
+        self._is_running = True
         if not (fields.get("continuation") or fields.get("continue_kind") or fields.get("request")):
             self._prompt(prompt, fields)
+        self._was_told = False
 
     def _prompt(self, text: str, fields: dict) -> None:
         from pcode.app_control import HANDBACK_SOURCE
@@ -183,12 +196,14 @@ class Transcript:
         # Those two are pcode talking to the model, not something the user said.
         if text and fields.get("source") not in (WAKE_SOURCE, HANDBACK_SOURCE):
             self._add("prompt", text)
+            self._was_told = self._is_running
 
     def _settle(self, seconds: float | None = None) -> None:
         """The turn is over, so its newest answer is the one to read."""
         if self._answer is not None:
             self._update(self._answer, final=True, seconds=seconds)
         self._turn = self._answer = None
+        self._is_running = self._was_told = False
 
     def _turn_ended(self, outcome: str, error: str = "") -> None:
         self._end_text()
@@ -206,7 +221,7 @@ class Transcript:
     def _event(self, kind: str | None, fields: dict) -> None:
         if kind == "TextDelta":
             if self._streaming is None:
-                self._streaming = self._add_answer("", state="running")
+                self._streaming = self._add_answer("", "running", fields.get("phase", ""))
             self._update(self._streaming, text=self._streaming["text"] + fields.get("text", ""))
         elif kind == "Message":
             # The whole text its deltas streamed.
@@ -215,9 +230,10 @@ class Transcript:
             if row is not None:
                 self._update(row, text=text, state="done")
             elif text.strip():
-                self._add_answer(text, state="done")
+                self._add_answer(text, "done", fields.get("phase", ""))
         elif kind == "ToolStarted" and not fields.get("parent_call_id"):
             self._end_text()
+            self._was_told = False
             purpose = fields.get("purpose") or ""
             text = purpose or fields.get("detail") or fields.get("command") or ""
             call_id = fields.get("call_id", "")
@@ -232,4 +248,4 @@ class Transcript:
             if (row := self._tools.get(fields.get("call_id", ""))) is not None:
                 self._update(row, state="failed" if fields.get("failed") else "done")
         elif kind == "RunWarning":
-            self._add("note", fields.get("text", ""), state="done")
+            self._add("note", fields.get("text", ""), state="warning")

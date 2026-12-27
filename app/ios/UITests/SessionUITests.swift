@@ -127,6 +127,14 @@ final class SessionUITests: XCTestCase {
         latest.tap()
         XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
         attach("streaming")
+        // A tap on the status bar goes to the top, and stays there.
+        if stop.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.02)).tap()
+            XCTAssertTrue(latest.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertTrue(latest.exists)
+            latest.tap()
+        }
         if stop.exists { stop.tap() }
         XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 30))
         XCTAssertTrue(stop.waitForNonExistence(timeout: 30))

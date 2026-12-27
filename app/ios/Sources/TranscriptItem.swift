@@ -73,7 +73,9 @@ enum TranscriptItem: Identifiable, Equatable {
         var steps: [Row] = []
         var omitted = 0
 
-        func fold(seconds: Double? = nil, isRunning: Bool = false, isAnswering: Bool = false) {
+        func fold(
+            seconds: Double? = nil, isRunning: Bool = false, isAnswering: Bool = false, joins: Bool = false
+        ) {
             defer { steps = []; omitted = 0 }
             // Notes alone are not work: there is nothing to fold them behind.
             if omitted == 0, !isRunning, steps.allSatisfy({ $0.kind == "note" }) {
@@ -81,7 +83,7 @@ enum TranscriptItem: Identifiable, Equatable {
                 return
             }
             // Steps after the answer they belong to join the ones before it.
-            if !isRunning, seconds == nil, !isAnswering, case .answer(let answer) = items.last,
+            if joins, !isRunning, case .answer(let answer) = items.last,
                answer.final == true, items.count > 1, case .work(var work) = items[items.count - 2] {
                 work.steps += steps
                 items[items.count - 2] = .work(work)
@@ -93,28 +95,30 @@ enum TranscriptItem: Identifiable, Equatable {
                 isRunning: isRunning, isAnswering: isAnswering, seconds: seconds)))
         }
 
+        // A passing note after it doesn't end an answer still coming in.
+        let last = rows.lastIndex { !($0.kind == "note" && $0.state == "done") }
         for (index, row) in rows.enumerated() {
             switch row.kind {
             case "prompt":
-                fold()
+                fold(joins: true)
                 items.append(.prompt(row))
                 omitted = row.omitted ?? 0
             case "answer" where row.final != false:
                 fold(seconds: row.seconds)
                 items.append(.answer(row))
-            case "answer" where index == rows.count - 1:
+            case "answer" where index == last:
                 // It may yet turn out to be progress, but it reads as the answer until then.
                 fold(isRunning: isWorking && !steps.isEmpty, isAnswering: true)
                 items.append(.answer(row))
-                return items
+                return items + rows[(index + 1)...].map { .note($0) }
             case "note" where ["failed", "stopped", "warning"].contains(row.state):
-                fold()
+                fold(joins: true)
                 items.append(.note(row))
             default:
                 steps.append(row)
             }
         }
-        fold(isRunning: isWorking && !(isWaiting && steps.isEmpty))
+        fold(isRunning: isWorking && !(isWaiting && steps.isEmpty), joins: true)
         return items
     }
 }

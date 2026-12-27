@@ -4,6 +4,15 @@ struct TranscriptView: View {
     /// How near the end still counts as reading along.
     private static let nearEnd: CGFloat = 48
 
+    private struct Extent: Equatable {
+        var offset, text, room, left: CGFloat
+    }
+
+    /// How much is below what shows. The visible part runs on under the bars.
+    private static func left(_ geometry: ScrollGeometry) -> CGFloat {
+        geometry.contentSize.height - (geometry.visibleRect.maxY - geometry.contentInsets.bottom)
+    }
+
     let session: String
 
     @Environment(Gateway.self) private var gateway
@@ -62,36 +71,40 @@ struct TranscriptView: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .onScrollGeometryChange(for: Bool.self) { geometry in
-            // The visible part runs on under the bars.
-            geometry.visibleRect.maxY - geometry.contentInsets.bottom
-                >= geometry.contentSize.height - Self.nearEnd
+            Self.left(geometry) <= Self.nearEnd
         } action: { _, atEnd in
             isAtEnd = atEnd
         }
-        // The text grew, or the keyboard took some of the room.
-        .onScrollGeometryChange(for: CGSize.self) { geometry in
-            CGSize(width: geometry.contentSize.height, height: geometry.containerSize.height)
-        } action: { _, _ in
-            if isFollowing, hasLanded { position.scrollTo(edge: .bottom) }
+        .onScrollGeometryChange(for: Extent.self) { geometry in
+            Extent(
+                offset: geometry.contentOffset.y, text: geometry.contentSize.height,
+                room: geometry.containerSize.height, left: Self.left(geometry))
+        } action: { old, new in
+            guard isFollowing, hasLanded else { return }
+            if old.text != new.text || old.room != new.room {
+                // The text grew, or the keyboard took some of the room.
+                position.scrollTo(edge: .bottom)
+            } else if new.offset < old.offset, new.left > Self.nearEnd {
+                // Up and away from the end: a tap on the status bar. When text goes, it
+                // moves up too, but stays at the end.
+                isFollowing = false
+                isScrolling = true
+            }
         }
         .onScrollPhaseChange { _, phase in
             switch phase {
             case .tracking, .interacting:
                 isFollowing = false
                 isScrolling = true
-            case .idle where isScrolling:
-                // Not after an animation of our own: the text may have grown past it.
+            case .idle:
+                // Not after a jump of our own: the text may have grown past it.
+                if isScrolling { isFollowing = isAtEnd }
                 isScrolling = false
-                isFollowing = isAtEnd
             default: break
             }
         }
         .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
             if isLoaded, !hasLanded { land(on: items) }
-        }
-        // What was just sent, wherever the reader was.
-        .onChange(of: transcript?.queued.count ?? 0) { old, new in
-            if new > old, hasLanded { followToEnd() }
         }
         .overlay {
             if let transcript, transcript.rows.isEmpty, transcript.ended == nil {
@@ -121,7 +134,7 @@ struct TranscriptView: View {
                 Composer(
                     session: session, isWorking: transcript.isWorking,
                     hasEnded: transcript.ended != nil, choice: transcript.choice,
-                    isPicking: $isPicking)
+                    isPicking: $isPicking, onSent: followToEnd)
             }
         }
         .navigationTitle(gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session")

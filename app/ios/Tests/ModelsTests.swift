@@ -52,6 +52,10 @@ struct ModelsTests {
             .heading(1, "Title"), .text("One\ntwo"),
             .code("swift", "let a = 1\n\n# not a heading"), .text("After"), .rule, .quote("said\nso"),
         ])
+        #expect(MarkdownBlock.parse("```a``` is inline\r\n- x\r\n- y") == [
+            .text("```a``` is inline"),
+            .list([.init(depth: 0, marker: "•", text: "x"), .init(depth: 0, marker: "•", text: "y")]),
+        ])
         #expect(MarkdownBlock.parse("```\nstill typing") == [.code("", "still typing")])
     }
 
@@ -114,6 +118,21 @@ struct ModelsTests {
         rows.append(row("b", "tool", state: "running"))
         #expect(TranscriptItem.items(rows, isWorking: true).map(\.id) == ["ask", "work after ask"])
         #expect(work(rows)?.title == "b" && work(rows)?.progress == "so far")
+    }
+
+    @Test func aReplyDuringATurnAndALaterTurnKeepTheirPlaces() {
+        let items = TranscriptItem.items([
+            row("ask", "prompt"), row("a", "tool"), row("what?", "prompt"), row("reply", "answer", final: true),
+            row("b", "tool"), row("done", "answer", final: true), row("c", "tool"), row("woke", "answer", final: true),
+        ], isWorking: false)
+        #expect(items.map(\.id) == [
+            "ask", "work after ask", "what?", "reply", "work after reply", "done", "work after done", "woke",
+        ])
+        // A passing note doesn't fold the answer that is coming in.
+        let live = TranscriptItem.items([
+            row("ask", "prompt"), row("text", "answer", final: false), row("note", "note", state: "done"),
+        ], isWorking: true)
+        #expect(live.map(\.id) == ["ask", "text", "note"])
     }
 
     @Test func failuresAndLoneNotesAreNotFoldedAway() {
