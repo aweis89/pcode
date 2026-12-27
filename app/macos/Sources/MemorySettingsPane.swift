@@ -12,6 +12,7 @@ struct MemorySettingsPane: View {
     @State private var editing: String?
     @State private var titleDraft = ""
     @State private var bodyDraft = ""
+    @State private var sessionMissing = false
 
     struct Group: Identifiable, Equatable {
         let scope: MemoryEntry.Scope
@@ -93,6 +94,13 @@ struct MemorySettingsPane: View {
                 MemoryNotice().padding(.horizontal, 20).padding(.vertical, 10).background(.bar)
             }
         }
+        .alert("That session couldn't be opened", isPresented: $sessionMissing) {} message: {
+            Text("It may have been deleted.")
+        }
+        .onChange(of: center.entries.map(\.id)) { _, ids in
+            // Deleted by an agent mid-edit: its form is gone, so free the other rows.
+            if let id = editing, !ids.contains(id) { editing = nil }
+        }
         .onDisappear { center.clearNotice() }
     }
 
@@ -121,9 +129,8 @@ struct MemorySettingsPane: View {
                     .fixedSize()
                 }
             }
-            .settingsAnchor("memory.saving")
         } header: {
-            Text("Saving")
+            Text("Saving").settingsAnchor("memory.saving")
         } footer: {
             Text(store.profiles.count > 1
                 ? "Global memory reaches every project. A profile with its own neither sees nor adds to the shared one. Requests wait in the title bar and never hold up the agent."
@@ -165,7 +172,11 @@ struct MemorySettingsPane: View {
     }
 
     private func openSession(_ id: String) {
-        _ = AgentStatusStore.shared.open(sessionID: id)
+        // Found before anything comes forward, or a missing one would just cover this window.
+        guard let target = WorkspaceController.navigationWorkspace(),
+              let pane = target.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
+        else { return sessionMissing = true }
+        target.presentation(for: pane).window?.makeKeyAndOrderFront(nil)
     }
 
     @ViewBuilder private func row(_ entry: MemoryEntry) -> some View {
@@ -178,7 +189,9 @@ struct MemorySettingsPane: View {
                     Spacer()
                     Button("Cancel") { editing = nil }
                     Button("Save") {
-                        center.edit(entry, title: titleDraft, body: bodyDraft) { editing = nil }
+                        center.edit(entry, title: titleDraft, body: bodyDraft) {
+                            if editing == entry.id { editing = nil }
+                        }
                     }
                     .disabled(titleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -215,6 +228,8 @@ struct MemorySettingsPane: View {
                         editing = entry.id
                     }
                     .controlSize(.small)
+                    // One draft at a time: opening another would drop it.
+                    .disabled(editing != nil)
                     .accessibilityLabel("Edit \(entry.title)")
                 }
                 // No confirmation: the notice offers Undo.
