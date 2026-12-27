@@ -399,7 +399,10 @@ struct NativeSessionPaneContent: View {
                         PromptEditBar(session: session, edit: edit)
                     }
                     if workerID == nil, !hideComposer, !session.quotes.isEmpty {
-                        ComposerQuoteList(session: session, accent: Color(nsColor: theme.accent))
+                        ComposerQuoteList(quotes: session.quotes, accent: Color(nsColor: theme.accent)) { quote in
+                            session.quotes.removeAll { $0.id == quote.id }
+                            session.focus()
+                        }
                     }
                     if workerID == nil, !hideComposer, !session.draftImages.isEmpty {
                         ComposerImageStrip(session: session)
