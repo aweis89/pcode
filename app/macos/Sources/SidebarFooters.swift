@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The session list with pinned bottom sections (Running above Done in To Do, or Archived
-/// in other views).
+/// The session list with pinned bottom sections (Running above Done in To Do or Read in
+/// Status, or Archived in other views).
 ///
 /// The bottom footer takes up to half the sidebar automatically (or `footerCustomHeight`
 /// when dragged by the user), never growing past its own content. Any middle tray (Running)
@@ -136,26 +136,18 @@ struct SidebarFooterLayout: Layout {
     }
 }
 
-/// The title line of every sidebar section, in the list and in the bottom trays alike, so they
-/// all fold with the same arrow in the same place.
+/// The title line of a bottom tray.
 struct SidebarSectionHeader<Icon: View>: View {
     let title: String
     let count: Int
-    var countColor = Color.secondary.opacity(0.7)
     /// Unread sessions in here, which folding would otherwise hide.
     var unread = 0
     @Binding var collapsed: Bool
-    /// Set for Running, which offers its controls beside the arrow.
-    var runningControls: Workspace?
     var height: CGFloat = 28
-    /// Less inside the list, whose own margins make up the difference.
-    var leadingInset: CGFloat = 14
-    var trailingInset: CGFloat = 14
     @ViewBuilder var icon: (_ hovering: Bool) -> Icon
     @State private var hovering = false
 
     private static var arrowWidth: CGFloat { 10 }
-    private static var controlsGap: CGFloat { 8 }
 
     var body: some View {
         Button { collapsed.toggle() } label: {
@@ -164,22 +156,18 @@ struct SidebarSectionHeader<Icon: View>: View {
                 Text(title)
                     .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
                 Text(count, format: .number).monospacedDigit()
-                    .foregroundStyle(countColor)
+                    .foregroundStyle(Color.secondary.opacity(0.7))
                 if unread > 0 {
-                    UnreadDot(size: 5.5)
+                    UnreadMark()
                 }
                 Spacer(minLength: 0)
-                if runningControls != nil {
-                    Color.clear.frame(width: RunningControls.width, height: 1)
-                }
                 Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
                     .frame(width: Self.arrowWidth)
             }
             .font(.system(size: 12, weight: .medium))
-            .padding(.leading, leadingInset)
-            .padding(.trailing, trailingInset)
+            .padding(.horizontal, 14)
             .frame(height: height)
             .contentShape(Rectangle())
         }
@@ -188,13 +176,6 @@ struct SidebarSectionHeader<Icon: View>: View {
         .help("\(collapsed ? "Show" : "Hide") \(title.lowercased()) sessions")
         .accessibilityLabel("\(title), \(count) sessions" + (unread > 0 ? ", \(unread) unread" : ""))
         .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-        .overlay(alignment: .trailing) {
-            if let runningControls {
-                // Left of the arrow, in the room the label leaves for it.
-                RunningControls(workspace: runningControls)
-                    .padding(.trailing, trailingInset + Self.arrowWidth + Self.controlsGap)
-            }
-        }
     }
 }
 
@@ -226,7 +207,7 @@ private struct SidebarOverflowLine: ViewModifier {
     }
 }
 
-/// The top edge of To Do's Running tray: a line with the group's actions and fold arrow at its
+/// The top edge of the Running tray: a line with the group's actions and fold arrow at its
 /// end. The rows' spinners say what they are, so it only names them while they are folded away.
 private struct RunningEdge: View {
     let count: Int
@@ -281,7 +262,7 @@ private struct RunningEdge: View {
     }
 }
 
-/// The To Do view's Running section, anchored to the bottom right above Done.
+/// The Running section of To Do and Status, anchored to the bottom right above Done or Read.
 struct RunningFooter<Content: View>: View {
     let count: Int
     /// The selected row's key when it lives inside Running, else `nil`.
@@ -353,16 +334,18 @@ struct RunningGridButton: View {
 }
 
 /// Holds the latest sidebar footer container height without triggering SwiftUI invalidations
-/// while Done is collapsed or outside To Do mode.
+/// while the bottom tray is collapsed or absent.
 final class SidebarHeightCache {
     var height: CGFloat = 0
 }
 
-/// The To Do view's Done section, pinned below the list so finished sessions leave it.
+/// The section pinned below the list so its sessions stay out of the way: Done in To Do, Read
+/// in Status.
 /// Opened, it takes up to half the sidebar by default and its top edge can be dragged to resize.
-struct DoneFooter<Content: View>: View {
+struct TrayFooter<Content: View, Selection: View>: View {
     private var headerHeight: CGFloat { 31 }
 
+    let kind: SidebarFlatSectionKind
     let count: Int
     let unread: Int
     let hasRunningTray: Bool
@@ -373,6 +356,8 @@ struct DoneFooter<Content: View>: View {
     let containerHeight: CGFloat
     let onResizeStateChange: (Bool) -> Void
     @ViewBuilder var content: () -> Content
+    /// The open session's row, left in view while the tray is folded.
+    @ViewBuilder var selection: () -> Selection
     @State private var resizeHovered = false
     @State private var dragStartHeight: CGFloat?
     @State private var renderedHeight: CGFloat = 0
@@ -433,13 +418,13 @@ struct DoneFooter<Content: View>: View {
                         .fill(collapsed ? Color.clear : Color(nsColor: .separatorColor))
                         .frame(height: 1)
                     SidebarSectionHeader(
-                        title: "Done", count: count, unread: unread, collapsed: $collapsed, height: 30
+                        title: kind.title, count: count, unread: unread, collapsed: $collapsed, height: 30
                     ) { hovering in
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 13))
+                        let opacity = hovering ? 0.95 : (colorScheme == .dark ? 0.78 : 0.85)
+                        Image(systemName: kind == .done ? "checkmark.circle.fill" : SidebarRowLayout.markReadSymbol)
+                            .font(.system(size: kind == .done ? 13 : 12))
                             .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(Color.green.opacity(
-                                hovering ? 0.95 : (colorScheme == .dark ? 0.78 : 0.85)))
+                            .foregroundStyle((kind == .done ? Color.green : Color.secondary).opacity(opacity))
                     }
                 }
 
@@ -471,17 +456,19 @@ struct DoneFooter<Content: View>: View {
                     )
                     .frame(height: 5)
                     .modifier(DividerControls(
-                        label: "Done section height",
+                        label: "\(kind.title) section height",
                         size: renderedHeight,
                         growth: .up,
-                        actionTitle: "Reset Done height",
+                        actionTitle: "Reset \(kind.title) height",
                         action: { customHeight = 0 },
                         resize: applyResize
                     ))
-                    .help(customHeight > 0 ? "Drag to resize Done · Double-click to reset" : "Drag to resize Done")
+                    .help(customHeight > 0 ? "Drag to resize \(kind.title) · Double-click to reset" : "Drag to resize \(kind.title)")
                 }
             }
-            if !collapsed {
+            if collapsed {
+                selection()
+            } else {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
                         content()
@@ -489,7 +476,7 @@ struct DoneFooter<Content: View>: View {
                                 if abs(height - contentHeight) > 0.5 { contentHeight = height }
                             }
                     }
-                    // The link itself may have just opened Done.
+                    // The link itself may have just opened the tray.
                     .onAppear { revealSelected(in: proxy) }
                     .onChange(of: revealSignal) { _, _ in revealSelected(in: proxy) }
                 }

@@ -410,14 +410,15 @@ enum UnreadBoundary {
 
 // MARK: - Sidebar pieces
 
-/// A small filled accent dot: the unread mark on a session row.
-struct UnreadDot: View {
-    var size: CGFloat = 7
+/// A filled accent envelope: the unread mark on a session row. Mark as Read opens it
+/// (`SidebarRowLayout.markReadSymbol`).
+struct UnreadMark: View {
+    var size: CGFloat = 9.5
 
     var body: some View {
-        Circle()
-            .fill(Color.accentColor)
-            .frame(width: size, height: size)
+        Image(systemName: "envelope.fill")
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(Color.accentColor)
             .accessibilityHidden(true)
     }
 }

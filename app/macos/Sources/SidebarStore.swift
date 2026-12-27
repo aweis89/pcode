@@ -39,14 +39,14 @@ final class SidebarStore: ObservableObject {
     /// Named for the old Flat List / Project Folders setting; `SidebarGroupMode` keeps its values.
     private static let groupModeKey = "PCodeWorkspaceSidebarLayoutMode"
 
-    /// How the sidebar groups sessions: what is left to do (default), status sections, project
+    /// How the sidebar groups sessions: status sections (default), what is left to do, project
     /// folders, or none.
     @Published var groupMode: SidebarGroupMode = {
         if let raw = UserDefaults.standard.string(forKey: SidebarStore.groupModeKey),
            let parsed = SidebarGroupMode(rawValue: raw) {
             return parsed
         }
-        return .todo
+        return .status
     }() {
         didSet {
             if groupMode != oldValue {
@@ -81,16 +81,19 @@ final class SidebarStore: ObservableObject {
         groupMode == .project && sortMode == .stable
     }
 
-    /// "pending" while the note about To Do replacing Status is due, "seen" once it is closed.
-    static let toDoNoteKey = "PCodeSidebarToDoNote"
+    /// Whether Status's Read tray is folded, as it is until the user opens it.
+    static let readCollapsedKey = "PCodeSidebarReadCollapsed"
 
-    /// The view a saved Space comes back in. Spaces recorded Status while it was only the
-    /// default; with no view ever picked, those take To Do, and the sidebar says so once.
+    /// "pending" while the note about Status replacing To Do is due, "seen" once it is closed.
+    static let statusNoteKey = "PCodeSidebarStatusNote"
+
+    /// The view a saved Space comes back in. Spaces recorded To Do while it was only the
+    /// default; with no view ever picked, those take Status, and the sidebar says so once.
     static func restoredGroupMode(_ saved: String?, defaults: UserDefaults = .standard) -> SidebarGroupMode? {
         guard let mode = saved.flatMap(SidebarGroupMode.init(rawValue:)) else { return nil }
-        guard mode == .status, defaults.object(forKey: groupModeKey) == nil else { return mode }
-        if defaults.object(forKey: toDoNoteKey) == nil { defaults.set("pending", forKey: toDoNoteKey) }
-        return .todo
+        guard mode == .todo, defaults.object(forKey: groupModeKey) == nil else { return mode }
+        if defaults.object(forKey: statusNoteKey) == nil { defaults.set("pending", forKey: statusNoteKey) }
+        return .status
     }
 
     func setGroupMode(_ mode: SidebarGroupMode) {
@@ -225,6 +228,15 @@ final class SidebarStore: ObservableObject {
         let resolution = facts.statusResolution(for: row), activity = resolution.activity
         guard activity == .idle || activity == .failed || resolution.waitsOnFlagOnly else { return nil }
         return facts.isDone(row, activity: activity, isPinned: history.isStarred(id)) ? .reopen : .markDone
+    }
+
+    /// The button a row in a flat list always shows: what puts the session away in this view.
+    func rowButton(for row: SidebarRow) -> DoneAction? {
+        guard groupMode == .status else { return doneAction(for: row) }
+        let facts = rowFacts()
+        return SidebarRowLayout.showsUnreadMark(
+            activity: facts.statusResolution(for: row).activity, unread: facts.isUnread(row),
+            runningCommands: facts.runningCommands(for: row)) ? .markRead : nil
     }
 
     // MARK: Older sessions

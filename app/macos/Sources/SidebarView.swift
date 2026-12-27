@@ -252,7 +252,7 @@ private struct SidebarIconButton: View {
     }
 }
 
-/// The sessions, in whichever view is chosen, with Done or Archived pinned below.
+/// The sessions, in whichever view is chosen, with Done, Read or Archived pinned below.
 ///
 /// It watches the window's list store and what every window shares, not the workspace, so
 /// showing another surface, tab or split doesn't lay out every row again. The store also
@@ -271,8 +271,10 @@ private struct SidebarSessionList: View, Equatable {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("PCodeSidebarDoneCollapsed") private var doneCollapsed = true
-    @AppStorage(SidebarStore.toDoNoteKey) private var toDoNote = ""
+    @AppStorage(SidebarStore.statusNoteKey) private var statusNote = ""
     @AppStorage("PCodeSidebarDoneHeight") private var doneCustomHeight: Double = 0
+    @AppStorage(SidebarStore.readCollapsedKey) private var readCollapsed = true
+    @AppStorage("PCodeSidebarReadHeight") private var readCustomHeight: Double = 0
     @State private var layoutHeight: CGFloat = 0
     /// `RunningFooter.revealedRowKey`, forgotten when another session is selected.
     @State private var revealedRunningKey: String?
@@ -296,16 +298,35 @@ private struct SidebarSessionList: View, Equatable {
         lhs.workspace === rhs.workspace && lhs.folderDrag === rhs.folderDrag
     }
 
+    /// The section folded away at the bottom of the current view, if it has one.
+    private var trayKind: SidebarFlatSectionKind? {
+        guard !list.unreadFilterOn else { return nil }
+        switch list.groupMode {
+        case .todo: return .done
+        case .status: return .read
+        case .project, .none: return nil
+        }
+    }
+
+    private func trayCollapsed(_ kind: SidebarFlatSectionKind) -> Binding<Bool> {
+        kind == .done ? $doneCollapsed : $readCollapsed
+    }
+
+    private func trayHeight(_ kind: SidebarFlatSectionKind) -> Binding<Double> {
+        kind == .done ? $doneCustomHeight : $readCustomHeight
+    }
+
     var body: some View {
-        let isToDo = list.groupMode == .todo && !list.unreadFilterOn
-        let todoSections = isToDo ? list.flatSections() : []
-        let running = todoSections.filter { $0.kind == .running }
-        let hasRunningTray = isToDo && running.first.map { !$0.entries.isEmpty } == true
-        let done = todoSections.filter { $0.kind == .done }
+        let trayKind = trayKind
+        let trayOpen = trayKind.map { !trayCollapsed($0).wrappedValue } ?? false
+        let customHeight = trayKind.map { trayHeight($0).wrappedValue } ?? 0
+        let sections = trayKind == nil ? [] : list.flatSections()
+        let running = sections.filter { $0.kind == .running }
+        let hasRunningTray = running.first.map { !$0.entries.isEmpty } == true
         SidebarFooterLayout(
-            footerCustomHeight: isToDo && !doneCollapsed && doneCustomHeight > 0 ? CGFloat(doneCustomHeight) : nil
+            footerCustomHeight: trayOpen && customHeight > 0 ? CGFloat(customHeight) : nil
         ) {
-            sessionList(showsOverflowLine: isToDo && !hasRunningTray && doneCollapsed)
+            sessionList(showsOverflowLine: trayKind != nil && !hasRunningTray && !trayOpen)
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .topTrailing) {
                     QuickBadge(workspace: workspace, command: .quick(.jump))
@@ -313,11 +334,12 @@ private struct SidebarSessionList: View, Equatable {
                         .padding(.trailing, 10)
                 }
             if hasRunningTray, let runningSection = running.first {
-                runningFooter(running, of: todoSections, liveCount: runningSection.liveCount)
+                runningFooter(running, of: sections, liveCount: runningSection.liveCount)
             }
             VStack(spacing: 0) {
-                if isToDo {
-                    doneFooter(done, of: todoSections, hasRunningTray: hasRunningTray)
+                if let trayKind {
+                    trayFooter(trayKind, of: sections, hasRunningTray: hasRunningTray)
+                        .id(trayKind)
                 } else if !resources.sessionHistory.archivedHistory.isEmpty {
                     ArchivedSessionsFooter(count: resources.sessionHistory.archivedHistory.count) {
                         workspace.presentArchivedSessions()
@@ -327,18 +349,13 @@ private struct SidebarSessionList: View, Equatable {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             heightCache.height = height
-            // Only invalidate the session list when an expanded Done drawer needs the container height.
-            if list.groupMode == .todo, !list.unreadFilterOn, !doneCollapsed, abs(height - layoutHeight) > 0.5 {
+            // Only invalidate the session list when an expanded tray needs the container height.
+            if trayOpen, abs(height - layoutHeight) > 0.5 {
                 layoutHeight = height
             }
         }
-        .onChange(of: doneCollapsed) { _, isCollapsed in
-            if !isCollapsed, abs(heightCache.height - layoutHeight) > 0.5 {
-                layoutHeight = heightCache.height
-            }
-        }
-        .onChange(of: isToDo) { _, active in
-            if active, !doneCollapsed, abs(heightCache.height - layoutHeight) > 0.5 {
+        .onChange(of: trayOpen) { _, isOpen in
+            if isOpen, abs(heightCache.height - layoutHeight) > 0.5 {
                 layoutHeight = heightCache.height
             }
         }
@@ -381,7 +398,7 @@ private struct SidebarSessionList: View, Equatable {
         )
     }
 
-    /// `showsOverflowLine` is for To Do, whose Done bar can sit right below the list. Running
+    /// `showsOverflowLine` is for To Do and Status, whose folded tray can sit right below the list. Running
     /// draws its own top edge.
     private func sessionList(showsOverflowLine: Bool) -> some View {
         SidebarAgeClock { now in
@@ -397,13 +414,13 @@ private struct SidebarSessionList: View, Equatable {
                                 .buttonStyle(.plain)
                                 .padding(8)
                         } else if list.groupMode == .status || list.groupMode == .todo {
-                            if list.groupMode == .todo, !list.unreadFilterOn, toDoNote == "pending" {
-                                ToDoNote(
-                                    onUseStatus: {
-                                        toDoNote = "seen"
-                                        list.setGroupMode(.status)
+                            if list.groupMode == .status, statusNote == "pending" {
+                                StatusNote(
+                                    onUseToDo: {
+                                        statusNote = "seen"
+                                        list.setGroupMode(.todo)
                                     },
-                                    onClose: { toDoNote = "seen" })
+                                    onClose: { statusNote = "seen" })
                             }
                             flatList(now: now)
                         } else if list.groupMode == .none {
@@ -484,11 +501,11 @@ private struct SidebarSessionList: View, Equatable {
                 }
                 // Following a fork link is asking where the relative is.
                 .onChange(of: list.revealSelectionSignal) { _, _ in
-                    if list.groupMode == .todo, !list.unreadFilterOn, let key = list.selectedRowKey,
+                    if let trayKind, let key = list.selectedRowKey,
                        list.flatSections().contains(where: { section in
-                           section.kind == .done && section.entries.contains { $0.row.key == key }
+                           section.kind == trayKind && section.entries.contains { $0.row.key == key }
                        }) {
-                        doneCollapsed = false
+                        trayCollapsed(trayKind).wrappedValue = false
                     }
                     DispatchQueue.main.async {
                         DispatchQueue.main.async { proxy.scrollTo(SidebarScrollTarget.selectedRowID) }
@@ -525,16 +542,20 @@ private struct SidebarSessionList: View, Equatable {
     /// Status or To Do across all projects.
     @ViewBuilder
     private func flatList(now: Date) -> some View {
-        // In To Do, Running sits anchored above Done at the bottom of the sidebar.
-        let excluded: Set<SidebarFlatSectionKind> = list.groupMode == .todo ? [.running, .done] : [.done]
         let sections = list.flatSections()
-        flatSections(
-            sections.filter { !excluded.contains($0.kind) }, of: sections, now: now,
-            // Pins mark themselves, and the rest of the list is what there is to do.
-            showsHeaders: list.groupMode != .todo)
+        let shown = sections.filter { ![.running, .read, .done].contains($0.kind) } // Those have trays.
+        if shown.isEmpty {
+            Text("All caught up")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+                .padding(.leading, 8)
+                .padding(.vertical, 4)
+        }
+        flatSections(shown, of: sections, now: now)
     }
 
-    /// To Do's running sessions, anchored above Done so active work stays distinct from To Do.
+    /// The running sessions, anchored above Done or Read: they need nothing from the user, and
+    /// here they don't move the rows that do.
     private func runningFooter(
         _ running: [SidebarRowList.FlatSection],
         of allSections: [SidebarRowList.FlatSection],
@@ -551,7 +572,7 @@ private struct SidebarSessionList: View, Equatable {
         ) {
             SidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
-                    flatSections(running, of: allSections, now: now, showsHeaders: false)
+                    flatSections(running, of: allSections, now: now)
                 }
                 .padding(.leading, 6)
                 .padding(.trailing, 8)
@@ -560,21 +581,28 @@ private struct SidebarSessionList: View, Equatable {
         }
     }
 
-    /// To Do's finished sessions, where the other views have Archived.
-    private func doneFooter(
-        _ done: [SidebarRowList.FlatSection],
+    /// To Do's finished sessions or Status's read ones, where the other views have Archived.
+    private func trayFooter(
+        _ kind: SidebarFlatSectionKind,
         of allSections: [SidebarRowList.FlatSection],
         hasRunningTray: Bool
     ) -> some View {
         let archived = resources.sessionHistory.archivedHistory.count
         let facts = workspace.rowFacts
-        return DoneFooter(
-            count: (done.first?.liveCount ?? 0) + list.olderCount,
-            unread: done.reduce(0) { $0 + $1.entries.count { facts.isUnread($0.row) } },
+        let tray = allSections.filter { $0.kind == kind }
+        let older = list.olderCount
+        // Done is what the user put away. Read fills by itself, so it keeps the open session in view.
+        let open = tray.first?.entries.first { $0.row.key == list.selectedRowKey }
+        let selected: [SidebarRowList.FlatSection] = kind == .read
+            ? open.map { [(kind: kind, liveCount: 1, entries: [$0])] } ?? [] : []
+        return TrayFooter(
+            kind: kind,
+            count: (tray.first?.liveCount ?? 0) + older,
+            unread: tray.reduce(0) { $0 + $1.entries.count { facts.isUnread($0.row) } },
             hasRunningTray: hasRunningTray,
             revealSignal: list.revealSelectionSignal,
-            collapsed: $doneCollapsed,
-            customHeight: $doneCustomHeight,
+            collapsed: trayCollapsed(kind),
+            customHeight: trayHeight(kind),
             containerHeight: layoutHeight,
             onResizeStateChange: { resizing in
                 workspace.sidebar.isResizing = resizing
@@ -583,14 +611,16 @@ private struct SidebarSessionList: View, Equatable {
         ) {
             SidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
-                    if done.isEmpty {
-                        Text("Nothing done yet")
+                    if tray.isEmpty, older > 0 {
+                        SidebarHistoryButton(title: "Show more (\(older) remaining)", action: list.showOlder)
+                    } else if tray.isEmpty {
+                        Text(kind == .done ? "Nothing done yet" : "Nothing read yet")
                             .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 8)
                             .padding(.vertical, 4)
                     }
-                    flatSections(done, of: allSections, now: now, showsHeaders: false)
+                    flatSections(tray, of: allSections, now: now)
                     if archived > 0 {
                         ArchivedSessionsFooter(count: archived) { workspace.presentArchivedSessions() }
                     }
@@ -599,6 +629,15 @@ private struct SidebarSessionList: View, Equatable {
                 .padding(.trailing, 8)
                 .padding(.bottom, 6)
             }
+        } selection: {
+            if !selected.isEmpty {
+                SidebarAgeClock { now in
+                    flatSections(selected, of: allSections, now: now, pagesHistory: false)
+                        .padding(.leading, 6)
+                        .padding(.trailing, 8)
+                        .padding(.bottom, 6)
+                }
+            }
         }
     }
 
@@ -606,7 +645,7 @@ private struct SidebarSessionList: View, Equatable {
         _ sections: [SidebarRowList.FlatSection],
         of allSections: [SidebarRowList.FlatSection],
         now: Date,
-        showsHeaders: Bool = true
+        pagesHistory: Bool = true
     ) -> some View {
         FlatSidebarSectionsView(
             workspace: workspace,
@@ -618,7 +657,7 @@ private struct SidebarSessionList: View, Equatable {
             sections: sections,
             allSections: allSections,
             now: now,
-            showsHeaders: showsHeaders,
+            pagesHistory: pagesHistory,
             rowMenu: { rowMenu($0) }
         )
     }
@@ -885,23 +924,23 @@ private struct SidebarSessionList: View, Equatable {
 }
 
 /// Shown once to people whose sidebar was on Status only because that was the default.
-private struct ToDoNote: View {
+private struct StatusNote: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    let onUseStatus: () -> Void
+    let onUseToDo: () -> Void
     let onClose: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Your sidebar is now a to-do list")
+            Text("Your sidebar now sorts itself")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(surfaceColors.foreground.opacity(0.9))
-            Text("Sessions you've read are in Done, at the bottom. Check off the rest as you finish them.")
+            Text("Sessions move to Read, at the bottom, once you've read them. There is nothing to check off.")
                 .font(.system(size: 11))
                 .foregroundStyle(surfaceColors.foreground.opacity(0.65))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 Button("Got It", action: onClose)
-                Button("Use Status View", action: onUseStatus)
+                Button("Use To Do View", action: onUseToDo)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -1009,48 +1048,16 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
     /// across them. Related here, not by the parent view, so a retitled session's links follow.
     let allSections: [SidebarRowList.FlatSection]
     let now: Date
-    var showsHeaders = true
+    /// Off for a lone row of a folded tray.
+    var pagesHistory = true
     @ViewBuilder var rowMenu: (SidebarRow) -> RowMenu
 
     @Namespace private var sessionMoves
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("PCodeSidebarUnreadCollapsed") private var unreadCollapsed = false
-    @AppStorage("PCodeSidebarRunningCollapsed") private var runningCollapsed = false
-    @AppStorage("PCodeSidebarPinnedCollapsed") private var pinnedCollapsed = false
-    @AppStorage("PCodeSidebarIdleCollapsed") private var idleCollapsed = false
     @State private var todoLimit = HistoryStore.recentPageSize
-    // Never restore a hidden request for input across launches or view switches.
-    @State private var attentionCollapsed = false
 
     private func rowKeys(in kind: SidebarFlatSectionKind) -> Set<String> {
         Set(sections.first { $0.kind == kind }?.entries.map { $0.row.key } ?? [])
-    }
-
-    private func collapsed(_ kind: SidebarFlatSectionKind) -> Binding<Bool> {
-        switch kind {
-        case .needsYou: return $attentionCollapsed
-        case .unread: return $unreadCollapsed
-        case .running: return $runningCollapsed
-        case .pinned: return $pinnedCollapsed
-        case .idle: return $idleCollapsed
-        case .done: return .constant(false) // `DoneFooter` folds it.
-        case .todo: return .constant(false) // The list itself, and it can hold requests for input.
-        }
-    }
-
-    /// To Do has nothing to unfold here, and must not undo the folds made in Status.
-    private func unfold(_ kind: SidebarFlatSectionKind) {
-        if showsHeaders { collapsed(kind).wrappedValue = false }
-    }
-
-    private func header(_ kind: SidebarFlatSectionKind, count: Int) -> some View {
-        SidebarSectionHeader(
-            title: kind.title, count: count,
-            countColor: kind == .needsYou ? .pcodeAttention : .secondary.opacity(0.7),
-            collapsed: collapsed(kind),
-            runningControls: kind == .running ? workspace : nil,
-            height: 21, leadingInset: 8, trailingInset: 6
-        ) { _ in EmptyView() }
     }
 
     /// No spacing of its own: a fork's connector has to reach the row above.
@@ -1077,7 +1084,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                         folderPath: entry.folderPath,
                         forkEntry: item.nesting,
                         flatSection: kind,
-                        doneAction: list.doneAction(for: entry.row),
+                        doneAction: list.rowButton(for: entry.row),
                         titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] },
                         forkLink: families.link(for: entry.row)
                     ),
@@ -1095,36 +1102,31 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
     var body: some View {
         let selected = workspace.selected
         let selectedKey = list.selectedRowKey
-        let selectedKind = sections.first { $0.entries.contains { $0.row.key == selectedKey } }?.kind
         let families = list.forkFamilies(allSections)
-        let requests = rowKeys(in: .needsYou)
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
         let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo)]
         let titleDetails = SidebarTitleDetail.details(
             sections.flatMap { $0.entries }, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
-        VStack(alignment: .leading, spacing: showsHeaders ? 10 : 6) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(sections, id: \.kind) { section in
-                let folded = showsHeaders ? collapsed(section.kind).wrappedValue : false
                 let olderCount = section.kind.pagesHistory ? list.olderCount : 0
                 let count = section.entries.count + olderCount
                 let budget = section.kind.pagesHistory ? list.historyLimit
                     : section.kind == .todo ? todoLimit : nil
-                let visible = folded
-                    ? []
-                    : SidebarPreview.rows(
-                        section.entries, budget: budget ?? section.entries.count,
-                        priority: { entry in
-                            if case .pane(let pane) = entry.row, pane.isBlank { return true }
-                            return false
-                        },
-                        selected: { $0.row.key == selectedKey }
-                    )
-                if section.kind == .todo && sections.first?.kind == .pinned {
+                let visible = SidebarPreview.rows(
+                    section.entries, budget: budget ?? section.entries.count,
+                    priority: { entry in
+                        if case .pane(let pane) = entry.row, pane.isBlank { return true }
+                        return false
+                    },
+                    selected: { $0.row.key == selectedKey }
+                )
+                // A line is enough: each row's icon already says why it is there.
+                if section.kind != sections.first?.kind {
                     Divider().padding(.horizontal, 8)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    if showsHeaders && section.kind != .done { header(section.kind, count: section.liveCount + olderCount) }
                     if section.kind == .todo && section.entries.isEmpty {
                         Text("Nothing to do")
                             .font(.system(size: 12))
@@ -1141,7 +1143,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                         SidebarHistoryButton(title: "Show more (\(count - visible.count) remaining)", action: more)
                             .quickJump(in: workspace, more: "Show more", reveal: more)
                     }
-                    if section.kind.pagesHistory && !folded {
+                    if section.kind.pagesHistory && pagesHistory {
                         if visible.count < count {
                             SidebarHistoryButton(
                                 title: "Show more (\(count - visible.count) remaining)",
@@ -1155,34 +1157,11 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                 }
                 // VoiceOver still hears which section it is in without a header to read.
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel(showsHeaders ? "" : section.kind.title)
+                .accessibilityLabel(section.kind.title)
             }
         }
         .padding(.top, 2)
         .animation(reduceMotion ? nil : SidebarMotion.reorder, value: movingQueues)
-        .onChange(of: resources.sessionHistory.starredSessionIDs) { [previous = resources.sessionHistory.starredSessionIDs] current in
-            let added = current.subtracting(previous)
-            // This onChange captures the old sections, before the row moved.
-            guard showsHeaders, pinnedCollapsed, !added.isEmpty,
-                  let pins = list.flatSections().first(where: { $0.kind == .pinned }) else { return }
-            if pins.entries.contains(where: { $0.row.sessionID.map(added.contains) == true }) {
-                pinnedCollapsed = false
-            }
-        }
-        .onChange(of: requests) { [requests] current in
-            if !current.isSubset(of: requests) { attentionCollapsed = false }
-        }
-        .onAppear {
-            if let selectedKind, selectedKind.shouldRevealSelection() { unfold(selectedKind) }
-        }
-        .onChange(of: selectedKind) { kind in
-            if let kind, kind.shouldRevealSelection() { unfold(kind) }
-        }
-        .onChange(of: selectedKey) { [selectedKey] _ in
-            if let selectedKind, selectedKind.shouldRevealSelection(previousKey: selectedKey) {
-                unfold(selectedKind)
-            }
-        }
     }
 }
 
@@ -1220,7 +1199,7 @@ private struct CrossFolderRowsView<RowMenu: View>: View {
                         now: now,
                         folderName: entry.folder,
                         folderPath: entry.folderPath,
-                        doneAction: list.doneAction(for: entry.row),
+                        doneAction: list.rowButton(for: entry.row),
                         titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] },
                         forkLink: families.link(for: entry.row)
                     ),
@@ -1345,7 +1324,11 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
     }
 
     private func markDone() {
-        workspace.setDone(state.doneAction == .markDone, row: row)
+        if state.doneAction == .markRead {
+            workspace.setUnread(false, row: row)
+        } else {
+            workspace.setDone(state.doneAction == .markDone, row: row)
+        }
     }
 
     private func clicked() {
@@ -1394,8 +1377,8 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             // Read the id on click: closures aren't compared by the row's `==`.
             onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
             onToggleForkCollapse: onToggleForkCollapse,
-            onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
-            onArchive: state.doneAction == .markDone ? nil : archive,
+            onMarkRead: state.doneAction == .markRead ? nil : { workspace.setUnread(false, row: .pane(pane)) },
+            onArchive: state.doneAction?.finishes == true ? nil : archive,
             doneAction: state.doneAction,
             onDone: markDone,
             onHoverChange: { hovering in
@@ -1460,9 +1443,9 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             onSelect: onSelect,
             onTogglePin: onTogglePin,
             onToggleForkCollapse: onToggleForkCollapse,
-            onMarkRead: { workspace.setUnread(false, row: row) },
+            onMarkRead: state.doneAction == .markRead ? nil : { workspace.setUnread(false, row: row) },
             // One finishing button at a time; Archive stays in the row's menu.
-            onArchive: state.doneAction == .markDone ? nil : onArchive,
+            onArchive: state.doneAction?.finishes == true ? nil : onArchive,
             doneAction: state.doneAction,
             onDone: markDone,
             onHoverChange: { hovering in

@@ -160,6 +160,13 @@ struct SessionDoneTests {
         // Other views never offer it.
         workspace.sidebarList.groupMode = .status
         #expect(workspace.sidebarList.doneAction(for: row) == nil)
+        // Status puts sessions away by reading, with the same button on unread rows only.
+        workspace.setUnread(false, row: row)
+        #expect(workspace.sidebarList.rowButton(for: row) == nil)
+        workspace.setUnread(true, row: row)
+        #expect(workspace.sidebarList.rowButton(for: row) == .markRead)
+        workspace.setUnread(false, row: row)
+        #expect(workspace.sidebarList.rowButton(for: row) == nil)
 
         workspace.sidebarList.groupMode = .todo
         func section() -> SidebarFlatSectionKind? {

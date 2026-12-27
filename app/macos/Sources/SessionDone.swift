@@ -21,14 +21,26 @@ struct DoneMark: Codable, Equatable {
 /// The button a row offers in the To Do view.
 enum DoneAction: Equatable {
     case markDone, reopen
+    /// Status's version of Mark Done, on unread rows.
+    case markRead
 
-    var title: String { self == .markDone ? "Mark Done" : "Move to To Do" }
-    var symbol: String { self == .markDone ? "checkmark.circle" : "arrow.uturn.backward" }
+    /// Whether it puts the session away.
+    var finishes: Bool { self != .reopen }
+
+    var title: String {
+        switch self {
+        case .markDone: return "Mark Done"
+        case .reopen: return "Move to To Do"
+        case .markRead: return "Mark as Read"
+        }
+    }
+
+    var symbol: String { finishes ? "checkmark.circle" : "arrow.uturn.backward" }
 
     /// The row button's: a box to tick, or a ticked one that shows what a click undoes.
     func symbol(hovered: Bool) -> String {
         switch self {
-        case .markDone: return hovered ? "checkmark.circle.fill" : "checkmark.circle"
+        case .markDone, .markRead: return hovered ? "checkmark.circle.fill" : "checkmark.circle"
         case .reopen: return hovered ? "arrow.uturn.backward.circle" : "checkmark.circle.fill"
         }
     }

@@ -243,8 +243,8 @@ struct SidebarTests {
         }
     }
 
-    @Test @MainActor func onlyAStatusViewNobodyPickedBecomesToDo() {
-        let scratch = ScratchDefaults("sidebar-todo")
+    @Test @MainActor func onlyAToDoViewNobodyPickedBecomesStatus() {
+        let scratch = ScratchDefaults("sidebar-status")
         defer { scratch.remove() }
         let defaults = scratch.defaults
         func restored(_ saved: String?) -> SidebarGroupMode? {
@@ -252,17 +252,17 @@ struct SidebarTests {
         }
         #expect(restored(nil) == nil)
         #expect(restored("folders") == .project)
-        #expect(restored("todo") == .todo)
-        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == nil)
-
-        #expect(restored("flat") == .todo)
-        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == "pending")
-        defaults.set("seen", forKey: SidebarStore.toDoNoteKey)
-        #expect(restored("flat") == .todo)
-        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == "seen")
-
-        defaults.set("flat", forKey: "PCodeWorkspaceSidebarLayoutMode")
         #expect(restored("flat") == .status)
+        #expect(defaults.string(forKey: SidebarStore.statusNoteKey) == nil)
+
+        #expect(restored("todo") == .status)
+        #expect(defaults.string(forKey: SidebarStore.statusNoteKey) == "pending")
+        defaults.set("seen", forKey: SidebarStore.statusNoteKey)
+        #expect(restored("todo") == .status)
+        #expect(defaults.string(forKey: SidebarStore.statusNoteKey) == "seen")
+
+        defaults.set("todo", forKey: "PCodeWorkspaceSidebarLayoutMode")
+        #expect(restored("todo") == .todo)
     }
 
     @Test func displayTitlePrefersLiveTitleOverSavedAndHandlesPlaceholders() {
@@ -1557,7 +1557,7 @@ struct SidebarTests {
         #expect(SidebarGrouping.sections(rows).map(\.ids) == [
             ["asks", "review"], ["commands", "turn"], ["idle"],
         ])
-        #expect(!SidebarRowLayout.showsUnreadDot(activity: .idle, unread: true, runningCommands: 1))
+        #expect(!SidebarRowLayout.showsUnreadMark(activity: .idle, unread: true, runningCommands: 1))
     }
 
     @Test func selectedUnreadKeepsQueueOrderUntilDeselectionInBothStatusViews() {
@@ -1579,7 +1579,7 @@ struct SidebarTests {
             makeGroupCandidate("idle", recencyDate: t1),
         ]
         let flat = SidebarGrouping.flatSections(rows, sticky: sticky)
-        #expect(flat.map(\.kind) == [.unread, .idle])
+        #expect(flat.map(\.kind) == [.unread, .read])
         #expect(flat.map(\.liveCount) == [2, 2])
         #expect(flat.first?.ids == ["late", "mid", "early"])
         #expect(SidebarGrouping.sections(rows, sticky: sticky) == [
@@ -1716,13 +1716,13 @@ struct SidebarTests {
         #expect(!SidebarRowLayout.pinLeads(isPinned: true, activity: .idle, runningCommands: 1))
     }
 
-    @Test func unreadDotYieldsTheStatusSlotToActivity() {
-        #expect(SidebarRowLayout.showsUnreadDot(activity: .idle, unread: true))
-        #expect(SidebarRowLayout.showsUnreadDot(activity: nil, unread: true))
-        #expect(!SidebarRowLayout.showsUnreadDot(activity: .idle, unread: false))
-        #expect(!SidebarRowLayout.showsUnreadDot(activity: .running, unread: true))
-        #expect(!SidebarRowLayout.showsUnreadDot(activity: .waiting, unread: true))
-        #expect(!SidebarRowLayout.showsUnreadDot(activity: .failed, unread: true))
+    @Test func unreadMarkYieldsTheStatusSlotToActivity() {
+        #expect(SidebarRowLayout.showsUnreadMark(activity: .idle, unread: true))
+        #expect(SidebarRowLayout.showsUnreadMark(activity: nil, unread: true))
+        #expect(!SidebarRowLayout.showsUnreadMark(activity: .idle, unread: false))
+        #expect(!SidebarRowLayout.showsUnreadMark(activity: .running, unread: true))
+        #expect(!SidebarRowLayout.showsUnreadMark(activity: .waiting, unread: true))
+        #expect(!SidebarRowLayout.showsUnreadMark(activity: .failed, unread: true))
     }
 
     @Test func markReadHoverButtonShowsOnlyWhenUnreadWithAction() {
@@ -2423,11 +2423,12 @@ extension SidebarTests {
             makeGroupCandidate("draft", isDraft: true),
         ]
         #expect(SidebarGrouping.flatSections(candidates) == [
-            .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
-            .init(kind: .running, ids: ["running-earlier", "running-later"]),
             .init(kind: .pinned, ids: ["pinned-new", "idle-pinned"]),
+            .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
+            .init(kind: .drafts, ids: ["draft"]),
             .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
-            .init(kind: .idle, ids: ["draft", "idle-new", "idle-old"]),
+            .init(kind: .running, ids: ["running-earlier", "running-later"]),
+            .init(kind: .read, ids: ["idle-new", "idle-old"]),
         ])
     }
 
@@ -2444,7 +2445,7 @@ extension SidebarTests {
                 #expect(flat.first?.kind == .needsYou)
                 #expect(flat.first?.liveCount == 0)
                 #expect(SidebarGrouping.sections(rows, sticky: sticky).first?.kind == .needsYou)
-                #expect(SidebarGrouping.flatSections(rows).first?.kind == (resolved == .idle ? .idle : .running))
+                #expect(SidebarGrouping.flatSections(rows).first?.kind == (resolved == .idle ? .read : .running))
                 #expect(SidebarGrouping.sections(rows).first?.kind == (resolved == .idle ? .inactive : .running))
             }
         }
@@ -2482,7 +2483,7 @@ extension SidebarTests {
         }
     }
 
-    @Test func selectedRunningRowKeepsOriginalStartOrderAfterFinishing() {
+    @Test func selectedRunningRowKeepsItsProjectPlaceButLeavesStatusRunningAfterFinishing() {
         let start = Date(timeIntervalSince1970: 100)
         let sticky = SidebarGrouping.sticky(
             forSelectedKey: "s:mid", isDraft: false, activity: .running,
@@ -2495,13 +2496,15 @@ extension SidebarTests {
                 makeGroupCandidate("early", activity: .running, runningSince: start.addingTimeInterval(-10)),
             ]
             let flat = SidebarGrouping.flatSections(rows, sticky: sticky)
-            #expect(flat.map(\.kind) == [.running])
-            #expect(flat.first?.ids == ["early", "mid", "late"])
-            #expect(flat.first?.liveCount == 2)
+            // Status moves it out of the Running tray, to wait with the unread replies.
+            #expect(flat == [
+                .init(kind: .unread, ids: ["mid"], countAdjustment: unread ? 0 : -1),
+                .init(kind: .running, ids: ["early", "late"]),
+            ])
             #expect(SidebarGrouping.sections(rows, sticky: sticky) == [
                 .init(kind: .running, ids: ["early", "mid", "late"]),
             ])
-            #expect(SidebarGrouping.flatSections(rows).last?.kind == (unread ? .unread : .idle))
+            #expect(SidebarGrouping.flatSections(rows).first { $0.ids.contains("mid") }?.kind == (unread ? .unread : .read))
             #expect(SidebarGrouping.sections(rows).first { $0.ids.contains("mid") }?.kind == (unread ? .needsYou : .inactive))
         }
     }
@@ -2531,16 +2534,8 @@ extension SidebarTests {
         ]
         #expect(SidebarGrouping.flatSections(rows) == [
             .init(kind: .pinned, ids: ["pin", "read-pin"]),
-            .init(kind: .idle, ids: ["recent", "read"]),
+            .init(kind: .read, ids: ["recent", "read"]),
         ])
-    }
-
-    @Test func foldedPinsStayClosedDuringSelectionRestore() {
-        let pins = SidebarFlatSectionKind.pinned
-        #expect(!pins.shouldRevealSelection())
-        #expect(!pins.shouldRevealSelection(previousKey: nil))
-        #expect(pins.shouldRevealSelection(previousKey: "s:another"))
-        #expect(SidebarFlatSectionKind.running.shouldRevealSelection())
     }
 
     @Test func flatSectionsOmitEmptyBuckets() {
@@ -2553,7 +2548,7 @@ extension SidebarTests {
             ),
         ]
         #expect(SidebarGrouping.flatSections(candidates) == [
-            .init(kind: .idle, ids: ["only-idle"]),
+            .init(kind: .read, ids: ["only-idle"]),
         ])
         #expect(SidebarGrouping.flatSections([SidebarGrouping.Candidate<String>]()).isEmpty)
     }
@@ -2568,7 +2563,7 @@ extension SidebarTests {
         #expect(SidebarSortMode.preference(nil) == .stable)
         #expect(SidebarSortMode.preference("status") == .byStatus)
         #expect(SidebarSortMode.preference("classic") == .classic)
-        #expect(SidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Running", "Pinned", "Unread", "Idle", "To Do", "Done"])
+        #expect(SidebarFlatSectionKind.allCases.map(\.title) == ["Pinned", "Needs You", "Drafts", "Unread", "Running", "Read", "To Do", "Done"])
     }
 
     @Test func optionsHelpNamesSortOnlyForProjects() {
