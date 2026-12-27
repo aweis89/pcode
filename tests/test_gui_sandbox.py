@@ -443,6 +443,10 @@ def test_record_starts_and_stops_and_says_how_to_show_the_video():
     assert run(recorder, "gui_record", "start") == "Recording."
     assert recorder.calls == [("record", {"on": True})]
 
+    recorder = Recorder({"ok": True, "message": "Recording."})
+    run(recorder, "gui_record", "start", smooth=True)
+    assert recorder.calls == [("record", {"on": True, "smooth": True})]
+
     path = "/Users/me/.local/state/pcode/recordings/gui-20261223-abc123.mp4"
     recorder = Recorder({"ok": True, "path": path, "message": f"Saved a 0:12 recording to {path}."})
     text = run(recorder, "gui_record", "stop")

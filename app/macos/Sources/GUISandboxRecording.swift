@@ -92,6 +92,9 @@ struct GUIRecording: Equatable {
 /// on one queue. Takes the time as an argument, so tests can run it without a screen.
 final class GUIRecordingWriter {
     static let framesPerSecond = 15.0
+    /// Enough to judge a motion by, which at 15 is over in four pictures. Asked for, as it is
+    /// four times the work.
+    static let smoothFramesPerSecond = 60.0
     private static let markLife: TimeInterval = 1.2
     /// In the agent's pixels.
     private static let captionStrip: CGFloat = 36
@@ -347,9 +350,9 @@ final class GUIRecorder: ObservableObject {
     }
 
     /// `windows` are the ones to show, in global points.
-    static func start(displayID: CGDirectDisplayID, scope: GUICaptureScope, windows: [CGRect]) async throws -> GUIRecorder {
+    static func start(displayID: CGDirectDisplayID, scope: GUICaptureScope, windows: [CGRect], isSmooth: Bool = false) async throws -> GUIRecorder {
         let (filter, shown) = try await VirtualDisplayCapture.filter(for: displayID, scope: scope)
-        let capture = try Capture(file: GUIRecording.newFile(), filter: filter, displayID: displayID, windows: windows)
+        let capture = try Capture(file: GUIRecording.newFile(), filter: filter, displayID: displayID, windows: windows, isSmooth: isSmooth)
         do { try await capture.start() } catch {
             await capture.discard()
             throw error
@@ -403,10 +406,12 @@ final class GUIRecorder: ObservableObject {
         private var endedNote: String?
         private var onEnd: ((String) -> Void)?
         private let displayID: CGDirectDisplayID
+        private let framesPerSecond: Double
         var file: URL { writer.file }
 
-        init(file: URL, filter: SCContentFilter, displayID: CGDirectDisplayID, windows: [CGRect]) throws {
+        init(file: URL, filter: SCContentFilter, displayID: CGDirectDisplayID, windows: [CGRect], isSmooth: Bool) throws {
             self.displayID = displayID
+            framesPerSecond = isSmooth ? GUIRecordingWriter.smoothFramesPerSecond : GUIRecordingWriter.framesPerSecond
             // All of the display at its own pixels, cropped as it is written: a stream's crop
             // changes some frames after it is asked to, and a mark would land beside its place.
             let mode = CGDisplayCopyDisplayMode(displayID)
@@ -421,7 +426,7 @@ final class GUIRecorder: ObservableObject {
             config.captureResolution = .best
             config.sourceRect = VirtualDisplayCapture.wholeDisplay(displayID)
             config.scalesToFit = true
-            config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(GUIRecordingWriter.framesPerSecond))
+            config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(framesPerSecond))
             config.pixelFormat = kCVPixelFormatType_32BGRA
             config.colorSpaceName = CGColorSpace.sRGB
             config.showsCursor = false
@@ -435,8 +440,8 @@ final class GUIRecorder: ObservableObject {
             queue.async { [self] in
                 guard !ended else { return }
                 let timer = DispatchSource.makeTimerSource(queue: queue)
-                let interval = 1 / GUIRecordingWriter.framesPerSecond
-                timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(10))
+                let interval = 1 / framesPerSecond
+                timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(Int(interval * 150)))
                 timer.setEventHandler { [weak self] in self?.tick() }
                 timer.resume()
                 self.timer = timer

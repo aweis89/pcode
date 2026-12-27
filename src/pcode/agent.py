@@ -131,6 +131,10 @@ _FORMAT_INSTRUCTIONS = (
     "For paired screenshots, use a `compare` fence: `view: side-by-side` for changed "
     "values or a redesign, or `view: slider` for alignment and small shifts, then "
     "`Before: /abs/a.png` and `After: /abs/b.png`, one per line. "
+    # Played together, so a clip that starts late looks like a slower change.
+    "When the change is in motion (an animation, a transition, scrolling), stills can't "
+    "show it: give the fence two MP4s instead, each trimmed to start at the same moment, "
+    "such as the click. "
     "Use SVG for small diagrams, tables for lookups. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.

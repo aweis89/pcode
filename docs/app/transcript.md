@@ -128,6 +128,14 @@ The agent picks the view that suits the change, or else Pcode picks from the sha
 
 Click a comparison for the large view, where both pictures zoom and scroll together. There, `←` and `→` flip between them in one frame, which makes a small shift easy to spot.
 
+When what changed is how something moves, ask for videos instead. Two clips play side by side as one, over and over, with a single set of controls:
+
+- Drag the position and both follow, so you always compare the same moment. If one clip is shorter, it waits on its last frame.
+- Click the gauge to slow both down to a quarter or a tenth of the speed.
+- Click the picture to pause, then use `←` and `→` to step through the frames.
+
+They play without sound. Right-click and choose **Open Large View** for a bigger look. **Add to Message** sends both clips and the moment you paused at.
+
 ### Charts
 
 Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.

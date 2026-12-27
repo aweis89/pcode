@@ -468,20 +468,37 @@ final class MediaPlayer: AVPlayer {
         }
     }
 
-    private static var places: [String: (version: Version, time: CMTime)] = [:]
+    private static var places: [String: (version: [Version], time: CMTime)] = [:]
     private static weak var active: MediaPlayer?
 
     private let path: String
-    private let version: Version
+    private let version: [Version]
     private var observation: NSKeyValueObservation?
+    private var ending: NSObjectProtocol?
 
-    init?(_ file: URL) {
+    convenience init?(_ file: URL) {
         guard let asset = MarkdownImage.player(file) else { return nil }
-        path = file.path
-        version = Version(file)
+        self.init(AVPlayerItem(asset: asset), of: [file])
+    }
+
+    /// Two clips next to each other, over and over: a change in a short motion takes a few looks.
+    convenience init?(comparing files: [URL]) {
+        guard let item = ClipPair(files)?.item() else { return nil }
+        self.init(item, of: files)
+        actionAtItemEnd = .none
+        ending = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.move(to: .zero) }
+        }
+    }
+
+    private init(_ item: AVPlayerItem, of files: [URL]) {
+        path = files.map(\.path).joined(separator: "\n")
+        version = files.map(Version.init)
         // Not `init(playerItem:)`, which calls `init()` on this class.
         super.init()
-        replaceCurrentItem(with: AVPlayerItem(asset: asset))
+        replaceCurrentItem(with: item)
         observation = observe(\.rate) { player, _ in
             DispatchQueue.main.async { [weak player] in
                 guard let player, player.rate != 0 else { return }
@@ -491,6 +508,8 @@ final class MediaPlayer: AVPlayer {
         }
         if let place = Self.places[path], place.version == version { move(to: place.time) }
     }
+
+    deinit { ending.map(NotificationCenter.default.removeObserver) }
 
     static func pauseOthers(than player: MediaPlayer?) {
         if let active, active !== player { active.pause() }

@@ -52,7 +52,8 @@ final class MediaViewer: NSView {
 
     init(
         files: [URL], index: Int, player: MediaPlayer?, ask: ((ComposerQuote) -> Void)?,
-        comparison: ComparisonStage? = nil
+        comparison: ComparisonStage? = nil,
+        clips: (spec: ComparisonSpec, sizes: [CGSize?], player: MediaPlayer)? = nil
     ) {
         self.files = files
         self.index = index
@@ -84,7 +85,13 @@ final class MediaViewer: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityModal(true)
-        if let comparison { load(comparison) } else { load() }
+        if let comparison {
+            load(comparison)
+        } else if let clips {
+            load(clips.spec, sizes: clips.sizes, player: clips.player)
+        } else {
+            load()
+        }
     }
 
     /// Two pictures at once, instead of `files` one at a time.
@@ -95,12 +102,34 @@ final class MediaViewer: NSView {
         self.init(files: comparison.spec.files, index: 0, player: nil, ask: ask, comparison: comparison)
     }
 
-    private func load(_ comparison: ComparisonStage) {
-        self.comparison = comparison
-        let spec = comparison.spec
+    /// Two clips played as one.
+    private var clips: ComparisonSpec?
+
+    convenience init(clips spec: ComparisonSpec, sizes: [CGSize?], player: MediaPlayer, ask: ((ComposerQuote) -> Void)?) {
+        self.init(files: spec.files, index: 0, player: nil, ask: ask, clips: (spec, sizes, player))
+    }
+
+    private func load(_ spec: ComparisonSpec, sizes: [CGSize?], player: MediaPlayer) {
+        clips = spec
+        name(spec)
+        detail.stringValue = "← and → step through the frames"
+        naturalSize = ClipPair.size(sizes)
+        MediaPlayer.pauseOthers(than: player)
+        let stage = ClipComparisonStage(spec, sizes: sizes)
+        stage.player = player
+        show(stage)
+        showBar(for: player, isExact: true)
+    }
+
+    private func name(_ spec: ComparisonSpec) {
         title.stringValue = "\(spec.before.label) and \(spec.after.label)"
         setAccessibilityLabel(title.stringValue)
         for view in [trimButton, areaButton, moreButton, previous, next] { view.isHidden = true }
+    }
+
+    private func load(_ comparison: ComparisonStage) {
+        self.comparison = comparison
+        name(comparison.spec)
         let shapes = comparison.sizes.map { $0.map { "\(Int($0.width)) × \(Int($0.height))" } ?? "missing" }
         detail.stringValue = (shapes[0] == shapes[1] ? shapes[0] : "sizes differ: \(shapes[0]) and \(shapes[1])")
             + " · ← and → flip between them"
@@ -216,8 +245,9 @@ final class MediaViewer: NSView {
         if let window, !(window.firstResponder is MediaIconButton) { window.makeFirstResponder(focusTarget) }
     }
 
-    private func showBar(for player: MediaPlayer) {
+    private func showBar(for player: MediaPlayer, isExact: Bool = false) {
         let made = MediaPlayerBar()
+        made.isExact = isExact
         // Over the scrim, which is dark whatever the window is.
         made.appearance = NSAppearance(named: .darkAqua)
         made.wantsLayer = true
@@ -417,6 +447,7 @@ final class MediaViewer: NSView {
 
     private func askAbout() {
         if let comparison { return ComparisonView.quote(comparison.spec).map(finish(asking:)) ?? () }
+        if let clips { return ComparisonView.quote(clips, at: time).map(finish(asking:)) ?? () }
         guard let quote = selectedText.flatMap({ quoted($0) }) ?? MediaActions.quote(file, at: time) else { return }
         finish(asking: quote)
     }

@@ -13,6 +13,9 @@ final class MediaPlayerBar: NSView, TranscriptControl {
     /// How long the clip runs, for before there is a player to ask.
     var length = "" { didSet { refresh() } }
 
+    /// Tell the time in hundredths, and keep up with it when played slowly. Set before `player`.
+    var isExact = false
+
     private(set) lazy var playButton = BarButton("play.fill", "Play") { [weak self] in self?.togglePlaying() }
     private lazy var muteButton = BarButton("speaker.wave.2.fill", "Mute") { [weak self] in self?.toggleMuted() }
     private lazy var speedButton = BarButton("gauge.with.dots.needle.67percent", "Playback speed") { [weak self] in self?.chooseSpeed() }
@@ -64,7 +67,7 @@ final class MediaPlayerBar: NSView, TranscriptControl {
         hasSound = false
         defer { refresh() }
         guard let player else { return }
-        ticks = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) { [weak self] _ in
+        ticks = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: isExact ? 60 : 15), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
         let changed: @Sendable () -> Void = { [weak self] in DispatchQueue.main.async { self?.refresh() } }
@@ -93,8 +96,8 @@ final class MediaPlayerBar: NSView, TranscriptControl {
         let now = (wanted ?? player?.currentTime())?.seconds ?? 0
         position.isEnabled = duration != nil
         if !position.isDragging { position.doubleValue = duration.map { now / $0 } ?? 0 }
-        let whole = duration.map { MarkdownImage.timestamp($0) } ?? length
-        clock.stringValue = player == nil ? length : "\(MarkdownImage.timestamp(now)) / \(whole)"
+        let whole = duration.map { MarkdownImage.timestamp($0, exact: isExact) } ?? length
+        clock.stringValue = player == nil ? length : "\(MarkdownImage.timestamp(now, exact: isExact)) / \(whole)"
         position.setAccessibilityValueDescription(clock.stringValue)
         muteButton.show(isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", isMuted ? "Unmute" : "Mute")
         if !volume.isDragging { volume.doubleValue = isMuted ? 0 : Double(player?.volume ?? 1) }
@@ -149,7 +152,7 @@ final class MediaPlayerBar: NSView, TranscriptControl {
     private func chooseSpeed() {
         guard let player else { return }
         let menu = NSMenu()
-        for speed in [0.5, 1, 1.25, 1.5, 2] as [Float] {
+        for speed in [0.1, 0.25, 0.5, 1, 1.25, 1.5, 2] as [Float] {
             let item = BlockMenuItem("\(speed.formatted())×") { [weak player] in
                 // The rate it plays at from now on, and right away if it is playing.
                 player?.defaultRate = speed

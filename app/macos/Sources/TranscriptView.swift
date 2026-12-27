@@ -989,7 +989,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 })
             }
         case .codeBlock where item.figure != nil:
-            actions += (mountedViews[item.id] as? FigureRowView)?.comparison?.namedActions.map(action) ?? []
+            actions += (mountedViews[item.id] as? FigureRowView)?.namedActions.map(action) ?? []
         case .tool(let call, _):
             if let inspect = toolInspectAction(itemID: item.id, call: call) {
                 let name = call.isDelegate

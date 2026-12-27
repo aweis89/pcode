@@ -307,6 +307,16 @@ final class WorkspacePreview: NSView {
         return true
     }
 
+    /// Two clips large. `player` is the one already playing them in the answer, if any.
+    static func showClips(
+        _ spec: ComparisonSpec, sizes: [CGSize?], player: MediaPlayer?, ask: ((ComposerQuote) -> Void)?,
+        from source: NSView
+    ) {
+        guard let root = source.window?.contentView?.superview,
+              let player = player ?? MediaPlayer(comparing: spec.files) else { return }
+        show(MediaViewer(clips: spec, sizes: sizes, player: player, ask: ask), in: root)
+    }
+
     private static func present(
         _ content: NSView, from source: NSView, focus: NSView, background: NSColor = .windowBackgroundColor,
         onClose: @escaping () -> Void = {}

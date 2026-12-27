@@ -81,6 +81,7 @@ enum ComparisonLayout: String, CaseIterable {
 
 /// Two pictures of the same thing: `Before: /path/a.png` and `After: /path/b.png`, with
 /// `view: side-by-side` or `view: slider` above them when the writer knows which shows it best.
+/// Or two clips, which are always side by side: a line moving over moving pictures is hard to read.
 struct ComparisonSpec: Equatable {
     struct Side: Equatable {
         let label: String
@@ -104,19 +105,25 @@ struct ComparisonSpec: Equatable {
         }
         let sides = lines.filter { !isView($0) }, views = lines.filter(isView)
         guard sides.count == 2, views.count <= 1,
-              let before = Self.side(sides[0]), let after = Self.side(sides[1]) else { return nil }
+              let before = Self.side(sides[0]), let after = Self.side(sides[1]),
+              Self.isClip(before) == Self.isClip(after) else { return nil }
         self.before = before
         self.after = after
         // A view this version doesn't know must not cost the reader the pictures.
         layout = views.first.flatMap { ComparisonLayout(written: String($0.dropFirst("view:".count))) }
     }
 
+    /// Whether the two are clips, not pictures.
+    var hasClips: Bool { Self.isClip(before) }
+
+    private static func isClip(_ side: Side) -> Bool { MarkdownImage.Kind(side.file) == .video }
+
     static func side(_ line: String) -> Side? {
         guard let colon = line.firstIndex(of: ":") else { return nil }
         let label = line[..<colon].trimmingCharacters(in: .whitespaces)
         let path = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces.union(.init(charactersIn: "<>\"")))
         guard !label.isEmpty, label.count <= 40, path.hasPrefix("/") || path.hasPrefix("~/"), !path.contains("\0"),
-              [.image, .vector].contains(MarkdownImage.Kind(URL(fileURLWithPath: path))) else { return nil }
+              [.image, .vector, .video].contains(MarkdownImage.Kind(URL(fileURLWithPath: path))) else { return nil }
         return Side(label: label, path: path)
     }
 
