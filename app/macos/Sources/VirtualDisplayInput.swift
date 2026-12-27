@@ -220,8 +220,12 @@ struct GUIWindow {
     static func onScreen(of pid: pid_t) -> [GUIWindow] { onScreen().filter { $0.pid == pid } }
 
     /// Every window on screen, front to back.
-    static func onScreen() -> [GUIWindow] {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    static func onScreen() -> [GUIWindow] { list([.optionOnScreenOnly, .excludeDesktopElements]) }
+
+    /// Minimized ones and those on other Spaces too.
+    static func all(of pid: pid_t) -> [GUIWindow] { list([.optionAll]).filter { $0.pid == pid } }
+
+    private static func list(_ options: CGWindowListOption) -> [GUIWindow] {
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
         return list.compactMap { info in
             guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,

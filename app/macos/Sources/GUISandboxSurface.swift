@@ -279,7 +279,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
 
     override func mouseMoved(with event: NSEvent) {
         // Hovering is no reason to hold the agent off, and would disturb it mid-action.
-        guard session?.userDriving == true, let point = global(event), let target, mayDrive(target) else { return }
+        guard session?.userDriving == true, let point = global(event), let target, mayDrive(target),
+              target != session?.deviceHub?.pid else { return }
         GUIInput.pointer(.mouseMoved, at: point, pid: target, button: .left, clicks: 0, flags: event.cgFlags)
     }
 

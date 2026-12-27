@@ -104,6 +104,7 @@ struct GUIActionTarget {
     }
 
     func screenshot() async -> [String: Any] {
+        if let hub = session.deviceHub, hub.window == nil { return hub.refusal.reply }
         do {
             let png = try await VirtualDisplayCapture.png(of: displayID, scope: session.captureScope())
             let size = VirtualDisplayGeometry.agentSize
@@ -224,14 +225,16 @@ struct GUIActionTarget {
         // Focus moves to a field when it is pressed, so before its text is set.
         let focused = submit ? await hub.focus(field) : false
         // The user may have taken over, or the simulator gone, while it was waiting.
-        guard !session.paused, session.deviceHub == hub else { return GUISandbox.failure(.paused, "The user has taken the app over.") }
+        var isStillOurs: Bool { !session.paused && session.deviceHub?.id == hub.id }
+        guard isStillOurs else { return GUISandbox.failure(.paused, "The user has taken the app over.") }
         guard await hub.fill(field, with: text, replacing: ref?.isSingleLineField == true) else {
             return GUISandbox.failure(.badArgs, "That field didn't take the text.")
         }
         // Whatever has the keyboard by now, Return is only meant for this field.
-        let sent = focused && posts && !session.paused && field.isFocused && GUIInput.keyCode("return").map { hub.key($0, shift: false) } == true
+        let ours = isStillOurs
+        let sent = focused && posts && ours && field.isFocused && GUIInput.keyCode("return").map { hub.key($0, shift: false) } == true
         session.recorder?.mark(.typed(text, submit: sent))
-        session.lastPID = hub.pid
+        if ours { session.lastPID = hub.pid }
         return ["ok": true, "message": "Filled in \(text.count) character(s)\(!submit ? "" : sent ? " and pressed Return" : ", but couldn't press Return; press the button that submits it")."]
     }
 
@@ -335,6 +338,9 @@ struct GUIActionTarget {
         }
         guard posts else { return GUISandbox.inputFailure() }
         if let hub {
+            guard !hub.isFrontmost else {
+                return GUISandbox.failure(.badArgs, "The user is in Device Hub right now, so a key could go to another window; try again in a moment.")
+            }
             guard hub.key(code, shift: flags.contains(.maskShift)) else { return hub.refusal.reply }
         } else {
             GUIInput.press(code, flags: flags, pid: pid)

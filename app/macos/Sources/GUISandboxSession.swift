@@ -233,24 +233,25 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     func windows() -> [AXElement] { windows(of: runningPIDs()) }
 
     /// Its windows on screen, front to back.
-    func onScreenWindows() -> [GUIWindow] {
-        let pids = Set(runningPIDs())
-        return GUIWindow.onScreen().filter { pids.contains($0.pid) && ($0.pid != deviceHub?.pid || $0.id == deviceHub?.id) }
+    func onScreenWindows() -> [GUIWindow] { onScreenWindows(of: Set(runningPIDs())) }
+
+    private func onScreenWindows(of pids: Set<pid_t>) -> [GUIWindow] {
+        GUIWindow.onScreen().filter { pids.contains($0.pid) && ($0.pid != deviceHub?.pid || $0.id == deviceHub?.id) }
     }
 
-    /// What pictures of the display may show of it.
+    /// What pictures of the display may show of it. Asked several times a second, so it goes
+    /// by the window's number alone; `pruneExited` lets go of one that shows something else.
     func captureScope() -> GUICaptureScope {
         let pids = Set(runningPIDs())
         guard let deviceHub, pids.contains(deviceHub.pid) else { return GUICaptureScope(pids: pids) }
-        let isOurs = deviceHub.window != nil
-        return GUICaptureScope(pids: pids, windows: Set(onScreenWindows().filter { $0.pid != deviceHub.pid || isOurs }.map(\.id)))
+        return GUICaptureScope(pids: pids, windows: Set(onScreenWindows(of: pids).map(\.id)))
     }
 
     /// Drop apps whose process has exited. Returns whether any did.
     @discardableResult
     func pruneExited() -> Bool {
         // Device Hub lives on without the simulator's window, but there is nothing left to use.
-        let dead = apps.map(\.pid).filter { !Self.isAlive($0) || $0 == deviceHub?.pid && deviceHub?.exists == false }
+        let dead = apps.map(\.pid).filter { !Self.isAlive($0) || $0 == deviceHub?.pid && deviceHub?.isLost == true }
         for pid in dead { forget(pid) }
         // A child (Electron under npm) can exit while its root lives on; never keep
         // sending to its number, which the system may hand to another process.

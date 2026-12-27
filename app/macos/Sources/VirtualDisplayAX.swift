@@ -219,11 +219,15 @@ final class AXElement: GUIAXNode {
         return id
     }
 
+    /// Longest a walk may hold up the main thread; what it hasn't found by then isn't there.
+    private static let walkTime: TimeInterval = 2
+
     /// Everything below this, in order and within `visitBudget`, not entering what `skipping` matches.
     func descendants(maxDepth: Int, limit: Int = GUIAXTree.visitBudget, skipping: (AXElement) -> Bool = { _ in false }) -> [AXElement] {
         var found: [AXElement] = []
+        let deadline = Date(timeIntervalSinceNow: Self.walkTime)
         func visit(_ element: AXElement, _ depth: Int) {
-            for child in element.elements(kAXChildrenAttribute) where found.count < limit && !skipping(child) {
+            for child in element.elements(kAXChildrenAttribute) where found.count < limit && deadline > .now && !skipping(child) {
                 found.append(child)
                 if depth < maxDepth { visit(child, depth + 1) }
             }
@@ -234,8 +238,9 @@ final class AXElement: GUIAXNode {
 
     func firstDescendant(maxDepth: Int = GUIAXTree.maxDepth, where matches: (AXElement) -> Bool) -> AXElement? {
         var budget = GUIAXTree.visitBudget
+        let deadline = Date(timeIntervalSinceNow: Self.walkTime)
         func visit(_ element: AXElement, _ depth: Int) -> AXElement? {
-            for child in element.elements(kAXChildrenAttribute) where budget > 0 {
+            for child in element.elements(kAXChildrenAttribute) where budget > 0 && deadline > .now {
                 budget -= 1
                 if matches(child) { return child }
                 if depth < maxDepth, let found = visit(child, depth + 1) { return found }

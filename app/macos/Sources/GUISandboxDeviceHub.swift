@@ -102,7 +102,7 @@ enum DeviceHub {
         case .success(let value): simulator = value
         }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: GUIRefusals.deviceHubBundleID).first
-        let before = Set(running.map { AXElement.application($0.processIdentifier).windows.compactMap(\.windowID) } ?? [])
+        let before = Set(running.map { GUIWindow.all(of: $0.processIdentifier).map(\.id) } ?? [])
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         config.addsToRecentItems = false
@@ -153,7 +153,7 @@ enum DeviceHub {
                 process.standardOutput = output
                 process.standardError = FileHandle.nullDevice
                 do { try process.run() } catch { return done.resume(returning: nil) }
-                let stop = DispatchWorkItem { process.terminate() }
+                let stop = DispatchWorkItem { kill(process.processIdentifier, SIGKILL) }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: stop)
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
@@ -188,6 +188,18 @@ struct DeviceHubWindow: Equatable {
             $0.windowID == id && DeviceHub.isDeviceWindow($0.identifier) && $0.title == title
         }
     }
+
+    /// Whether it is closed, or has come to show something else. Not when the app is only slow
+    /// to answer: a missing title says nothing.
+    var isLost: Bool {
+        guard exists else { return true }
+        guard let window = AXElement.application(pid).windows.first(where: { $0.windowID == id }) else { return false }
+        let (identifier, shown) = (window.identifier, window.title)
+        return !identifier.isEmpty && !DeviceHub.isDeviceWindow(identifier) || !shown.isEmpty && shown != title
+    }
+
+    /// Whether the user is in Device Hub: they decide which of its windows gets the keys.
+    var isFrontmost: Bool { NSRunningApplication(processIdentifier: pid)?.isActive == true }
 
     var refusal: GUIRefusal {
         exists
@@ -293,6 +305,8 @@ struct DeviceHubWindow: Equatable {
     func fill(_ field: AXElement, with text: String, replacing: Bool) async -> Bool {
         let old = field.value
         let new = Self.filled(old, placeholder: field.placeholder, with: text, replacing: replacing)
+        // Already empty: it would go on reading as its placeholder.
+        if new.isEmpty, old == field.placeholder { return true }
         guard field.setValue(new) else { return false }
         guard old != new else { return true }
         // An app can reformat it, but a field that ignored it still has the old text.
@@ -326,7 +340,7 @@ struct DeviceHubWindow: Equatable {
     }
 
     func takeKeys() -> Bool {
-        guard let window else { return false }
+        guard !isFrontmost, let window else { return false }
         let app = AXElement.application(pid)
         if app.mainWindow?.windowID == id { return true }
         window.makeMain()

@@ -88,4 +88,63 @@ struct GUISandboxDeviceHubTests {
         #expect(DeviceHubWindow.distance(CGPoint(x: 23, y: 24), frame) == 5)
         #expect(DeviceHubWindow.distance(.zero, .null) == .infinity)
     }
+
+    // MARK: Sessions sharing it
+
+    /// No process or window has these numbers, so letting go of one touches nothing.
+    private let pid = pid_t.max - 1
+    private func window(_ id: CGWindowID, opened: Bool = true) -> DeviceHubWindow {
+        DeviceHubWindow(pid: pid, id: id, title: "My Test – iOS 27.3", opened: opened)
+    }
+
+    @MainActor private func makeSandbox() throws -> GUISandbox {
+        let defaults = try #require(UserDefaults(suiteName: "device-hub-\(UUID().uuidString)"))
+        let sandbox = GUISandbox(defaults: defaults)
+        (sandbox.access, sandbox.allowSimulator) = (.allow, true)
+        return sandbox
+    }
+
+    @MainActor private func launched(_ window: DeviceHubWindow, _ id: String, in sandbox: GUISandbox) -> GUISandboxSession {
+        let session = sandbox.session(id, directory: "/tmp")
+        #expect(sandbox.adopt(window, session: session))
+        session.admit(pid, name: "Device Hub", simulator: true)
+        return session
+    }
+
+    @Test @MainActor func takingOverDuringALaunchKeepsTheUsersWindowAndControl() throws {
+        let sandbox = try makeSandbox()
+        let session = launched(window(1 << 30), "a", in: sandbox)
+        session.paused = true
+        // Another simulator, and the same one again.
+        for id: CGWindowID in [1 << 30 + 1, 1 << 30] {
+            #expect(!sandbox.adopt(window(id), session: session))
+            #expect(session.paused && session.deviceHub == window(1 << 30) && session.isSimulator(pid))
+        }
+        session.paused = false
+        #expect(sandbox.adopt(window(1 << 30, opened: false), session: session))
+        #expect(session.deviceHub?.opened == true)
+        sandbox.allowSimulator = false
+        #expect(session.deviceHub == nil && !session.isSimulator(pid))
+        #expect(!sandbox.adopt(window(1 << 30), session: session) && session.deviceHub == nil)
+    }
+
+    @Test @MainActor func aSharedWindowIsLeftToWhoeverStillHasIt() throws {
+        let sandbox = try makeSandbox()
+        let first = launched(window(1 << 30), "a", in: sandbox)
+        let second = launched(window(1 << 30, opened: false), "b", in: sandbox)
+        sandbox.letGo(ofSimulator: pid, session: first)
+        #expect(first.apps.isEmpty && first.deviceHub == nil)
+        #expect(second.deviceHub?.opened == true && second.isSimulator(pid))
+    }
+
+    @Test @MainActor func picturesShowOnlyTheSimulatorsWindow() {
+        let session = GUISandboxSession(id: "a", directory: "/tmp")
+        // This process stands in for Device Hub: whatever else it shows is left out.
+        session.deviceHub = DeviceHubWindow(pid: getppid(), id: 1 << 30, title: "", opened: false)
+        session.admit(getppid(), name: "Device Hub", simulator: true)
+        #expect(session.captureScope().windows == [])
+        #expect(session.captureScope().isEmpty && session.onScreenWindows().isEmpty)
+        session.pruneExited()  // It is closed, though the app lives on.
+        #expect(session.apps.isEmpty && session.deviceHub == nil)
+    }
 }

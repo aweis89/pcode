@@ -106,13 +106,33 @@ final class GUISandbox: ObservableObject {
 
     /// Simulator and Device Hub are shared: never quit (Device Hub would shut down every
     /// booted simulator), and left where they are while another session has the same window.
-    private func letGo(ofSimulator pid: pid_t, session: GUISandboxSession) {
+    func letGo(ofSimulator pid: pid_t, session: GUISandboxSession) {
         let window = session.deviceHub, users = session.takenOver
         let windows = session.windows(of: [pid])
         // Forgetting ends a recording, which must happen before its window moves away.
         session.forget(pid)
-        guard !sessions.values.contains(where: { $0 !== session && $0.isSimulator(pid) && $0.deviceHub?.id == window?.id }) else { return }
+        if let other = sessions.values.first(where: { $0 !== session && $0.isSimulator(pid) && $0.deviceHub?.id == window?.id }) {
+            // Closing a window the sandbox opened is now up to whoever still has it.
+            if let window, window.opened { other.deviceHub = window }
+            return
+        }
         if let window, window.opened, !users { window.close() } else { rescue(windows) }
+    }
+
+    /// Give `session` the window opened for it, unless the user took over, the session closed
+    /// or the setting went off while it opened. Then only what the launch added is undone:
+    /// the user may be in the window the session had.
+    func adopt(_ new: DeviceHubWindow, session: GUISandboxSession) -> Bool {
+        guard isLive(session), !session.paused, allowSimulator else {
+            if new.opened, !sessions.values.contains(where: { $0.deviceHub?.id == new.id }) { new.close() }
+            return false
+        }
+        let old = session.deviceHub
+        // One simulator at a time.
+        if let old, old.id != new.id { letGo(ofSimulator: old.pid, session: session) }
+        // Launched again, it is still a window the sandbox opened.
+        session.deviceHub = old?.id == new.id && old?.opened == true ? new.with(opened: true) : new
+        return true
     }
 
     static var hasAccessibility: Bool { GUISandboxPermission.accessibility.isGranted }
@@ -594,12 +614,10 @@ final class GUISandbox: ObservableObject {
             releaseIfUnused(session)
             return Self.failure(.launchFailed, "\(target) did not start: \(error.localizedDescription)")
         }
-        if let new = deviceHub {
-            let old = session.deviceHub
-            // One simulator at a time.
-            if let old, old.id != new.id { letGo(ofSimulator: old.pid, session: session) }
-            // Launched again, it is still a window the sandbox opened.
-            session.deviceHub = old == new.with(opened: true) ? old : new
+        let interrupted = Self.failure(.disabled, "The session closed, the sandbox was turned off, or the user paused it while \(target) started.")
+        if let deviceHub, !adopt(deviceHub, session: session) {
+            releaseIfUnused(session)
+            return interrupted
         }
         session.admit(launched.pid, name: launched.name, simulator: resolved.isSimulator)
         if let process = launched.process { session.processes[launched.pid] = process }
@@ -608,7 +626,7 @@ final class GUISandbox: ObservableObject {
         guard isLive(session), !session.paused, !resolved.isSimulator || allowSimulator else {
             if !resolved.isSimulator { quit(launched.pid, session: session) } else { letGo(ofSimulator: launched.pid, session: session) }
             releaseIfUnused(session)
-            return Self.failure(.disabled, "The session closed, the sandbox was turned off, or the user paused it while \(target) started.")
+            return interrupted
         }
         // Electron/Chromium build their accessibility tree only when asked.
         AXUIElementSetAttributeValue(AXUIElementCreateApplication(launched.pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
