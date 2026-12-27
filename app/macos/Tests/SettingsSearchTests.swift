@@ -95,6 +95,8 @@ struct SettingsSearchTests {
             ("keyboard terminal", "shortcuts.showTerminal"),
             ("api key", "providers.apiKeys"),
             ("mcp servers", "profiles.mcp"),
+            ("approve memory", "memory.saving"),
+            ("delete memory", "memory.lessons"),
             ("claude login", "providers.provider.claude"),
             ("openrouter", "providers.apiKeys"),
             ("default model", "providers.defaultModel"),

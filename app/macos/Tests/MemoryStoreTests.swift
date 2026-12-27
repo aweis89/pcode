@@ -77,17 +77,34 @@ struct MemoryStoreTests {
         #expect(center.pending.map(\.title) == ["Trap"])
     }
 
-    @Test func sheetGroupsByScopeAndTellsSameNamedProjectsApart() {
+    @Test func pageGroupsByScopeAndTellsSameNamedProjectsApart() {
         let entries = [
             Self.entry("a1", "Zeta", scope: .project("/one/repo")),
             Self.entry("a2", "Beta", scope: .project("/two/repo")),
             Self.entry("a3", "Alpha"),
             Self.entry("a4", "Waiting", status: "pending"),
         ].compactMap { $0 }
-        let groups = MemorySheet.groups(entries, query: "") { _ in nil }
+        let groups = MemorySettingsPane.groups(entries, query: "") { _ in nil }
         #expect(groups.map { $0.entries.map(\.title) } == [["Alpha"], ["Zeta"], ["Beta"]])
         #expect(Set(groups.map(\.title)).count == 3)
-        #expect(MemorySheet.groups(entries, query: "zet") { _ in nil }.count == 1)
+        #expect(MemorySettingsPane.groups(entries, query: "zet") { _ in nil }.count == 1)
+    }
+
+    @Test func groupsNameTheProfilesThatReadThem() {
+        let client = Profile(name: "Client")
+        var own = Profile(name: "Own")
+        own.ownMemory = true
+        let all = [Profile.defaultProfile, client, own]
+        func readers(_ scope: MemoryEntry.Scope, _ profiles: [Profile]) -> String? {
+            MemorySettingsPane.readers(of: scope, profiles: profiles) { _ in client }
+        }
+        #expect(readers(.shared, all) == "Default and Client")
+        #expect(readers(.project("/work/repo"), all) == "Client")
+        // Its title already names the profile, and a folder that lost its path has none to look up.
+        #expect(readers(.profile(own.id.uuidString.lowercased()), all) == nil)
+        #expect(readers(.project("project-repo-123"), all) == nil)
+        // With one profile there is nothing to tell apart.
+        #expect(readers(.shared, [.defaultProfile]) == nil)
     }
 
     @Test func buttonSaysWhetherThisSessionIsAsking() {

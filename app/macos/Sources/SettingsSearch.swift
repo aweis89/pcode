@@ -300,12 +300,17 @@ enum SettingsSearch {
                       ["logins", "accounts"]),
                 Entry(.profiles, "profiles.fallbacks", "Rate-limit backups", in: "Rate-Limit Backups",
                       ["fallback", "backup model", "model", "rate limit", "quota", "chains"]),
-                Entry(.profiles, "profiles.memory", "Shared memory", in: "Memory",
-                      ["memory", "remember", "lessons", "approve", "global"]),
                 Entry(.profiles, "profiles.mcp", "MCP servers", in: "MCP Servers",
                       ["mcp", "tools", "remote server", "mcp.json", "oauth"]),
                 Entry(.profiles, "profiles.env", "Environment & secrets", in: "Environment & Secrets",
                       ["environment variables", "env", "api key", "token", "secret", "credentials"]),
+            ]
+        case .memory:
+            return [
+                Entry(.memory, "memory.saving", "When agents save", in: "Saving",
+                      ["memory", "approve", "ask", "global", "shared", "profile"]),
+                Entry(.memory, "memory.lessons", "Saved lessons", in: "Saved Lessons",
+                      ["memory", "remember", "edit", "delete", "forget"]),
             ]
         case .agents:
             return [
@@ -381,6 +386,7 @@ extension SettingsPane {
         case .profiles: ["accounts", "mcp", "environment", "secrets", "folders"]
         case .agents: ["workers", "sub-agents", "subagents", "delegation", "worker models", "limits", "quota",
                        "usage", "model teams", "advanced", "gui sandbox"]
+        case .memory: ["remember", "lessons", "gotchas", "knowledge"]
         case .browser: ["chrome", "edge", "chromium", "web", "live browser"]
         case .extensions: ["plugins", "add-ons", "pages", "sidebar"]
         case .notifications: ["alerts", "banners", "sounds", "badge"]

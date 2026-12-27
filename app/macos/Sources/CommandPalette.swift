@@ -625,7 +625,7 @@ extension Workspace {
         case .run(.archivedSessions):
             showingArchivedSessions = true
         case .run(.memory):
-            showingMemory = true
+            SettingsController.shared.show(tab: MemorySettingsPane.tab)
         case .openSettings(let entry):
             SettingsController.shared.show(entry)
         case .searchContent(let text):
