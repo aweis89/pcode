@@ -247,6 +247,7 @@ final class RowPeekView: NSView {
     /// card's size.
     func configure(
         diff: FileDiff,
+        minWidth: CGFloat = RowPeekView.minWidth,
         maxWidth: CGFloat,
         maxHeight: CGFloat,
         typography: TypographySnapshot,
@@ -265,7 +266,7 @@ final class RowPeekView: NSView {
             NSAttributedString(string: line.text, attributes: [.font: diffTheme.codeFont]).size().width
         }.max() ?? 0
         let needed = ceil(diffTheme.unifiedGutterWidth + codeWidth + DiffLayoutSnapshot.wrapRightPadding) + 2 + 1
-        let width = max(1, min(maxWidth, Self.maxDiffWidth, max(Self.minWidth, needed)))
+        let width = max(1, min(maxWidth, Self.maxDiffWidth, max(Self.minWidth, minWidth, needed)))
         let content = DiffLayoutSnapshot.build(
             diffs: [diff], layout: .unified, collapsedFiles: [], expandedGaps: [:],
             focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,
@@ -313,6 +314,15 @@ final class RowPeekView: NSView {
         addSubview(view)
         diffScrollView = view
         return view
+    }
+
+    /// For a card that is a window of its own: the window casts the shadow, and the content is
+    /// clipped to its corners.
+    func fillsWindow(cornerRadius: CGFloat) {
+        layer?.cornerRadius = cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.shadowOpacity = 0
+        layer?.masksToBounds = true
     }
 
     /// Flash the scroller of whichever content is showing.

@@ -1,0 +1,182 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import Pcode
+
+/// The Changes card's hover: a file's diff beside the list.
+@Suite(.serialized)
+@MainActor
+struct ChangedFilePeekTests {
+    /// A screen in AppKit's y-up coordinates.
+    private static let screen = CGRect(x: 0, y: 0, width: 1500, height: 900)
+
+    // MARK: Placement
+
+    @Test func sitsBesideTheListLevelWithItsTop() {
+        let list = CGRect(x: 100, y: 600, width: 440, height: 200)
+        let side = ChangedFilePlacement.side(list: list, bounds: Self.screen)
+        #expect(side == .right)
+        for height in [80.0, 480.0] {
+            let frame = ChangedFilePlacement.frame(
+                size: CGSize(width: 700, height: height), side: side, list: list, bounds: Self.screen)
+            #expect(frame.minX == list.maxX + 5)
+            #expect(frame.maxY == list.maxY)
+        }
+    }
+
+    @Test func takesTheOtherSideOrGoesUnderWhereThereIsNoRoom() {
+        let right = CGRect(x: 1000, y: 600, width: 440, height: 200)
+        #expect(ChangedFilePlacement.side(list: right, bounds: Self.screen) == .left)
+        // The edge by the list stays put whatever the width.
+        for width in [300.0, 880.0] {
+            #expect(ChangedFilePlacement.frame(
+                size: CGSize(width: width, height: 100), side: .left, list: right, bounds: Self.screen).maxX == 995)
+        }
+        let small = CGRect(x: 0, y: 0, width: 900, height: 900)
+        let middle = CGRect(x: 230, y: 600, width: 440, height: 200)
+        #expect(ChangedFilePlacement.side(list: middle, bounds: small) == .below)
+        let room = ChangedFilePlacement.room(on: .below, list: middle, bounds: small)
+        let under = ChangedFilePlacement.frame(
+            size: CGSize(width: 800, height: room.height), side: .below, list: middle, bounds: small)
+        #expect(small.contains(under))
+        #expect(!under.intersects(middle))
+    }
+
+    @Test func aTallDiffByALowListStaysOnScreen() {
+        let list = CGRect(x: 100, y: 50, width: 440, height: 200)
+        let frame = ChangedFilePlacement.frame(
+            size: CGSize(width: 600, height: 480), side: .right, list: list, bounds: Self.screen)
+        #expect(frame.minY == 0)
+    }
+
+    // MARK: Timing
+
+    private static let card = CGRect(x: 545, y: 400, width: 600, height: 400)
+
+    /// A hover with file `a`'s diff showing, the pointer on its row at `(300, 700)`, at t = 1.
+    private func showingA() -> ChangedFileHover {
+        var hover = ChangedFileHover()
+        let point = CGPoint(x: 300, y: 700)
+        hover.enter("a", now: 0)
+        #expect(hover.tick(at: point, now: 0.3, card: nil, side: .right) == .none)
+        #expect(hover.tick(at: point, now: 0.4, card: nil, side: .right) == .show("a"))
+        hover.didShow("a")
+        #expect(hover.tick(at: point, now: 1, card: Self.card, side: .right) == .none)
+        return hover
+    }
+
+    @Test func goingDownTheListSwitchesFilesWithTheOldOneUpMeanwhile() {
+        var hover = showingA()
+        hover.exit("a")
+        hover.enter("b", now: 1.04)
+        #expect(hover.tick(at: CGPoint(x: 300, y: 680), now: 1.08, card: Self.card, side: .right) == .none)
+        #expect(hover.shown == "a")
+        #expect(hover.tick(at: CGPoint(x: 300, y: 680), now: 1.3, card: Self.card, side: .right) == .show("b"))
+    }
+
+    @Test func crossingRowsOnTheWayToTheDiffKeepsIt() {
+        var hover = showingA()
+        hover.exit("a")
+        hover.enter("b", now: 1.04)
+        var now = 1.04
+        for step in 1...10 {
+            now += 0.04
+            let point = CGPoint(x: 300 + 24 * CGFloat(step), y: 700 - 12 * CGFloat(step))
+            #expect(hover.tick(at: point, now: now, card: Self.card, side: .right) == .none)
+        }
+        // On the diff it stays for as long as the pointer does.
+        hover.exit("b")
+        #expect(hover.tick(at: CGPoint(x: 700, y: 500), now: 60, card: Self.card, side: .right) == .none)
+        #expect(hover.shown == "a")
+    }
+
+    @Test func stoppingOnTheWaySwitchesAndLeavingCloses() {
+        var hover = showingA()
+        hover.exit("a")
+        hover.enter("b", now: 1.04)
+        let point = CGPoint(x: 340, y: 680)
+        #expect(hover.tick(at: point, now: 1.08, card: Self.card, side: .right) == .none)
+        #expect(hover.tick(at: point, now: 1.2, card: Self.card, side: .right) == .none)
+        #expect(hover.tick(at: point, now: 1.3, card: Self.card, side: .right) == .show("b"))
+        hover.didShow("b")
+
+        hover.exit("b")
+        let away = CGPoint(x: 20, y: 100)
+        #expect(hover.tick(at: away, now: 2, card: Self.card, side: .right) == .none)
+        #expect(hover.tick(at: away, now: 2.3, card: Self.card, side: .right) == .hide)
+        hover.didHide()
+        #expect(hover.isIdle)
+    }
+
+    // MARK: Content
+
+    private static func patch(_ lines: Int) -> String {
+        "@@ -1,0 +1,\(lines) @@\n" + (1...lines).map { "+let v\($0) = \($0)" }.joined(separator: "\n")
+    }
+
+    @Test func aPatchIsParsedWhenItWasntYetAndCutWhenItIsHuge() throws {
+        let unparsed = FileDiff(path: "a.swift", absolutePath: "/w/a.swift", rawPatch: Self.patch(3))
+        #expect(try #require(unparsed.forPeek).hunks.flatMap(\.lines).count == 3)
+        let huge = try #require(DiffParser.parseFile(Self.patch(5000), path: "a.swift").forPeek)
+        #expect(huge.hunks.flatMap(\.lines).count == FileDiff.maxPeekLines)
+        #expect(huge.truncated)
+        #expect(FileDiff(path: "a.png").forPeek == nil)
+    }
+
+    // MARK: Window
+
+    private static func file(_ name: String) -> SessionResults.ChangedFile {
+        .init(id: name, path: name, absolutePath: "/w/\(name)", kind: .modified, added: 1, removed: 0)
+    }
+
+    @Test func showsBesideTheListWithoutTakingTheKeyboardAndGoesWithIt() throws {
+        let screen = try #require(NSScreen.main).visibleFrame
+        let list = FloatingPanel()
+        let anchor = NSView()
+        list.contentView = anchor
+        list.setFrame(CGRect(x: screen.minX + 20, y: screen.maxY - 260, width: 488, height: 248), display: false)
+        list.orderFront(nil)
+        defer { list.orderOut(nil) }
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let peek = ChangedFilePeek()
+        peek.anchor = anchor
+        let onRow = NSPoint(x: list.frame.minX + 200, y: list.frame.maxY - 100)
+        peek.pointerLocation = { onRow }
+        let diffs: (SessionResults.ChangedFile) -> FileDiff? = {
+            $0.id == "none" ? nil : DiffParser.parseFile(Self.patch($0.id == "a" ? 2 : 100), path: $0.path)
+        }
+        func rest(on name: String) {
+            peek.hoverChanged(true, file: Self.file(name), theme: theme, diff: diffs)
+            peek.tick(now: ProcessInfo.processInfo.systemUptime + 1)
+        }
+
+        rest(on: "a")
+        let panel = try #require(peek.panel)
+        let first = try #require(panel.shownFrame)
+        #expect(peek.markedID == "a")
+        #expect(panel.parent === list)
+        #expect(!panel.canBecomeKey)
+        #expect(!first.intersects(list.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)))
+
+        // Another file's diff takes its place: same corner, no narrower.
+        rest(on: "b")
+        let second = try #require(panel.shownFrame)
+        #expect(peek.markedID == "b")
+        #expect(second.width >= first.width)
+        #expect(second.height > first.height)
+        #expect(second.maxY == first.maxY)
+
+        // One without a diff doesn't leave another file's up.
+        rest(on: "none")
+        #expect(panel.shownFrame == nil)
+
+        rest(on: "a")
+        #expect(panel.shownFrame != nil)
+        // The list is closing.
+        list.ignoresMouseEvents = true
+        peek.tick(now: ProcessInfo.processInfo.systemUptime + 1)
+        #expect(panel.shownFrame == nil)
+        #expect(!panel.isVisible)
+        #expect(peek.markedID == nil)
+    }
+}

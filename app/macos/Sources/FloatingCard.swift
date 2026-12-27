@@ -1198,6 +1198,7 @@ final class FloatingCardController: ObservableObject {
         configCancellable?.cancel()
         configCancellable = nil
         panel?.ignoresMouseEvents = true
+        for case let peek as ChangedFilePanel in panel?.childWindows ?? [] { peek.hide(animated: animated) }
         removeMonitors()
         restoreKeyboard()
         if notify { onDismiss?() }
