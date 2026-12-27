@@ -19,10 +19,10 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import HSplit, Layout
 from prompt_toolkit.layout.dimension import Dimension
 from rich.console import Group
-from rich.markdown import BlockQuote, CodeBlock
+from rich.markdown import CodeBlock
 
 from pcode.frame import Dialog, ScrollingTextArea
-from pcode.markdown import Markdown
+from pcode.markdown import BlockQuote, Markdown
 from pcode.popup_hints import popup_bar
 from pcode.popup_ui import (
     bind_list_paging,

@@ -9,13 +9,36 @@ struct MarkdownText: View {
     var isStreaming = false
 
     var body: some View {
-        let blocks = MarkdownBlock.parse(markdown, isStreaming: isStreaming)
+        BlockStack(blocks: MarkdownBlock.parse(markdown, isStreaming: isStreaming), isStreaming: isStreaming)
+            .textSelection(.enabled)
+    }
+
+    nonisolated static func inline(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var result = try? AttributedString(markdown: text, options: options) else {
+            return AttributedString(text)
+        }
+        for run in result.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            // Monospace looks larger than the text around it at the same size.
+            result[run.range].font = .callout.monospaced()
+            result[run.range].backgroundColor = Color(.tertiarySystemFill)
+        }
+        return result
+    }
+}
+
+/// Blocks one under the other: an answer's, or those in a quote.
+private struct BlockStack: View {
+    let blocks: [MarkdownBlock]
+    let isStreaming: Bool
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 view(of: block, isFirst: index == 0, isGrowing: isStreaming && index == blocks.count - 1)
             }
         }
-        .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -23,9 +46,9 @@ struct MarkdownText: View {
     private func view(of block: MarkdownBlock, isFirst: Bool, isGrowing: Bool) -> some View {
         switch block {
         case .text(let text):
-            Text(Self.inline(text)).lineSpacing(2)
+            Text(MarkdownText.inline(text)).lineSpacing(2)
         case .heading(let level, let text):
-            Text(Self.inline(text))
+            Text(MarkdownText.inline(text))
                 .font(level < 3 ? .title3.weight(.semibold) : .headline)
                 .padding(.top, isFirst ? 0 : 7)
                 .accessibilityAddTraits(.isHeader)
@@ -41,30 +64,54 @@ struct MarkdownText: View {
             } else {
                 CodeBlock(language: language, code: code)
             }
-        case .quote(let text):
-            Text(Self.inline(text))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 12)
-                .overlay(alignment: .leading) {
-                    Capsule().fill(Color(.separator)).frame(width: 3)
-                }
+        case .quote(let callout, let blocks):
+            QuoteBlock(callout: callout, blocks: blocks, isStreaming: isGrowing)
         case .rule:
             Divider()
         }
     }
+}
 
-    nonisolated static func inline(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var result = try? AttributedString(markdown: text, options: options) else {
-            return AttributedString(text)
+/// A quote, or a callout: its name, and text in the answer's own ink.
+private struct QuoteBlock: View {
+    let callout: MarkdownCallout?
+    let blocks: [MarkdownBlock]
+    let isStreaming: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let callout {
+                Text(callout.title).font(.subheadline.weight(.semibold)).foregroundStyle(callout.color)
+            }
+            BlockStack(blocks: blocks, isStreaming: isStreaming)
+                .foregroundStyle(callout == nil ? .secondary : .primary)
         }
-        for run in result.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            // Monospace looks larger than the text around it at the same size.
-            result[run.range].font = .callout.monospaced()
-            result[run.range].backgroundColor = Color(.tertiarySystemFill)
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) {
+            Capsule().fill(callout?.color ?? Color(.separator)).frame(width: 3)
         }
-        return result
+    }
+}
+
+private extension MarkdownCallout {
+    /// The Mac app's colours, which are dark enough to read as text where the system's are not.
+    var color: Color {
+        switch self {
+        case .note: .secondary
+        case .tip: Self.color(dark: 0x5BCB7B, light: 0x1F7A3D)
+        case .important: Self.color(dark: 0x998AF7, light: 0x6B54D9)
+        case .warning: Self.color(dark: 0xF5A04A, light: 0xB45309)
+        case .caution: Self.color(dark: 0xFF7B7B, light: 0xC62F35)
+        }
+    }
+
+    private static func color(dark: UInt32, light: UInt32) -> Color {
+        Color(UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(
+                red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
     }
 }
 
@@ -154,7 +201,8 @@ enum MarkdownBlock: Equatable {
     case table(Table)
     /// Its language and text. Open until the line that ends it.
     case code(String, String, isOpen: Bool = false)
-    case quote(String)
+    /// What it holds, and the callout it is, if it is one.
+    indirect case quote(MarkdownCallout?, [MarkdownBlock])
     case rule
 
     /// While `isStreaming`, what can't be told yet (a table's header, a fence's language, half
@@ -235,12 +283,13 @@ enum MarkdownBlock: Equatable {
                 blocks.append(.list(items))
             } else if trimmed.hasPrefix(">") {
                 flush()
-                let quoted = trimmed.drop { $0 == ">" }.trimmingCharacters(in: .whitespaces)
-                if case .quote(let open)? = blocks.last, !isAfterBlank {
-                    blocks[blocks.count - 1] = .quote(open + "\n" + quoted)
-                } else {
-                    blocks.append(.quote(quoted))
+                var quoted = [unquoted(trimmed)]
+                while index < lines.count, case let next = lines[index].trimmingCharacters(in: .whitespaces),
+                      next.hasPrefix(">") {
+                    quoted.append(unquoted(next))
+                    index += 1
                 }
+                if let quote = quote(quoted, isStreaming: isStreaming && index == lines.count) { blocks.append(quote) }
             } else if trimmed.contains("|"), index < lines.count, isDelimiter(lines[index]) {
                 flush()
                 let alignments = cells(lines[index]).map(alignment)
@@ -269,6 +318,25 @@ enum MarkdownBlock: Equatable {
         }
         flush()
         return blocks
+    }
+
+    /// `line` without its first `>`, still indented as it is inside the quote.
+    private static func unquoted(_ line: String) -> String {
+        let rest = line.dropFirst()
+        return String(rest.first == " " ? rest.dropFirst() : rest)
+    }
+
+    /// The quote that `lines` make, or nil while they may still turn out to name a callout.
+    private static func quote(_ lines: [String], isStreaming: Bool) -> MarkdownBlock? {
+        let hasMore = lines.dropFirst().contains { !$0.allSatisfy(\.isWhitespace) }
+        if isStreaming, !hasMore {
+            let start = lines[0].trimmingCharacters(in: .whitespaces).lowercased()
+            if MarkdownCallout.allCases.contains(where: { "[!\($0.rawValue)]".hasPrefix(start) }) { return nil }
+        }
+        // As on GitHub, a marker with nothing under it stays text; so does one indented as code.
+        let callout = hasMore && !lines[0].hasPrefix("    ") ? MarkdownCallout(line: lines[0]) : nil
+        let body = callout == nil ? lines : Array(lines.dropFirst())
+        return .quote(callout, parse(body.joined(separator: "\n"), isStreaming: isStreaming))
     }
 
     /// The `|---|:-:|` line under a table's header.

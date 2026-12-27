@@ -16,6 +16,8 @@ import Testing
         #expect(spec.series[0].values == [220, nil])
         #expect(spec.csv == "route,before,after\n\"checkout, v2\",220,134\nsearch,,188")
         #expect(spec.spoken(220) == "220 ms")
+        let revenue = ChartSpec(shape: .bar, title: "", unit: "$M", axis: "", labels: [], series: [])
+        #expect(revenue.spoken(1.2) == "$1.2M")
     }
 
     @Test func whatIsNotOneStaysCode() {

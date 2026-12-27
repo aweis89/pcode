@@ -126,9 +126,10 @@ struct ChartSpec: Equatable, Sendable {
         let digits = rest.prefix { $0.isASCII && ($0.isNumber || ".,-+".contains($0)) }
         guard let value = number(digits.replacingOccurrences(of: ",", with: "")) else { return nil }
         let unit = rest.dropFirst(digits.count).trimmingCharacters(in: .whitespaces)
-        // "3 of 5" or "2 days ago" is a phrase.
-        guard unit.count <= 6, !unit.contains(" ") else { return nil }
-        return (value, isMoney ? "$" : unit)
+        // "3 of 5" or "2 days ago" is a phrase, and "$5–20" a range.
+        guard unit.count <= 6, !unit.contains(" "), unit.first != "–", unit.first != "—" else { return nil }
+        // `$1.2M` and `$900K` are not on one scale, so the suffix is part of the unit.
+        return (value, isMoney ? "$" + unit : unit)
     }
 
     var csv: String {
@@ -149,7 +150,7 @@ struct ChartSpec: Equatable, Sendable {
     /// A value as read off the chart, with its unit.
     func spoken(_ value: Double) -> String {
         let number = value.formatted(.number.precision(.significantDigits(1...5)))
-        if unit == "$" { return "$" + number }
+        if unit.hasPrefix("$") { return "$" + number + unit.dropFirst() }
         return unit.isEmpty ? number : unit == "%" ? number + "%" : "\(number) \(unit)"
     }
 

@@ -5,10 +5,13 @@ from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
 from markdown_it.common.normalize_url import validateLink as _default_validate_link
+from markdown_it.token import Token
 from rich.console import Console, ConsoleOptions, JustifyMethod, RenderResult
+from rich.markdown import BlockQuote as RichBlockQuote
 from rich.markdown import CodeBlock, HorizontalRule
 from rich.markdown import Markdown as RichMarkdown
 from rich.rule import Rule
+from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 
@@ -110,6 +113,81 @@ class _SolidHorizontalRule(HorizontalRule):
         yield Text()
 
 
+# Each kind of GitHub alert (`> [!NOTE]`) and the style of its title and bar. The apps read
+# the same ones (`MarkdownCallout.swift`).
+_CALLOUTS = {
+    "note": "pcode.muted",
+    "tip": "bold green",
+    "important": "bold magenta",
+    "warning": "bold yellow",
+    "caution": "bold red",
+}
+_CALLOUT_MARKER = re.compile(rf"\[!({'|'.join(_CALLOUTS)})\]\s*", re.IGNORECASE)
+
+
+def _mark_callouts(tokens: list[Token]) -> list[Token]:
+    """`tokens`, moving each callout's marker from its text to its quote token's ``meta``.
+
+    Only an outermost quote whose first line is nothing but the marker, with
+    something under it, is a callout; any other keeps its text as written.
+    """
+    depth = 0
+    dropped: set[int] = set()
+    for index, token in enumerate(tokens):
+        if token.type == "blockquote_close":
+            depth -= 1
+        if token.type != "blockquote_open":
+            continue
+        depth += 1
+        if depth > 1 or tokens[index + 1].type != "paragraph_open":
+            continue
+        line = tokens[index + 2].children or []
+        if not line or line[0].type != "text":
+            continue
+        if not (match := _CALLOUT_MARKER.fullmatch(line[0].content)):
+            continue
+        if len(line) == 1:
+            if tokens[index + 4].type == "blockquote_close":
+                continue
+            # An empty paragraph would still take a row.
+            dropped.update(range(index + 1, index + 4))
+        elif line[1].type in ("softbreak", "hardbreak"):
+            tokens[index + 2].children = line[2:]
+        else:
+            continue
+        token.meta["callout"] = match[1].lower()
+    return [token for index, token in enumerate(tokens) if index not in dropped]
+
+
+class BlockQuote(RichBlockQuote):
+    """A block quote; a callout has its name on top, and text in the answer's own style."""
+
+    callout: str | None = None
+
+    @classmethod
+    def create(cls, markdown: RichMarkdown, token: Token) -> "BlockQuote":
+        element = cls()
+        element.callout = token.meta.get("callout")
+        if element.callout:
+            element.style_name = "none"
+        return element
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        if self.callout is None:
+            yield from super().__rich_console__(console, options)
+            return
+        style = console.get_style(_CALLOUTS[self.callout], default="none")
+        bar = Segment("▌ ", style)
+        yield bar
+        yield Segment(self.callout.capitalize(), style + Style(bold=True))
+        yield Segment.line()
+        inner = options.update(width=options.max_width - 4)
+        for line in console.render_lines(self.elements, inner, style=self.style):
+            yield bar
+            yield from line
+            yield Segment.line()
+
+
 class Markdown(RichMarkdown):
     """Rich Markdown that accepts ``file://`` URLs alongside ``http(s)://``."""
 
@@ -118,6 +196,7 @@ class Markdown(RichMarkdown):
         "fence": _Fence,
         "code_block": _BlockCodeBlock,
         "hr": _SolidHorizontalRule,
+        "blockquote_open": BlockQuote,
     }
 
     def __init__(
@@ -131,7 +210,7 @@ class Markdown(RichMarkdown):
         inline_code_theme: str | None = None,
     ) -> None:
         self.markup = markup
-        self.parsed = (_PARSER if hyperlinks else _PLAIN_PARSER).parse(markup)
+        self.parsed = _mark_callouts((_PARSER if hyperlinks else _PLAIN_PARSER).parse(markup))
         self.code_theme = code_theme
         self.justify: JustifyMethod | None = justify
         self.style = style

@@ -310,6 +310,78 @@
         ]
       ],
       "chart": null
+    },
+    {
+      "name": "money in thousands and millions",
+      "headers": [
+        "Plan",
+        "Revenue"
+      ],
+      "rows": [
+        [
+          "a",
+          "$1.2M"
+        ],
+        [
+          "b",
+          "$900K"
+        ]
+      ],
+      "chart": null
+    },
+    {
+      "name": "money in one scale",
+      "headers": [
+        "Plan",
+        "Revenue"
+      ],
+      "rows": [
+        [
+          "a",
+          "$1.2M"
+        ],
+        [
+          "b",
+          "$0.9M"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "$M",
+        "axis": "Plan",
+        "labels": [
+          "a",
+          "b"
+        ],
+        "series": [
+          {
+            "name": "Revenue",
+            "values": [
+              1.2,
+              0.9
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "ranges of money",
+      "headers": [
+        "Plan",
+        "Cost"
+      ],
+      "rows": [
+        [
+          "a",
+          "$5–20"
+        ],
+        [
+          "b",
+          "$100–300"
+        ]
+      ],
+      "chart": null
     }
   ]
 }

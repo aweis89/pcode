@@ -61,3 +61,27 @@ def test_only_explicit_urls_are_linkified():
 
 def test_bare_urls_stay_text_without_hyperlinks():
     assert _hrefs("see https://x.io", hyperlinks=False) == []
+
+
+def _lines(markup: str) -> list[str]:
+    out = StringIO()
+    Console(file=out, width=60, color_system=None).print(Markdown(markup))
+    return [line.rstrip() for line in out.getvalue().strip("\n").splitlines()]
+
+
+def test_callout_shows_its_name_in_place_of_the_marker():
+    assert _lines("> [!WARNING]\n> Back up **first**.") == ["▌ Warning", "▌ Back up first."]
+    # A blank line or a list after the marker leaves it a paragraph of its own.
+    assert _lines("> [!tip]\n>\n> Try it.") == ["▌ Tip", "▌ Try it."]
+    listed = _lines("> [!CAUTION]\n> - one\n> - two")
+    assert listed[0] == "▌ Caution" and len(listed) == 3 and "one" in listed[1]
+
+
+def test_what_is_not_a_callout_stays_a_quote():
+    for text in ("[!NOTE]", "[!NOTE] inline", "[!DANGER]\n> text", "`[!NOTE]`\n> text"):
+        lines = _lines(f"> {text}")
+        assert len(lines) == 1 and lines[0].startswith("▌ [!")
+    nested = _lines("> [!NOTE]\n> outer\n>\n> > [!TIP]\n> > inner")
+    assert nested[0] == "▌ Note" and any("[!TIP] inner" in line for line in nested)
+    # The next quote is its own.
+    assert "▌ two" in _lines("> [!TIP]\n> one\n\n> two")

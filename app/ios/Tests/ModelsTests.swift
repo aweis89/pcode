@@ -50,7 +50,7 @@ struct ModelsTests {
         let markdown = "# Title\nOne\ntwo\n\n```swift\nlet a = 1\n\n# not a heading\n```\nAfter\n\n---\n> said\n> so"
         #expect(MarkdownBlock.parse(markdown) == [
             .heading(1, "Title"), .text("One\ntwo"),
-            .code("swift", "let a = 1\n\n# not a heading"), .text("After"), .rule, .quote("said\nso"),
+            .code("swift", "let a = 1\n\n# not a heading"), .text("After"), .rule, .quote(nil, [.text("said\nso")]),
         ])
         #expect(MarkdownBlock.parse("```a``` is inline\r\n- x\r\n- y") == [
             .text("```a``` is inline"),
@@ -102,6 +102,26 @@ struct ModelsTests {
         #expect(streaming("a|b, not a table\nmore") == [.text("a|b, not a table\nmore")])
         #expect(streaming("```chart\nbar") == [.code("chart", "bar", isOpen: true)])
         #expect(streaming("```chart\nbar\n```") == [.code("chart", "bar")])
+    }
+
+    @Test func quotesHoldBlocksAndMayBeCallouts() {
+        let markdown = "> [!WARNING]\n> Rewrites it:\n>\n> - Back up\n>\n> ```sh\n>   make\n> ```\n>\n> > inner\n\n> two"
+        #expect(MarkdownBlock.parse(markdown) == [
+            .quote(.warning, [
+                .text("Rewrites it:"), .list([.init(depth: 0, marker: "•", text: "Back up")]), .code("sh", "  make"),
+                .quote(nil, [.text("inner")]),
+            ]),
+            .quote(nil, [.text("two")]),
+        ])
+        for text in ["[!NOTE]", "[!NOTE] inline", "[!DANGER]"] {
+            #expect(MarkdownBlock.parse("> " + text) == [.quote(nil, [.text(text)])])
+        }
+        // Its marker never shows on the way in.
+        for start in [">", "> [", "> [!warn", "> [!WARNING]", "> [!WARNING]\n>"] {
+            #expect(MarkdownBlock.parse("So:\n" + start, isStreaming: true) == [.text("So:")])
+        }
+        #expect(MarkdownBlock.parse("> [!TIP]\n> Try", isStreaming: true) == [.quote(.tip, [.text("Try")])])
+        #expect(MarkdownBlock.parse("> [a", isStreaming: true) == [.quote(nil, [.text("[a")])])
     }
 
     @Test func aTablePicksTheLayoutItsCellsNeed() {

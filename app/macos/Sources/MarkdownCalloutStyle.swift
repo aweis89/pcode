@@ -1,13 +1,7 @@
 import AppKit
 import Markdown
 
-/// A GitHub-style alert: a blockquote whose first line is only `[!NOTE]` or one of its siblings.
-enum MarkdownCallout: String, CaseIterable {
-    case note, tip, important, warning, caution
-
-    /// Shown in place of the marker, so the kind never rests on colour alone.
-    var title: String { rawValue.capitalized }
-
+extension MarkdownCallout {
     /// Colour of the title and the bar. A note is the quiet one; the others ask for attention.
     /// They keep one palette's colours whatever the app's: people know a warning as amber, and
     /// some palettes have an orange accent and a purple `attention`.
@@ -48,20 +42,14 @@ enum MarkdownCallout: String, CaseIterable {
             guard let text = child as? Text else { return nil }
             line += text.string
         }
-        return kind(ofLine: line).map { ($0, length) }
+        return MarkdownCallout(line: line).map { ($0, length) }
     }
 
     /// `text`, a quote without its `>` markers, less the line that only names the callout.
     static func droppingMarker(from text: String) -> String {
         let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         // Indented further, it is code that happens to start like one.
-        guard lines.count == 2, !lines[0].hasPrefix("    "), !lines[0].hasPrefix("\t"), kind(ofLine: String(lines[0])) != nil else { return text }
+        guard lines.count == 2, !lines[0].hasPrefix("    "), !lines[0].hasPrefix("\t"), MarkdownCallout(line: lines[0]) != nil else { return text }
         return lines[1].trimmingCharacters(in: .newlines)
-    }
-
-    private static func kind(ofLine line: String) -> MarkdownCallout? {
-        let line = line.trimmingCharacters(in: .whitespaces)
-        guard line.hasPrefix("[!"), line.hasSuffix("]") else { return nil }
-        return MarkdownCallout(rawValue: line.dropFirst(2).dropLast().lowercased())
     }
 }

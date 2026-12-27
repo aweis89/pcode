@@ -147,19 +147,28 @@ struct ChartFigure: View {
         }
     }
 
-    /// Names too long to stand side by side read better down the left.
+    /// Room for names along the bottom, beside the value axis.
+    private var bottomRoom: CGFloat { (phoneWidth ?? 610) - 50 }
+
+    /// Height for sideways rows, the least a chart has.
+    private static let rowsHeight: CGFloat = 205
+
+    /// Names too long to stand side by side read better down the left, while the rows have height for them.
     private var liesDown: Bool {
         let length = spec.labels.reduce(0) { $0 + $1.count + 3 } * 7
-        let room = phoneWidth.map { $0 - 50 } ?? 560
-        return spec.shape == .bar && spec.labels.count <= 8 && CGFloat(length) > room
+        let row = max(size(isLarge ? 16 : 14), CGFloat(spec.series.count) * 6)
+        return spec.shape == .bar && CGFloat(length) > bottomRoom
+            && CGFloat(spec.labels.count) * row <= Self.rowsHeight
     }
+
+    /// The most the names down the left may take; a longer one is cut in the middle.
+    private var nameWidth: CGFloat { phoneWidth.map { $0 * 0.4 } ?? 220 }
 
     /// The most names there is room for along the bottom.
     private var labelsThatFit: Int {
-        guard let phoneWidth else { return 12 }
         let longest = spec.labels.map(\.count).max() ?? 0
         let width: CGFloat = size(isLarge ? 7 : 6) * CGFloat(longest) + 10
-        return min(12, max(2, Int((phoneWidth - 50) / width)))
+        return min(12, max(2, Int(bottomRoom / width)))
     }
 
     /// Numbers along the bottom keep their distances.
@@ -170,7 +179,10 @@ struct ChartFigure: View {
     }
 
     private var writesValues: Bool {
-        spec.shape == .bar && spec.labels.count * spec.series.count <= (phoneWidth == nil || liesDown ? 12 : 8)
+        guard spec.shape == .bar else { return false }
+        let bars = spec.labels.count * spec.series.count
+        if liesDown { return CGFloat(bars) * size(isLarge ? 13 : 11) <= Self.rowsHeight }
+        return bars <= (phoneWidth == nil ? 12 : 8)
     }
 
     @ViewBuilder private var chart: some View {
@@ -185,8 +197,9 @@ struct ChartFigure: View {
             }
             .chartYScale(domain: spec.labels)
             .chartXAxis { valueAxis }
-            .chartYAxis { AxisMarks { AxisValueLabel().font(small).foregroundStyle(secondary) } }
+            .chartYAxis { nameAxis }
             .chartOverlay { proxy in
+                names(proxy)
                 pointer { proxy.value(atY: $0.y, as: String.self) }
             }
         } else if spec.shape == .bar {
@@ -262,6 +275,35 @@ struct ChartFigure: View {
             AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(foreground.opacity(0.14))
             AxisValueLabel().font(small.monospacedDigit()).foregroundStyle(secondary)
         }
+    }
+
+    /// Keeps a column for the names of sideways bars. Charts can only put a name at the top of
+    /// its row, so these are not seen and `names` draws them level with the bars.
+    private var nameAxis: some AxisContent {
+        AxisMarks(preset: .aligned, position: .leading) { mark in
+            AxisValueLabel(horizontalSpacing: 8) { barName(mark.as(String.self) ?? "").opacity(0) }
+        }
+    }
+
+    private func names(_ proxy: ChartProxy) -> some View {
+        GeometryReader { place in
+            if let plot = proxy.plotFrame.map({ place[$0] }) {
+                ForEach(spec.labels, id: \.self) { label in
+                    if let row = proxy.positionRange(forY: label) {
+                        barName(label)
+                            .frame(width: max(0, plot.minX - 8), alignment: .trailing)
+                            .position(x: max(0, plot.minX - 8) / 2, y: plot.minY + (row.lowerBound + row.upperBound) / 2)
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    private func barName(_ name: String) -> some View {
+        Text(name).font(small).foregroundStyle(secondary).lineLimit(1).truncationMode(.middle)
+            .frame(maxWidth: nameWidth, alignment: .trailing)
     }
 
     /// Every label that fits; a long run shows every so many.
