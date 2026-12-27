@@ -23,7 +23,9 @@ struct Composer: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Message", text: $draft, axis: .vertical)
+                    .font(.body)
                     .lineLimit(1...6)
+                    .accessibilityIdentifier("message")
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 20))

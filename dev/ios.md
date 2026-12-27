@@ -21,6 +21,13 @@ make ios-test
 a new simulator is slow for a few minutes: a launched app may not be on screen
 yet, which is not a crash.
 
+`app/scripts/ios.sh ui-test` taps and types its way through the app: it connects,
+sends a message, and stops a long reply. It uses the first session listed on
+`PCODE_MOBILE_URL` (with `PCODE_MOBILE_TOKEN`), so point it at a `pcode mobile
+--port N` with its own `PCODE_HOST_DIR`, `PCODE_SESSION_DIR` and `XDG_STATE_HOME`,
+and a new session on a cheap model. Record it with `xcrun simctl io <device>
+recordVideo`. `make ios-test` leaves these tests out.
+
 ## Decisions and why
 
 - **Rows are reduced on the Mac.** The app gets `prompt`, `answer`, `tool` and
@@ -46,4 +53,5 @@ yet, which is not a crash.
    answer's new text only (each flush now repeats the whole row, which is fine on
    loopback but not on cellular), and notice a dead connection with pings.
 3. Push notifications (needs a paid developer account).
-4. Sessions whose host has stopped, starting one, earlier history, tables, diffs.
+4. Sessions whose host has stopped (one with nothing attached stops when idle, even
+   while the phone shows it), starting one, earlier history, tables, diffs.
