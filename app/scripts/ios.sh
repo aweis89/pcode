@@ -9,7 +9,7 @@
 #                 the first session listed: use a throwaway one (dev/ios.md)
 #
 # PCODE_IOS_DEVICE names the simulator (default: a booted iPhone, else the first one)
-# or the iPhone. PCODE_IOS_TEAM is the signing team (default: the first one in Xcode).
+# or the iPhone. PCODE_IOS_TEAM is the signing team (default: the only one in Xcode).
 # PCODE_MOBILE_URL and PCODE_MOBILE_OPEN (a session id to open) pass through to the app.
 set -eu
 
@@ -33,24 +33,34 @@ if [ "$command" = device ]; then
     xcrun devicectl list devices --quiet --json-output "$listing" >/dev/null
     phone=$(python3 -I -c '
 import json, sys
-wanted = sys.argv[2]
+wanted, found = sys.argv[2], {}
 for device in json.load(open(sys.argv[1]))["result"]["devices"]:
-    hardware, name = device["hardwareProperties"], device["deviceProperties"].get("name")
-    if hardware.get("reality") != "simulated" and hardware.get("deviceType") == "iPhone" and (
-            wanted in ("", name, hardware["udid"])):
-        print(hardware["udid"])
-        break
+    hardware, connection = device["hardwareProperties"], device["connectionProperties"]
+    name = device["deviceProperties"].get("name")
+    if (hardware.get("reality") != "simulated" and hardware.get("deviceType") == "iPhone"
+            and connection.get("pairingState") == "paired"
+            and connection.get("tunnelState") != "unavailable"
+            and wanted in ("", name, hardware["udid"])):
+        found[hardware["udid"]] = name
+if len(found) > 1:
+    sys.exit(f"Several iPhones are connected. Set PCODE_IOS_DEVICE to one of: {found}")
+if not found:
+    sys.exit("No paired iPhone" + (f" called {wanted}" if wanted else "") + ". Connect it and tap Trust.")
+print(*found)
 ' "$listing" "${PCODE_IOS_DEVICE:-}")
-    [ -n "$phone" ] || { echo "No iPhone found. Connect one and tap Trust." >&2; exit 1; }
     team=${PCODE_IOS_TEAM:-$(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null |
-        sed -n 's/.*teamID = "\{0,1\}\([A-Z0-9]*\).*/\1/p' | head -1)}
-    [ -n "$team" ] || { echo "Sign in to Xcode (Settings > Apple Accounts), or set PCODE_IOS_TEAM." >&2; exit 1; }
+        sed -n 's/.*teamID = "\{0,1\}\([A-Z0-9]*\).*/\1/p' | sort -u)}
+    case $team in
+    "") echo "Sign in to Xcode (Settings > Apple Accounts), or set PCODE_IOS_TEAM." >&2; exit 1 ;;
+    # Signing registers the phone with the team, so never guess between two.
+    *[!A-Z0-9]*) echo "Xcode has several teams. Set PCODE_IOS_TEAM to one of:" $team >&2; exit 1 ;;
+    esac
     url=${PCODE_MOBILE_URL:-}
     if [ -z "$url" ]; then
-        host=$(tailscale status --json | python3 -I -c '
+        host=$(tailscale status --json 2>/dev/null | python3 -I -c '
 import json, sys
-status = json.load(sys.stdin)
-print(status["Self"]["DNSName"].rstrip(".") if status["BackendState"] == "Running" else "")')
+status = json.loads(sys.stdin.read() or "{}")
+print(status["Self"]["DNSName"].rstrip(".") if status.get("BackendState") == "Running" else "")' || true)
         [ -n "$host" ] || { echo "Tailscale is not running on this Mac." >&2; exit 1; }
         url="ws://$host:8790"
     fi
@@ -59,6 +69,7 @@ print(status["Self"]["DNSName"].rstrip(".") if status["BackendState"] == "Runnin
         -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" build
     xcrun devicectl device install app --device "$phone" \
         "$derived/Build/Products/Debug-iphoneos/PcodeMobile.app"
+    [ -z "${PCODE_MOBILE_OPEN:-}" ] || export DEVICECTL_CHILD_PCODE_MOBILE_OPEN="$PCODE_MOBILE_OPEN"
     # devicectl hands DEVICECTL_CHILD_* to the app, which keeps the token out of its arguments.
     DEVICECTL_CHILD_PCODE_MOBILE_TOKEN=$(cat "$token_file") DEVICECTL_CHILD_PCODE_MOBILE_URL=$url \
         xcrun devicectl device process launch --terminate-existing --device "$phone" com.pcode.mobile

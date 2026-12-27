@@ -45,6 +45,10 @@ Home Screen afterwards. The first launch may need approving in Settings > Genera
 VPN & Device Management. An app signed with a free account stops opening after 7
 days: run it again.
 
+Keep Tailscale on while using the app. Traffic is `ws://` inside Tailscale's
+encryption: with the VPN off, a hostile network could answer for the Mac's name and
+be sent the token (using it still takes access to the tailnet).
+
 If the phone stays `unsupported` in `xcrun devicectl list devices` after Trust, the
 CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 
@@ -70,7 +74,8 @@ CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 1. Approvals and questions, asked of every device at once with the first answer
    winning.
 2. Pairing a real iPhone with a QR code and one token per device in place of the
-   shared one. Before then: send a streaming
+   shared one, and `wss://` (`tailscale serve --tls-terminated-tcp`), which needs
+   HTTPS certificates turned on for the tailnet. Before then: send a streaming
    answer's new text only (each flush now repeats the whole row, which is fine on
    loopback but not on cellular), and notice a dead connection with pings.
 3. Push notifications (needs a paid developer account).

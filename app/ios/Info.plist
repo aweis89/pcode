@@ -8,7 +8,7 @@
 		<true/>
 		<key>NSExceptionDomains</key>
 		<dict>
-			<!-- Tailscale encrypts this traffic itself, so ws:// is safe here. -->
+			<!-- Tailscale encrypts this, but only while the phone's VPN is on (dev/ios.md). -->
 			<key>ts.net</key>
 			<dict>
 				<key>NSIncludesSubdomains</key>
