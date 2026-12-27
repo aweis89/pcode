@@ -134,6 +134,10 @@ In the iPhone app, the mark beside your computer's name says whether you can con
 
 Tap **+** beside the message box to add screenshots and photos from your library, an image you copied, or any file up to 25 MB. Images go to the model with your message, and other files are saved on your Mac for it to read.
 
+A message leaves the box as soon as you tap Send and shows faded until your Mac has it, so you can keep typing or send another. Without a connection it waits and goes once there is one. If it can't be sent, tap **Try Again** or **Edit** under it.
+
+At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Long lines scroll sideways, and the button above the diff wraps them instead.
+
 The iPhone app isn't in the App Store yet; for now you [build it from source](https://github.com/aweis89/pcode/blob/master/dev/ios.md).
 
 ## Language Servers

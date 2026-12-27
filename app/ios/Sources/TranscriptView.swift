@@ -19,6 +19,7 @@ struct TranscriptView: View {
     @Environment(ServerStore.self) private var store
     @State private var isPicking = false
     @State private var opened: Work?
+    @State private var isShowingChanges = false
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     /// Whether new text scrolls into view: only while the reader is at the end.
     @State private var isFollowing = true
@@ -56,6 +57,11 @@ struct TranscriptView: View {
                         Text("Waiting").font(.caption2).foregroundStyle(.secondary)
                     }
                     .padding(.top, 14)
+                }
+                ForEach(gateway.outgoing(to: session)) { item in
+                    OutgoingBubble(
+                        item: item, hold: gateway.hold(on: session),
+                        retry: { gateway.resend(item, to: session) }, edit: { gateway.edit(item, to: session) })
                 }
                 if let ended = transcript?.ended {
                     Label(ended, systemImage: "moon.zzz")
@@ -111,7 +117,7 @@ struct TranscriptView: View {
             if let transcript, transcript.rows.isEmpty, transcript.ended == nil {
                 if !transcript.isLoaded {
                     ProgressView()
-                } else if !transcript.isWorking, transcript.queued.isEmpty {
+                } else if !transcript.isWorking, transcript.queued.isEmpty, gateway.outgoing(to: session).isEmpty {
                     ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 }
             }
@@ -156,6 +162,18 @@ struct TranscriptView: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
+            }
+            if let changes = transcript?.changes, !changes.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ChangesButton(changes: changes, isWorking: transcript?.isWorking == true) {
+                        isShowingChanges = true
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $isShowingChanges) {
+            if let transcript, let changes = transcript.changes {
+                ChangesSheet(session: session, changes: changes, isWorking: transcript.isWorking)
             }
         }
         .modelPicker(isPresented: $isPicking, choice: transcript?.choice ?? ModelChoice()) { new in
@@ -245,7 +263,7 @@ private struct ItemView: View {
     }
 }
 
-private struct PromptBubble: View {
+struct PromptBubble: View {
     private static let foldedLines = 8
 
     private let text: String

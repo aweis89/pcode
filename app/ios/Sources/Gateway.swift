@@ -25,6 +25,8 @@ final class Gateway {
         var error: String?
         var session: String?
         var file: String?
+        var patch: String?
+        var cut = false
     }
 
     /// `VERSION` in `src/pcode/mobile.py`.
@@ -56,8 +58,9 @@ final class Gateway {
     var drafts: [String: String] = [:]
     /// What is attached to them.
     var attachments: [String: [Attachment]] = [:]
-    /// The sessions a message is on its way to. Kept here, as its screen can go meanwhile.
-    private(set) var sending: Set<String> = []
+    /// Messages sent and not yet in the conversation, by session. Kept here, as its screen can
+    /// go meanwhile.
+    private(set) var outbox: [String: [Outgoing]] = [:]
     /// The most bytes one attached file can have. Nil when this Mac takes none.
     private(set) var uploadLimit: Int?
     /// Messages on their way, and whether to disconnect once none are: the app is out of sight.
@@ -224,40 +227,122 @@ final class Gateway {
         send(["type": "close"])
     }
 
-    /// Send `session` its draft and what is attached to it. Whether the session has it: if
-    /// not, `problems` says why, and the draft stays.
-    func sendDraft(to session: String) async -> Bool {
-        let began = key(session)
-        guard !sending.contains(began) else { return false }
-        let text = drafts[began] ?? "", attached = attachments[began] ?? []
-        sending.insert(began)
-        deliveries += 1
-        defer {
-            sending.remove(began)
-            sending.remove(key(session))
-            delivered()
-        }
-        problems[began] = nil
-        let (message, problem) = await upload(attached, with: text)
-        let error: String? = if let message {
-            await request(["type": "send", "session": session, "text": message]).error
-        } else {
-            problem
-        }
-        // One that just started may be known by another name now.
+    /// Send `session` its draft and what is attached to it. Returns at once: the message is
+    /// in `outbox` until the conversation has it.
+    func sendDraft(to session: String) {
         let key = key(session)
-        problems[key] = error
-        guard error == nil else { return false }
-        // What was typed or attached since stays.
-        drafts[key] = Self.rest(of: drafts[key] ?? "", after: text)
-        attachments[key]?.removeAll { attached.contains($0) }
-        return true
+        outbox[key, default: []].append(Outgoing(
+            text: drafts[key] ?? "", files: attachments[key] ?? [], server: server?.id))
+        drafts[key] = ""
+        attachments[key] = []
+        problems[key] = nil
+        deliver(to: key)
     }
 
-    /// What was typed after `sent` while it was on its way. All of it if that was changed.
-    static func rest(of draft: String, after sent: String) -> String {
-        guard draft.hasPrefix(sent) else { return draft }
-        return String(draft.dropFirst(sent.count).drop(while: \.isWhitespace))
+    /// What is on its way to `session` and not in its conversation yet.
+    func outgoing(to session: String) -> [Outgoing] {
+        let transcript = key(transcript?.session ?? "") == key(session) ? transcript : nil
+        return (outbox[key(session)] ?? []).filter { !$0.isShown(in: transcript) }
+    }
+
+    /// Why nothing goes out to `session`: a message that comes after another makes no sense
+    /// without it.
+    func hold(on session: String) -> String? {
+        if status != .connected { return "Sends when connected" }
+        let isStuck = outbox[key(session)]?.contains { if case .failed = $0.state { true } else { false } }
+        return isStuck == true ? "Waits for the one above" : nil
+    }
+
+    /// Forget messages the conversation has by now: one can arrive though its answer was lost.
+    private func settle() {
+        guard let transcript else { return }
+        let key = key(transcript.session)
+        guard let items = outbox[key], items.contains(where: { $0.isShown(in: transcript) }) else { return }
+        outbox[key] = items.filter { $0.state == .sending || !$0.isShown(in: transcript) }
+        deliver(to: key)
+    }
+
+    func resend(_ item: Outgoing, to session: String) {
+        update(item.id) { $0.state = .waiting }
+        deliver(to: key(session))
+    }
+
+    /// Take a message that isn't on its way back into the draft, before anything typed since.
+    func edit(_ item: Outgoing, to session: String) {
+        let key = key(session)
+        let isLeft = outbox[key]?.contains { $0.id == item.id && $0.state != .sending && $0.state != .sent }
+        guard isLeft == true else { return }
+        outbox[key]?.removeAll { $0.id == item.id }
+        drafts[key] = [item.text, drafts[key] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        attachments[key] = item.files + (attachments[key] ?? [])
+        // It may have held up others.
+        deliver(to: key)
+    }
+
+    /// Wherever it is: a session that just started can be known by another name by now.
+    private func update(_ id: UUID, _ change: (inout Outgoing) -> Void) {
+        for (key, items) in outbox {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { continue }
+            change(&outbox[key]![index])
+        }
+    }
+
+    /// Send what waits for `session`, one after another so it arrives in the order it was
+    /// written. Without a connection it waits for the next one.
+    private func deliver(to session: String) {
+        func next() -> Outgoing? {
+            guard status == .connected, let first = outbox[key(session)]?.first(where: { $0.state != .sent }),
+                  first.state == .waiting, first.server == server?.id else { return nil }
+            return first
+        }
+        guard let first = next() else { return }
+        // Now, not once the task runs: another call must find it under way.
+        update(first.id) { $0.state = .sending }
+        deliveries += 1
+        Task {
+            var item: Outgoing? = first
+            while let current = item {
+                await deliver(current, to: session)
+                item = next()
+            }
+            delivered()
+        }
+    }
+
+    private func deliver(_ item: Outgoing, to session: String) async {
+        update(item.id) { $0.state = .sending }
+        let (message, problem) = await upload(item.files, with: item.text)
+        guard status == .connected else {
+            // The message itself has not gone out, so it can go again.
+            return update(item.id) { $0.state = .waiting }
+        }
+        guard let message else {
+            return update(item.id) { $0.state = .failed(problem ?? "") }
+        }
+        var shown: Int?
+        if let transcript, transcript.isLoaded, key(transcript.session) == key(session) {
+            shown = transcript.count(of: message)
+        }
+        update(item.id) { item in
+            item.message = message
+            item.shownBefore = shown
+        }
+        if let error = await request(["type": "send", "session": key(session), "text": message]).error {
+            update(item.id) { $0.state = .failed(error) }
+            return settle()
+        }
+        update(item.id) { $0.state = .sent }
+        settle()
+        Task {
+            // The conversation shows it within moments, if it is open.
+            try? await Task.sleep(for: .seconds(3))
+            for key in outbox.keys { outbox[key]?.removeAll { $0.id == item.id } }
+        }
+    }
+
+    /// The diff of one of `session`'s changed files.
+    func diff(of file: String, in session: String) async -> Reply {
+        await request(["type": "diff", "session": session, "file": file])
     }
 
     /// Give the Mac `files`: `text` with their names there, or why it doesn't have them.
@@ -418,6 +503,7 @@ final class Gateway {
             }
             status = .connected
             self.uploadLimit = uploadLimit
+            for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.
             if let session = transcript?.session { open(session) }
@@ -428,7 +514,7 @@ final class Gateway {
             for session in sessions {
                 guard let host = session.host, host != session.id else { continue }
                 if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
-                if sending.remove(host) != nil { sending.insert(session.id) }
+                if let items = outbox.removeValue(forKey: host) { outbox[session.id, default: []] += items }
                 if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
             }
@@ -440,10 +526,11 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file):
+        case .done(let tag, let error, let session, let file, let diff):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
-                session: session?.isEmpty == false ? session : nil, file: file))
+                session: session?.isEmpty == false ? session : nil, file: file,
+                patch: diff?.patch, cut: diff?.cut ?? false))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true
@@ -451,6 +538,7 @@ final class Gateway {
                 isTranscriptCurrent = true
             }
             transcript?.apply(message)
+            settle()
         }
         return true
     }

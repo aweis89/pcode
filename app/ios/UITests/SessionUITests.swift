@@ -194,6 +194,52 @@ final class SessionUITests: XCTestCase {
         attach("a picture alone")
     }
 
+    /// Starts a session of its own, which writes a file with a line too long for the screen.
+    func testChangesAreShownAndSendingDoesNotBlock() {
+        app.launchEnvironment = ["PCODE_MOBILE_URL": url, "PCODE_MOBILE_TOKEN": token]
+        app.launch()
+        let new = app.buttons["New Session"]
+        XCTAssertTrue(new.waitForExistence(timeout: 20))
+        wait(for: [expectation(
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
+        new.tap()
+        pickHaiku()
+        let first = app.descendants(matching: .any).matching(identifier: "first message").firstMatch
+        first.tap()
+        first.typeText("Write a file notes.txt with two lines: a short one, and one of 40 words. Do nothing else.")
+        app.buttons["Start"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 120))
+        let changes = app.buttons["changes"]
+        XCTAssertTrue(changes.waitForExistence(timeout: 90))
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 60))
+        wait(for: [expectation(
+            for: NSPredicate(format: "value CONTAINS 'Uncommitted'"), evaluatedWith: changes)], timeout: 30)
+
+        // Both leave the box at once, and arrive in order, each shown once.
+        send("Reply with exactly: one")
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        send("Reply with exactly: two")
+        attach("sent one after another")
+        let sending = app.staticTexts["sending"].firstMatch
+        XCTAssertTrue(sending.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 90))
+        for text in ["one", "two"] {
+            XCTAssertEqual(app.staticTexts.matching(
+                NSPredicate(format: "label == %@", "Reply with exactly: \(text)")).count, 1)
+        }
+        attach("both arrived")
+
+        changes.tap()
+        let file = app.buttons.matching(NSPredicate(format: "label CONTAINS 'notes.txt'")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        attach("changed files")
+        file.tap()
+        XCTAssertTrue(app.buttons["Wrap Lines"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '+'")).element(boundBy: 1)
+            .waitForExistence(timeout: 10))
+        attach("diff")
+    }
+
     private func attachPhoto() {
         app.buttons["attach"].firstMatch.tap()
         let library = app.buttons["Photo Library"]

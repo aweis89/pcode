@@ -125,13 +125,11 @@ struct AttachButton: View {
 struct AttachmentStrip: View {
     @Binding var files: [Attachment]
 
-    private static let side: CGFloat = 60
-
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(files) { file in
-                    tile(file)
+                    AttachmentTile(file: file)
                         .overlay(alignment: .topTrailing) {
                             Button("Remove \(file.name)", systemImage: "xmark.circle.fill") {
                                 files.removeAll { $0 == file }
@@ -149,8 +147,15 @@ struct AttachmentStrip: View {
         }
         .scrollIndicators(.hidden)
     }
+}
 
-    @ViewBuilder private func tile(_ file: Attachment) -> some View {
+/// An attached picture, or a file's name.
+struct AttachmentTile: View {
+    let file: Attachment
+
+    private static let side: CGFloat = 60
+
+    var body: some View {
         if let thumbnail = file.thumbnail {
             Image(uiImage: thumbnail)
                 .resizable()
