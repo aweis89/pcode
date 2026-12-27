@@ -4,23 +4,14 @@ import SwiftUI
 /// left here, each a click from being continued, and the way to all of them.
 struct OutsideSessionsOffer: View {
     let sessions: [OutsideSession]
-    let project: String
-    let model: String
     let theme: TranscriptTheme
     /// Rows shown; a short window has room for fewer.
     var limit = Self.rowLimit
-    let onOpen: (String) -> Void
+    let onOpen: (OutsideSession) -> Void
     let onBrowse: () -> Void
-    @Binding var progress: Progress
+    @ObservedObject private var copies = OutsideCopies.shared
 
     static let rowLimit = 3
-
-    /// The one session being copied, and what went wrong with the last. Held by the pane's
-    /// view, so a resize that swaps layouts doesn't lose it.
-    struct Progress: Equatable {
-        var copying: String?
-        var failure: String?
-    }
 
     @ObservedObject private var typography = Typography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,10 +21,19 @@ struct OutsideSessionsOffer: View {
         return "Continue from " + (labels.count == 1 ? labels.first ?? "" : "another tool")
     }
 
+    /// The newest that fit, and always one being copied, so its spinner is never cut.
+    static func shown(_ sessions: [OutsideSession], limit: Int, copying: String?) -> [OutsideSession] {
+        let newest = Array(sessions.prefix(limit))
+        guard let active = sessions.first(where: { $0.ref == copying }), !newest.contains(active) else { return newest }
+        return newest.dropLast() + [active]
+    }
+
     var body: some View {
+        let copying = sessions.first { copies.isCopying($0.ref) }?.ref
+        let rows = Self.shown(sessions, limit: limit, copying: copying)
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text(Self.title(sessions))
+                Text(Self.title(rows))
                     .font(font(0.85, .medium))
                     .foregroundStyle(muted)
                     .accessibilityAddTraits(.isHeader)
@@ -42,49 +42,29 @@ struct OutsideSessionsOffer: View {
                     .buttonStyle(.plain)
                     .font(font(0.85))
                     .foregroundStyle(Color.accentColor)
+                    .focusable(false)
                     .backport.pointerStyle(.link)
                     .help("Every session in this project, Antigravity and Grok Build included")
             }
             VStack(spacing: 1) {
-                ForEach(Array(sessions.prefix(limit).enumerated()), id: \.element.id) { index, session in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, session in
                     OutsideSessionRow(
                         session: session, isFirst: index == 0,
-                        isCopying: progress.copying == session.ref,
-                        theme: theme, onOpen: { open(session) })
-                        .opacity(progress.copying == nil || progress.copying == session.ref ? 1 : 0.5)
+                        isCopying: copying == session.ref,
+                        theme: theme, onOpen: { onOpen(session) })
+                        .opacity(copying == nil || copying == session.ref ? 1 : 0.5)
                 }
             }
             .padding(4)
             .background(shape.fill(ink.opacity(theme.isDark ? 0.045 : 0.03)))
             .overlay(shape.strokeBorder(ink.opacity(theme.isDark ? 0.1 : 0.08)))
             // Not `disabled`, which would dim the rows a second time.
-            .allowsHitTesting(progress.copying == nil)
-            if let failure = progress.failure {
-                Text(failure)
-                    .font(font(0.8))
-                    .foregroundStyle(Color(nsColor: .systemRed))
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("Continuing makes a copy in pcode. The original isn't changed.")
-                    .font(font(0.8))
-                    .foregroundStyle(muted)
-            }
+            .allowsHitTesting(copying == nil)
+            Text("Continuing makes a copy in pcode. The original isn't changed.")
+                .font(font(0.8))
+                .foregroundStyle(muted)
         }
-        .animation(Motion.disclosure(reduceMotion: reduceMotion), value: progress)
-    }
-
-    private func open(_ session: OutsideSession) {
-        guard progress.copying == nil else { return }
-        progress = Progress(copying: session.ref)
-        OutsideSessions.open(session, project: project, model: model) { result in
-            switch result {
-            case .success(let id):
-                progress = Progress()
-                onOpen(id)
-            case .failure(let failure):
-                progress = Progress(failure: failure.message)
-            }
-        }
+        .animation(Motion.disclosure(reduceMotion: reduceMotion), value: copying)
     }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 9, style: .continuous) }
@@ -144,11 +124,13 @@ private struct OutsideSessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // As the Recent rows: a click must not pull the keyboard off the composer.
+        .focusable(false)
         .backport.pointerStyle(.link)
         .onHover { hovering = $0 }
         .help(session.title)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(action) \(session.title), \(detail)")
+        .accessibilityLabel("\(isCopying ? "Copying" : action) \(session.title), \(detail)")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onOpen() }
     }
@@ -156,7 +138,6 @@ private struct OutsideSessionRow: View {
     @ViewBuilder private var trailing: some View {
         if isCopying {
             ProgressView().controlSize(.small)
-                .accessibilityLabel("Copying")
         } else {
             Text(action)
                 .font(Font(typography.snapshot.proseNSFont(scale: 0.8, weight: .medium)))

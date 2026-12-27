@@ -24,7 +24,6 @@ struct EmptyPaneView: View {
     @ObservedObject private var history: HistoryStore
     /// What other coding tools left in a project new to pcode.
     @State private var outside: [OutsideSession] = []
-    @State private var outsideProgress = OutsideSessionsOffer.Progress()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
@@ -121,13 +120,11 @@ struct EmptyPaneView: View {
                 recentList(recents)
             } else if !outside.isEmpty, offered > 0 {
                 OutsideSessionsOffer(
-                    sessions: outside, project: workspace.projectPath(for: pane),
-                    model: pane.composer.state.model, theme: theme, limit: offered,
-                    onOpen: { workspace.openImportedSession($0) },
+                    sessions: outside, theme: theme, limit: offered,
+                    onOpen: { workspace.continueOutside($0, from: pane.composer) },
                     onBrowse: {
                         HostRequests.runTerminalCommand("/import", session: pane.composer, client: nil)
-                    },
-                    progress: $outsideProgress)
+                    })
             }
             Text(Self.keyHints)
                 .font(Font(typography.snapshot.proseNSFont(scale: 0.8)))

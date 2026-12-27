@@ -62,4 +62,44 @@ struct OutsideSessionsTests {
             #expect(ProviderLogo(provider: tool) != nil, "\(tool)")
         }
     }
+
+    @Test func aSessionIsCopiedOnceHoweverOftenItIsAskedFor() {
+        var made = 0
+        var finish: OutsideCopies.Completion?
+        let copies = OutsideCopies { _, _, _, completion in
+            made += 1
+            finish = completion
+        }
+        var opened: [String] = []
+        let ask = { copies.start("claude:1", project: "/a", model: "") { opened.append((try? $0.get()) ?? "failed") } }
+        ask()
+        ask()
+        #expect(made == 1 && copies.isCopying("claude:1"))
+        finish?(.success("new"))
+        // Until the app can open it, asking again gives the same copy.
+        ask()
+        #expect(made == 1 && opened == ["new", "new", "new"] && copies.isCopying("claude:1"))
+        copies.settled("claude:1")
+        #expect(!copies.isCopying("claude:1"))
+        ask()
+        finish?(.failure(.init(message: "Gone.")))
+        #expect(made == 2 && opened.last == "failed" && !copies.isCopying("claude:1"))
+    }
+
+    @Test func aRowBeingCopiedIsShownEvenWhereOnlyOneFits() {
+        let all = ["claude:1", "claude:2", "claude:3", "claude:4"].map { session($0) }
+        func shown(_ limit: Int, _ copying: String?) -> [String] {
+            OutsideSessionsOffer.shown(all, limit: limit, copying: copying).map(\.ref)
+        }
+        #expect(shown(3, nil) == ["claude:1", "claude:2", "claude:3"])
+        #expect(shown(3, "claude:2") == ["claude:1", "claude:2", "claude:3"])
+        #expect(shown(1, "claude:3") == ["claude:3"])
+    }
+
+    @Test func aListThatFailedSaysWhyRatherThanThatThereIsNothing() {
+        let list = OutsideSessions.pickList(
+            .init(sessions: [], unreachable: []), problem: "Could not read them.")
+        #expect(list["header"] as? String == "Could not read them.")
+        #expect(list["empty"] as? String == "Nothing to show.")
+    }
 }

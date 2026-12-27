@@ -177,8 +177,10 @@ extension NativeCommands {
                 return
             }
             MainActor.assumeIsolated { workspace.beginSessionSearch() }
-        case .openImported(let id):
-            workspace?.openImportedSession(id)
+        case .continueOutside(let outside):
+            guard let workspace else { return }
+            if outside.imported.isEmpty { toast("Copying from \(outside.label)…") }
+            MainActor.assumeIsolated { workspace.continueOutside(outside, from: session) }
         case .runInTerminal(let command, let directory):
             workspace?.newTerminalTab(
                 directory: directory, projectPath: pane.flatMap { workspace?.projectPath(for: $0) },
