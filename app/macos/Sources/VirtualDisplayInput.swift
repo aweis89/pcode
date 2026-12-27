@@ -216,6 +216,10 @@ struct GUIWindow {
     let id: CGWindowID
     let pid: pid_t
     let frame: CGRect
+    var layer = 0
+
+    /// A menu, popover or tooltip, which comes and goes above the app's windows.
+    var isTransient: Bool { layer >= Int(CGWindowLevelForKey(.mainMenuWindow)) }
 
     static func onScreen(of pid: pid_t) -> [GUIWindow] { onScreen().filter { $0.pid == pid } }
 
@@ -233,7 +237,8 @@ struct GUIWindow {
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
                   (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { return nil }
-            return GUIWindow(id: id, pid: pid, frame: frame)
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            return GUIWindow(id: id, pid: pid, frame: frame, layer: layer)
         }
     }
 }

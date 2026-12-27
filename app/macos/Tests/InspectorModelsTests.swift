@@ -190,11 +190,16 @@ struct InspectorModelsTests {
     }
 
     @Test @MainActor func overlayDrawerWidthClampsNarrowAndWideContainers() {
+        let state = InspectorState(windowWidth: 1600)
+        state.selectTab(.activity)
         // Very narrow container (< minSplitWidth 320): never overflows totalWidth.
-        #expect(InspectorSplit<EmptyView>.overlayDrawerWidth(in: 240, fraction: 0.44) == 240)
+        #expect(state.panelWidth(in: 240, isOverlay: true) == 240)
         // Normal overlay container (700pt): respects minSplitWidth and 0.85 cap.
-        #expect(InspectorSplit<EmptyView>.overlayDrawerWidth(in: 700, fraction: 0.25) == 320)
-        #expect(InspectorSplit<EmptyView>.overlayDrawerWidth(in: 700, fraction: 0.95) == 700 * 0.85)
+        state.splitFraction = 0.25
+        #expect(state.panelWidth(in: 700, isOverlay: true) == 320)
+        state.splitFraction = 0.95
+        #expect(state.panelWidth(in: 700, isOverlay: true) == 700 * 0.85)
+        #expect(state.panelWidth(in: 1000) == 1000 * InspectorState.maxSplitFraction)
     }
 
     @Test @MainActor func diffWrapLinesPersistsAndDefaultsToOff() {
@@ -573,7 +578,7 @@ struct InspectorModelsTests {
         #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: false) == 0)
 
         state.selectTab(.activity)
-        let column = InspectorState.clampedWidth(in: wide, fraction: state.splitFraction)
+        let column = state.panelWidth(in: wide)
         #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: false)
             == column + ChromeStyle.panelChannelWidth)
         #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: true) == 0)

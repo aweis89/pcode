@@ -778,7 +778,12 @@ final class SessionPane: ObservableObject, Identifiable {
                         }
                 }
                 let reply = await GUISandbox.shared.perform(action, params: params, session: sandbox)
-                if action == "launch", reply["ok"] as? Bool == true { self.introduceApps(sandbox.introduce) }
+                if action == "launch", reply["ok"] as? Bool == true {
+                    // Known before the panel opens, so it opens at the app's size.
+                    let height = composer.textView?.window.map { $0.frame.height - 100 }
+                    self.inspectorState.appsWidth = sandbox.measureFit(height: height) ?? self.inspectorState.appsWidth
+                    self.introduceApps(sandbox.introduce)
+                }
                 completion(reply)
             }
         }

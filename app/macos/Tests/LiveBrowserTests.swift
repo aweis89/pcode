@@ -461,15 +461,54 @@ import Testing
         let crop = try #require(GUIStageLayout.crop(
             windows: [CGRect(x: 3100, y: 2100, width: 800, height: 600), .zero], display: display))
         #expect(crop == CGRect(x: 3100, y: 2100, width: 800, height: 600))
-        let stage = GUIStageLayout(crop: crop, view: CGSize(width: 424, height: 600))
+        let stage = GUIStageLayout(crop: crop, view: CGSize(width: 440, height: 600))
         #expect(stage.scale == 0.5)
-        #expect(stage.picture == CGRect(x: 12, y: 12, width: 400, height: 300))
-        #expect(stage.global(CGPoint(x: 212, y: 162)) == CGPoint(x: 3500, y: 2400))
-        #expect(stage.local(CGPoint(x: 3500, y: 2400)) == CGPoint(x: 212, y: 162))
-        #expect(stage.global(CGPoint(x: 212, y: 400)) == nil)
+        #expect(stage.picture == CGRect(x: 20, y: 124, width: 400, height: 300))
+        #expect(stage.global(CGPoint(x: 220, y: 274)) == CGPoint(x: 3500, y: 2400))
+        #expect(stage.local(CGPoint(x: 3500, y: 2400)) == CGPoint(x: 220, y: 274))
+        #expect(stage.global(CGPoint(x: 220, y: 500)) == nil)
         #expect(GUIStageLayout(crop: crop, view: .zero).scale == 0)
         #expect(GUIStageLayout(crop: crop, view: CGSize(width: 5000, height: 5000)).scale == 1)
         #expect(GUIStageLayout.crop(windows: [CGRect(x: 0, y: 0, width: 50, height: 50)], display: display) == nil)
+    }
+
+    @Test func theAppsTabIsAsWideAsTheAppNeeds() {
+        let state = InspectorState(windowWidth: 1600)
+        state.selectTab(.gui)
+        #expect(state.panelWidth(in: 1600) == 800)  // Not measured yet.
+        state.appsWidth = GUIStageFit.width(for: CGSize(width: 230, height: 408), height: 900)
+        #expect(state.panelWidth(in: 1600) == InspectorState.minSplitWidth)
+        state.appsWidth = GUIStageFit.width(for: CGSize(width: 600, height: 400), height: 900)
+        #expect(state.panelWidth(in: 1600) == 640)
+        #expect(state.panelWidth(in: 3000) == 640)
+        state.appsWidth = 1400
+        #expect(state.panelWidth(in: 1600) == 800)
+        // A tall phone is scaled down to the height there is.
+        #expect(GUIStageFit.width(for: CGSize(width: 400, height: 860), height: 470) == 240)
+        // The user's own width wins, for this tab only and until the apps are gone.
+        state.resizePanel(to: 1000, in: 1600)
+        #expect(state.panelWidth(in: 1600) == 1000)
+        let browser = state.splitFraction
+        state.selectTab(.live)
+        #expect(state.splitFraction == browser && browser == 0.5)
+        state.selectTab(.gui)
+        state.leaveApps()
+        #expect(state.appsFraction == nil && state.appsWidth == nil)
+    }
+
+    @Test func thePanelFollowsAnAppOnlyOnceItHasSettled() {
+        var fit = GUIStageFit()
+        let start = Date(timeIntervalSince1970: 0)
+        #expect(fit.settle(on: 400, at: start) == 400)
+        #expect(fit.settle(on: 420, at: start + 10) == nil)  // Too little to reflow the text for.
+        #expect(fit.settle(on: 700, at: start + 11) == nil)
+        #expect(fit.settle(on: 700, at: start + 11.5) == nil)
+        #expect(fit.settle(on: 700, at: start + 11.8) == 700)
+        #expect(fit.settle(on: 400, at: start + 12) == nil)
+        #expect(fit.settle(on: 700, at: start + 13) == nil)  // A sheet that came and went.
+        #expect(fit.settle(on: 400, at: start + 14) == nil)
+        #expect(fit.settle(on: 400, at: start + 15) == nil)
+        #expect(fit.settle(on: 400, at: start + 15.6) == 400)
     }
 
     @Test func theUsersInputHoldsTheAgentOffTheirApps() async {
