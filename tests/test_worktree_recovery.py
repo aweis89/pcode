@@ -22,7 +22,7 @@ from pcode.app import _resume_workspace
 from pcode.session_paths import workspace_present
 from pcode.sessions import SavedSession, SessionError
 from pcode.task_worktrees import parent_operation
-from pcode.worktree_recovery import restore, take_notice
+from pcode.worktree_recovery import Notice, restore, take_notice
 
 
 def leave(created, session, **kw):
@@ -84,7 +84,7 @@ def test_a_session_opened_while_its_worktree_goes_waits_and_gets_it_back(
         assert _resume_workspace(successor.info, None) == created.path
         old.join(10)
         assert workspace_present(created.path)
-        assert take_notice(created.path) == "", "nothing was lost, so nothing is said"
+        assert take_notice(created.path) is None, "nothing was lost, so nothing is said"
     finally:
         successor.close()
 
@@ -111,7 +111,7 @@ def test_a_verified_removal_is_restored_without_a_word(repo, tmp_path):
     session.close()
     assert "removed untouched" in leave(created, session, hibernate=True)
     assert restore(created.path) is None
-    assert workspace_present(created.path) and take_notice(created.path) == ""
+    assert workspace_present(created.path) and take_notice(created.path) is None
 
 
 def test_an_old_receipt_does_not_vouch_for_a_later_checkout(repo, tmp_path):
@@ -135,10 +135,10 @@ def test_deleting_the_folder_keeps_commits_and_staged_files(repo):
     assert (created.path / "kept.txt").exists()
     assert (created.path / "staged.txt").read_text() == "staged\n"
     assert git(created.path, "status", "--porcelain") == "A  staged.txt"
-    assert take_notice(created.path, "one") == notice
-    assert take_notice(created.path, "one") == "", "delivered once"
-    assert take_notice(created.path, "fork") == notice, "a session sharing it hears it too"
-    assert take_notice(created.path, "new", time.time()) == "", "not one started since"
+    assert take_notice(created.path, "one") == Notice(notice), "nothing for the user to do"
+    assert take_notice(created.path, "one") is None, "delivered once"
+    assert take_notice(created.path, "fork").text == notice, "a session sharing it hears it too"
+    assert take_notice(created.path, "new", time.time()) is None, "not one started since"
 
 
 def test_restoring_one_worktree_keeps_what_is_known_of_another(repo):
@@ -202,6 +202,8 @@ def test_a_half_removed_folder_is_no_workspace_and_its_files_are_kept(repo):
     notice = restore(created.path)
     aside = created.path.with_name("pcode-abc.leftover-1")
     assert str(aside) in notice
+    warning = take_notice(created.path).warning
+    assert str(aside) in warning and "may be lost" not in warning
     assert (aside / "late.txt").read_text() == "written during the removal\n"
     assert workspace_present(created.path)
 
@@ -259,8 +261,9 @@ def test_a_turn_survives_its_worktree_going_away(
     """Nothing lost: the call just runs. Otherwise it does not, and the model hears why."""
     monkeypatch.delenv("EXA_API_KEY", raising=False)
     created, session, app = make(repo, tmp_path, turns=1)
-    warnings = []
+    warnings, notes = [], []
     app.transcript.warning = lambda text, **_: warnings.append(text)
+    app.transcript.note = notes.append
     agent = create_agent("test", created.path)
     seen = []
 
@@ -282,10 +285,11 @@ def test_a_turn_survives_its_worktree_going_away(
     answer = str(parts(seen[1], ToolReturnPart)[-1].content)
     if lossy:
         assert "Not run." in answer and "may be lost" in answer
-        assert len(warnings) == 1 and "may be lost" in warnings[0]
+        assert notes == ["Worktree recreated"]
     else:
         assert "hello" in answer
-        assert warnings == []
+        assert notes == []
+    assert warnings == []
 
 
 def test_a_turn_survives_a_tool_deleting_the_worktree(repo, tmp_path, monkeypatch):
@@ -319,8 +323,9 @@ def test_the_next_turn_is_told_what_another_process_restored(
 ):
     monkeypatch.delenv("EXA_API_KEY", raising=False)
     created, session, app = make(repo, tmp_path, turns=1)
-    warnings = []
+    warnings, notes = [], []
     app.transcript.warning = lambda text, **_: warnings.append(text)
+    app.transcript.note = notes.append
     agent = create_agent("test", created.path)
     shutil.rmtree(created.path)
     restore(created.path)
@@ -335,9 +340,27 @@ def test_the_next_turn_is_told_what_another_process_restored(
         run_turn(app, agent, respond)
     finally:
         session.close()
-    assert len(warnings) == 1
+    assert notes == ["Worktree recreated"] and warnings == []
     assert "may be lost" in str(parts(seen[0], UserPromptPart))
     assert "may be lost" not in str(parts(seen[1], UserPromptPart))
+
+
+def test_the_user_is_warned_only_of_what_needs_them(repo, tmp_path):
+    created, session, app = make(repo, tmp_path, turns=1)
+    warnings, notes = [], []
+    app.transcript.warning = lambda text, **_: warnings.append(text)
+    app.transcript.note = notes.append
+    git(repo, "worktree", "remove", str(created.path))
+    created.path.mkdir()
+    (created.path / "late.txt").write_text("x")
+    try:
+        asyncio.run(app.controller.workspace_keeper.start_turn())
+    finally:
+        session.close()
+    aside = created.path.with_name("pcode-abc.leftover-1")
+    assert notes == []
+    assert warnings == [f"Worktree recreated. Files still in the old folder were moved to {aside}."]
+    assert "may be lost" in app.controller.workspace_keeper.notes[0], "the model hears it all"
 
 
 def test_two_processes_racing_never_leave_a_session_without_its_worktree(
@@ -399,8 +422,8 @@ def test_a_second_opener_hears_the_notice_while_setup_still_runs(repo, monkeypat
 
     monkeypatch.setattr(worktree, "run_setup", setup)
     restore(created.path)
-    assert "may be lost" in heard[0]
-    assert "setup exited 1" in take_notice(created.path, "other")
+    assert "may be lost" in heard[0].text
+    assert "setup exited 1" in take_notice(created.path, "other").warning
 
 
 def test_a_failing_checkout_hook_does_not_make_the_restore_silent(repo):
@@ -513,7 +536,7 @@ def test_a_detached_checkout_names_what_it_could_not_bring_back(repo):
     git(created.path, "add", "staged.txt")
     shutil.rmtree(created.path)
     notice = restore(created.path)
-    assert tip[:12] in notice
+    assert tip[:12] in notice and tip[:12] in take_notice(created.path).warning
     tree = notice.split("is in git tree ")[1].split(".")[0]
     assert "staged.txt" in git(repo, "ls-tree", "--name-only", tree)
 
@@ -526,7 +549,7 @@ def test_relative_worktree_paths_are_recovered(repo):
     shutil.rmtree(created.path)
     notice = restore(created.path)
     assert (created.path / "work.txt").exists()
-    assert take_notice(created.path) == notice
+    assert take_notice(created.path).text == notice
 
 
 def test_an_unknown_last_commit_is_said_to_be_unknown(repo):

@@ -5,8 +5,9 @@ directory: its last commit, and whether it was checked clean with nobody working
 in it. With one, recreating the worktree is routine and only logged. Without one
 (someone ran `rm -rf` or `git worktree remove`), files that were never committed
 may have gone with it, and there is no telling: `restore` then leaves a notice in
-the new worktree, which the session's next turn shows the user and tells the model
-(`take_notice`).
+the new worktree, which the session's next turn tells the model (`take_notice`).
+The user is warned only of what is known to need them, not of what merely can't
+be ruled out.
 """
 
 import contextlib
@@ -28,6 +29,15 @@ RECEIPT_DAYS = 180
 NOTICE_FILE = "pcode-notice"
 # Deleting a big checkout can take most of a minute. Below Pcode.app's 60 s spawn limit.
 REMOVAL_WAIT = 45.0
+
+
+@dataclass
+class Notice:
+    """What to say about a recreated worktree: all of it to the model, less to the user."""
+
+    text: str = ""
+    # The part that needs the user, if any: work left elsewhere, or a failure.
+    warning: str = ""
 
 
 @dataclass
@@ -168,8 +178,11 @@ def _check_out(main: Path, name: str, base: str | None = None, branch: str | Non
         return tree, str(error)
 
 
-def _recreate(main: Path, path: Path, at_tip: bool) -> tuple[wt.Worktree, list[str]]:
-    """Check the worktree out again; what may be lost, one sentence each, if anything."""
+def _recreate(main: Path, path: Path, at_tip: bool) -> tuple[wt.Worktree, list[str], list[str]]:
+    """Check the worktree out again; what may be lost, one sentence each, if anything.
+
+    Last, the sentences among those that need the user (`Notice.warning`).
+    """
     found = _evidence(main, path)
     if (aside := _set_aside(path)) is not None:
         found.leftovers.append(str(aside))
@@ -179,7 +192,12 @@ def _recreate(main: Path, path: Path, at_tip: bool) -> tuple[wt.Worktree, list[s
     if _registration(main, path) is not None:
         # Only this one: `git worktree prune` would destroy what is known of others.
         wt._git(main, "worktree", "remove", "--force", str(path))
-    lost = []
+    lost, serious = [], []
+
+    def tell_user(sentence: str) -> None:
+        lost.append(sentence)
+        serious.append(sentence)
+
     # What the mainline has is started afresh, unless a turn is relying on what it read.
     mainline = []
     with contextlib.suppress(wt.WorktreeError):  # The mainline is on no branch.
@@ -199,17 +217,19 @@ def _recreate(main: Path, path: Path, at_tip: bool) -> tuple[wt.Worktree, list[s
                 "are not in it."
             )
         elif wt._commits_past(main, found.tip, held) != 0:
-            lost.append(f"Its last commit was {found.tip[:12]}, which {branch} does not contain.")
+            tell_user(f"Its last commit was {found.tip[:12]}, which {branch} does not contain.")
     else:
         start = found.tip if known and (at_tip or not merged) else None
         created, problem = _check_out(main, path.name, start)
         if not known:
-            lost.append(
+            # A commit that is gone is a loss; one never heard of is most likely a tidied branch.
+            say = tell_user if found.tip else lost.append
+            say(
                 "Its branch was gone too: any commits not merged into the main branch "
                 "are not in it."
             )
     if problem:
-        lost.append(f"Git reported a problem checking it out ({problem}).")
+        tell_user(f"Git reported a problem checking it out ({problem}).")
     if not found.verified:
         lost.append(
             "Files that were not committed (edits and new files) may be lost; "
@@ -225,14 +245,14 @@ def _recreate(main: Path, path: Path, at_tip: bool) -> tuple[wt.Worktree, list[s
         ):
             lost.append("What had been staged with `git add` was restored.")
         else:
-            lost.append(f"What had been staged with `git add` is in git tree {found.staged}.")
+            tell_user(f"What had been staged with `git add` is in git tree {found.staged}.")
     if found.conflicted:
-        lost.append("A merge with unresolved conflicts was under way, and was not restored.")
+        tell_user("A merge with unresolved conflicts was under way, and was not restored.")
     for leftover in found.leftovers:
-        lost.append(f"Files still in the old folder were moved to {leftover}.")
+        tell_user(f"Files still in the old folder were moved to {leftover}.")
     if found.ignored:
         log.warning("%s: ignored paths not restored: %s", path, ", ".join(found.ignored))
-    return created, lost
+    return created, lost, serious
 
 
 def _settle_present(main: Path, path: Path) -> None:
@@ -310,7 +330,7 @@ def restore(path: Path, owners=(), stream=None, *, at_tip: bool = False) -> str 
     failure keeps the checkout, which tools can still run in.
 
     Waits for a removal under way, and raises `WorktreeBusy` if that takes too
-    long. Returns what the user should know, or None: nothing was recreated
+    long. Returns what the model should know, or None: nothing was recreated
     (see `workspace_present`), or it was and nothing was lost. The same text
     waits in the worktree for `take_notice`.
     """
@@ -324,7 +344,7 @@ def restore(path: Path, owners=(), stream=None, *, at_tip: bool = False) -> str 
                     _settle_present(main, path)
                 return None
             try:
-                created, lost = _recreate(main, path, at_tip)
+                created, lost, serious = _recreate(main, path, at_tip)
                 for owner in dict.fromkeys(filter(None, owners)):
                     wt.claim(created, owner)
                 head = (wt.head_commit(path) or "")[:12]
@@ -338,7 +358,7 @@ def restore(path: Path, owners=(), stream=None, *, at_tip: bool = False) -> str 
                 log.warning("%s", notice)
                 if lost:
                     # Before the setup, which can take minutes and be cut short.
-                    _leave_notice(path, notice)
+                    _leave_notice(path, notice, _warning(serious))
             except (wt.WorktreeError, OSError) as error:
                 log.warning("could not recreate %s: %s", path, error)
                 return None
@@ -350,38 +370,47 @@ def restore(path: Path, owners=(), stream=None, *, at_tip: bool = False) -> str 
         wt.run_setup(created, stream=stream)
     except (wt.WorktreeError, OSError) as error:
         failure = f"The setup of the recreated worktree {path} failed ({error})."
-        _leave_notice(path, failure)
+        _leave_notice(path, failure, f"Worktree setup failed ({error}).")
         return f"{notice} {failure}" if lost else failure
     return notice if lost else None
 
 
-def _leave_notice(path: Path, text: str) -> None:
+def _warning(serious: list[str]) -> str:
+    return " ".join(["Worktree recreated.", *serious]) if serious else ""
+
+
+def _leave_notice(path: Path, text: str, warning: str) -> None:
     if admin := admin_dir(path):
         with (admin / NOTICE_FILE).open("a") as file:
-            file.write(json.dumps({"time": time.time(), "text": text}) + "\n")
+            file.write(json.dumps({"time": time.time(), "text": text, "warning": warning}) + "\n")
 
 
-def take_notice(path: Path, session: str = "", since: float = 0) -> str:
-    """What `restore` left at `path` (perhaps in another process) for `session`, once; else "".
+def take_notice(path: Path, session: str = "", since: float = 0) -> Notice | None:
+    """What `restore` left at `path` (perhaps in another process) for `session`, once.
 
     Sessions can share a worktree, a fork with its original, and each may have
     lost files, so each hears it. Notices older than `since`, when the
     session was created, are not about its files.
     """
     if not is_session_path(path) or (admin := admin_dir(path)) is None:
-        return ""
+        return None
     try:
         lines = (admin / NOTICE_FILE).read_text().splitlines()
     except OSError:
-        return ""
+        return None
     told = admin / f"{NOTICE_FILE}-told-{session}"
     try:
         heard = int(told.read_text())
     except OSError, ValueError:
         heard = 0
     if heard >= len(lines):
-        return ""
+        return None
     with contextlib.suppress(OSError):
         told.write_text(str(len(lines)))
     notices = [json.loads(line) for line in lines[heard:]]
-    return " ".join(notice["text"] for notice in notices if notice["time"] >= since)
+    notices = [notice for notice in notices if notice["time"] >= since]
+    if not notices:
+        return None
+    # Left by an older pcode, a notice has no `warning`.
+    warnings = [notice["warning"] for notice in notices if notice.get("warning")]
+    return Notice(" ".join(notice["text"] for notice in notices), " ".join(warnings))

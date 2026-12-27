@@ -124,7 +124,7 @@ def test_continue_recreates_a_deleted_session_worktree(repo, tmp_path, monkeypat
     assert created.path.is_dir()
     assert worktree.owners_of(worktree.describe(created.path)) == {identity}
     # The forced removal checked nothing, so the first turn says files may be lost.
-    assert "may be lost" in worktree_recovery.take_notice(created.path)
+    assert "may be lost" in worktree_recovery.take_notice(created.path).text
 
 
 def test_continue_without_any_surviving_directory_says_where_to_go(tmp_path, monkeypatch, capsys):
