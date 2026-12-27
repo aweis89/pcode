@@ -105,6 +105,10 @@ TOKEN_SECONDS = 1.0
 START_SECONDS = 300.0
 # Switching to a model builds its agent, which can mean a first import of its SDK.
 TUNE_SECONDS = 60.0
+# How often a phone that stays connected is noted as seen.
+SEEN_SECONDS = 60.0
+# A phone answers a ping only after what was sent before it, which can be a long conversation.
+PONG_SECONDS = 60.0
 
 
 def token_path() -> Path:
@@ -127,6 +131,31 @@ def load_token() -> str:
     with os.fdopen(descriptor, "w") as file:
         file.write(token)
     return token
+
+
+def _phones_path() -> Path:
+    return token_path().with_name("mobile-phones.json")
+
+
+def phones() -> dict:
+    """How many connections phones have now, and when one last did (0 for never). The count
+    is only right while a server runs."""
+    try:
+        saved = json.loads(_phones_path().read_text())
+        return {"connected": int(saved["connected"]), "last_seen": float(saved["last_seen"])}
+    except OSError, ValueError, KeyError, TypeError:
+        return {"connected": 0, "last_seen": 0.0}
+
+
+def record_phones(connected: int, *, seen: bool = True) -> None:
+    last_seen = time.time() if seen else phones()["last_seen"]
+    path = _phones_path()
+    new = path.with_name(f"{path.name}.new")
+    try:
+        new.write_text(json.dumps({"connected": connected, "last_seen": last_seen}))
+        new.replace(path)  # Whole: the Mac's Settings may be reading it.
+    except OSError:
+        logger.exception("Could not note the connected phones")
 
 
 def list_projects() -> list[dict]:
@@ -707,9 +736,13 @@ class _Connection:
 
 @contextlib.asynccontextmanager
 async def listen(
-    token: str | Callable[[], str], port: int = DEFAULT_PORT, keeper: _Keeper | None = None
+    token: str | Callable[[], str],
+    port: int = DEFAULT_PORT,
+    keeper: _Keeper | None = None,
+    on_phones: Callable[[int], None] = lambda connected: None,
 ):
-    """The server, as an async context manager. A `token` that can change is a function."""
+    """The server, as an async context manager. A `token` that can change is a function.
+    `on_phones` is told how many connections there are whenever that changes."""
     from websockets.asyncio.server import serve
 
     def current() -> str:
@@ -726,12 +759,21 @@ async def listen(
 
     keeper, index = keeper or _Keeper(), SessionIndex()
 
+    connected = 0
+
     async def handle(socket) -> None:
-        with contextlib.suppress(ConnectionClosed):
-            await _Connection(socket, keeper, index).run()
+        nonlocal connected
+        connected += 1
+        on_phones(connected)
+        try:
+            with contextlib.suppress(ConnectionClosed):
+                await _Connection(socket, keeper, index).run()
+        finally:
+            connected -= 1
+            on_phones(connected)
 
     # `origins=[None]` refuses web pages: a browser always says where it is from.
-    options = {"process_request": authorize, "origins": [None]}
+    options = {"process_request": authorize, "origins": [None], "ping_timeout": PONG_SECONDS}
     try:
         async with serve(handle, "127.0.0.1", port, **options) as server:
             watching = asyncio.create_task(_drop_old_phones(server, current))
@@ -757,6 +799,14 @@ async def _drop_old_phones(server, token: Callable[[], str]) -> None:
             await asyncio.gather(*(phone.close() for phone in server.connections))
 
 
+async def _note_phones(server) -> None:
+    """Keep the time right for when this is killed with a phone connected."""
+    while True:
+        await asyncio.sleep(SEEN_SECONDS)
+        if server.connections:
+            record_phones(len(server.connections))
+
+
 def computer_name() -> str:
     """What the user calls this Mac."""
     try:
@@ -772,7 +822,13 @@ def computer_name() -> str:
 async def _serve(port: int, service: bool = False) -> None:
     keeper = _Keeper()
     load_token()
-    async with listen(load_token, port, keeper) as server:
+    # Settings shows the service's phones, not those of one run beside it on another port.
+    note = record_phones if port == DEFAULT_PORT else lambda connected: None
+    async with listen(load_token, port, keeper, note) as server:
+        if port == DEFAULT_PORT:
+            # A server that was killed left its count behind.
+            record_phones(0, seen=False)
+            noting = asyncio.create_task(_note_phones(server))  # noqa: F841 (kept alive)
         print(f"Serving pcode sessions on ws://127.0.0.1:{port}")
         print(f"The app's token is in {token_path()}", flush=True)
         if not service:

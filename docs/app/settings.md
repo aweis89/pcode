@@ -128,7 +128,9 @@ Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the 
 
 **Settings > Phone** lets the Pcode iPhone app follow your sessions, message them and start new ones. Turn on **Phone access** and it keeps working in the background, also after you restart your Mac. A short checklist says what is missing, such as Tailscale being off.
 
-Click **Show QR Code** and point your iPhone's camera at it to connect. Whoever has a connected phone can run commands on your Mac, so keep the code to yourself. If you lose a phone, **Reset Access** disconnects all of them until they scan a new code.
+Click **Show QR Code** and point your iPhone's camera at it to connect. Whoever has a connected phone can run commands on your Mac, so keep the code to yourself. If you lose a phone, **Reset Access** disconnects all of them until they scan a new code. While the tab is open, **Phones** shows whether one is connected now, or when one last was.
+
+In the iPhone app, the mark beside your computer's name says whether you can control it right now: a green dot means it is connected and what you see is up to date. If it stops answering, the app says so within about half a minute, grays out what it last received and keeps trying. Tap the name to see all your computers, when each was last seen, and to **Ping** one or switch to it. The app can't wake a sleeping Mac, so turn on [**Keep Mac awake**](sessions.md) on one you want to reach from elsewhere.
 
 The iPhone app isn't in the App Store yet; for now you [build it from source](https://github.com/aweis89/pcode/blob/master/dev/ios.md).
 
