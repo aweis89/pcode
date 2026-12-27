@@ -118,8 +118,13 @@ and put it in its answer. Click the video to play it, or see
 
 > Add the sign-up form, then record yourself signing up with it.
 
+- **Sharp enough to read:** it shows the app's windows at full Retina resolution,
+  not the empty display around them.
 - **You can follow along:** each click, key press and scroll is marked on the
-  video, since the agent has no visible pointer.
+  video, since the agent has no visible pointer. Keys and typed text are named in
+  a strip under the app, so they never cover it.
+- **It keeps up:** the picture follows a window that moves. If the app opens more
+  than fits, it zooms out to show all of it, and back in afterwards.
 - **No waiting:** stretches where nothing on screen changes are cut.
 - **Only the session's own apps are in it**, never your screens or another
   session's apps.

@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import AVFoundation
 import CoreMedia
@@ -92,9 +93,15 @@ struct GUIRecording: Equatable {
 final class GUIRecordingWriter {
     static let framesPerSecond = 15.0
     private static let markLife: TimeInterval = 1.2
+    /// In the agent's pixels.
+    private static let captionStrip: CGFloat = 36
 
     let file: URL
-    private let size: CGSize
+    private var shot: GUIRecordingShot
+    /// Pixels for one of the agent's, which the marks are sized in.
+    private let unit: CGFloat
+    /// The picture, with a strip for captions under it: there they never hide the app.
+    let size: CGSize
     private let writer: AVAssetWriter
     private let input: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
@@ -110,16 +117,18 @@ final class GUIRecordingWriter {
     /// The file can't be written any more, such as on a full disk.
     var failed: Bool { writer.status == .failed }
 
-    init(file: URL, size: CGSize = VirtualDisplayGeometry.agentSize) throws {
+    init(file: URL, shot: GUIRecordingShot) throws {
         self.file = file
-        self.size = size
+        self.shot = shot
+        unit = shot.display.width / VirtualDisplayGeometry.agentSize.width
+        size = CGSize(width: shot.size.width, height: shot.size.height + GUIRecordingShot.even(Self.captionStrip * unit))
         writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
         // Starts playing before it has fully loaded, wherever it gets attached.
         writer.shouldOptimizeForNetworkUse = true
         input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 2_500_000],
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: Self.bitRate(for: size)],
         ])
         input.expectsMediaDataInRealTime = true
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
@@ -135,6 +144,18 @@ final class GUIRecordingWriter {
         writer.startSession(atSourceTime: .zero)
     }
 
+    /// The most the encoder may spend on average. A screen mostly stands still and takes far
+    /// less; the cap keeps five minutes of constant motion under 300 MB.
+    static func bitRate(for size: CGSize) -> Int { min(8_000_000, max(2_000_000, Int(size.width * size.height * 2))) }
+
+    /// Keep `windows` (points on the display) in the picture.
+    func follow(_ windows: [CGRect]) {
+        let before = shot
+        shot.follow(windows)
+        if shot != before { changed = true }
+    }
+
+    /// `buffer` is the whole display.
     func push(_ buffer: CVPixelBuffer) {
         frame = buffer
         changed = true
@@ -208,17 +229,18 @@ final class GUIRecordingWriter {
             CVPixelBufferUnlockBaseAddress(source, .readOnly)
         }
         guard let from = CVPixelBufferGetBaseAddress(source), let to = CVPixelBufferGetBaseAddress(output) else { return }
-        let fromRow = CVPixelBufferGetBytesPerRow(source), toRow = CVPixelBufferGetBytesPerRow(output)
-        let rows = CVPixelBufferGetHeight(output)
-        let kept = min(rows, CVPixelBufferGetHeight(source))
-        for row in 0..<kept { memcpy(to + row * toRow, from + row * fromRow, min(fromRow, toRow)) }
-        if kept < rows { memset(to + kept * toRow, 0, (rows - kept) * toRow) }
+        let toRow = CVPixelBufferGetBytesPerRow(output)
+        // Opaque black, wherever the picture doesn't reach.
+        var black: UInt32 = 0xFF00_0000
+        memset_pattern4(to, &black, toRow * CVPixelBufferGetHeight(output))
+        copy(from, rowBytes: CVPixelBufferGetBytesPerRow(source),
+             size: CGSize(width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source)), to: to, rowBytes: toRow)
         guard !marks.isEmpty, let context = CGContext(
             data: to, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: toRow,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return }
-        // Top-left origin, like the agent's coordinates.
+        // Top-left origin, like the display's coordinates.
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
         NSGraphicsContext.saveGraphicsState()
@@ -229,36 +251,67 @@ final class GUIRecordingWriter {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    /// The part of the display showing, pixel for pixel when it fits.
+    private func copy(
+        _ from: UnsafeMutableRawPointer, rowBytes fromRow: Int, size source: CGSize, to: UnsafeMutableRawPointer, rowBytes toRow: Int
+    ) {
+        let part = shot.crop.intersection(CGRect(origin: .zero, size: source))
+        guard !part.isEmpty else { return }
+        let first = from + Int(part.minY) * fromRow + Int(part.minX) * 4
+        let corner = shot.place(part.origin), end = shot.place(CGPoint(x: part.maxX, y: part.maxY))
+        let x = Int(corner.x.rounded()), y = Int(corner.y.rounded())
+        let width = min(Int(end.x.rounded()), Int(shot.size.width)) - x, height = min(Int(end.y.rounded()), Int(shot.size.height)) - y
+        guard width > 0, height > 0 else { return }
+        let target = to + y * toRow + x * 4
+        if width == Int(part.width), height == Int(part.height) {
+            for row in 0..<height { memcpy(target + row * toRow, first + row * fromRow, width * 4) }
+            return
+        }
+        var input = vImage_Buffer(
+            data: first, height: vImagePixelCount(part.height), width: vImagePixelCount(part.width), rowBytes: fromRow)
+        var output = vImage_Buffer(
+            data: target, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: toRow)
+        vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(kvImageNoFlags))
+    }
+
     private func draw(_ mark: GUIRecordingMark, progress: Double, in context: CGContext) {
         let fade = 1 - max(0, progress - 0.6) / 0.4
         switch mark {
         case .click(let point), .scroll(let point):
+            let center = shot.place(CGPoint(x: point.x * unit, y: point.y * unit))
+            func circle(_ radius: CGFloat) -> CGRect {
+                CGRect(x: center.x, y: center.y, width: 0, height: 0).insetBy(dx: -radius * unit, dy: -radius * unit)
+            }
             let color = NSColor.systemOrange
-            let radius = 10 + 18 * min(1, progress * 2.5)
             context.setFillColor(color.withAlphaComponent(0.35 * fade).cgColor)
-            context.fillEllipse(in: CGRect(x: point.x - 9, y: point.y - 9, width: 18, height: 18))
+            context.fillEllipse(in: circle(9))
             context.setStrokeColor(color.withAlphaComponent(0.95 * fade).cgColor)
-            context.setLineWidth(3)
-            context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            context.setLineWidth(3 * unit)
+            context.strokeEllipse(in: circle(10 + 18 * min(1, progress * 2.5)))
             if case .scroll = mark { caption("Scroll", fade: fade) }
         case .caption(let text):
             caption(text, fade: fade)
         }
     }
 
-    /// A pill at the bottom of the picture.
+    /// A pill in the strip under the picture, smaller if it would be wider than that.
     private func caption(_ text: String, fade: Double) {
-        let string = NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 20, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(fade),
-        ])
-        let bounds = string.size()
-        let pill = CGRect(
-            x: (size.width - bounds.width) / 2 - 16, y: size.height - bounds.height - 44,
-            width: bounds.width + 32, height: bounds.height + 14)
-        NSColor.black.withAlphaComponent(0.78 * fade).setFill()
+        func string(_ points: CGFloat) -> NSAttributedString {
+            NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: points, weight: .medium),
+                .foregroundColor: NSColor.white.withAlphaComponent(fade),
+            ])
+        }
+        let inset = 12 * unit, room = size.width - 4 * unit - inset * 2
+        let full = 17 * unit
+        let line = string(full * min(1, room / string(full).size().width))
+        let bounds = line.size()
+        let strip = CGRect(x: 0, y: shot.size.height, width: size.width, height: size.height - shot.size.height)
+        let pill = CGRect(x: strip.midX, y: strip.midY, width: 0, height: 0)
+            .insetBy(dx: -bounds.width / 2 - inset, dy: -strip.height / 2 + 2 * unit)
+        NSColor(white: 0.22, alpha: fade).setFill()
         NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
-        string.draw(at: CGPoint(x: pill.minX + 16, y: pill.minY + 7))
+        line.draw(at: CGPoint(x: pill.minX + inset, y: strip.midY - bounds.height / 2))
     }
 }
 
@@ -290,9 +343,10 @@ final class GUIRecorder: ObservableObject {
         }
     }
 
-    static func start(displayID: CGDirectDisplayID, scope: GUICaptureScope) async throws -> GUIRecorder {
+    /// `windows` are the ones to show, in global points.
+    static func start(displayID: CGDirectDisplayID, scope: GUICaptureScope, windows: [CGRect]) async throws -> GUIRecorder {
         let (filter, shown) = try await VirtualDisplayCapture.filter(for: displayID, scope: scope)
-        let capture = try Capture(file: GUIRecording.newFile(), filter: filter, displayID: displayID)
+        let capture = try Capture(file: GUIRecording.newFile(), filter: filter, displayID: displayID, windows: windows)
         do { try await capture.start() } catch {
             await capture.discard()
             throw error
@@ -305,7 +359,8 @@ final class GUIRecorder: ObservableObject {
     /// Follow the session's apps: one that starts later is in the video, one that left isn't.
     /// Called every second, so an app the system doesn't list yet, or an update that
     /// failed, gets another try.
-    func follow(_ current: GUICaptureScope) {
+    func follow(_ current: GUICaptureScope, windows: [CGRect]) {
+        if isRecording { capture.follow(windows) }
         wanted = current
         guard isRecording, !updating, current != shown, !current.isEmpty else { return }
         updating = true
@@ -344,21 +399,30 @@ final class GUIRecorder: ObservableObject {
         private var ended = false
         private var endedNote: String?
         private var onEnd: ((String) -> Void)?
+        private let displayID: CGDirectDisplayID
         var file: URL { writer.file }
 
-        init(file: URL, filter: SCContentFilter, displayID: CGDirectDisplayID) throws {
-            writer = try GUIRecordingWriter(file: file)
+        init(file: URL, filter: SCContentFilter, displayID: CGDirectDisplayID, windows: [CGRect]) throws {
+            self.displayID = displayID
+            // All of the display at its own pixels, cropped as it is written: a stream's crop
+            // changes some frames after it is asked to, and a mark would land beside its place.
+            let mode = CGDisplayCopyDisplayMode(displayID)
+            let pixels = CGSize(width: mode?.pixelWidth ?? 3840, height: mode?.pixelHeight ?? 2160)
+            let scale = mode.map { CGFloat($0.pixelWidth) / CGFloat(max(1, $0.width)) } ?? 2
+            writer = try GUIRecordingWriter(file: file, shot: GUIRecordingShot(
+                display: pixels, scale: scale, windows: Self.local(windows, on: displayID)))
             super.init()
             let config = SCStreamConfiguration()
-            config.width = Int(VirtualDisplayGeometry.agentSize.width)
-            config.height = Int(VirtualDisplayGeometry.agentSize.height)
+            config.width = Int(pixels.width)
+            config.height = Int(pixels.height)
+            config.captureResolution = .best
             config.sourceRect = VirtualDisplayCapture.wholeDisplay(displayID)
             config.scalesToFit = true
             config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(GUIRecordingWriter.framesPerSecond))
             config.pixelFormat = kCVPixelFormatType_32BGRA
             config.colorSpaceName = CGColorSpace.sRGB
             config.showsCursor = false
-            config.queueDepth = 5  // The writer keeps the newest one.
+            config.queueDepth = 4  // The writer keeps the newest one, and each is 32 MB.
             stream = SCStream(filter: filter, configuration: config, delegate: self)
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         }
@@ -382,6 +446,17 @@ final class GUIRecorder: ObservableObject {
             queue.async { [self] in
                 if let endedNote { body(endedNote) } else { onEnd = body }
             }
+        }
+
+        /// `windows` in global points.
+        func follow(_ windows: [CGRect]) {
+            let local = Self.local(windows, on: displayID)
+            queue.async { if !self.ended { self.writer.follow(local) } }
+        }
+
+        private static func local(_ windows: [CGRect], on displayID: CGDirectDisplayID) -> [CGRect] {
+            let origin = CGDisplayBounds(displayID).origin
+            return windows.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }
         }
 
         func mark(_ mark: GUIRecordingMark) { queue.async { if !self.ended { self.writer.mark(mark) } } }

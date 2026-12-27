@@ -10,9 +10,18 @@ struct GUISandboxRecordingTests {
         FileManager.default.temporaryDirectory.appendingPathComponent("gui-test-\(UUID().uuidString).mp4")
     }
 
+    /// The virtual display's pixels, two to a point.
+    private static let display = CGSize(width: 3840, height: 2160)
+    /// A phone-shaped window, in points.
+    private static let phone = CGRect(x: 100, y: 60, width: 400, height: 860)
+
+    private static func writer(_ file: URL, windows: [CGRect] = [phone]) throws -> GUIRecordingWriter {
+        try GUIRecordingWriter(file: file, shot: GUIRecordingShot(display: display, scale: 2, windows: windows))
+    }
+
     private static func frame(gray: UInt8) throws -> CVPixelBuffer {
         var made: CVPixelBuffer?
-        let size = VirtualDisplayGeometry.agentSize
+        let size = display
         CVPixelBufferCreate(nil, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, nil, &made)
         let buffer = try #require(made)
         CVPixelBufferLockBaseAddress(buffer, [])
@@ -66,9 +75,10 @@ struct GUISandboxRecordingTests {
     @Test func framesAndMarksBecomeAPlayablePrivateVideo() async throws {
         let file = Self.file()
         defer { try? FileManager.default.removeItem(at: file) }
-        let writer = try GUIRecordingWriter(file: file)
+        let writer = try Self.writer(file)
         writer.push(try Self.frame(gray: 40))
         try await Self.run(writer, from: 0, for: 1)
+        // In the agent's space: 300, 200 there is 800, 533 on the display.
         writer.mark(.click(CGPoint(x: 300, y: 200)))
         writer.mark(.caption("⌘S"))
         try await Self.run(writer, from: 1, for: 30)
@@ -80,7 +90,8 @@ struct GUISandboxRecordingTests {
 
         let asset = AVURLAsset(url: file)
         #expect(abs(try await asset.load(.duration).seconds - seconds) < 0.1)
-        #expect(MarkdownImage.naturalSize(file) == VirtualDisplayGeometry.agentSize)
+        // The window and its margin at the display's own pixels, and a strip for captions.
+        #expect(MarkdownImage.naturalSize(file) == CGSize(width: 864, height: 1784 + 96))
         #expect(MarkdownImage.thumbnail(file) != nil)
 
         try await Self.expectPlaysOverItsStill(file)
@@ -105,19 +116,91 @@ struct GUISandboxRecordingTests {
         #expect(mode == 0o600)
 
         // The click shows where it landed (measured from the top), soon after it happened.
-        let marked = try await Self.color(of: file, at: 1.3, x: 300, y: 200)
+        let marked = try await Self.color(of: file, at: 1.3, x: 632, y: 445)
         #expect(marked.redComponent > marked.blueComponent + 0.15)
-        let mirrored = try await Self.color(of: file, at: 1.3, x: 300, y: 810 - 200)
+        let mirrored = try await Self.color(of: file, at: 1.3, x: 632, y: 1784 - 445)
         #expect(abs(mirrored.redComponent - mirrored.blueComponent) < 0.05)
+        // Its ring is as much bigger as the picture is: 2.67 pixels to one of the agent's.
+        let ring = try await Self.color(of: file, at: 1.9, x: 632 + 74, y: 445)
+        #expect(ring.redComponent > ring.blueComponent + 0.3)
+        // The caption is under the app, not on it.
+        #expect(try await Self.color(of: file, at: 1.3, x: 432, y: 1784 + 10).redComponent > 0.12)
+        #expect(abs(try await Self.color(of: file, at: 1.3, x: 432, y: 1784 - 20).redComponent - 0.16) < 0.05)
         // It is gone again before the picture changes, and the last picture is kept.
-        let cleared = try await Self.color(of: file, at: 2.6, x: 300, y: 200)
+        let cleared = try await Self.color(of: file, at: 2.6, x: 632, y: 445)
         #expect(abs(cleared.redComponent - cleared.blueComponent) < 0.05)
         #expect(try await Self.color(of: file, at: seconds - 0.2, x: 700, y: 400).redComponent > 0.6)
     }
 
+    @Test func theShotIsTheWindowsAtTheDisplaysOwnPixels() {
+        let shot = GUIRecordingShot(display: Self.display, scale: 2, windows: [Self.phone])
+        #expect(shot.crop == CGRect(x: 168, y: 88, width: 864, height: 1784))
+        #expect(shot.size == shot.crop.size)
+        #expect(shot.place(CGPoint(x: 800, y: 533)) == CGPoint(x: 632, y: 445))
+        // Two windows: both, and what is between them.
+        let two = GUIRecordingShot(display: Self.display, scale: 2, windows: [Self.phone, CGRect(x: 900, y: 100, width: 301, height: 201)])
+        #expect(two.crop.contains(CGRect(x: 200, y: 120, width: 800, height: 1720)))
+        #expect(two.crop.contains(CGRect(x: 1800, y: 200, width: 602, height: 402)))
+        // The encoder needs even sizes, whatever the windows' are, and nothing past the display.
+        for width in [1.0, 333.3, 500.5, 1919, 5000] {
+            let odd = GUIRecordingShot(display: Self.display, scale: 2, windows: [CGRect(x: 11.5, y: 7, width: width, height: width / 2)])
+            #expect(Int(odd.size.width) % 2 == 0 && Int(odd.size.height) % 2 == 0)
+            #expect(odd.size.width >= 480 && odd.size.width <= 3840 && odd.size.height >= 320 && odd.size.height <= 2160)
+        }
+        // With no window up yet, or only one on another screen, everything.
+        for windows in [[], [CGRect(x: -900, y: 0, width: 400, height: 400)]] {
+            #expect(GUIRecordingShot(display: Self.display, scale: 2, windows: windows).size == Self.display)
+        }
+    }
+
+    @Test func theShotFollowsWindowsWithoutChangingSize() {
+        var shot = GUIRecordingShot(display: Self.display, scale: 2, windows: [Self.phone])
+        let start = shot
+        // Smaller, or gone for a moment: nothing moves.
+        shot.follow([Self.phone.insetBy(dx: 40, dy: 40)])
+        shot.follow([])
+        #expect(shot == start)
+        // Moved: the same size, somewhere else.
+        shot.follow([Self.phone.offsetBy(dx: 700, dy: 20)])
+        #expect(shot.size == start.size && shot.crop.size == start.size)
+        #expect(shot.crop.contains(CGRect(x: 1600, y: 160, width: 800, height: 1720)))
+        // A second window that doesn't fit beside it: both, smaller, with the shape kept.
+        let wide = CGRect(x: 900, y: 100, width: 900, height: 600)
+        shot.follow([Self.phone, wide])
+        #expect(shot.size == start.size)
+        #expect(shot.crop.contains(CGRect(x: 200, y: 120, width: 3400, height: 1720)))
+        #expect(abs(shot.crop.width / shot.crop.height - shot.size.width / shot.size.height) < 0.001)
+        let corner = shot.place(CGPoint(x: shot.crop.maxX, y: shot.crop.maxY))
+        #expect(abs(corner.x - shot.size.width) < 0.01 && abs(corner.y - shot.size.height) < 0.01)
+        // It closes: back to every pixel.
+        shot.follow([Self.phone])
+        #expect(shot.crop.size == start.size)
+    }
+
+    @Test func aWindowThatMovesMidRecordingTakesThePictureAndItsMarksAlong() async throws {
+        let file = Self.file()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let writer = try Self.writer(file)
+        writer.push(try Self.frame(gray: 120))
+        try await Self.run(writer, from: 0, for: 1)
+        // Off the right edge of where it was, then so big it has to shrink.
+        writer.follow([Self.phone.offsetBy(dx: 1000, dy: 0)])
+        writer.mark(.click(CGPoint(x: 975, y: 200)))  // 2600, 533: 600 into the window.
+        try await Self.run(writer, from: 1, for: 3)
+        writer.follow([CGRect(x: 0, y: 0, width: 1920, height: 1080)])
+        try await Self.run(writer, from: 4, for: 1)
+        let seconds = try #require(await writer.finish())
+        #expect(MarkdownImage.naturalSize(file) == CGSize(width: 864, height: 1880))
+        let marked = try await Self.color(of: file, at: 1.3, x: 432, y: 445)
+        #expect(marked.redComponent > marked.blueComponent + 0.15)
+        // The whole display fits the width, with nothing above and below it.
+        #expect(try await Self.color(of: file, at: seconds - 0.2, x: 432, y: 892).redComponent > 0.3)
+        #expect(try await Self.color(of: file, at: seconds - 0.2, x: 432, y: 60).redComponent < 0.1)
+    }
+
     @Test func anEmptyRecordingLeavesNoFile() async throws {
         let file = Self.file()
-        let writer = try GUIRecordingWriter(file: file)
+        let writer = try Self.writer(file)
         try await Self.run(writer, from: 0, for: 1)
         #expect(await writer.finish() == nil)
         #expect(!FileManager.default.fileExists(atPath: file.path))
@@ -142,8 +225,8 @@ struct GUISandboxRecordingTests {
     /// The player went under the still at first: sound, and a picture that never moved.
     @MainActor private static func expectPlaysOverItsStill(_ file: URL) async throws {
         let button = MarkdownImageButton(preview: .init(
-            file: file, extent: .size(VirtualDisplayGeometry.agentSize)))
-        button.frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+            file: file, extent: .size(CGSize(width: 864, height: 1880))))
+        button.frame = CGRect(origin: .zero, size: button.preview.size(fitting: 640))
         let window = NSWindow(contentRect: button.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView?.addSubview(button)
         for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
@@ -201,7 +284,7 @@ struct GUISandboxRecordingTests {
     @Test func ticksTooCloseTogetherKeepTheFileAndTheLastFrame() async throws {
         let file = Self.file()
         defer { try? FileManager.default.removeItem(at: file) }
-        let writer = try GUIRecordingWriter(file: file)
+        let writer = try Self.writer(file)
         writer.push(try Self.frame(gray: 40))
         try await Self.run(writer, from: 0, for: 1)
         // Closer than one step of the video's clock, and the last thing that happens.
@@ -221,7 +304,7 @@ struct GUISandboxRecordingTests {
         let session = sandbox.session("s", directory: "/tmp")
         session.admit(pid, name: "App", simulator: true)  // Never quit by the sandbox.
         let file = file()
-        let capture = try GUIRecorder.Capture(file: file, filter: SCContentFilter(), displayID: 0)
+        let capture = try GUIRecorder.Capture(file: file, filter: SCContentFilter(), displayID: 0, windows: [])
         capture.feed(try frame(gray: 40))
         session.recorder = GUIRecorder(capture: capture, displayID: 0, shown: GUICaptureScope(pids: [pid]))
         return (sandbox, session, file)

@@ -114,6 +114,23 @@ newest frame only when it changed or a mark is animating, and `GUIRecordingClock
 stops video time after 1.5 s of stillness. A blinking caret counts as a change, so
 a focused text field isn't cut.
 
+The stream always captures the whole display at its own pixels (3840x2160) and
+the writer crops each frame to the session's windows (`GUIRecordingShot`).
+Changing the stream's own `sourceRect` would be cheaper, but frames in flight
+keep the old one and don't say so, which puts marks in the wrong place. The crop
+is only a crop: what may be seen at all is still the filter's job, including Device
+Hub's one bound window.
+
+A file's size can't change, so it comes from the windows there are at the start.
+Once a second (`follow`) the crop moves when they leave it, and grows, drawn
+smaller, while they don't fit. The agent's space stays 1440x810: marks arrive in it
+and are placed and sized on the way out. Captions have a strip of their own under the
+picture.
+
+Measured on one 289x650 point phone window for 13 s, against the old 1440x810
+recording of the whole display: 642x1460 pixels, 1.2 MB instead of 0.2 MB, 2.1% of a
+core instead of 1.6%. Bit rate is capped at 8 Mbit/s.
+
 A recording ends once: `gui_record stop`, pause, take over, the last app closing or
 quitting, the session ending, a capture error, or the 5 minute video / 30 minute
 wall limit. `GUISandboxSession.forget` covers every way the last app can go.

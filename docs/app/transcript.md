@@ -92,7 +92,7 @@ Ask the agent to show you a mockup, a chart, a recording or a clip it cut, and i
 | --- | --- | --- |
 | Images | PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, BMP | The picture; animated ones move |
 | Drawings | SVG | The drawing, on a plain background if its lines would be hard to see |
-| Video | MP4, M4V, MOV | A still with its length; click to play it there |
+| Video | MP4, M4V, MOV | A still with its controls underneath; click to play it there |
 | Sound | MP3, M4A, AAC, WAV, AIFF, FLAC, CAF | A card; click to play it there |
 | Documents | PDF | The first page, with the page count |
 | Anything else | WebM, spreadsheets and so on | A card that opens in Quick Look |
@@ -103,6 +103,7 @@ Point at one for its buttons:
 
 - **Expand in answer** grows it to the width of the text, and again to shrink it.
 - **Open large view** shows it over the dimmed conversation. Clicking a picture or a document does the same. Pinch, double-click or press `+` and `-` to zoom, `0` to fit it again, and `←` and `→` for the answer's other files (in a clip they step through its frames). `Esc`, or a click outside it, closes the view.
+- A video's controls sit under the picture, never on it: play, the position, and where there is room, speed and sound. Click the picture or press `Space` to pause, and use `←` and `→` for single frames.
 - **More** has Copy, Share and Show in Finder. You can also drag it from the answer into another app.
 
 Pictures the agent looked at while it worked, such as a file it read or a screenshot of its browser, show as small thumbnails on their tool rows. Click one to see what the agent saw. (Not with Antigravity or Grok models, whose own apps run the tools.)
