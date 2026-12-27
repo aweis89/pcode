@@ -1,4 +1,4 @@
-"""Create or clone a project directory for Conductor's `create_project` tool.
+"""Create or clone a project directory, for Conductor's `create_project` and Pcode.app.
 
 Pcode never stores or manages git credentials here: clones run the machine's own
 `git` (or `gh` for `owner/repo` shorthand) with prompts disabled, so whatever
@@ -9,13 +9,17 @@ hanging on a password prompt nobody can answer.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import signal
 import subprocess
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from pcode.worktree import WORKTREES_DIR, head_commit
 
 DEFAULT_PROJECTS_DIR = "~/Projects"
 CLONE_TIMEOUT_SECONDS = 300.0
@@ -46,6 +50,9 @@ _AUTH_MARKERS = (
 )
 # Never a project: system roots, plus (below) `~/Library` and dot-directories in home.
 _SYSTEM_DIRS = tuple(Path(p) for p in ("/bin", "/etc", "/sbin", "/System", "/usr", "/Library"))
+
+# What an otherwise empty project folder may hold.
+_NOT_CONTENT = {".git", ".DS_Store", WORKTREES_DIR}
 
 
 class ProjectError(Exception):
@@ -356,17 +363,24 @@ def _cleanup(target: Path, existed: bool, created_root: Path | None) -> None:
 
 
 def _start_git(target: Path) -> str:
-    """`git init` the empty `target` with an empty first commit; a note if that commit failed.
+    """Give `target` a git repository with a commit, or a note on why it has no commit.
 
     Without a commit there is nothing to start a session's worktree from. It is
     pcode's own and empty, so the user's commit hooks and signing prompts are skipped.
+    Files already there are the user's to commit: worktrees made from an empty
+    commit would lack them.
     """
-    try:
-        result = _run(["git", "init", "-q", str(target)], timeout=30)
-    except FileNotFoundError:
-        raise ProjectError("`git` is not installed or not on PATH.") from None
-    if result.returncode != 0:
-        raise ProjectError(f"git init failed: {(result.stderr or result.stdout).strip()}")
+    if not _is_git_repo(target):
+        try:
+            result = _run(["git", "init", "-q", str(target)], timeout=30)
+        except FileNotFoundError:
+            raise ProjectError("`git` is not installed or not on PATH.") from None
+        if result.returncode != 0:
+            raise ProjectError(f"git init failed: {(result.stderr or result.stdout).strip()}")
+    if head_commit(target) is not None:
+        return ""
+    if any(child.name not in _NOT_CONTENT for child in target.iterdir()):
+        return "Git is ready. New sessions can use worktrees once you commit the files here."
     reason = _first_commit(target)
     if not reason:
         return ""
@@ -397,6 +411,34 @@ def _first_commit(target: Path) -> str:
     except (OSError, subprocess.TimeoutExpired) as error:
         return str(error)
     return (result.stderr or result.stdout).strip() if result.returncode else ""
+
+
+def init_project(path: str) -> ProjectResult:
+    """Set up `path` for sessions, creating the folder if needed; its files are left alone."""
+    target, display = resolve_target(path, "", "", "")
+    _check_location(target, ())
+    if target.exists() and not target.is_dir():
+        raise ProjectError(f"{target} exists and is not a directory.")
+    already_existed = target.is_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    note = _start_git(target)
+    return ProjectResult(
+        display, str(target), git_initialized=True, already_existed=already_existed, note=note
+    )
+
+
+def main(arguments: list[str]) -> int:
+    """`pcode --project-init PATH`, which Pcode.app runs: one JSON line, or why it failed."""
+    if len(arguments) != 1:
+        print("usage: pcode --project-init PATH", file=sys.stderr)
+        return 2
+    try:
+        result = init_project(arguments[0])
+    except (ProjectError, OSError, subprocess.TimeoutExpired) as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(json.dumps(result.as_dict()))
+    return 0
 
 
 def create_project(

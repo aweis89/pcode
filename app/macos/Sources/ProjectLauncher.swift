@@ -44,6 +44,7 @@ final class PickerKeyMonitor: ObservableObject {
 /// when no session is open, or as a floating ⌘⇧N overlay over an active session.
 ///
 /// - Fuzzy-filters known projects, or lists filesystem subdirectories when typing `/` or `~/`.
+/// - A name or path that doesn't exist yet offers to create it, with git set up (`ProjectSetup`).
 /// - `Tab` completes filesystem paths (and drills into a selected project's subdirectories).
 /// - `↩` starts a new session in the selected project.
 /// - `⌘↩` pins/adds the selected project to the sidebar without starting a session.
@@ -69,8 +70,23 @@ struct ProjectLauncher: View {
     @State private var statusIcon = "pin.fill"
     @State private var statusClearWork: DispatchWorkItem?
     @FocusState private var searchFocused: Bool
+    /// After "New Project…": the field names a project instead of filtering them.
+    @State private var isNaming = false
+    @State private var isCreating = false
 
     private var filteredCandidates: [DirectoryCandidate] {
+        let matches = isNaming ? [] : matchingCandidates
+        guard !query.isEmpty,
+              let typed = ProjectSetup.candidate(query: query, parent: newProjectParent, listed: matches)
+        else { return matches }
+        return matches + [typed]
+    }
+
+    private var newProjectParent: String {
+        ProjectSetup.defaultParent(projects: workspace.pickerCandidates.map(\.path))
+    }
+
+    private var matchingCandidates: [DirectoryCandidate] {
         let base = workspace.pickerCandidates
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return base }
@@ -140,7 +156,7 @@ struct ProjectLauncher: View {
                         Text("Open a project")
                             .font(.title2.weight(.semibold))
                             .foregroundStyle(.primary)
-                        Text("Press ↩ to start a session, type a path with Tab completion, or drop a folder here.")
+                        Text("Press ↩ to start a session, type a name to create a project, or drop a folder here.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -193,9 +209,9 @@ struct ProjectLauncher: View {
     private func launcherCard(items: [DirectoryCandidate], activeIndex: Int) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: isNaming ? "folder.badge.plus" : "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Filter projects or type a path…", text: $query)
+                TextField(isNaming ? "New project name" : "Filter projects, or type a name or path…", text: $query)
                     .textFieldStyle(.plain)
                     .font(.body)
                     .focused($searchFocused)
@@ -224,10 +240,12 @@ struct ProjectLauncher: View {
 
             if items.isEmpty {
                 VStack(spacing: 6) {
-                    Text("No matching projects")
+                    Text(isNaming ? "Name the project, then press ↩" : "No matching projects")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Text("Type a path like ~/p/app (Tab to complete) or click Browse….")
+                    Text(isNaming
+                        ? "It's created in \(Paths.abbreviate(newProjectParent)) with git set up. Type a path to put it elsewhere."
+                        : "Type a path like ~/p/app (Tab to complete) or click Browse….")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -281,6 +299,15 @@ struct ProjectLauncher: View {
                     }
                 }
                 Spacer(minLength: 8)
+                Button(action: startNaming) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                        Text("New Project…")
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .disabled(isCreating)
                 Button {
                     browseFromPicker()
                 } label: {
@@ -320,6 +347,31 @@ struct ProjectLauncher: View {
         .onTapGesture { searchFocused = true }
     }
 
+    private func startNaming() {
+        isNaming = true
+        query = ""
+        searchFocused = true
+    }
+
+    private func create(_ item: DirectoryCandidate, then open: @escaping () -> Void) {
+        guard !isCreating else { return }
+        isCreating = true
+        showStatus("Creating \(item.name)…", icon: "folder.badge.plus", seconds: nil)
+        ProjectSetup.run(item.path) { result in
+            isCreating = false
+            switch result {
+            case .success:
+                showStatus("Created \(item.name)", icon: "checkmark")
+                isNaming = false
+                query = ""
+                open()
+            case .failure(let error):
+                showStatus(error.message, icon: "exclamationmark.triangle", seconds: 8)
+                searchFocused = true
+            }
+        }
+    }
+
     private func browseFromPicker() {
         workspace.browseForFolder(startSession: true) {
             searchFocused = true
@@ -327,7 +379,7 @@ struct ProjectLauncher: View {
     }
 
     private func candidateRow(_ item: DirectoryCandidate, isSelected: Bool) -> some View {
-        let showPinButton = (isSelected || hoveredID == item.id) && !item.isPinned
+        let showPinButton = (isSelected || hoveredID == item.id) && !item.isPinned && !item.isNew
         return HStack(spacing: 10) {
             Image(systemName: item.isRawPath ? "folder.badge.plus" : "folder.fill")
                 .font(.system(size: 13))
@@ -336,7 +388,7 @@ struct ProjectLauncher: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
-                    Text(item.name)
+                    Text(item.isNew ? "Create “\(item.name)”" : item.name)
                         .font(.body.weight(.medium))
                         .lineLimit(1)
                     if item.isCurrent {
@@ -378,7 +430,7 @@ struct ProjectLauncher: View {
             }
 
             if item.isRawPath {
-                Text("Open path")
+                Text(item.isNew ? "New project" : "Open path")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -403,6 +455,12 @@ struct ProjectLauncher: View {
     }
 
     private func selectCandidate(_ item: DirectoryCandidate) {
+        guard !item.isNew else {
+            return create(item) {
+                guard workspace.addFolder(item.path) else { return }
+                workspace.newSession(directory: item.path, fromPicker: true)
+            }
+        }
         guard addProject(item) else { return }
         workspace.newSession(directory: item.path, fromPicker: true)
     }
@@ -433,28 +491,30 @@ struct ProjectLauncher: View {
     }
 
     private func pinCandidate(_ item: DirectoryCandidate) {
+        guard !item.isNew else { return create(item) { workspace.addFolder(item.path) } }
         if addProject(item) {
             showStatus("Pinned \(item.name) to sidebar")
         }
         searchFocused = true
     }
 
-    private func showStatus(_ message: String, icon: String = "pin.fill") {
+    private func showStatus(_ message: String, icon: String = "pin.fill", seconds: TimeInterval? = 2) {
         statusClearWork?.cancel()
         statusIcon = icon
         statusBanner = message
+        guard let seconds else { return }
         let work = DispatchWorkItem {
             statusBanner = nil
             statusClearWork = nil
         }
         statusClearWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     private func completePath() {
         let items = filteredCandidates
         let idx = items.isEmpty ? 0 : min(selectedIndex, items.count - 1)
-        let selectedPath = items.indices.contains(idx) ? items[idx].path : nil
+        let selectedPath = items.indices.contains(idx) && !items[idx].isNew ? items[idx].path : nil
         guard let result = PathCompleter.complete(query: query, selectedPath: selectedPath) else {
             searchFocused = true
             return
@@ -526,6 +586,10 @@ struct ProjectLauncher: View {
             if !query.isEmpty {
                 query = ""
                 searchFocused = true
+                return nil
+            }
+            if isNaming {
+                isNaming = false
                 return nil
             }
             if mode == .overlay {

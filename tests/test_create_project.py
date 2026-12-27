@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from pathlib import Path
@@ -94,6 +95,35 @@ def test_local_project_is_created_and_git_initialized(
     plain = create_project(path=str(tmp_path / "plain"), init_git=False)
     assert plain.name == "plain" and not plain.git_initialized
     assert not (tmp_path / "plain" / ".git").exists()
+
+
+def test_init_project_sets_up_git_without_committing_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+    new = tmp_path / "new"
+    assert project_create.main([str(new)]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == str(new)
+    assert worktree.can_branch(new)
+
+    unborn = tmp_path / "unborn"
+    git("init", "-q", str(unborn))
+    (unborn / ".worktrees").mkdir()
+    assert not project_create.init_project(str(unborn)).note
+    assert worktree.can_branch(unborn)
+    project_create.init_project(str(unborn))
+    assert git("rev-list", "--count", "HEAD", cwd=unborn) == "1"
+
+    files = tmp_path / "files"
+    files.mkdir()
+    (files / "notes.txt").write_text("hi")
+    assert "once you commit" in project_create.init_project(str(files)).note
+    assert (files / ".git").is_dir() and not worktree.can_branch(files)
+
+    assert project_create.main([str(files / "notes.txt")]) == 1
+    assert "not a directory" in capsys.readouterr().err
 
 
 def test_project_without_a_git_identity_is_still_created(

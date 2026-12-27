@@ -163,7 +163,7 @@ enum ForkWorkspaceProbe {
         return count > 0 ? .dirtyGit(changedFiles: count) : .cleanGit
     }
 
-    private static func runGit(_ args: [String], in directory: String) -> (status: Int32, stdout: String) {
+    static func runGit(_ args: [String], in directory: String) -> (status: Int32, stdout: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["-C", directory] + args

@@ -263,6 +263,41 @@ struct SidebarTests {
         #expect(SidebarRowFacts.displayTitle(paneTitle: normalizedPrefix, savedLabel: fullWithWhitespace) == normalizedFull)
     }
 
+    @Test func launcherOffersToCreateMissingProjects() throws {
+        let fm = FileManager.default
+        let root = Paths.normalize(fm.temporaryDirectory.appendingPathComponent("new-project-\(UUID().uuidString)").path)
+        try fm.createDirectory(atPath: root + "/known", withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: root) }
+
+        let new = try #require(ProjectSetup.candidate(query: "fresh app", parent: root, listed: []))
+        #expect(new.isNew)
+        #expect(new.path == root + "/fresh app")
+        #expect(ProjectSetup.candidate(query: root + "/fresh", parent: "/", listed: [])?.isNew == true)
+        // A folder already there opens; one the list has isn't offered twice.
+        let known = try #require(ProjectSetup.candidate(query: "known", parent: root, listed: []))
+        #expect(!known.isNew)
+        #expect(ProjectSetup.candidate(query: "known", parent: root, listed: [known]) == nil)
+        for bad in ["", " ", ".hidden", "a/b", "git@host:x", root + "/missing/child"] {
+            #expect(ProjectSetup.candidate(query: bad, parent: root, listed: []) == nil)
+        }
+    }
+
+    @Test func newProjectsGoWhereMostProjectsAre() {
+        let projects = ["/u/me/p/a", "/u/me/p/b", "/u/me/x/c", "/u/me/.config/d", "/opt/e"]
+        #expect(ProjectSetup.defaultParent(projects: projects, preferences: [:], home: "/u/me") == "/u/me/p")
+        #expect(ProjectSetup.defaultParent(projects: [], preferences: [:], home: "/u/me") == "/u/me/Projects")
+        #expect(ProjectSetup.defaultParent(
+            projects: projects, preferences: ["default_projects_dir": "/w"], home: "/u/me") == "/w")
+    }
+
+    @Test func projectSetupReadsTheLastLine() throws {
+        #expect(try ProjectSetup.outcome(status: 0, output: "hello\n{\"path\": \"/p\"}\n").get() == "")
+        #expect(try ProjectSetup.outcome(status: 0, output: "{\"note\": \"n\"}").get() == "n")
+        #expect(throws: ProjectSetup.Failure.self) {
+            try ProjectSetup.outcome(status: 1, output: "refused\n").get()
+        }
+    }
+
     @Test func pathCompleterDetectsAndCompletesTildeAndAbsolutePaths() throws {
         let fm = FileManager.default
         let fakeHome = fm.temporaryDirectory.appendingPathComponent("pcode-path-test-\(UUID().uuidString)")
