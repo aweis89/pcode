@@ -1,0 +1,83 @@
+import SwiftUI
+
+/// A message on its way to a session, shown in the conversation from the moment it is sent.
+struct Outgoing: Identifiable, Equatable {
+    enum State: Equatable {
+        /// For the ones before it, or for a connection.
+        case waiting
+        case sending
+        /// The Mac has it, and is about to show it in the conversation.
+        case sent
+        case failed(String)
+    }
+
+    let id = UUID()
+    let text: String
+    let files: [Attachment]
+    /// The computer it is for: another can be connected by the time it goes.
+    let server: UUID?
+    var state = State.waiting
+    /// What went to the Mac, with its files named, and how often the conversation had it before.
+    var message: String?
+    var shownBefore = 0
+
+    /// Whether the conversation shows it by now, so that it isn't there twice.
+    func isShown(in transcript: Transcript?) -> Bool {
+        guard let message, let transcript else { return false }
+        return transcript.count(of: message) > shownBefore
+    }
+}
+
+extension Transcript {
+    /// How many of its messages, waiting ones too, say `message`.
+    func count(of message: String) -> Int {
+        let said = rows.lazy.filter { $0.kind == "prompt" }.map(\.text) + queued
+        let wanted = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return said.count { $0.trimmingCharacters(in: .whitespacesAndNewlines) == wanted }
+    }
+}
+
+/// A message not in the conversation yet, with what is keeping it.
+struct OutgoingBubble: View {
+    let item: Outgoing
+    let isConnected: Bool
+    let retry: () -> Void
+    let edit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if !item.files.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(item.files.prefix(4)) { AttachmentTile(file: $0) }
+                    if item.files.count > 4 {
+                        Text("+\(item.files.count - 4)").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .opacity(isFailed ? 1 : 0.6)
+            }
+            if !item.text.isEmpty { PromptBubble(text: item.text).opacity(isFailed ? 1 : 0.6) }
+            Group {
+                if case .failed(let problem) = item.state {
+                    Label("Not sent. \(problem)", systemImage: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.trailing)
+                    HStack(spacing: 20) {
+                        Button("Edit", action: edit)
+                        Button("Try Again", action: retry).fontWeight(.semibold)
+                    }
+                    .frame(minHeight: 32)
+                } else if item.state == .waiting, !isConnected {
+                    Text("Sends when connected").foregroundStyle(.secondary)
+                    Button("Edit", action: edit).frame(minHeight: 32)
+                } else {
+                    Text("Sending").foregroundStyle(.secondary).accessibilityIdentifier("sending")
+                }
+            }
+            .font(.caption)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.top, 14)
+    }
+
+    private var isFailed: Bool { if case .failed = item.state { true } else { false } }
+}

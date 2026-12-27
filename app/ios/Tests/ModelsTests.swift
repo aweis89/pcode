@@ -412,11 +412,75 @@ struct ModelsTests {
         #expect(AttachButton.picture(on: board)?.name == "Pasted image.png")
     }
 
-    @MainActor @Test func onlyWhatWasTypedSinceIsLeftOnceAMessageIsSent() {
-        #expect(Gateway.rest(of: "Fix this", after: "Fix this") == "")
-        #expect(Gateway.rest(of: "Fix this and that", after: "Fix this") == "and that")
-        #expect(Gateway.rest(of: "Something else", after: "Fix this") == "Something else")
-        #expect(Gateway.rest(of: "Look here", after: "") == "Look here")
+    private func changes(_ state: String, pulls: String = "") throws -> Changes {
+        guard case .changes(_, let changes) = try decode("""
+            {"type": "changes", "session": "s", "added": 1240, "removed": 8, "count": 3, "state": "\(state)",
+             "base": "main", "pulls": [\(pulls)],
+             "files": [{"id": "f", "path": "src/a.py", "kind": "added", "added": 4, "removed": 0}]}
+            """) else { throw CancellationError() }
+        return changes
+    }
+
+    private func pull(_ state: String, checks: String = "", own: Bool = true) -> String {
+        """
+        {"repo": "o/r", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix",
+         "state": "\(state)", "draft": false, "checks": "\(checks)", "own": \(own)}
+        """
+    }
+
+    @Test func whereChangesStandIsWhatPcodeAppSays() throws {
+        #expect(try changes("merged").status(isWorking: false)?.text == "Merged into main")
+        #expect(try changes("").status(isWorking: false) == nil)
+        // The branch's pull request says more, but not of what isn't committed.
+        let open = pull("OPEN", checks: "failed")
+        #expect(try changes("unmerged", pulls: open).status(isWorking: false)?.text == "#7 checks failed")
+        #expect(try changes("uncommitted", pulls: open).status(isWorking: false)?.text == "Uncommitted changes")
+        // One it only made says nothing of these changes.
+        #expect(try changes("unmerged", pulls: pull("MERGED", own: false)).status(isWorking: false)?.tone == .neutral)
+        // While it works, files are uncommitted all the time, and a merge is of what came before.
+        #expect(try changes("uncommitted").status(isWorking: true) == nil)
+        #expect(try changes("uncommitted", pulls: pull("MERGED")).status(isWorking: true) == nil)
+        #expect(try changes("unmerged").status(isWorking: true) == nil)
+        #expect(try changes("merged").status(isWorking: true)?.tone == .good)
+        #expect([999, 1240, 9940, 9960, 12_600].map(Changes.compact) == ["999", "1.2k", "9.9k", "10k", "13k"])
+    }
+
+    @Test func aDiffIsReadByLine() throws {
+        let lines = DiffLine.lines("rename from a\n@@ -161,7 +162,7 @@ def f():\n x\n--- y\n+字\n\n@@ -1 +1 @@\n-a")
+        #expect(lines.map(\.kind) == [.note, .hunk, .context, .removed, .added, .context, .hunk, .removed])
+        #expect(lines[1].text == "Line 162  def f():" && lines[6].text == "Line 1")
+        #expect(lines[4].columns == 3)
+        #expect(DiffLine.lines("").isEmpty)
+        #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "patch": "@@", "cut": true}"#)
+            == .done(tag: "t", error: "", session: nil, diff: .init(patch: "@@", cut: true)))
+    }
+
+    @MainActor @Test func aMessageLeavesTheBoxAtOnceAndCanBeTakenBack() throws {
+        let gateway = Gateway(machines: Machines(defaults: try #require(UserDefaults(suiteName: UUID().uuidString))))
+        gateway.drafts["s"] = "first"
+        gateway.sendDraft(to: "s")
+        gateway.drafts["s"] = "second"
+        gateway.sendDraft(to: "s")
+        // With no connection both wait, in order.
+        #expect(gateway.drafts["s"] == "")
+        #expect(gateway.outgoing(to: "s").map(\.text) == ["first", "second"])
+        #expect(gateway.outgoing(to: "s").allSatisfy { $0.state == .waiting })
+        gateway.drafts["s"] = "typed since"
+        gateway.edit(gateway.outgoing(to: "s")[0], to: "s")
+        #expect(gateway.drafts["s"] == "first\n\ntyped since")
+        #expect(gateway.outgoing(to: "s").map(\.text) == ["second"])
+    }
+
+    @Test func aSentMessageIsNotShownTwice() throws {
+        var item = Outgoing(text: "again", files: [], server: nil)
+        var transcript = Transcript(session: "s")
+        transcript.apply(try decode(#"{"type": "transcript", "session": "s", "truncated": false, "rows": [{"id": "r0", "kind": "prompt", "text": "again"}]}"#))
+        #expect(!item.isShown(in: transcript))
+        (item.message, item.shownBefore) = ("again\n", transcript.count(of: "again\n"))
+        // Said before, so that one is not it.
+        #expect(item.shownBefore == 1 && !item.isShown(in: transcript))
+        transcript.apply(try decode(#"{"type": "status", "session": "s", "working": true, "queued": ["again"]}"#))
+        #expect(item.isShown(in: transcript) && !item.isShown(in: nil))
     }
 
     @Test func aMacSaysWhetherItTakesFiles() throws {

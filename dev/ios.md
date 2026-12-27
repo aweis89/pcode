@@ -1,7 +1,7 @@
 # iPhone app
 
 Status (2026-12-27): it lists every session in the Status view's groups, follows one
-live, changes its model and effort, sends it messages with pictures and files, stops it and starts new ones, on any computer it was told
+live, changes its model and effort, sends it messages with pictures and files, shows what it changed and whether that is merged, stops it and starts new ones, on any computer it was told
 about, in the simulator or on an iPhone.
 
 ```
@@ -104,6 +104,20 @@ relay that needs more than the bearer token also needs a change to the link and 
   does: no session or host needs to know. The app shows such paths as "Image 1" or the
   file's name (`SentMessage`). Photos are made smaller on the phone, which also drops where
   they were taken; screenshots go as they are. `hello`'s `upload_limit` says a Mac takes files.
+- **Send never waits.** The message leaves the box for `Gateway.outbox` and shows as a faded
+  bubble until the conversation has it. One at a time per session, so they arrive in order;
+  with no connection they wait for the next one. A connection lost while a file goes up starts
+  that message over, but one lost after the message itself went out is "Not sent", since the
+  Mac may have it. The outbox is in memory, as drafts are: closing the app loses it.
+- **What a session changed** (`mobile_changes.py`) is worked out in Python as Pcode.app does in
+  Swift: Git's record of the session's worktrees (`changes.json`), which outlives the merge,
+  then the edit events for files anywhere else. Change one side's rules and change the other's
+  (`RecordedChanges.swift`, `WorkGlance`). Only the open session is looked at, and GitHub is
+  asked only about it. Git runs only in the session's own project: in a folder macOS guards, such
+  as `~/Documents`, it hangs until someone answers a question on the Mac.
+- **A diff is asked for by a listed file's id,** never a path, and is each commit's part in turn,
+  then what is uncommitted. It stops at 1,000 lines or 128 KB. Long lines scroll sideways, or
+  wrap from a button. No comments, staging or merging: a phone is for checking what was done.
 - **A call is one step** however often pcode sends its start, which it does each time what a
   worker is doing changes. The same step several times in a row is listed once, with a count.
 - **A new session starts as a pane in Pcode.app does** (`pcode --host --spawn-only`,
@@ -149,4 +163,4 @@ relay that needs more than the bearer token also needs a change to the link and 
 3. Push notifications (needs a paid developer account).
 4. A stop that does nothing once the turn is over: tapped just too late, it now
    cancels a side question running beside it, as Ctrl+C does.
-5. Earlier history, diffs.
+5. Earlier history.

@@ -87,12 +87,19 @@ enum ServerMessage: Decodable, Equatable {
     /// The answer to a request; `error` is empty when the session took it. Starting one
     /// also gives its id.
     /// For the end of an upload, `file` is how a message's text names it.
-    case done(tag: String, error: String, session: String?, file: String? = nil)
+    case done(tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil)
+    case changes(session: String, Changes)
     case unknown
+
+    /// A file's diff, `cut` when there is more of it.
+    struct Diff: Equatable {
+        let patch: String
+        let cut: Bool
+    }
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
-        case models, efforts, choice, effort, file
+        case models, efforts, choice, effort, file, patch, cut
         case uploadLimit = "upload_limit"
     }
 
@@ -136,7 +143,13 @@ enum ServerMessage: Decodable, Equatable {
                 tag: try values.decode(String.self, forKey: .tag),
                 error: try values.decode(String.self, forKey: .error),
                 session: try values.decodeIfPresent(String.self, forKey: .session),
-                file: try values.decodeIfPresent(String.self, forKey: .file))
+                file: try values.decodeIfPresent(String.self, forKey: .file),
+                diff: try values.decodeIfPresent(String.self, forKey: .patch).map {
+                    Diff(patch: $0, cut: try values.decodeIfPresent(Bool.self, forKey: .cut) ?? false)
+                })
+        case "changes":
+            self = .changes(
+                session: try values.decode(String.self, forKey: .session), try Changes(from: decoder))
         case "ended":
             self = .ended(
                 session: try values.decode(String.self, forKey: .session),
@@ -158,6 +171,8 @@ struct Transcript: Equatable {
     private(set) var queued: [String] = []
     /// Nil until the Mac says, and with a pcode too old to.
     private(set) var choice: ModelChoice?
+    /// Nil until the Mac says, and with a pcode too old to.
+    private(set) var changes: Changes?
     /// Why it stopped updating, once it has.
     private(set) var ended: String?
 
@@ -184,6 +199,8 @@ struct Transcript: Equatable {
             self.queued = queued
         case .model(session, let choice):
             self.choice = choice
+        case .changes(session, let changes):
+            self.changes = changes
         case .ended(session, let message):
             ended = message
             isWorking = false
