@@ -1,0 +1,186 @@
+"""`pcode mobile`: sessions and transcripts as the iPhone app receives them."""
+
+import asyncio
+import json
+import stat
+
+import pytest
+from test_session_host import Script, start_host, stop_host
+from test_session_host import host_dir as host_dir
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from pcode import mobile
+from pcode.mobile import Transcript
+from pcode.rpc import encode
+from pcode.runtime import Message, TextDelta, ToolStarted, ToolSummary
+
+
+def event(value) -> tuple:
+    return "turn_event", [encode(value)], {}
+
+
+def shown(transcript: Transcript) -> list[tuple]:
+    return [(row["kind"], row["text"], row.get("state")) for row in transcript.rows]
+
+
+def test_streamed_text_becomes_one_answer_row_and_only_changes_are_taken():
+    transcript = Transcript()
+    transcript.call("turn_started", ["hi"], {"echo": True})
+    transcript.call(*event(TextDelta("Hel")))
+    assert [row["kind"] for row in transcript.take_changed()] == ["prompt", "answer"]
+    transcript.call(*event(TextDelta("lo")))
+    transcript.call(*event(Message("Hello")))
+    assert [row["text"] for row in transcript.take_changed()] == ["Hello"]
+    assert transcript.take_changed() == []
+    assert shown(transcript) == [("prompt", "hi", None), ("answer", "Hello", "done")]
+
+
+def test_tools_settle_by_call_and_a_workers_own_calls_are_left_out():
+    transcript = Transcript()
+    transcript.call(*event(ToolStarted("shell", "ls", "c1", purpose="listing files")))
+    transcript.call(*event(ToolStarted("grep", "x", "c1:1", parent_call_id="c1")))
+    transcript.call(*event(ToolStarted("shell", "sleep", "c2")))
+    transcript.call(*event(ToolSummary("shell", "ls", failed=True, call_id="c1")))
+    transcript.call("cancelled", [], {})
+    transcript.call("after_turn", ["cancelled"], {})
+    assert shown(transcript) == [
+        ("tool", "listing files", "failed"),
+        ("tool", "sleep", "stopped"),
+        ("note", "Stopped", "stopped"),
+    ]
+
+
+def test_history_keeps_merged_side_questions_and_skips_prompts_the_user_did_not_write():
+    transcript = Transcript()
+    records = [
+        {"kind": "turn_started", "run_id": "a", "prompt": "real"},
+        {"kind": "Message", "run_id": "a", "markdown": "answer"},
+        {"kind": "turn_completed", "run_id": "a"},
+        {"kind": "turn_started", "run_id": "b", "prompt": "aside", "aside": True},
+        {"kind": "Message", "run_id": "b", "markdown": "side answer"},
+        {"kind": "turn_started", "run_id": "c", "prompt": "job done", "source": "job"},
+        {"kind": "turn_failed", "run_id": "c", "error": {"message": "overloaded"}},
+        {"kind": "turn_failed", "run_id": "c", "error": {"type": "TimeoutError", "message": ""}},
+    ]
+    assert transcript.call("history", [records], {}) is True
+    assert shown(transcript) == [
+        ("prompt", "real", None),
+        ("answer", "answer", "done"),
+        ("prompt", "aside", None),
+        ("answer", "side answer", "done"),
+        ("note", "overloaded", "failed"),
+        ("note", "TimeoutError", "failed"),
+    ]
+
+
+def test_a_note_while_text_streams_does_not_split_the_answer():
+    transcript = Transcript()
+    transcript.call(*event(TextDelta("Hello ")))
+    transcript.call("note", ["by the way"], {})
+    transcript.call(*event(TextDelta("world")))
+    transcript.call(*event(Message("Hello world")))
+    assert shown(transcript) == [("answer", "Hello world", "done"), ("note", "by the way", "done")]
+
+
+def test_a_job_ending_after_its_row_was_trimmed_sends_nothing():
+    transcript = Transcript()
+    transcript.call(*event(ToolStarted("shell", "old", "c1")))
+    transcript.call(*event(ToolStarted("shell", "new", "c2")))
+    assert transcript.trim(1) is True and transcript.trim(1) is False
+    transcript.take_changed()
+    transcript.call(*event(ToolSummary("shell", "old", call_id="c1")))
+    transcript.call(*event(ToolSummary("shell", "new", call_id="c2")))
+    assert [row["text"] for row in transcript.take_changed()] == ["new"]
+
+
+def test_token_is_private_and_stays_the_same(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    token = mobile.load_token()
+    assert len(token) >= 32 and mobile.load_token() == token
+    assert stat.S_IMODE(mobile.token_path().stat().st_mode) == 0o600
+
+
+async def receive(socket, kind: str) -> dict:
+    async with asyncio.timeout(10):
+        while (message := json.loads(await socket.recv()))["type"] != kind:
+            pass
+    return message
+
+
+def test_only_an_app_with_the_token_gets_in():
+    async def run():
+        async with mobile.listen("secret", 0) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            good = {"Authorization": "Bearer secret"}
+            with pytest.raises(InvalidStatus) as refused:
+                await connect(url)
+            assert refused.value.response.status_code == 401
+            with pytest.raises(InvalidStatus) as refused:
+                await connect(url, additional_headers={"Authorization": "Bearer nope"})
+            assert refused.value.response.status_code == 401
+            # A web page, even one that somehow knew the token.
+            with pytest.raises(InvalidStatus) as refused:
+                await connect(url, additional_headers=good, origin="https://example.com")
+            assert refused.value.response.status_code == 403
+            async with connect(url, additional_headers=good) as socket:
+                assert (await receive(socket, "hello"))["version"] == mobile.VERSION
+
+    asyncio.run(run())
+
+
+def test_a_failure_is_told_to_the_phone_instead_of_leaving_it_stale(
+    tmp_path, host_dir, monkeypatch
+):
+    async def broken(*args):
+        raise KeyError("text")
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        try:
+            async with mobile.listen("secret", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                headers = {"Authorization": "Bearer secret"}
+                monkeypatch.setattr(mobile._Connection, "_observe", broken)
+                async with connect(url, additional_headers=headers) as socket:
+                    await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
+                    assert "could not show" in (await receive(socket, "ended"))["message"]
+                monkeypatch.setattr(mobile._Connection, "_watch_sessions", broken)
+                async with connect(url, additional_headers=headers) as socket:
+                    with pytest.raises(ConnectionClosed):
+                        await receive(socket, "sessions")
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_a_phone_lists_sessions_and_follows_one_without_attaching(tmp_path, host_dir):
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        try:
+            async with mobile.listen("secret", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                async with connect(
+                    url, additional_headers={"Authorization": "Bearer secret"}
+                ) as socket:
+                    [session] = (await receive(socket, "sessions"))["sessions"]
+                    assert (session["id"], session["project"]) == ("aaaa1111", tmp_path.name)
+                    await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
+                    assert (await receive(socket, "transcript"))["rows"] == []
+                    host.emit("turn_started", ("hi",), {"echo": True})
+                    host.emit("turn_event", (Message("hello"),), {})
+                    texts = []
+                    while "hello" not in texts:
+                        rows = (await receive(socket, "rows"))["rows"]
+                        texts += [row["text"] for row in rows]
+                    assert texts == ["hi", "hello"]
+                    assert host.entry.attached == 0
+
+                    # Not a session: never used as a path.
+                    await socket.send(json.dumps({"type": "open", "session": "../evil"}))
+                    assert (await receive(socket, "ended"))["session"] == "../evil"
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
