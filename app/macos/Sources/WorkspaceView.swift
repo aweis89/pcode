@@ -240,10 +240,49 @@ private struct WorkspaceShortcutKeys: View {
     }
 }
 
-/// The content card's left edge, and whether it last moved for the sidebar.
-private struct CardEdge: Equatable {
-    let minX: CGFloat
+/// What the title bar lines up with below it, and whether the sidebar is there.
+private struct TitleAnchors: Equatable {
+    let cardMinX: CGFloat
+    let span: SessionTitles.Span?
     let sidebarOpen: Bool
+}
+
+private struct SidebarSlidingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The sidebar is sliding, which changes the content card's width on every frame.
+    var pcodeSidebarSliding: Bool {
+        get { self[SidebarSlidingKey.self] }
+        set { self[SidebarSlidingKey.self] = newValue }
+    }
+}
+
+/// Keeps a terminal at its old width until the sidebar has stopped, then resizes it once.
+/// Each resize signals the program inside, and some shells leave a stray prompt line for it.
+struct TerminalWidthHold: ViewModifier {
+    @Environment(\.pcodeSidebarSliding) private var sliding
+    @State private var settledWidth: CGFloat?
+
+    static func width(available: CGFloat, settled: CGFloat?, sliding: Bool) -> CGFloat {
+        sliding ? settled ?? available : available
+    }
+
+    func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            content
+                .frame(width: Self.width(available: proxy.size.width, settled: settledWidth, sliding: sliding),
+                       height: proxy.size.height)
+                .onChange(of: proxy.size.width, initial: true) { _, width in
+                    if !sliding { settledWidth = width }
+                }
+                .onChange(of: sliding) { _, sliding in
+                    if !sliding { settledWidth = proxy.size.width }
+                }
+        }
+        .clipped()
+    }
 }
 
 /// Moves a view's left edge frame by frame, on whole pixels so text stays sharp. `inset`
@@ -306,28 +345,28 @@ struct WorkspaceView: View {
     /// Where the sidebar and the card beside it sit, or are sliding to. Trails
     /// `sidebar.visible` by one main-queue hop (see `slideSidebar`).
     @State private var sidebarOpen: Bool
-    /// Keeps the sidebar on screen until it has finished sliding out.
-    @State private var sidebarMounted: Bool
+    /// The slide under way, if any. It keeps a closing sidebar mounted until it's out of sight.
+    @State private var sidebarSlide: UUID?
 
     init(workspace: Workspace, sidebar: SidebarAutoHide) {
         self.workspace = workspace
         self.sidebar = sidebar
         _sidebarOpen = State(initialValue: sidebar.visible)
-        _sidebarMounted = State(initialValue: sidebar.visible)
     }
 
     /// Slide the sidebar and the card together to match `sidebar.visible`, on the next
     /// main-queue turn: a sidebar mounted in this update pays for its first layout while
     /// parked off the edge, instead of using up the first frames of the slide.
     private func slideSidebar() {
-        if sidebar.visible { sidebarMounted = true }
         DispatchQueue.main.async {
             guard sidebarOpen != sidebar.visible else { return }
-            withAnimation(Motion.sidebar(reduceMotion: reduceMotion), completionCriteria: .removed) {
+            let slide = UUID()
+            withAnimation(Motion.sidebar(reduceMotion: reduceMotion)) {
                 sidebarOpen = sidebar.visible
+                sidebarSlide = slide
             } completion: {
-                // It may have been called back while it was sliding out.
-                if !sidebar.visible { sidebarMounted = false }
+                // Unless it has turned around, and a newer slide is on its way.
+                if sidebarSlide == slide { sidebarSlide = nil }
             }
         }
     }
@@ -344,7 +383,7 @@ struct WorkspaceView: View {
             detailWidth: windowWidth - detailMinX - ChromeStyle.panelOuterInset,
             leading: WindowTitleBarMetrics.leadingClearance(
                 windowInset: WindowTitleBar.windowInset(for: workspace),
-                sidebarVisible: sidebar.visible, tabCount: workspace.tabs().count),
+                sidebarVisible: sidebarOpen, tabCount: workspace.tabs().count),
             trailing: windowWidth - WindowTitleBarMetrics.trailingClearance(
                 sessionVisible: true,
                 hasQuickKeys: quickKeys.showsHints,
@@ -357,7 +396,8 @@ struct WorkspaceView: View {
     var body: some View {
         let titles = titleSpan.flatMap { workspace.sessionTitles(in: $0, controls: titleControlsAllowance) }
         VStack(spacing: 0) {
-            WindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan, cardMinX: cardMinX)
+            WindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan, cardMinX: cardMinX,
+                           sidebarOpen: sidebarOpen)
                 .background {
                     // Its own anchor: one view can't present two `.sheet(item:)`s.
                     Color.clear.sheet(
@@ -396,17 +436,20 @@ struct WorkspaceView: View {
                         // motion. That resizes the transcript on every frame, which it keeps
                         // cheap (`isWidthSettling`).
                         detailPane(titlesInTitleBar: titles != nil)
-                            .onChange(of: titleSpan(windowWidth: totalWidth, detailMinX: detailLeadingInset),
-                                      initial: true) { _, span in titleSpan = span }
-                            .onChange(of: CardEdge(minX: detailLeadingInset, sidebarOpen: sidebarOpen),
-                                      initial: true) { old, new in
-                                // The title follows a slide, but keeps up with a divider drag.
+                            .onChange(of: TitleAnchors(
+                                cardMinX: detailLeadingInset,
+                                span: titleSpan(windowWidth: totalWidth, detailMinX: detailLeadingInset),
+                                sidebarOpen: sidebarOpen
+                            ), initial: true) { old, new in
+                                // Titles follow a slide, but keep up with a divider drag.
                                 let slides = old.sidebarOpen != new.sidebarOpen
                                 withAnimation(slides ? Motion.sidebar(reduceMotion: reduceMotion) : nil) {
-                                    cardMinX = new.minX
+                                    cardMinX = new.cardMinX
+                                    titleSpan = new.span
                                 }
                             }
                             .environment(\.pcodeDetailCovered, searchFloats)
+                            .environment(\.pcodeSidebarSliding, sidebarSlide != nil)
                             .modifier(SwipeNavigationTransition(workspace: workspace))
                             .padding(.trailing, ChromeStyle.panelOuterInset)
                             // Outside the navigation clip so the drawer reaches the window edge.
@@ -444,7 +487,7 @@ struct WorkspaceView: View {
                         .zIndex(1)
 
                         ZStack(alignment: .leading) {
-                            if sidebarVisible || sidebarMounted {
+                            if sidebarVisible || sidebarOpen || sidebarSlide != nil {
                                 SidebarHost(
                                     workspace: workspace,
                                     ghostty: ghostty,
@@ -454,6 +497,7 @@ struct WorkspaceView: View {
                                 )
                                 .frame(width: panelWidth, height: geometry.size.height)
                                 .modifier(SlidingLeadingEdge(offset: sidebarOpen ? 0 : -panelWidth))
+                                .transition(.identity)
                             }
                         }
                         .frame(
@@ -1041,6 +1085,7 @@ private struct ShellInset: ViewModifier {
     func body(content: Content) -> some View {
         let surfaceColors = SurfaceColors(ghostty.config)
         content
+            .modifier(TerminalWidthHold())
             .padding(ShellDrawerLayout.surfaceInset)
             .background(surfaceColors.background.opacity(surfaceColors.backgroundOpacity))
     }

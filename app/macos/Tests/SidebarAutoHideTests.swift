@@ -92,6 +92,12 @@ final class SidebarAutoHideTests {
         #expect(SlidingLeadingEdge.snapped(103.3, scale: 1) == 103)
     }
 
+    @Test func terminalKeepsItsWidthUntilTheSidebarStops() {
+        #expect(TerminalWidthHold.width(available: 900, settled: 1100, sliding: true) == 1100)
+        #expect(TerminalWidthHold.width(available: 900, settled: 1100, sliding: false) == 900)
+        #expect(TerminalWidthHold.width(available: 900, settled: nil, sliding: true) == 900)
+    }
+
     @Test func loadsAndPersistsTheAutoHideSetting() {
         let (sidebar, _, defaults) = make(autoHide: true)
         #expect(sidebar.autoHide)
