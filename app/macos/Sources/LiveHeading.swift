@@ -389,7 +389,7 @@ final class TextFlow {
 /// A clock in the live heading or the Stop button, ticking without redrawing what is around it.
 struct LiveClockLabel: View {
     let startedAt: Date
-    var fontSize: CGFloat = 11
+    var fontSize: CGFloat = Typography.secondarySize
     var weight: NSFont.Weight = .regular
     var color: NSColor = .secondaryLabelColor
     let text: (TimeInterval) -> String?

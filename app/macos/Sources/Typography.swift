@@ -325,11 +325,12 @@ final class Typography: ObservableObject {
     /// Stored `proseFamily` value that selects the macOS system font (SF Pro). It is not a
     /// real family name, so it doubles as the label shown in the font picker.
     static let systemProseFamily = "System (SF Pro)"
-    static let defaultSize: Double = 15
+    static let defaultSize: Double = 16
+    static let secondarySize: CGFloat = 13
     static let minSize: Double = 11
     static let maxSize: Double = 22
     /// Transcript prose measure in average characters per line, for every session in every
-    /// window. The default fills ~680-720pt at 15pt Avenir in a single pane; a split's
+    /// window. A split's
     /// columns are narrower by their own width (`SessionSplit.comfortableCharacters`).
     static let defaultProseWidth: Double = 100
     static let minProseWidth: Double = 60
@@ -525,7 +526,7 @@ final class Typography: ObservableObject {
         willSet { if self === Self.shared { AppPalette.use(newValue) } }
         didSet {
             guard palette != oldValue else { return }
-            persistTheme(palette == .violet ? nil : palette.id, key: Keys.palette)
+            persistTheme(palette == .adaptive ? nil : palette.id, key: Keys.palette)
         }
     }
 
@@ -702,7 +703,7 @@ final class Typography: ObservableObject {
         windowAppearance = nil
         lightTheme = nil
         darkTheme = nil
-        palette = .violet
+        palette = .adaptive
         matchesModel = false
         proseColor = .defaultValue
         darkCanvas = .dark

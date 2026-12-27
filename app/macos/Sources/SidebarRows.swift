@@ -6,7 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// A turn running: a soft accent center dot with a thin orbiting arc, distinct
-/// in both color and motion from the settled idle and failed (`Color.red`) dots. Fills its frame; the center dot is 40% of it (~4.8pt in
+/// in both color and motion from the settled idle and failure marks. Fills its frame; the center dot is 40% of it (~4.8pt in
 /// a 12pt slot) so the orbiting arc reads cleanly.
 ///
 /// The arc says the turn is open; a solid center says updates are arriving. `quiet` hollows
@@ -407,7 +407,7 @@ struct HoverOverlayWidthKey: PreferenceKey {
 /// Status and Recent stack project and timing below the title. Folder rows stay single-line.
 ///
 /// The leading slot is the row's one status mark: the running spinner, the waiting or
-/// failed dot, a `notify_user` kind's glyph, the pin of a pinned session (in the accent
+/// failure mark, a `notify_user` kind's glyph, the pin of a pinned session (in the accent
 /// colour while unread), or the accent unread dot (`SidebarRowLayout.showsUnreadDot`). An
 /// unread row's title is full contrast; a read row is slightly dimmed. At rest the title
 /// reaches as far right as possible next to compact trailing metadata (age, and the pin
@@ -1269,7 +1269,7 @@ struct SidebarQuietForksRow: View {
 
 /// A session's conversation status: a turn running is an accent dot with an orbiting arc,
 /// a finished turn still waiting on a command is an hourglass,
-/// waiting on user input is amber, failed/incomplete is red, and idle draws nothing.
+/// waiting on user input uses the attention colour, failed/incomplete is a red cross, and idle draws nothing.
 /// Waiting on a `notify_user` flag draws that kind's glyph in its colour instead of the
 /// amber dot (question, blocked, incomplete), since a dot this small can't carry three
 /// colours apart and red already means a failed turn.
@@ -1301,7 +1301,7 @@ struct ActivityIndicator: View {
                 .help("Waiting for your input")
                 .accessibilityLabel("Waiting for input")
         case (.failed?, _):
-            Circle().fill(Color.pcodeError).frame(width: dotSize, height: dotSize)
+            SidebarFailureMark(compact: compact)
                 .help(failureHelp ?? "Failed or incomplete turn")
                 .accessibilityLabel(failureHelp ?? "Failed or incomplete turn")
         case (.idle?, _), (nil, _):
@@ -1316,5 +1316,16 @@ struct ActivityIndicator: View {
                     .accessibilityHidden(true)
             }
         }
+    }
+}
+
+/// Distinguish failures from waiting dots even when their colours look alike.
+struct SidebarFailureMark: View {
+    var compact = false
+
+    var body: some View {
+        Image(systemName: "xmark.circle.fill")
+            .font(.system(size: compact ? 9 : 10.5, weight: .semibold))
+            .foregroundStyle(Color.pcodeError)
     }
 }

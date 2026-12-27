@@ -219,7 +219,7 @@ struct ClosedSessionComposerTray: View {
                             .font(.system(size: 10 * scale, weight: .semibold))
                         if layout.access == .full {
                             Text(accessLabel)
-                                .font(.system(size: 10.5 * scale, weight: .medium))
+                                .font(.system(size: Typography.secondarySize * scale, weight: .medium))
                                 .lineLimit(1)
                         }
                     }
@@ -241,7 +241,7 @@ struct ClosedSessionComposerTray: View {
                     let isInterrupt = seed.sendMode == "interrupt"
                     let tint: Color = isInterrupt ? .orange : .primary
                     Text(seed.sendMode)
-                        .font(.system(size: 10.5 * scale, weight: seed.sendMode == "steering" ? .regular : .medium))
+                        .font(.system(size: Typography.secondarySize * scale, weight: seed.sendMode == "steering" ? .regular : .medium))
                         .foregroundStyle(isInterrupt ? tint.opacity(0.92) : .secondary.opacity(0.78))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)

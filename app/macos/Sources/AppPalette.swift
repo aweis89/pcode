@@ -70,7 +70,7 @@ struct AppPalette: Equatable, Identifiable, Sendable {
     // MARK: - Current
 
     private static let lock = NSLock()
-    private static var stored = violet
+    private static var stored = adaptive
     private static var storedProse = ProseColor.defaultValue
 
     /// The palette in use. `Typography.palette` persists it; read this from any thread.
@@ -109,12 +109,20 @@ struct AppPalette: Equatable, Identifiable, Sendable {
     // MARK: - Choices
 
     static let all = [
-        violet, aurora, midnight, lagoon, velvet, ember, jade, cobalt, forest, rose, graphite, classic,
+        adaptive, violet, aurora, midnight, lagoon, velvet, ember, jade, cobalt, forest, rose, graphite, classic,
     ]
 
-    static func named(_ id: String?) -> AppPalette { all.first { $0.id == id } ?? violet }
+    static func named(_ id: String?) -> AppPalette { all.first { $0.id == id } ?? adaptive }
 
-    /// The default. Its accent is also the `AccentColor` asset, for controls AppKit draws itself.
+    /// Keep both appearances in one palette so each window resolves its own colours.
+    /// Its accent also drives the AccentColor asset for native controls.
+    static let adaptive = AppPalette(
+        "adaptive", "Adaptive", "Ember in light windows, Violet in dark windows.",
+        paperHue: ember.paperHue, ink: violet.ink,
+        Dictionary(uniqueKeysWithValues: Role.allCases.map { role in
+            (role, Pair(violet.pair(role).dark, ember.pair(role).light))
+        }))
+
     static let violet = AppPalette("violet", "Violet", "One violet for your messages, buttons and running work.", [
         .accent: Pair(0x998AF7, 0x6B54D9), .running: Pair(0x998AF7, 0x6B54D9),
         .runningTrail: Pair(0xBF5AF2, 0xAF52DE), .attention: Pair(0xF5A04A, 0xB45309),

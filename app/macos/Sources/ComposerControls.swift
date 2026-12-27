@@ -58,7 +58,7 @@ struct ContextUsageIndicator: View {
         // The bar hangs under the numbers, as wide as they are, rather than beside them.
         // It is an overlay so the text stays on the row's centre line with the pills.
         Text(label)
-            .font(.system(size: 10.5 * scale, weight: .medium).monospacedDigit())
+            .font(.system(size: Typography.secondarySize * scale, weight: .medium).monospacedDigit())
             .foregroundStyle(tint)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
@@ -147,7 +147,7 @@ struct ComposerModelPillLabel: View {
             }
             if display.isAuto {
                 Text(ComposerModelPillDisplay.autoPrefix)
-                    .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
+                    .font(.system(size: Typography.secondarySize, weight: .medium))
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
@@ -161,7 +161,7 @@ struct ComposerModelPillLabel: View {
             }
             if let provider = display.provider {
                 Text(ComposerCompaction.providerLabel(provider))
-                    .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
+                    .font(.system(size: Typography.secondarySize, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -173,7 +173,7 @@ struct ComposerModelPillLabel: View {
                 }
             }
             Text(display.model)
-                .font(.system(size: aboveEditor ? 12 : 11, weight: aboveEditor ? .semibold : .medium))
+                .font(.system(size: Typography.secondarySize, weight: aboveEditor ? .semibold : .medium))
                 .foregroundStyle(aboveEditor ? Color.primary.opacity(0.82) : Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -181,7 +181,7 @@ struct ComposerModelPillLabel: View {
             // Before the worker: it is the lead's.
             if let effort {
                 Text("· \(effort)")
-                    .font(.system(size: aboveEditor ? 12 : 11, weight: .medium))
+                    .font(.system(size: Typography.secondarySize, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize()
@@ -191,7 +191,7 @@ struct ComposerModelPillLabel: View {
                     .font(.system(size: 10, weight: .regular))
                     .foregroundStyle(.secondary.opacity(0.55))
                 Text(worker)
-                    .font(.system(size: 10.5, weight: .regular))
+                    .font(.system(size: Typography.secondarySize, weight: .regular))
                     .foregroundStyle(.secondary.opacity(0.85))
                     .lineLimit(1)
                     .truncationMode(.tail)

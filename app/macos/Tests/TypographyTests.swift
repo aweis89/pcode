@@ -14,7 +14,9 @@ struct TypographyTests {
         withFreshDefaults { defaults in
             let typo = Typography(defaults: defaults, codeFamilyAvailable: true)
             #expect(typo.style == .sansAndMono)
-            #expect(typo.size == Typography.defaultSize)
+            #expect(typo.size == 16)
+            #expect((14...15).contains(typo.snapshot.codeNSFont(scale: typo.snapshot.codeBlockScale).pointSize))
+            #expect(Typography.secondarySize == 13)
             #expect(typo.weight == .medium)
             #expect(typo.inlineCodeScale < 1.0)
         }
@@ -277,7 +279,7 @@ struct TypographyTests {
         #expect(bundled.contains("font-style = default"))
         #expect(bundled.contains("font-style-bold = default"))
         #expect(bundled.contains("font-family = \"JetBrains Mono\""))
-        #expect(bundled.contains("font-size = 15"))
+        #expect(bundled.contains("font-size = 16"))
         #expect(bundled.contains("drag-handle = never\n"))
 
         let custom = Typography.ghosttyOverrideConfigText(codeFamily: "Menlo", codeFamilyAvailable: true)
