@@ -207,13 +207,23 @@ private struct SidebarOverflowLine: ViewModifier {
     }
 }
 
-/// The top edge of the Running tray: a line with the group's actions and fold arrow at its
-/// end. The rows' spinners say what they are, so it only names them while they are folded away.
-private struct RunningEdge: View {
+/// The top edge of a group of sessions: a line with the group's actions and fold arrow at its
+/// end. The rows' icons say what they are, so it only names them while they are folded away.
+struct SidebarSectionEdge<Icon: View, Controls: View>: View {
+    let kind: SidebarFlatSectionKind
     let count: Int
+    /// Unread sessions in here, which folding would otherwise hide.
+    var unread = 0
     @Binding var collapsed: Bool
-    let workspace: Workspace
+    /// Less inside the list, whose own margins make up the difference.
+    var leadingInset: CGFloat = 14
+    var trailingInset: CGFloat = 14
+    @ViewBuilder var icon: () -> Icon
+    @ViewBuilder var controls: () -> Controls
     @State private var hovering = false
+
+    private var name: String { kind.title.lowercased() }
+    private var help: String { "\(collapsed ? "Show" : "Hide") \(name) sessions" }
 
     var body: some View {
         // The margins belong to the buttons, so the whole line but its actions folds.
@@ -221,39 +231,40 @@ private struct RunningEdge: View {
             Button { collapsed.toggle() } label: {
                 HStack(spacing: 6) {
                     if collapsed {
-                        RunningDot().frame(width: 11, height: 11)
-                        Text("\(count) running")
+                        icon().frame(width: 11, height: 11)
+                        Text("\(count) \(name)")
                             .font(.system(size: 12, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
                             .fixedSize()
+                        if unread > 0 { UnreadDot(size: 6) }
                     }
                     Rectangle()
                         .fill(Color(nsColor: .separatorColor))
                         .frame(height: 1)
                 }
-                .padding(.leading, 14)
+                .padding(.leading, leadingInset)
                 .padding(.trailing, 8)
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(collapsed ? "Show running sessions" : "Hide running sessions")
-            .accessibilityLabel("Running, \(count) sessions")
+            .help(help)
+            .accessibilityLabel("\(kind.title), \(count) sessions" + (unread > 0 ? ", \(unread) unread" : ""))
             .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-            RunningControls(workspace: workspace)
+            controls()
             Button { collapsed.toggle() } label: {
                 Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
                     .frame(width: 10)
                     .padding(.leading, 8)
-                    .padding(.trailing, 14)
+                    .padding(.trailing, trailingInset)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(collapsed ? "Show running sessions" : "Hide running sessions")
+            .help(help)
             // The line beside it is the same control.
             .accessibilityHidden(true)
         }
@@ -292,7 +303,11 @@ struct RunningFooter<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RunningEdge(count: count, collapsed: $collapsed, workspace: workspace)
+            SidebarSectionEdge(kind: .running, count: count, collapsed: $collapsed) {
+                RunningDot()
+            } controls: {
+                RunningControls(workspace: workspace)
+            }
             if !collapsed {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) { content() }

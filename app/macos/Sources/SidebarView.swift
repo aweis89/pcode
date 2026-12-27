@@ -1056,6 +1056,38 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
     @Namespace private var sessionMoves
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var todoLimit = HistoryStore.recentPageSize
+    @AppStorage("PCodeSidebarPinnedCollapsed") private var pinnedCollapsed = false
+    @AppStorage("PCodeSidebarUnreadCollapsed") private var unreadCollapsed = false
+
+    /// The fold of a section that has one here. What needs the user is never folded away, and
+    /// the bottom trays fold themselves.
+    private func fold(_ kind: SidebarFlatSectionKind) -> Binding<Bool>? {
+        switch kind {
+        case .pinned: return $pinnedCollapsed
+        case .unread: return $unreadCollapsed
+        case .needsYou, .drafts, .running, .read, .todo, .done: return nil
+        }
+    }
+
+    private func edge(_ section: SidebarRowList.FlatSection, collapsed: Binding<Bool>) -> some View {
+        let facts = workspace.rowFacts
+        return SidebarSectionEdge(
+            kind: section.kind, count: section.liveCount,
+            // Unread names itself.
+            unread: section.kind == .unread ? 0 : section.entries.count { facts.isUnread($0.row) },
+            collapsed: collapsed, leadingInset: 8, trailingInset: 6
+        ) {
+            if section.kind == .pinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.6))
+            } else {
+                UnreadDot()
+            }
+        } controls: {
+            EmptyView()
+        }
+    }
 
     private func rowKeys(in kind: SidebarFlatSectionKind) -> Set<String> {
         Set(sections.first { $0.kind == kind }?.entries.map { $0.row.key } ?? [])
@@ -1115,19 +1147,24 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                 let count = section.entries.count + olderCount
                 let budget = section.kind.pagesHistory ? list.historyLimit
                     : section.kind == .todo ? todoLimit : nil
-                let visible = SidebarPreview.rows(
-                    section.entries, budget: budget ?? section.entries.count,
-                    priority: { entry in
-                        if case .pane(let pane) = entry.row, pane.isBlank { return true }
-                        return false
-                    },
-                    selected: { $0.row.key == selectedKey }
-                )
+                let fold = fold(section.kind)
+                // Folded, a section still shows the open session.
+                let visible = fold?.wrappedValue == true
+                    ? section.entries.filter { $0.row.key == selectedKey }
+                    : SidebarPreview.rows(
+                        section.entries, budget: budget ?? section.entries.count,
+                        priority: { entry in
+                            if case .pane(let pane) = entry.row, pane.isBlank { return true }
+                            return false
+                        },
+                        selected: { $0.row.key == selectedKey }
+                    )
                 // A line is enough: each row's icon already says why it is there.
-                if section.kind != sections.first?.kind {
+                if fold == nil, section.kind != sections.first?.kind {
                     Divider().padding(.horizontal, 8)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: fold == nil ? 2 : 0) {
+                    if let fold { edge(section, collapsed: fold) }
                     if section.kind == .todo && section.entries.isEmpty {
                         Text("Nothing to do")
                             .font(.system(size: 12))
