@@ -103,6 +103,18 @@ relay that needs more than the bearer token also needs a change to the link and 
   answer, before anyone looks at the phone again.
 - **Each computer runs its own `pcode mobile`,** and the app connects to one at a
   time, so nothing has to be shared between them.
+- **Green means it answered** (`MachineState`). An open socket proves nothing: it stays
+  open when the Mac goes to sleep. So the app pings every 10 seconds, gives up after 15,
+  and is green only once this connection has also sent its session list. Other computers
+  are asked, only while the Computers sheet is open, for the proof `mobile_network.answers`
+  uses, which needs no connection and doesn't send the token. They are blue, not green:
+  they can be reached, but are not the one being controlled. "Last seen" is the last
+  such proof.
+- **No Wake button.** Wake on LAN is a broadcast on the local network, which Tailscale
+  doesn't carry and iOS allows only with an entitlement. Another awake Mac on the same
+  network could send it one day. Until then the app says to keep the Mac awake.
+- **The Mac counts connections, not phones by name:** they share one token
+  (`mobile-phones.json`, shown in Settings > Phone).
 - **The token can run commands on the Mac,** since a message can ask for one.
 - **Loopback only.** Reaching it from a phone is Tailscale's job (`tailscale
   serve` in front of it), not a port opened here. The token is required anyway,
@@ -115,7 +127,7 @@ relay that needs more than the bearer token also needs a change to the link and 
 2. One token per device in place of the shared one, and `wss://` (`tailscale serve --tls-terminated-tcp`), which needs
    HTTPS certificates turned on for the tailnet. Before then: send a streaming
    answer's new text only (each flush now repeats the whole row, which is fine on
-   loopback but not on cellular), and notice a dead connection with pings.
+   loopback but not on cellular).
 3. Push notifications (needs a paid developer account).
 4. A stop that does nothing once the turn is over: tapped just too late, it now
    cancels a side question running beside it, as Ctrl+C does.

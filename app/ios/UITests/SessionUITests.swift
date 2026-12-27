@@ -47,7 +47,13 @@ final class SessionUITests: XCTestCase {
         XCTAssertFalse(app.buttons["New Session"].isEnabled)
         app.buttons["Connection"].tap()
         attach("computers")
-        app.buttons["First Mac"].firstMatch.tap()
+        let first = app.buttons.matching(identifier: "computer")
+            .matching(NSPredicate(format: "label CONTAINS 'First Mac'")).firstMatch
+        // It answers, though the app is connected to the other one.
+        wait(for: [expectation(
+            for: NSPredicate(format: "label CONTAINS 'Available'"), evaluatedWith: first)], timeout: 15)
+        attach("one of them answers")
+        first.tap()
         let enabled = expectation(
             for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["New Session"])
         wait(for: [enabled], timeout: 15)
@@ -187,7 +193,11 @@ final class SessionUITests: XCTestCase {
     /// Forget the computer it is connected to.
     private func remove() {
         app.buttons["Connection"].tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch.tap()
+        let computer = app.buttons.matching(identifier: "computer").firstMatch
+        XCTAssertTrue(computer.waitForExistence(timeout: 10))
+        computer.swipeLeft()
+        app.buttons["Remove"].tap()
+        if app.buttons["Done"].waitForExistence(timeout: 2) { app.buttons["Done"].tap() }
     }
 
     private func attach(_ name: String) {

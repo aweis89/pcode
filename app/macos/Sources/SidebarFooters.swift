@@ -142,10 +142,13 @@ struct SidebarSectionHeader<Icon: View>: View {
     let count: Int
     /// Unread sessions in here, which folding would otherwise hide.
     var unread = 0
+    /// The count pulses each time this changes.
+    var arrivals = 0
     @Binding var collapsed: Bool
     var height: CGFloat = 28
     @ViewBuilder var icon: (_ hovering: Bool) -> Icon
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static var arrowWidth: CGFloat { 10 }
 
@@ -159,6 +162,12 @@ struct SidebarSectionHeader<Icon: View>: View {
                 }
                 Text(count, format: .number).monospacedDigit()
                     .foregroundStyle(Color.secondary.opacity(0.7))
+                    .contentTransition(.identity) // The old number would blur into the new one.
+                    .phaseAnimator(reduceMotion ? [false] : [false, true], trigger: arrivals) { label, lit in
+                        label.brightness(lit ? 0.25 : 0).scaleEffect(lit ? 1.25 : 1)
+                    } animation: { lit in
+                        .easeOut(duration: Motion.scaled(Motion.countPulseDuration * (lit ? 0.35 : 0.65)))
+                    }
                 if unread > 0 {
                     UnreadDot(size: 6)
                 }
@@ -373,6 +382,8 @@ struct TrayFooter<Content: View, Selection: View>: View {
     let kind: SidebarFlatSectionKind
     let count: Int
     let unread: Int
+    /// Rows that have visibly moved here (`SidebarReadMove`).
+    let arrivals: Int
     let hasRunningTray: Bool
     /// Changes when a fork link asks to see the session it selected.
     let revealSignal: Int
@@ -443,7 +454,8 @@ struct TrayFooter<Content: View, Selection: View>: View {
                         .fill(collapsed ? Color.clear : Color(nsColor: .separatorColor))
                         .frame(height: 1)
                     SidebarSectionHeader(
-                        title: kind.title, count: count, unread: unread, collapsed: $collapsed, height: 30
+                        title: kind.title, count: count, unread: unread, arrivals: arrivals,
+                        collapsed: $collapsed, height: 30
                     ) { hovering in
                         let opacity = hovering ? 0.95 : (colorScheme == .dark ? 0.78 : 0.85)
                         Image(systemName: kind == .done ? "checkmark.circle.fill" : SidebarRowLayout.markReadSymbol)
