@@ -244,19 +244,37 @@ final class BarSlider: NSSlider {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// From the keyboard or VoiceOver, where there is no drag to end.
     @objc private func moved() {
         move(doubleValue)
-        // From the keyboard or VoiceOver there is no drag to end.
-        if !isDragging { onRelease() }
+        onRelease()
     }
 
+    // Followed here, not by AppKit: whether its `mouseDown` returns at once or when the button
+    // is let go depends on the macOS version, and the player has to know when a drag ends.
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
         isDragging = true
-        // Returns when the button is let go.
-        super.mouseDown(with: event)
+        follow(event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if isDragging { follow(event) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isDragging else { return }
+        follow(event)
         isDragging = false
         onRelease()
+    }
+
+    /// Put the middle of the knob under the pointer.
+    private func follow(_ event: NSEvent) {
+        let knob = (cell as? NSSliderCell)?.knobRect(flipped: isFlipped).width ?? 0
+        let x = convert(event.locationInWindow, from: nil).x
+        doubleValue = min(1, max(0, (x - knob / 2) / max(1, bounds.width - knob)))
+        move(doubleValue)
     }
 
     override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
