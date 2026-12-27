@@ -474,12 +474,21 @@ extension TranscriptTests {
         let (wide, wideSize) = try diffPeek([String(repeating: "x", count: 70)])
         #expect(wideSize.width > shortSize.width)
         #expect(wideSize.width < RowPeekView.maxDiffWidth)
-        #expect(wide.diffScrollView?.diffDocumentView.snapshot.wrapCodeWidth == nil)
+        // The line fits, and nothing can scroll sideways, which would swallow a scroll down.
+        let wideDoc = try #require(wide.diffScrollView?.diffDocumentView)
+        #expect(wideDoc.snapshot.heights.max() == shortDoc.snapshot.heights.max())
+        #expect(!wideDoc.canScrollHorizontally)
 
-        let (long, longSize) = try diffPeek([String(repeating: "word ", count: 80)])
+        // Sized by what is drawn: a rule of box characters is no wider than one of letters,
+        // and a tabbed line still fits.
+        let (_, ruleSize) = try diffPeek([String(repeating: "─", count: 70)])
+        #expect(ruleSize.width < wideSize.width * 1.2)
+        let (tabbed, _) = try diffPeek([String(repeating: "\t", count: 12) + String(repeating: "x", count: 30)])
+        #expect(tabbed.diffScrollView?.diffDocumentView.snapshot.heights.max() == shortDoc.snapshot.heights.max())
+
+        let (_, longSize) = try diffPeek([String(repeating: "word ", count: 80)])
         #expect(longSize.width == RowPeekView.maxDiffWidth)
         #expect(longSize.height > wideSize.height)
-        #expect(long.diffScrollView?.diffDocumentView.snapshot.wrapCodeWidth != nil)
 
         let (_, narrow) = try diffPeek([String(repeating: "word ", count: 80)], maxWidth: 200)
         #expect(narrow.width == 200)

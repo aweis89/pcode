@@ -259,25 +259,24 @@ final class RowPeekView: NSView {
             foreground: theme.foreground,
             codeFont: typography.codeNSFont(scale: Self.diffFontScale),
             maxLineNumber: DiffTheme.maxLineNumber(in: [diff]))
-        func snapshot(wrapCodeWidth: CGFloat?) -> DiffLayoutSnapshot {
-            DiffLayoutSnapshot.build(
-                diffs: [diff], layout: .unified, collapsedFiles: [], expandedGaps: [:],
-                focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,
-                lineRowHeight: diffTheme.lineRowHeight, charAdvance: diffTheme.charAdvance,
-                // Takes back the gap left for a next file, so the card's padding is even.
-                bottomPadding: -DiffLayoutSnapshot.fileBottomSpacerHeight,
-                wrapCodeWidth: wrapCodeWidth, codeFont: diffTheme.codeFont,
-                // The row beside the card names the file, and the gutter has the line numbers.
-                showsFileHeaders: false, showsFirstHunkHeader: false)
-        }
-        var content = snapshot(wrapCodeWidth: nil)
-        let widest = max(1, min(maxWidth, Self.maxDiffWidth))
-        let needed = ceil(diffTheme.unifiedGutterWidth + content.maxUnifiedCodeWidth)
-        let width = min(widest, max(Self.minWidth, needed))
-        if needed > width {
-            content = snapshot(
-                wrapCodeWidth: DiffLayoutSnapshot.unifiedWrapCodeWidth(viewportWidth: width - 2, theme: diffTheme))
-        }
+        // Measured, not estimated from the character count, which is far off for tabs and
+        // anything beyond ASCII. The 2 is the card's border, the 1 rounding.
+        let codeWidth = diff.hunks.lazy.flatMap(\.lines).map { line in
+            NSAttributedString(string: line.text, attributes: [.font: diffTheme.codeFont]).size().width
+        }.max() ?? 0
+        let needed = ceil(diffTheme.unifiedGutterWidth + codeWidth + DiffLayoutSnapshot.wrapRightPadding) + 2 + 1
+        let width = max(1, min(maxWidth, Self.maxDiffWidth, max(Self.minWidth, needed)))
+        let content = DiffLayoutSnapshot.build(
+            diffs: [diff], layout: .unified, collapsedFiles: [], expandedGaps: [:],
+            focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,
+            lineRowHeight: diffTheme.lineRowHeight, charAdvance: diffTheme.charAdvance,
+            // Takes back the gap left for a next file, so the card's padding is even.
+            bottomPadding: -DiffLayoutSnapshot.fileBottomSpacerHeight,
+            // Always wrapping, even when every line fits, so the card only scrolls down.
+            wrapCodeWidth: DiffLayoutSnapshot.unifiedWrapCodeWidth(viewportWidth: width - 2, theme: diffTheme),
+            codeFont: diffTheme.codeFont,
+            // The row beside the card names the file, and the gutter has the line numbers.
+            showsFileHeaders: false, showsFirstHunkHeader: false)
         let room = max(1, min(Self.maxDiffHeight, maxHeight) - Self.diffPadY * 2)
         let visibleHeight = min(ceil(content.totalHeight), floor(room))
         isScrollable = content.totalHeight > visibleHeight + 0.5
