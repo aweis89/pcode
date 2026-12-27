@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -80,11 +81,16 @@ def test_a_worker_reporting_what_it_does_stays_one_step():
         ("answer", "Meanwhile", "done"),
         ("tool", "another", "running"),
     ]
+    # A later turn can use the id for another call.
+    again = ToolStarted("read_file", "a.py", "c1", run_id="r2")
+    transcript.call(*event(again))
+    assert shown(transcript)[-1] == ("tool", "a.py", "running")
+    transcript.call(*event(replace(again, activity="Reading")))
     # Nor does it come back once its step was left out.
-    transcript.trim(2)
-    transcript.call(*event(ToolStarted("delegate_task", "review", "c1", activity="Reading")))
+    transcript.trim(1)
+    transcript.call(*event(ToolStarted("delegate_task", "another", "c2", activity="Reading")))
     transcript.call("after_turn", ["completed"], {})
-    assert "review" not in [row["text"] for row in transcript.rows]
+    assert "another" not in [row["text"] for row in transcript.rows]
 
 
 def test_history_keeps_merged_side_questions_and_skips_prompts_the_user_did_not_write():
@@ -238,9 +244,9 @@ def test_a_phone_attaches_files_in_pieces(tmp_path, monkeypatch):
                     await socket.send(json.dumps(message | fields))
                     return await receive(socket, "done")
 
-                # One that was given up on doesn't end up in the next.
-                assert (await upload("a", b"lost"))["error"] == ""
+                # Two at once don't mix.
                 assert (await upload("b", png[:20]))["file"] == ""
+                assert (await upload("a", b"other"))["error"] == ""
                 image = (await upload("b", png[20:], name="Screenshot 1.png"))["file"]
                 text = (await upload("c", b"notes", name="../My notes.txt"))["file"]
                 assert "100" not in (await upload("d", b"x" * 90))["error"]

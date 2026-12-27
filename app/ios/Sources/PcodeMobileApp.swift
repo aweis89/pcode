@@ -55,9 +55,10 @@ struct PcodeMobileApp: App {
             // iOS drops the socket of a suspended app, so start afresh on return.
             .onChange(of: scenePhase) {
                 if scenePhase == .background {
-                    gateway.disconnect()
-                } else if gateway.status == .disconnected {
-                    reconnect()
+                    gateway.leave()
+                } else {
+                    gateway.comeBack()
+                    if gateway.status == .disconnected { reconnect() }
                 }
             }
         }

@@ -412,6 +412,13 @@ struct ModelsTests {
         #expect(AttachButton.picture(on: board)?.name == "Pasted image.png")
     }
 
+    @MainActor @Test func onlyWhatWasTypedSinceIsLeftOnceAMessageIsSent() {
+        #expect(Gateway.rest(of: "Fix this", after: "Fix this") == "")
+        #expect(Gateway.rest(of: "Fix this and that", after: "Fix this") == "and that")
+        #expect(Gateway.rest(of: "Something else", after: "Fix this") == "Something else")
+        #expect(Gateway.rest(of: "Look here", after: "") == "Look here")
+    }
+
     @Test func aMacSaysWhetherItTakesFiles() throws {
         #expect(try decode(#"{"type": "hello", "version": 2, "upload_limit": 9}"#) == .hello(version: 2, uploadLimit: 9))
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "file": "~/a.png"}"#)

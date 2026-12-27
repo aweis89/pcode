@@ -6,13 +6,14 @@ import UniformTypeIdentifiers
 struct AttachButton: View {
     @Binding var files: [Attachment]
     @Binding var problem: String?
+    /// Something picked is not in `files` yet, so the message must wait for it.
+    @Binding var isLoading: Bool
     var showsTitle = false
 
     @Environment(Gateway.self) private var gateway
     @State private var isPickingPhotos = false
     @State private var isPickingFiles = false
     @State private var picked: [PhotosPickerItem] = []
-    @State private var isLoading = false
 
     private var room: Int { max(0, Attachment.most - files.count) }
 

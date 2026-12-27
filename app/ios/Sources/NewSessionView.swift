@@ -9,13 +9,14 @@ struct NewSessionView: View {
     @State private var project = ""
     @State private var text = ""
     @State private var files: [Attachment] = []
+    @State private var isAttaching = false
     @State private var choice = ModelChoice()
     @State private var isPicking = false
     @State private var isStarting = false
     @State private var problem: String?
 
     private var canStart: Bool {
-        !project.isEmpty && !isStarting
+        !project.isEmpty && !isStarting && !isAttaching
             && !(files.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
@@ -40,7 +41,7 @@ struct NewSessionView: View {
                         .lineLimit(4...12)
                         .accessibilityIdentifier("first message")
                     if !files.isEmpty { AttachmentStrip(files: $files) }
-                    AttachButton(files: $files, problem: $problem, showsTitle: true)
+                    AttachButton(files: $files, problem: $problem, isLoading: $isAttaching, showsTitle: true)
                 } footer: {
                     if isStarting {
                         Label { Text("Starting on your Mac") } icon: { ProgressView() }

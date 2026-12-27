@@ -53,8 +53,9 @@ class Transcript:
     def __init__(self) -> None:
         self.rows: list[dict] = []
         self._changed: dict[str, dict] = {}
-        # By call, None once its row was left out.
-        self._tools: dict[str, dict | None] = {}
+        self._tools: dict[str, dict] = {}
+        # When and in which run each call began: a later turn can use its id again.
+        self._starts: dict[str, tuple] = {}
         self._streaming: dict | None = None
         self._next = 0
         # When the running turn began, and its newest answer.
@@ -98,7 +99,7 @@ class Transcript:
 
     def load(self, records: list[dict]) -> None:
         """Start over from journal `records`. Row ids keep counting, so none is reused."""
-        self.rows, self._changed, self._tools = [], {}, {}
+        self.rows, self._changed, self._tools, self._starts = [], {}, {}, {}
         self._streaming = self._turn = self._answer = None
         self._is_running = self._was_told = False
         for record in records:
@@ -129,10 +130,7 @@ class Transcript:
                 kept.append(row)
         self.rows = kept[-limit:]
         left = {row["id"] for row in self.rows}
-        self._tools = {
-            call: row if row is not None and row["id"] in left else None
-            for call, row in self._tools.items()
-        }
+        self._tools = {call: row for call, row in self._tools.items() if row["id"] in left}
         return len(kept) > limit
 
     def caught_up(self) -> None:
@@ -218,7 +216,7 @@ class Transcript:
         self._end_text()
         self._settle(self._now - self._turn if self._turn and self._now else None)
         for row in self._tools.values():
-            if row is not None and row["state"] == "running":
+            if row["state"] == "running":
                 self._update(row, state="stopped")
         if outcome in ("cancelled", "interrupted"):
             # A cancelled turn is reported twice: `cancelled`, then `after_turn`.
@@ -242,8 +240,10 @@ class Transcript:
                 self._add_answer(text, "done", fields.get("phase", ""))
         elif kind == "ToolStarted" and not fields.get("parent_call_id"):
             call_id = fields.get("call_id", "")
-            if call_id and call_id in self._tools:
+            start = fields.get("run_id"), fields.get("started_at")
+            if call_id and self._starts.get(call_id) == start:
                 return  # A worker's call is sent again each time what it is doing changes.
+            self._starts[call_id] = start
             self._end_text()
             self._was_told = False
             purpose = fields.get("purpose") or ""

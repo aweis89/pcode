@@ -14,8 +14,10 @@ import re
 from pcode.images import image_type
 from pcode.prompt_images import paste, pastes_path, reference, save_image
 
-# The largest file taken, and so the most a connection holds while one comes in.
+# The largest file taken.
 MAX_UPLOAD_BYTES = 25_000_000
+# The most a connection holds of files still coming in.
+MAX_HELD_BYTES = 4 * MAX_UPLOAD_BYTES
 # The end of a long name is what says what kind of file it is.
 MAX_NAME = 80
 
@@ -40,28 +42,28 @@ def save(name: str, data: bytes) -> str:
     return f'"{path}"' if any(char.isspace() for char in path) else path
 
 
-class Upload:
-    """The file one phone is sending, piece by piece: a single frame would hold up the pings
-    that tell the phone its computer is there."""
+class Uploads:
+    """The files one phone is sending, piece by piece: a single frame would hold up the pings
+    that tell the phone its computer is there. Two messages can be on their way at once."""
 
     def __init__(self) -> None:
-        self._id = ""
-        self._data = bytearray()
+        self._files: dict[str, bytearray] = {}
 
     def add(self, identity: str, piece: str) -> None:
-        """Take the next piece, or the first of another file, which drops one left unfinished."""
-        if identity != self._id:
-            self._id, self._data = identity, bytearray()
+        """Take the next piece of a file, or the first."""
+        data = self._files.setdefault(identity, bytearray())
         try:
-            self._data += base64.b64decode(piece, validate=True)
+            data += base64.b64decode(piece, validate=True)
         except ValueError:
+            self.take(identity)
             raise UploadError("The file did not arrive whole. Try again.") from None
-        if len(self._data) > MAX_UPLOAD_BYTES:
-            self.take()
+        if len(data) > MAX_UPLOAD_BYTES:
+            self.take(identity)
             raise UploadError(f"The limit is {MAX_UPLOAD_BYTES // 1_000_000} MB per file.")
+        if sum(map(len, self._files.values())) > MAX_HELD_BYTES:
+            self.take(identity)
+            raise UploadError("Too much is being sent at once. Try again in a moment.")
 
-    def take(self) -> bytes:
-        """What has arrived, which is then forgotten."""
-        data = bytes(self._data)
-        self._id, self._data = "", bytearray()
-        return data
+    def take(self, identity: str) -> bytes:
+        """What has arrived of a file, which is then forgotten."""
+        return bytes(self._files.pop(identity, b""))

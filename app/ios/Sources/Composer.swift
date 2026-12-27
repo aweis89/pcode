@@ -12,6 +12,7 @@ struct Composer: View {
     let onSent: () -> Void
 
     @Environment(Gateway.self) private var gateway
+    @State private var isAttaching = false
 
     private var problem: String? {
         get { gateway.problems[gateway.key(session)] }
@@ -56,7 +57,7 @@ struct Composer: View {
                     if !hasEnded {
                         AttachButton(
                             files: Binding { attachments } set: { attachments = $0 },
-                            problem: Binding { problem } set: { problem = $0 })
+                            problem: Binding { problem } set: { problem = $0 }, isLoading: $isAttaching)
                             .disabled(isSending)
                     }
                     if let choice, !hasEnded {
@@ -75,7 +76,7 @@ struct Composer: View {
                             ProgressView().controlSize(.regular).accessibilityLabel("Sending")
                         } else {
                             Button("Send", systemImage: "arrow.up.circle.fill", action: send)
-                                .disabled(isEmpty || isSending || hasEnded || gateway.status != .connected)
+                                .disabled(isEmpty || isSending || isAttaching || hasEnded || gateway.status != .connected)
                         }
                     }
                     .labelStyle(.iconOnly)

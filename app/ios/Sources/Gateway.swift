@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// The connection to `pcode mobile` on the Mac, and what it has sent so far.
 @MainActor @Observable
@@ -59,6 +60,10 @@ final class Gateway {
     private(set) var sending: Set<String> = []
     /// The most bytes one attached file can have. Nil when this Mac takes none.
     private(set) var uploadLimit: Int?
+    /// Messages on their way, and whether to disconnect once none are: the app is out of sight.
+    private var deliveries = 0
+    private var isAway = false
+    private var extraTime = UIBackgroundTaskIdentifier.invalid
     /// Why the last message or stop failed, by session.
     var problems: [String: String] = [:]
 
@@ -135,6 +140,39 @@ final class Gateway {
         dropped()
     }
 
+    /// The app went out of sight, where iOS drops the connection. Not before a message is
+    /// there: a phone is pocketed right after Send, and files take a while.
+    func leave() {
+        guard deliveries > 0 else { return disconnect() }
+        isAway = true
+        extraTime = UIApplication.shared.beginBackgroundTask { [weak self] in
+            // Out of time. It is called on the main thread.
+            MainActor.assumeIsolated { self?.disconnectIfAway() }
+        }
+    }
+
+    func comeBack() {
+        isAway = false
+        endExtraTime()
+    }
+
+    private func delivered() {
+        deliveries -= 1
+        if deliveries == 0 { disconnectIfAway() }
+    }
+
+    private func disconnectIfAway() {
+        if isAway { disconnect() }
+        isAway = false
+        endExtraTime()
+    }
+
+    private func endExtraTime() {
+        guard extraTime != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(extraTime)
+        extraTime = .invalid
+    }
+
     /// Disconnect, and drop what this Mac sent: the next server may be another one.
     /// Drafts stay, so what was typed is there on switching back.
     func forget() {
@@ -193,7 +231,12 @@ final class Gateway {
         guard !sending.contains(began) else { return false }
         let text = drafts[began] ?? "", attached = attachments[began] ?? []
         sending.insert(began)
-        defer { sending.remove(began) }
+        deliveries += 1
+        defer {
+            sending.remove(began)
+            sending.remove(key(session))
+            delivered()
+        }
         problems[began] = nil
         let (message, problem) = await upload(attached, with: text)
         let error: String? = if let message {
@@ -206,9 +249,15 @@ final class Gateway {
         problems[key] = error
         guard error == nil else { return false }
         // What was typed or attached since stays.
-        if drafts[key] == text { drafts[key] = "" }
+        drafts[key] = Self.rest(of: drafts[key] ?? "", after: text)
         attachments[key]?.removeAll { attached.contains($0) }
         return true
+    }
+
+    /// What was typed after `sent` while it was on its way. All of it if that was changed.
+    static func rest(of draft: String, after sent: String) -> String {
+        guard draft.hasPrefix(sent) else { return draft }
+        return String(draft.dropFirst(sent.count).drop(while: \.isWhitespace))
     }
 
     /// Give the Mac `files`: `text` with their names there, or why it doesn't have them.
@@ -253,6 +302,8 @@ final class Gateway {
     func start(
         _ text: String, attaching files: [Attachment], in project: String, on choice: ModelChoice
     ) async -> Reply {
+        deliveries += 1
+        defer { delivered() }
         let (message, problem) = await upload(files, with: text)
         guard let message else { return Reply(error: problem) }
         return await request([
@@ -377,6 +428,7 @@ final class Gateway {
             for session in sessions {
                 guard let host = session.host, host != session.id else { continue }
                 if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
+                if sending.remove(host) != nil { sending.insert(session.id) }
                 if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
             }

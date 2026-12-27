@@ -40,7 +40,7 @@ From the app:
                                                         # "model" and "effort" are optional
     {"type": "tune", "session": id, "tag": str, "model": str, "effort": str}
                                                         # either may be left out
-    {"type": "upload", "file": id, "tag": str, "data": base64}    # one piece at a time;
+    {"type": "upload", "file": id, "tag": str, "data": base64}    # its pieces in order;
                                                         # "name" on the last one saves it
 
 A session is named by its own ID or its host's. One that is not running is shown from
@@ -84,7 +84,7 @@ from pcode.host_protocol import _alive as alive
 from pcode.mobile_network import CHALLENGE, REFUSAL, proof
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
-from pcode.mobile_uploads import MAX_UPLOAD_BYTES, Upload, UploadError, save
+from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
 
 logger = logging.getLogger(__name__)
 
@@ -459,7 +459,7 @@ class _Connection:
         self._following: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
-        self._upload = Upload()
+        self._uploads = Uploads()
 
     async def send(self, **message) -> None:
         await self.socket.send(json.dumps(message, ensure_ascii=False))
@@ -529,9 +529,10 @@ class _Connection:
     async def _receive_file(self, message: dict) -> None:
         file, error = "", ""
         try:
-            self._upload.add(str(message.get("file", "")), str(message.get("data", "")))
+            identity = str(message.get("file", ""))
+            self._uploads.add(identity, str(message.get("data", "")))
             if name := message.get("name"):
-                file = await asyncio.to_thread(save, str(name), self._upload.take())
+                file = await asyncio.to_thread(save, str(name), self._uploads.take(identity))
         except UploadError as failure:
             error = str(failure)
         except OSError:

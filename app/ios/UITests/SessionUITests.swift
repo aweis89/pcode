@@ -184,6 +184,10 @@ final class SessionUITests: XCTestCase {
         attachPhoto()
         attach("composer with a picture")
         app.buttons["Send"].tap()
+        // Pocketed at once, and it still arrives.
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 5)
+        app.activate()
         XCTAssertTrue(app.staticTexts.matching(identifier: "Image 1").element(boundBy: 1)
             .waitForExistence(timeout: 60))
         XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 30))
