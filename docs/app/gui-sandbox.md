@@ -88,8 +88,27 @@ colour while you have taken the apps over.
 - **No passwords.** Password fields show as `[REDACTED]` in the tree, and typing
   into one is refused; the agent asks you to type it yourself.
 - **iOS Simulator** is shared by every session, so it's off unless you turn on
-  **Allow iOS Simulator** in the same settings section. Then an agent can call
-  `gui_launch("simulator")`.
+  **Allow iOS Simulator** in the same settings section. See
+  [iOS Simulator](#ios-simulator).
+
+## iOS Simulator
+
+With **Allow iOS Simulator** on, an agent can test an iPhone or iPad app: it boots a
+simulator and opens it with `gui_launch("simulator", [udid])`.
+
+Xcode 27 replaced the Simulator app with Device Hub, which also controls real devices.
+Pcode uses whichever your Mac has (Simulator if both), and with Device Hub:
+
+- **Real devices stay off limits.** The agent gets one window, of one simulator it names. It
+  can't see or use the device list, the toolbar or any other Device Hub window. If another
+  device has the same name as the simulator, Pcode refuses to open it.
+- **Clicks and scrolling are simpler.** Device Hub ignores the mouse while it's in the
+  background, so the agent presses the controls iOS describes to accessibility, fills in text
+  fields and scrolls by pages. It can't swipe, drag, long-press or double-tap, or tap in web
+  pages and custom-drawn views. The same goes for your own clicks in the **Apps** tab; use
+  **Move to My Screen** for the rest.
+- **It stays open.** Quitting Device Hub shuts down every simulator, so Pcode closes only the
+  window it opened.
 
 ## Recordings
 

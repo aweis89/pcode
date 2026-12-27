@@ -216,7 +216,11 @@ def gui_sandbox_capability(pcode: Any):
         Args:
             app_path_or_bundle: An `.app` path, an executable path, a bundle id, or
                 `simulator` (iOS Simulator, when the user allows it).
-            args: Command-line arguments for the app.
+            args: Command-line arguments for the app. For `simulator`, the UDID of a
+                booted one: create your own with `xcrun simctl create`. With Xcode 27
+                and later it only takes single clicks on what `gui_tree` lists, typing
+                and page scrolling, and never quit Device Hub: that shuts down every
+                simulator.
         """
         result = await _call(ctx, "launch", target=app_path_or_bundle, args=args or [])
         if isinstance(result, str):

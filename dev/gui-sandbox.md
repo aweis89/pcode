@@ -42,7 +42,7 @@ Python tools (`src/pcode/gui_sandbox.py`) and Pcode.app
   creates; each is followed by ~70 reconfigure timeouts machine-wide.
 - Each coding session has its own PID allowlist: processes it started with
   `gui_launch`, their descendants, and (only with the Settings toggle) iOS
-  Simulator. Pcode itself and password managers are always refused.
+  Simulator or one Device Hub window (see [Device Hub](#device-hub)). Pcode itself and password managers are always refused.
 - Agents see the display in a fixed **agent coordinate space** of 1440x810
   pixels, the size of every screenshot. Tree bounds and click/scroll
   coordinates use it; the app converts to global display points and refuses
@@ -139,6 +139,42 @@ full access once.
 A new `CGEvent` starts with the modifiers the user is holding, so every event made for the
 agent sets its `flags`; else a held ⌃ (dictation) turns its click into a right click.
 
+## Device Hub
+
+`GUISandboxDeviceHub.swift`. Xcode 27 has no Simulator.app; Device Hub (`com.apple.dt.Devices`)
+replaced it. Measured with Xcode 27.3 on macOS 27.3:
+
+- **It also drives paired real devices**, which the simulator toggle must not allow. So a
+  session is bound to one window (`DeviceHubWindow`), and everything that goes by PID for
+  other apps goes by that window: tree, screenshots, recordings, moving, clicks and keys.
+  - The UDID must be one `simctl` lists; it lists no real devices.
+  - The window is opened with `devices://device/open?id=<udid>` and recognised by its title,
+    `<name> – iOS <version>`, so the launch is refused if any other device in `simctl` or
+    `devicectl` has that name, or if `devicectl` fails.
+  - Its AX identifier must start with `deviceWindow-`. The window with the device list
+    (`…DeviceManagementWindow…`) can switch to a real device, so it is never used.
+  - Only the phone's screen (AX subrole `iOSContentGroup`) and the buttons under it are listed
+    or pressed. The toolbar leads to the device list. ⌘ and ⌃ keys are refused: they are Device
+    Hub's own shortcuts.
+  - Not tested with a real device paired.
+- **Posted mouse events never reach the phone's screen** unless Device Hub is frontmost, though
+  they work on its own buttons. `AXPress` and `AXScroll…ByPage` work in the background. An
+  element scrolled out of view still has a frame, so the tree is clipped to the screen.
+- **Typing sets `AXValue`.** Posted text without key codes arrives as "a", and iOS autocorrects
+  real key presses. An empty field's value is its placeholder. `AXFocused` can't be set (press the
+  field instead), and setting `AXSelectedTextRange` reports success but does nothing.
+- **Keys go to the app's main window**, whichever that is. Setting `AXMain` changes it without
+  activating the app. The phone ignores modifier flags; Shift has to be pressed as a key.
+- **The phone's elements appear only some time after the first request for them**, so a launch
+  waits for them.
+- **Web page contents aren't in the tree**, nor found by a hit test.
+- **Quitting it shuts down every booted simulator**, whoever booted it. The sandbox only closes
+  the window it opened.
+
+`AXWindows` leaves out windows on a Space that isn't showing, so for any app opened while the user
+is in a full-screen one, `AXElement.windows` adds `AXMainWindow`, which still answers. Moving that
+window onto the virtual display brings it to a Space that shows.
+
 ## Actions
 
 | action | params | success reply |
@@ -159,5 +195,5 @@ agent pixels; `disabled`/`focused` flags only when set). Secure text fields
 show `value=[REDACTED]`.
 
 `launch.target` is an `.app` path, an executable path, a bundle id, or
-`simulator` (needs the Simulator toggle). Bundle ids always start a new
-instance; an already-running copy is never adopted.
+`simulator` (needs the Simulator toggle; with Device Hub, `args` is the UDID of a booted
+simulator). Bundle ids always start a new instance; an already-running copy is never adopted.

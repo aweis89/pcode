@@ -154,6 +154,14 @@ enum GUIInput {
         event?.postToPid(pid)
     }
 
+    /// The Shift key itself, for what follows keys rather than their flags.
+    static func shift(down: Bool, pid: pid_t) {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: 56, keyDown: down)
+        event?.type = .flagsChanged
+        event?.flags = down ? .maskShift : []
+        post(event, to: pid)
+    }
+
     // MARK: Key names (pure, for tests)
 
     static let keyCodes: [String: CGKeyCode] = {
@@ -206,18 +214,26 @@ enum GUIInput {
 /// An app's window as the window server lists it, front to back.
 struct GUIWindow {
     let id: CGWindowID
+    let pid: pid_t
     let frame: CGRect
 
-    static func onScreen(of pid: pid_t) -> [GUIWindow] {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    static func onScreen(of pid: pid_t) -> [GUIWindow] { onScreen().filter { $0.pid == pid } }
+
+    /// Every window on screen, front to back.
+    static func onScreen() -> [GUIWindow] { list([.optionOnScreenOnly, .excludeDesktopElements]) }
+
+    /// Minimized ones and those on other Spaces too.
+    static func all(of pid: pid_t) -> [GUIWindow] { list([.optionAll]).filter { $0.pid == pid } }
+
+    private static func list(_ options: CGWindowListOption) -> [GUIWindow] {
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
         return list.compactMap { info in
-            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+            guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
                   (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { return nil }
-            return GUIWindow(id: id, frame: frame)
+            return GUIWindow(id: id, pid: pid, frame: frame)
         }
     }
 }

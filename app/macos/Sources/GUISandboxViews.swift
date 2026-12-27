@@ -206,7 +206,7 @@ struct GUISandboxSettingsSection: View {
             Toggle(isOn: $sandbox.allowSimulator) {
                 SettingLabel(
                     "Allow iOS Simulator",
-                    detail: "Lets an agent attach to Simulator, which is shared by every session.")
+                    detail: "Lets an agent use a simulator, which is shared by every session. Real iPhones shown in Device Hub stay off limits.")
             }
             .disabled(!sandbox.enabled)
             .settingsAnchor("agents.guiSandbox.simulator")

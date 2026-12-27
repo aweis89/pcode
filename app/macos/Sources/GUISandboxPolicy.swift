@@ -24,6 +24,8 @@ struct GUIAllowlist: Equatable {
     /// Whether `pid` is (a descendant of) a process this session may drive.
     func allows(_ pid: pid_t, process: GUIProcessInfo = .live) -> Bool {
         guard pid > 0, !GUIRefusals.isRefused(pid: pid, process: process) else { return false }
+        // Started some other way (by a script, say), it skipped the Settings toggle.
+        guard pid == simulator || !GUIRefusals.showsSimulators(process.bundleID(pid)) else { return false }
         let roots = self.roots
         var current = pid
         // Bounded walk: launchd (1) ends it, and a cycle can't run forever.
@@ -58,6 +60,12 @@ struct GUIProcessInfo {
 /// Apps no session may ever launch, see or drive.
 enum GUIRefusals {
     static let simulatorBundleID = "com.apple.iphonesimulator"
+    /// Simulator's replacement since Xcode 27; see `DeviceHub`.
+    static let deviceHubBundleID = "com.apple.dt.Devices"
+
+    static func showsSimulators(_ bundleID: String?) -> Bool {
+        [simulatorBundleID, deviceHubBundleID].contains { $0.caseInsensitiveCompare(bundleID ?? "") == .orderedSame }
+    }
 
     /// Exact bundle ids, and prefixes ending in ".", of credential stores and system UI
     /// that guards secrets or settings.

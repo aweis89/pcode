@@ -223,7 +223,7 @@ struct GUISandboxRecordingTests {
         let file = file()
         let capture = try GUIRecorder.Capture(file: file, filter: SCContentFilter(), displayID: 0)
         capture.feed(try frame(gray: 40))
-        session.recorder = GUIRecorder(capture: capture, displayID: 0, shown: [pid])
+        session.recorder = GUIRecorder(capture: capture, displayID: 0, shown: GUICaptureScope(pids: [pid]))
         return (sandbox, session, file)
     }
 

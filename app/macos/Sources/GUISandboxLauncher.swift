@@ -9,15 +9,22 @@ enum GUILauncher {
         case bundle(URL)
         case executable(URL)
         case simulator(URL)
+        /// Shows simulators since Xcode 27, and real devices too: `DeviceHub` opens it.
+        case deviceHub(URL)
     }
 
     struct Target: Equatable {
         let kind: Kind
         let name: String
-        var isSimulator: Bool { if case .simulator = kind { return true } else { return false } }
+        var isSimulator: Bool {
+            switch kind {
+            case .simulator, .deviceHub: true
+            case .bundle, .executable: false
+            }
+        }
         var bundleID: String? {
             switch kind {
-            case .bundle(let url), .simulator(let url): Bundle(url: url)?.bundleIdentifier
+            case .bundle(let url), .simulator(let url), .deviceHub(let url): Bundle(url: url)?.bundleIdentifier
             case .executable(let url): GUILauncher.enclosingApp(url).flatMap { Bundle(url: $0)?.bundleIdentifier }
             }
         }
@@ -37,14 +44,14 @@ enum GUILauncher {
         bundleID: (URL) -> String? = { Bundle(url: $0)?.bundleIdentifier }
     ) -> Result<Target, GUIRefusal> {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ["simulator", "ios simulator", GUIRefusals.simulatorBundleID].contains(trimmed.lowercased()) {
+        if ["simulator", "ios simulator", "device hub"].contains(trimmed.lowercased()) || GUIRefusals.showsSimulators(trimmed) {
             guard allowSimulator else {
                 return .failure(.init(.notAllowed, "iOS Simulator is off; the user can allow it in Settings > Agents > GUI Sandbox."))
             }
-            guard let url = locate(GUIRefusals.simulatorBundleID) else {
-                return .failure(.init(.launchFailed, "iOS Simulator isn't installed (it comes with Xcode)."))
-            }
-            return .success(Target(kind: .simulator(url), name: "Simulator"))
+            // Simulator first: it takes every kind of click.
+            if let url = locate(GUIRefusals.simulatorBundleID) { return .success(Target(kind: .simulator(url), name: "Simulator")) }
+            if let url = locate(GUIRefusals.deviceHubBundleID) { return .success(Target(kind: .deviceHub(url), name: "Device Hub")) }
+            return .failure(.init(.launchFailed, "macOS found neither Simulator nor Device Hub, which replaced it in Xcode 27. Install Xcode, or open it once if it is installed."))
         }
         let hasSlash = trimmed.contains("/") || trimmed.hasPrefix("~")
         let url: URL
@@ -65,7 +72,7 @@ enum GUILauncher {
                 return .failure(.init(.badArgs, "\(url.path) is a folder, not an app bundle."))
             }
             let id = bundleID(url)
-            if id?.lowercased() == GUIRefusals.simulatorBundleID {
+            if GUIRefusals.showsSimulators(id) {
                 return resolve("simulator", directory: directory, allowSimulator: allowSimulator, locate: locate, bundleID: bundleID)
             }
             if GUIRefusals.isRefused(bundleID: id) {
@@ -76,7 +83,10 @@ enum GUILauncher {
         guard FileManager.default.isExecutableFile(atPath: url.path) else {
             return .failure(.init(.badArgs, "\(url.path) isn't executable."))
         }
-        // A binary inside a refused bundle is that app.
+        // A binary inside a bundle is that app.
+        if let app = enclosingApp(url), GUIRefusals.showsSimulators(bundleID(app)) {
+            return resolve("simulator", directory: directory, allowSimulator: allowSimulator, locate: locate, bundleID: bundleID)
+        }
         if let app = enclosingApp(url), GUIRefusals.isRefused(bundleID: bundleID(app)) {
             return .failure(.init(.notAllowed, "\(app.lastPathComponent) can't run in the GUI Sandbox."))
         }
@@ -106,7 +116,7 @@ enum GUILauncher {
     @MainActor
     static func launch(_ target: Target, args: [String], directory: String) async throws -> Launched {
         switch target.kind {
-        case .bundle(let url), .simulator(let url):
+        case .bundle(let url), .simulator(let url), .deviceHub(let url):
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
             config.addsToRecentItems = false
