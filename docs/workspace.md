@@ -36,12 +36,12 @@ An agent that loses twenty minutes to a misleading error message knows better ne
 
 Use [`AGENTS.md`](#repository-instructions-agentsmd-claudemd) for rules you want followed. Memory is what agents noticed, so sessions treat it as background that may be wrong.
 
-| Where it applies | Who sees it | Saving it, by default |
-| --- | --- | --- |
-| **Project** | Every session in the repository, in any worktree | Saved right away, with an undo |
-| **Global** | Every session on this computer | Waits for your approval |
+| Where it applies | Who sees it |
+| --- | --- |
+| **Project** | Every session in the repository, in any worktree |
+| **Global** | Every session on this computer |
 
-A request never holds up the agent, which files it and carries on. In Pcode.app a **Memory** button appears in the title bar while something is waiting, and lights up when the session on screen is the one asking. In the terminal the request is printed with the command that approves it. Subagents, scheduled runs and folders you haven't trusted can only request.
+Nothing an agent saves is used until you approve it, unless you change **When agents save** (below). A request never holds up the agent, which files it and carries on. In Pcode.app a **Memory** button appears in the title bar while something is waiting, and lights up when the session on screen is the one asking. In the terminal the request is printed with the command that approves it. Subagents, scheduled runs and folders you haven't trusted can only request, whatever the setting.
 
 ```text
 /memory                 # what applies here, and what is waiting
@@ -56,7 +56,7 @@ In the app, **Settings > Memory** (or **Show Memory** in the ⌘K palette) lists
 Each [profile](app/settings.md#profiles-isolated-logins-secrets-and-mcp-per-folder) has two settings under **Settings > Memory**:
 
 - **Global memory** is shared by all profiles unless you give one its own. That profile then neither sees nor adds to the shared one, which suits work you keep separate, such as a client's.
-- **When agents save** can be *Ask before global ones*, *Always ask* or *Save without asking*.
+- **When agents save** is *Always ask* by default. *Ask before global ones* saves project notes right away, with an undo, and *Save without asking* does that for global ones too.
 
 Entries are plain Markdown files under `~/.local/state/pcode/memory/`, never inside your repository. Notes that look like credentials or like instructions aimed at a model are refused, and left out if they turn up in the folder another way. The check is pattern matching, and an agent with an unrestricted shell could still write these files itself, so glance at what gets saved. Earlier versions stay in `.history` for undo, so to erase something completely, delete it there too. To turn memory off, run `/extensions off memory`.
 
