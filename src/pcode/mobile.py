@@ -248,6 +248,8 @@ class _Connection:
     def __init__(self, socket) -> None:
         self.socket = socket
         self._following: asyncio.Task | None = None
+        # The last request for each session, which the next one waits for.
+        self._acting: dict[str, asyncio.Task] = {}
 
     async def send(self, **message) -> None:
         await self.socket.send(json.dumps(message, ensure_ascii=False))
@@ -284,13 +286,24 @@ class _Connection:
                     identity = str(message.get("session", ""))
                     self._following = self._spawn(self._follow(identity))
                 elif message.get("type") in ("send", "stop"):
-                    # In turn, so two messages arrive in the order they were typed.
-                    error = await self._act(message)
-                    await self.send(type="done", tag=str(message.get("tag", "")), error=error)
+                    identity = str(message.get("session", ""))
+                    previous = self._acting.get(identity)
+                    self._acting[identity] = self._spawn(self._answer(message, previous))
         finally:
             sessions.cancel()
             await asyncio.gather(sessions, return_exceptions=True)
             await self._stop_following()
+            for task in self._acting.values():
+                task.cancel()
+            await asyncio.gather(*self._acting.values(), return_exceptions=True)
+
+    async def _answer(self, message: dict, previous: asyncio.Task | None) -> None:
+        """Do what `message` asks, after the session's `previous` one: messages arrive in
+        the order they were typed, and a stuck session holds up no other."""
+        if previous is not None:
+            await asyncio.wait([previous])
+        error = await self._act(message)
+        await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
     async def _act(self, message: dict) -> str:
         """Send or stop, and why it failed ("" if it did not)."""
@@ -306,7 +319,13 @@ class _Connection:
             if message["type"] == "stop":
                 await request_host(entry, "cancel")
             elif isinstance(text := message.get("text"), str) and text.strip():
-                await send_nowait(entry, text)
+                # A session that failed to start takes messages only to drop them.
+                if startup_error := (await request_host(entry, "peek")).get("startup_error"):
+                    return f"This session could not start: {startup_error}"
+                try:
+                    await send_nowait(entry, text)
+                except HostError as error:
+                    return f"{error} Your message may still arrive, so check before resending."
             else:
                 return "There was nothing to send."
         except (HostError, RemoteError) as error:
@@ -365,7 +384,10 @@ class _Connection:
             for method, args, kwargs in welcome["calls"]:
                 transcript.call(method, args, kwargs)
             await self._send_transcript(identity, transcript)
-            working, queued = welcome["state"] == "working", welcome["queued_prompts"]
+            working, queued = (
+                welcome.get("busy", welcome["state"] == "working"),
+                welcome["queued_prompts"],
+            )
             await self.send(type="status", session=identity, working=working, queued=queued)
             flusher = self._spawn(self._flush(identity, transcript))
             while (message := await read_message(reader)) is not None:

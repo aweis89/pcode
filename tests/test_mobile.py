@@ -12,6 +12,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from pcode import mobile
 from pcode.mobile import Transcript
+from pcode.queue_holds import HoldKind
 from pcode.rpc import encode
 from pcode.runtime import Message, TextDelta, ToolStarted, ToolSummary
 
@@ -180,6 +181,63 @@ def test_a_phone_sends_a_message_and_stops_the_turn(tmp_path, host_dir):
                     reading.cancel()
         finally:
             await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_a_session_busy_outside_a_turn_can_be_stopped_and_one_that_never_started_says_so(
+    tmp_path, host_dir
+):
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        try:
+            async with mobile.listen("secret", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                async with connect(
+                    url, additional_headers={"Authorization": "Bearer secret"}
+                ) as socket:
+                    # Waiting for MCP servers, say: busy, though no turn has begun.
+                    host.controller.holds.take(HoldKind.MCP)
+                    send = {"type": "send", "session": "aaaa1111", "tag": "t", "text": "held"}
+                    await socket.send(json.dumps(send))
+                    assert (await receive(socket, "done"))["error"] == ""
+                    await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
+                    status = await receive(socket, "status")
+                    assert (status["working"], status["queued"]) == (True, ["held"])
+
+                    host.controller.startup_error = RuntimeError("no such model")
+                    await socket.send(json.dumps(send))
+                    assert "could not start" in (await receive(socket, "done"))["error"]
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_a_stuck_session_holds_up_only_its_own_requests(monkeypatch):
+    done = []
+
+    class Socket:
+        async def send(self, frame):
+            done.append(json.loads(frame)["tag"])
+
+    async def run():
+        release = asyncio.Event()
+
+        async def act(self, message):
+            if message["tag"] == "stuck":
+                await release.wait()
+            return ""
+
+        monkeypatch.setattr(mobile._Connection, "_act", act)
+        phone = mobile._Connection(Socket())
+        first = asyncio.create_task(phone._answer({"tag": "stuck"}, None))
+        second = asyncio.create_task(phone._answer({"tag": "after"}, first))
+        await phone._answer({"tag": "other"}, None)
+        assert done == ["other"]
+        release.set()
+        await asyncio.gather(first, second)
+        assert done == ["other", "stuck", "after"]
 
     asyncio.run(run())
 

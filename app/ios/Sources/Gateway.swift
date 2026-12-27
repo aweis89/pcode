@@ -17,6 +17,8 @@ final class Gateway {
     private(set) var status = Status.disconnected
     private(set) var sessions: [Session] = []
     private(set) var transcript: Transcript?
+    /// Unsent text by session, kept while other screens show and after a session ends.
+    var drafts: [String: String] = [:]
 
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
@@ -49,6 +51,7 @@ final class Gateway {
         disconnect()
         sessions = []
         transcript = nil
+        drafts = [:]
     }
 
     func open(_ session: String) {

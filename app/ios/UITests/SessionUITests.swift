@@ -57,11 +57,23 @@ final class SessionUITests: XCTestCase {
         stop.tap()
         XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 30))
         XCTAssertTrue(stop.waitForNonExistence(timeout: 30))
+
+        // What was typed is still there after leaving and coming back.
+        field.tap()
+        field.typeText("Not sent yet")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 10))
+        app.cells.firstMatch.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertEqual(field.value as? String, "Not sent yet")
+    }
+
+    /// The message box. One that grows is a text view to accessibility on some versions.
+    private var field: XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "message").firstMatch
     }
 
     private func send(_ text: String) {
-        // A text field that grows is a text view to accessibility on some versions.
-        let field = app.descendants(matching: .any).matching(identifier: "message").firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         field.tap()
         field.typeText(text)

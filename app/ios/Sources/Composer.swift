@@ -4,11 +4,17 @@ import SwiftUI
 struct Composer: View {
     let session: String
     let isWorking: Bool
+    /// Nothing can be sent any more, but what was typed stays to be copied.
+    let hasEnded: Bool
 
     @Environment(Gateway.self) private var gateway
-    @State private var draft = ""
     @State private var isSending = false
     @State private var problem: String?
+
+    private var draft: String {
+        get { gateway.drafts[session] ?? "" }
+        nonmutating set { gateway.drafts[session] = newValue }
+    }
 
     private var isEmpty: Bool {
         draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -22,7 +28,7 @@ struct Composer: View {
                     .foregroundStyle(.red)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: $draft, axis: .vertical)
+                TextField("Message", text: Binding { draft } set: { draft = $0 }, axis: .vertical)
                     .font(.body)
                     .lineLimit(1...6)
                     .accessibilityIdentifier("message")
@@ -36,7 +42,7 @@ struct Composer: View {
                     .tint(.red)
                 }
                 Button("Send", systemImage: "arrow.up.circle.fill", action: send)
-                    .disabled(isEmpty || isSending)
+                    .disabled(isEmpty || isSending || hasEnded)
             }
             .labelStyle(.iconOnly)
             .font(.title)

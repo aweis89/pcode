@@ -38,7 +38,8 @@ recordVideo`. `make ios-test` leaves these tests out.
   seen, and approvals go to the terminal attached last, falling back only when
   that connection drops. A suspended phone would hold one up.
 - **A message joins the running turn** (`steering`), and the app shows it as
-  waiting until the model has it. Slash commands are not run: they need a terminal.
+  waiting until the model has it. Slash commands are not run (they need a
+  terminal): the model gets them as plain text.
 - **The token can run commands on the Mac,** since a message can ask for one.
 - **Loopback only.** Reaching it from a phone is Tailscale's job (`tailscale
   serve` in front of it), not a port opened here. The token is required anyway,
@@ -53,5 +54,7 @@ recordVideo`. `make ios-test` leaves these tests out.
    answer's new text only (each flush now repeats the whole row, which is fine on
    loopback but not on cellular), and notice a dead connection with pings.
 3. Push notifications (needs a paid developer account).
-4. Sessions whose host has stopped (one with nothing attached stops when idle, even
+4. A stop that does nothing once the turn is over: tapped just too late, it now
+   cancels a side question running beside it, as Ctrl+C does.
+5. Sessions whose host has stopped (one with nothing attached stops when idle, even
    while the phone shows it), starting one, earlier history, tables, diffs.

@@ -33,6 +33,8 @@ struct TranscriptView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            // Full width even with no rows, or the overlay below is squeezed into none.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
         // Opens at the newest message, and stays there while a reply streams in.
@@ -47,8 +49,10 @@ struct TranscriptView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if let transcript, transcript.isLoaded, transcript.ended == nil {
-                Composer(session: session, isWorking: transcript.isWorking)
+            if let transcript, transcript.isLoaded {
+                Composer(
+                    session: session, isWorking: transcript.isWorking,
+                    hasEnded: transcript.ended != nil)
             }
         }
         .navigationTitle(gateway.sessions.first { $0.id == session }?.title ?? "Session")
