@@ -30,6 +30,13 @@ struct ResultCardActions {
     /// A changed file's diff, for its row's hover, and reading the patches that needs.
     var fileDiff: ((SessionResults.ChangedFile) -> FileDiff?)?
     var loadFileDiffs: (() async -> Void)?
+    /// What the patches are read from: they are read again when it changes.
+    var fileDiffSource: FileDiffSource?
+
+    struct FileDiffSource: Equatable {
+        let recorded: RecordedChanges?
+        var isRunning = false
+    }
     var openFileLink: (@MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void)?
 }
 
@@ -602,7 +609,8 @@ struct ResultCard: View {
                 .padding(.horizontal, -4)
                 .background { ChangedFilePeekAnchor(peek: filePeek) }
                 .onDisappear { filePeek.close() }
-                .task(id: changes.files) { await actions.loadFileDiffs?() }
+                .onChange(of: changes.files) { _, files in filePeek.filesChanged(files) }
+                .task(id: actions.fileDiffSource) { await actions.loadFileDiffs?() }
             }
         }
     }
@@ -878,6 +886,7 @@ struct PaneResultView: View {
                 pane.flatMap { $0.changesStore.diff(of: file, in: $0.workDirectory) }
             }
             actions.loadFileDiffs = { [weak pane] in await pane?.changesStore.loadRecordedPatches() }
+            actions.fileDiffSource = .init(recorded: changesStore.recorded, isRunning: pane.isTurnInFlight)
         }
         guard scope == .full else { return actions }
         actions.showInTranscript = { [weak pane] answer in

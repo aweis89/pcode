@@ -247,6 +247,7 @@ final class RowPeekView: NSView {
     /// card's size.
     func configure(
         diff: FileDiff,
+        keepsScroll: Bool = false,
         minWidth: CGFloat = RowPeekView.minWidth,
         maxWidth: CGFloat,
         maxHeight: CGFloat,
@@ -283,6 +284,7 @@ final class RowPeekView: NSView {
         isScrollable = content.totalHeight > visibleHeight + 0.5
 
         let view = diffScrollView ?? makeDiffScrollView(theme: diffTheme)
+        let origin = view.contentView.bounds.minY
         scrollView.isHidden = true
         view.isHidden = false
         view.scrollerStyle = .overlay
@@ -292,7 +294,8 @@ final class RowPeekView: NSView {
         view.diffDocumentView.apply(
             snapshot: content, layout: .unified, selection: nil, theme: diffTheme,
             followBottom: false, allowSmoothGlide: false)
-        view.contentView.scroll(to: .zero)
+        let scrolled = keepsScroll ? min(origin, max(0, content.totalHeight - visibleHeight)) : 0
+        view.contentView.scroll(to: CGPoint(x: 0, y: scrolled))
         view.reflectScrolledClipView(view.contentView)
         view.diffDocumentView.reconcileVirtualizedViewport()
         applyColors(theme)

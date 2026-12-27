@@ -877,6 +877,7 @@ struct ClosedWorkStatus: View {
         var actions = ResultCardActions()
         actions.fileDiff = { [patches] file in patches.diff(of: file) }
         actions.loadFileDiffs = { [patches, recorded] in await patches.load(recorded) }
+        actions.fileDiffSource = .init(recorded: recorded)
         if let item {
             actions.refreshReview = { [weak workspace] in try await workspace?.refreshReview(item) }
         }

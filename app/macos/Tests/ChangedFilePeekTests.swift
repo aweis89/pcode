@@ -121,6 +121,9 @@ struct ChangedFilePeekTests {
         #expect(huge.hunks.flatMap(\.lines).count == FileDiff.maxPeekLines)
         #expect(huge.truncated)
         #expect(FileDiff(path: "a.png").forPeek == nil)
+        let minified = "@@ -1,0 +1,1 @@\n+" + String(repeating: "x", count: 200_000)
+        let line = try #require(DiffParser.parseFile(minified, path: "a.js").forPeek?.hunks.first?.lines.first)
+        #expect(line.text.count == FileDiff.maxPeekColumns + 1)
     }
 
     // MARK: Window
@@ -142,8 +145,10 @@ struct ChangedFilePeekTests {
         peek.anchor = anchor
         let onRow = NSPoint(x: list.frame.minX + 200, y: list.frame.maxY - 100)
         peek.pointerLocation = { onRow }
+        var linesOfA = 2
         let diffs: (SessionResults.ChangedFile) -> FileDiff? = {
-            $0.id == "none" ? nil : DiffParser.parseFile(Self.patch($0.id == "a" ? 2 : 100), path: $0.path)
+            $0.id == "none" ? nil : DiffParser.parseFile(
+                Self.patch($0.id == "a" ? linesOfA : 100), path: $0.path, lastModifiedAt: .distantPast)
         }
         func rest(on name: String) {
             peek.hoverChanged(true, file: Self.file(name), theme: theme, diff: diffs)
@@ -171,6 +176,21 @@ struct ChangedFilePeekTests {
         #expect(panel.shownFrame == nil)
 
         rest(on: "a")
+        let small = try #require(panel.shownFrame)
+        // Edited while it shows.
+        linesOfA = 10
+        peek.tick(now: ProcessInfo.processInfo.systemUptime + 2)
+        #expect(try #require(panel.shownFrame).height > small.height)
+        // The list moves (or grows): the diff stays level with it.
+        list.setFrame(list.frame.offsetBy(dx: 0, dy: -30), display: false)
+        peek.tick(now: ProcessInfo.processInfo.systemUptime + 2)
+        #expect(try #require(panel.shownFrame).maxY == small.maxY - 30)
+        // Its row goes away under the pointer.
+        peek.filesChanged([Self.file("b")])
+        #expect(panel.shownFrame == nil)
+        #expect(peek.markedID == nil)
+
+        rest(on: "b")
         #expect(panel.shownFrame != nil)
         // The list is closing.
         list.ignoresMouseEvents = true

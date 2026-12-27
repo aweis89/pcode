@@ -102,6 +102,12 @@ struct ChangedFileHover {
 
     mutating func reset() { self = Self() }
 
+    /// The rows moved under the pointer: whichever it is on now waits its dwell again.
+    mutating func restart(now: TimeInterval) {
+        didHide()
+        hoveredAt = now
+    }
+
     /// `card` is the diff's frame while one shows. The caller shows a `.show` file if it has
     /// its diff and says so with `didShow`; until then it is asked again.
     mutating func tick(
@@ -175,7 +181,14 @@ final class ChangedFilePeek: ObservableObject {
     private var diff: ((SessionResults.ChangedFile) -> FileDiff?)?
     private var theme: TranscriptTheme?
     private var timer: Timer?
-    private var scrollMonitor: Any?
+    /// The list as the diff was placed beside it, and how far its rows were from its top.
+    private var listFrame = CGRect.zero
+    private var rowsOffset: CGFloat = 0
+    private var shownDiff: FileDiff?
+    private var refreshedAt: TimeInterval = 0
+    /// How often a diff on screen is looked up again: its file can be edited, or its patch read
+    /// from Git, meanwhile.
+    static let refreshInterval: TimeInterval = 0.5
     private(set) var panel: ChangedFilePanel?
     private var side = ChangedFilePlacement.Side.right
     /// The widest diff shown while the card has been up: it grows for a file but doesn't
@@ -185,10 +198,9 @@ final class ChangedFilePeek: ObservableObject {
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
 
     deinit {
-        let timer = timer, scrollMonitor = scrollMonitor, panel = panel
+        let timer = timer, panel = panel
         let teardown = {
             timer?.invalidate()
-            if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
             if let panel {
                 panel.parent?.removeChildWindow(panel)
                 panel.orderOut(nil)
@@ -218,7 +230,19 @@ final class ChangedFilePeek: ObservableObject {
         mark()
     }
 
-    /// Take the diff down at once: the list closed, scrolled, or a file was opened.
+    /// The files listed now. A row that goes away under the pointer doesn't report it leaving.
+    func filesChanged(_ listed: [SessionResults.ChangedFile]) {
+        let ids = Set(listed.map(\.id))
+        for file in listed where files[file.id] != nil { files[file.id] = file }
+        if let hovered = hover.hovered, !ids.contains(hovered) { hover.exit(hovered) }
+        if let shown = hover.shown, !ids.contains(shown) {
+            hidePanel(animated: true)
+            hover.didHide()
+        }
+        mark()
+    }
+
+    /// Take the diff down at once: the list closed, or a file was opened.
     func close(animated: Bool = false) {
         hover.reset()
         hidePanel(animated: animated)
@@ -243,33 +267,33 @@ final class ChangedFilePeek: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            // The rows move under the pointer: whichever it ends on starts afresh.
-            MainActor.assumeIsolated {
-                if let self, self.hover.shown != nil, event.window === self.anchor?.window { self.close(animated: true) }
-            }
-            return event
-        }
     }
 
     private func stopWatching() {
         timer?.invalidate()
         timer = nil
-        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
-        scrollMonitor = nil
     }
 
     /// Not private so tests can move the pointer and the clock.
     func tick(now: TimeInterval) {
-        guard let list = anchor?.window as? FloatingPanel, list.isVisible, !list.ignoresMouseEvents else {
+        guard let anchor, let list = anchor.window as? FloatingPanel, list.isVisible, !list.ignoresMouseEvents else {
             close()
             return
+        }
+        if hover.shown != nil {
+            if abs(Self.rowsOffset(of: anchor, in: list) - rowsOffset) > 0.5 {
+                hidePanel(animated: true)
+                hover.restart(now: now)
+            } else {
+                refresh(beside: list, now: now)
+            }
         }
         switch hover.tick(at: pointerLocation(), now: now, card: panel?.shownFrame, side: side) {
         case .none:
             break
         case .show(let id):
             if let file = files[id], let diff = diff?(file), show(diff, beside: list) {
+                refreshedAt = now
                 hover.didShow(id)
             } else if hover.shown != nil {
                 // Nothing to show for this one (or not read yet): don't leave another file's up.
@@ -284,8 +308,25 @@ final class ChangedFilePeek: ObservableObject {
         if hover.isIdle { stopWatching() }
     }
 
-    private func show(_ diff: FileDiff, beside list: FloatingPanel) -> Bool {
-        guard let theme, let screen = list.screen ?? NSScreen.main else { return false }
+    /// How far the rows are from the top of their window: it changes when they scroll, not
+    /// when the window moves or grows.
+    private static func rowsOffset(of anchor: NSView, in window: NSWindow) -> CGFloat {
+        window.frame.height - anchor.convert(anchor.bounds, to: nil).maxY
+    }
+
+    /// Keep the diff on screen that of its file as it is now, and beside the list.
+    private func refresh(beside list: FloatingPanel, now: TimeInterval) {
+        var latest = shownDiff
+        if now - refreshedAt >= Self.refreshInterval, let id = hover.shown, let file = files[id] {
+            refreshedAt = now
+            latest = diff?(file) ?? shownDiff
+        }
+        guard let latest, latest != shownDiff || list.frame != listFrame else { return }
+        _ = show(latest, beside: list, isUpdate: true)
+    }
+
+    private func show(_ diff: FileDiff, beside list: FloatingPanel, isUpdate: Bool = false) -> Bool {
+        guard let theme, let anchor, let screen = list.screen ?? NSScreen.main else { return false }
         let bounds = screen.visibleFrame.insetBy(dx: FloatingCard.screenMargin, dy: FloatingCard.screenMargin)
         let card = list.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)
         let wasShown = panel?.shownFrame != nil
@@ -297,12 +338,15 @@ final class ChangedFilePeek: ObservableObject {
         self.panel = panel
         let room = ChangedFilePlacement.room(on: side, list: card, bounds: bounds)
         panel.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        shownDiff = diff
+        listFrame = list.frame
+        rowsOffset = Self.rowsOffset(of: anchor, in: list)
         let size = panel.peek.configure(
-            diff: diff, minWidth: width, maxWidth: room.width, maxHeight: room.height,
+            diff: diff, keepsScroll: isUpdate, minWidth: width, maxWidth: room.width, maxHeight: room.height,
             typography: Typography.shared.snapshot, theme: theme)
         width = size.width
         panel.show(
-            ChangedFilePlacement.frame(size: size, side: side, list: card, bounds: bounds), over: list, fades: !wasShown)
+            ChangedFilePlacement.frame(size: size, side: side, list: card, bounds: bounds), over: list, fades: !wasShown, isUpdate: isUpdate)
         return true
     }
 
@@ -338,7 +382,7 @@ final class ChangedFilePanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    func show(_ frame: CGRect, over list: NSWindow, fades: Bool) {
+    func show(_ frame: CGRect, over list: NSWindow, fades: Bool, isUpdate: Bool = false) {
         generation += 1
         shownFrame = frame
         ignoresMouseEvents = false
@@ -355,7 +399,7 @@ final class ChangedFilePanel: NSPanel {
         } else {
             fade(to: 1, duration: 0)
         }
-        if peek.isScrollable { peek.flashScrollers() }
+        if peek.isScrollable, !isUpdate { peek.flashScrollers() }
     }
 
     func hide(animated: Bool) {
@@ -441,6 +485,8 @@ extension SessionChangesStore {
 extension FileDiff {
     /// Lines a peek lays out. A commit's patch, unlike an edit's, can be any length.
     static let maxPeekLines = 1000
+    /// Characters of each: a minified file is one line of them.
+    static let maxPeekColumns = 1000
 
     /// Ready to peek: parsed if that was put off, and cut to `maxPeekLines`. Nil without a
     /// line to show (a binary file, or a patch that isn't read yet).
@@ -454,7 +500,14 @@ extension FileDiff {
                 break
             }
             if hunk.lines.count > room { isCut = true }
-            let lines = Array(hunk.lines.prefix(room))
+            let lines = hunk.lines.prefix(room).map { line in
+                guard line.text.utf16.count > Self.maxPeekColumns else { return line }
+                isCut = true
+                return DiffLine(
+                    id: line.id, kind: line.kind,
+                    oldLineNumber: line.oldLineNumber, newLineNumber: line.newLineNumber,
+                    text: line.text.prefix(Self.maxPeekColumns) + "…")
+            }
             room -= lines.count
             shown.append(DiffHunk(
                 id: hunk.id, header: hunk.header, oldStart: hunk.oldStart, oldCount: hunk.oldCount,
