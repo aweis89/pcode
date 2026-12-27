@@ -147,7 +147,21 @@ Replies reach scrollback one finished Markdown block at a time. `paced_scrollbac
 - `typed`: types finished prose (paragraphs, lists, headings, quotes, thinking) onto a live row before committing it to scrollback, while code blocks, tables, rules, and tool output still roll in by row.
 - `off`: writes every finished block immediately.
 
-In Pcode.app, `typed` doesn't wait for the block to finish: paragraphs and lists type out as the model writes them, and scrolling keeps pace with the lines arriving. Code blocks fill in line by line as they are written, in both `typed` and `rows`; charts and tables appear once they are complete. When a fast model gets ahead, the text and scrolling speed up so that what you are following never falls more than about a second behind.
+In Pcode.app, `typed` doesn't wait for the block to finish: paragraphs and lists type out as the model writes them, and scrolling keeps pace with the lines arriving. Code blocks fill in line by line as they are written, in both `typed` and `rows`; charts, tables, and code inside a list or quote appear once they are complete.
+
+### How far behind the model it can be (Pcode.app)
+
+When a fast model gets ahead, the text and scrolling speed up, so what is ready to show is on screen within about a second. These are simulated typical and longest delays for a reader following the reply, compared with printing each token as it arrives:
+
+| Model speed | For example (December 2026) | Prose, `typed` | Code, `typed` or `rows` | Prose, `rows` |
+| --- | --- | --- | --- | --- |
+| 60 tokens/s | GPT-6.3 Astra, GPT-6.2 Sol | 0.3 s, up to 0.4 s | 0.5 s, up to 0.8 s | 1.9 s, up to 6.4 s |
+| 110 tokens/s | Claude Fable 5.2, Gemini 4 Neon | 0.3 s, up to 0.6 s | 0.9 s, up to 1.0 s | 1.3 s, up to 3.6 s |
+| 128 tokens/s | Claude Opus 5.6 | 0.5 s, up to 1.0 s | 0.9 s, up to 1.0 s | 1.2 s, up to 3.1 s |
+| 170 tokens/s | Claude Sonnet 5.6 | 0.9 s, up to 1.0 s | 0.8 s, up to 1.0 s | 1.0 s, up to 2.4 s |
+| 255 tokens/s | Claude Haiku 5.5, Gemini Helium | 1.0 s, up to 1.0 s | 0.8 s, up to 1.0 s | 0.9 s, up to 1.6 s |
+
+Prose in `rows` waits for each paragraph to be finished, so its longest delay is the time the model takes to write the longest paragraph (about 375 tokens here), plus up to a second. Tables and charts wait the same way. If that bothers you, use `typed`.
 
 Opening a popup, resizing, redrawing, or exiting flushes any remaining text immediately. Pacing affects only presentation, not what is written or retained.
 

@@ -177,6 +177,7 @@ final class AsideObserver {
     static let oldHostMessage = "Unsupported drawer version."
     static let restartMessage = "This session host's pcode predates this drawer: run /restart in pcode."
     static let stoppedMessage = "The session host stopped."
+    static func notRunningMessage(_ host: String) -> String { "Session \(host) is not running." }
 
     enum Event: Equatable {
         case message(AsideMessage)
@@ -254,7 +255,7 @@ final class AsideObserver {
     /// Stream the host's side questions until it goes, or say why it cannot be reached.
     private func watch() {
         guard let sock = Self.connect(socketPath) else {
-            if note.isEmpty { setNote("Session \(host) is not running.") }
+            if note.isEmpty { setNote(Self.notRunningMessage(host)) }
             return
         }
         condition.lock()

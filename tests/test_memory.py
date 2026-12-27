@@ -9,8 +9,10 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai_harness.memory import MemorySnapshotPart
+from pydantic_ai_harness.sub_agents import SubAgent, SubAgents
 
 from pcode import memory, schedules
+from pcode.delegation import DelegationReporting
 from pcode.ext import ExtensionAPI, ExtensionUI
 from pcode.extensions.memory import setup
 from pcode.profiles import Profile, ProfilesConfig, save_profiles
@@ -360,6 +362,27 @@ def test_unwatched_runs_only_request(workspace, monkeypatch, why):
     session = Session(workspace, is_worker=why == "worker")
     [result] = session.turn("go", ("memory_save", {"title": "Trap"}))
     assert result["status"] == "waiting"
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_a_workers_request_names_the_session_that_delegated(workspace, depth):
+    session = Session(workspace, is_worker=True)
+    session.script = [ToolCallPart("memory_save", {"title": "Trap"})]
+    agent = session.agent
+    for level in range(depth):
+        agent.name = f"level{level}"
+        call = ToolCallPart("delegate_task", {"agent_name": agent.name, "task": "go"})
+        replies = [ModelResponse(parts=[call]), ModelResponse(parts=[TextPart("ok")])]
+        agent = Agent(
+            FunctionModel(lambda messages, info, replies=replies: replies.pop(0)),
+            capabilities=[
+                SubAgents(agents=[SubAgent(agent)], agent_folders=None),
+                DelegationReporting(),
+            ],
+        )
+    asyncio.run(agent.run("go", conversation_id="main.turn-0123abcd"))
+    [entry] = memory.session_memory(workspace).project.list("pending")
+    assert entry.source_session == "main"
 
 
 def test_another_projects_memory_is_out_of_reach(tmp_path, workspace):

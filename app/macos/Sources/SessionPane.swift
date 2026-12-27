@@ -1017,9 +1017,9 @@ final class SessionPane: ObservableObject, Identifiable {
         observeBlank(composer)
     }
 
-    /// Whether the composer holds unsent text (a pasted image is named in it).
+    /// Whether the composer holds unsent text (a pasted image is named in it) or a quote to ask about.
     var hasDraft: Bool {
-        !composer.isSubmitting && BlankPane.hasDraft(composer.textView?.string ?? "")
+        !composer.isSubmitting && (!composer.quotes.isEmpty || BlankPane.hasDraft(composer.textView?.string ?? ""))
     }
 
     /// Explicitly dismiss a failed/interrupted mark on this pane (Clear Error or user submit).
