@@ -581,6 +581,17 @@ final class HistoryStore: ObservableObject {
 
     /// Read from disk too: a turn that just ended may not be in the loaded index yet, and
     /// would then look like one that came after the mark.
+    /// Mark many sessions done by hand at once: every change to `doneMarks` saves and publishes.
+    func markDone(_ ids: [String], now: Date = Date()) {
+        var marks = doneMarks
+        for id in ids {
+            marks[id] = DoneMark(
+                done: true, at: now, turns: savedTurns(id), automatic: false, needsAction: false,
+                delivery: marks[id]?.delivery)
+        }
+        doneMarks = marks
+    }
+
     private func savedTurns(_ id: String) -> Int {
         max(historyByID[id]?.turns ?? 0, SessionInfo.diskTurnCount(sessionID: id) ?? 0)
     }

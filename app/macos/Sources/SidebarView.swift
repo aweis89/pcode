@@ -219,6 +219,7 @@ private struct SidebarSessionControls: View {
                 list.unreadFilterOn = false
                 list.setSortMode($0)
             },
+            onMarkAllDone: list.unreadFilterOn || list.rowsToMarkDone.isEmpty ? nil : workspace.confirmMarkAllDone,
             onAddProject: { workspace.openDirectoryPicker() }
         )
         .disabled(searching)
