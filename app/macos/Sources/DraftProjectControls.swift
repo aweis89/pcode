@@ -113,6 +113,7 @@ struct ProjectRepositoryMenu: View {
                 }
             }
         } label: {
+            // Always spelled out: the icon alone looks like the usual checkout choice.
             DraftProjectControls.pillLabel(title, systemImage: "arrow.triangle.branch").fixedSize()
         }
         .pcodeTitleBarLabelMenuStyle()
