@@ -31,11 +31,14 @@ enum ServerMessage: Decodable, Equatable {
     case sessions([Session])
     case transcript(session: String, rows: [Row], truncated: Bool)
     case rows(session: String, rows: [Row])
+    case status(session: String, working: Bool, queued: [String])
     case ended(session: String, message: String)
+    /// The answer to a request; `error` is empty when the session took it.
+    case done(tag: String, error: String)
     case unknown
 
     private enum Key: String, CodingKey {
-        case type, version, sessions, session, rows, truncated, message
+        case type, version, sessions, session, rows, truncated, message, working, queued, tag, error
     }
 
     init(from decoder: Decoder) throws {
@@ -54,6 +57,15 @@ enum ServerMessage: Decodable, Equatable {
             self = .rows(
                 session: try values.decode(String.self, forKey: .session),
                 rows: try values.decode([Row].self, forKey: .rows))
+        case "status":
+            self = .status(
+                session: try values.decode(String.self, forKey: .session),
+                working: try values.decode(Bool.self, forKey: .working),
+                queued: try values.decode([String].self, forKey: .queued))
+        case "done":
+            self = .done(
+                tag: try values.decode(String.self, forKey: .tag),
+                error: try values.decode(String.self, forKey: .error))
         case "ended":
             self = .ended(
                 session: try values.decode(String.self, forKey: .session),
@@ -70,6 +82,9 @@ struct Transcript: Equatable {
     private(set) var rows: [Row] = []
     private(set) var truncated = false
     private(set) var isLoaded = false
+    private(set) var isWorking = false
+    /// Messages sent but not yet seen by the model.
+    private(set) var queued: [String] = []
     /// Why it stopped updating, once it has.
     private(set) var ended: String?
 
@@ -91,8 +106,13 @@ struct Transcript: Equatable {
                     rows.append(row)
                 }
             }
+        case .status(session, let working, let queued):
+            isWorking = working
+            self.queued = queued
         case .ended(session, let message):
             ended = message
+            isWorking = false
+            queued = []
         default:
             break
         }
