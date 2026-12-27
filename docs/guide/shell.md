@@ -63,9 +63,11 @@ this one's. Nobody has to remember `direnv exec`.
 - **Changes are picked up** before the next command. Until you allow an edited
   `.envrc`, commands keep the variables from before.
 - **With the [sandbox](../tools.md#write-policy-and-shell-sandbox-opt-in) on, pcode
-  may ask before reloading.** direnv's approval covers the `.envrc` but not the
-  files it loads, and direnv runs outside the sandbox. pcode asks when the agent
-  could have edited one of those files.
+  asks first.** direnv's approval covers the `.envrc` but not the files it loads,
+  and direnv runs outside the sandbox. So pcode asks before loading another
+  project's variables, and before reloading a folder the agent can write to, even
+  after your own `direnv allow`. The folder a session opens in loads without a
+  question, as it does when you open a terminal there.
 - **Keys it exports are hidden** from the model; see
   [keys already in your environment](sharing-secrets.md#keys-already-in-your-environment).
 

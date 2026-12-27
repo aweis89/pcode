@@ -2470,7 +2470,7 @@ class SessionController:
             if env is not None:
                 from pcode import direnv_env
 
-                env, note = await direnv_env.command_env(cwd, env)
+                env, note = await direnv_env.command_env(cwd, env, root=self.workspace)
                 if note:
                     self.view.warning(note)
             run = await execute(command, cwd=cwd, env=env, on_output=show)

@@ -22,7 +22,7 @@ import fnmatch
 import os
 import re
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +45,7 @@ from pydantic_ai_harness.shell._policy import recoverable
 
 from pcode import change_events, direnv_env, inherited_secrets, own_worktrees, session_prs
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
+from pcode.review_bot import _TOKEN as BOT_TOKEN
 from pcode.review_bot import BotShell
 from pcode.session_secrets import STORE, StreamRedactor
 from pcode.shell import clipped
@@ -461,42 +462,61 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         """What a command in `directory` runs with: its environment, the secrets it
         asked for, and a line to put above its result."""
         env, note = self._resolve_env(), ""
+        session = env  # The session's own directory's, where its bot login is.
         if self._direnv:
-            env, note = await direnv_env.command_env(directory, os.environ if env is None else env)
-            env = self._permitted(env)
-        inherited: dict[str, str] = {}
-        withheld: dict[str, str] = {}
+            base = dict(os.environ) if env is None else env
+            env, note = await self._loaded(directory, base)
+            session = env if directory == self._workdir else base
+            if directory != self._workdir:
+                session, _ = await self._loaded(self._workdir, base)
+        found: Mapping[str, str] = {}
+        withheld: Mapping[str, str] = {}
         if env is not None:
+            found = await anyio.to_thread.run_sync(inherited_secrets.find, env)
             withheld = await anyio.to_thread.run_sync(inherited_secrets.withheld, env)
-            inherited = {name: env[name] for name in secrets if name in env}
-        # One the user shared on purpose wins over an inherited one.
-        for name in [name for name in inherited if STORE.get(name)]:
-            del inherited[name]
-        shared = [name for name in secrets if name not in inherited]
-        values = {**inherited, **STORE.command_values(shared)}
-        chosen = await anyio.to_thread.run_sync(self._with_bot, directory, env)
+        try:
+            chosen = await anyio.to_thread.run_sync(self._with_bot, directory, env, session)
+        except ValueError as error:
+            # A refused reload may be why the bot's login is missing.
+            raise ValueError(f"{note} {error}".strip()) from error
         # The project's bot login is there for every command, in place of the user's own.
-        keep = {"GH_TOKEN", "GITHUB_TOKEN"} if chosen is not env else set()
-        for name in keep.intersection(inherited):
-            del values[name]
-        if withheld:
-            chosen = {n: v for n, v in chosen.items() if n not in withheld or n in keep}
+        bot = {"GH_TOKEN", "GITHUB_TOKEN"} if chosen is not env else set()
+        values: dict[str, str] = {}
+        for name in secrets:
+            shared = STORE.get(name)
+            if (shared is not None and shared.commands) or env is None or name not in env:
+                values |= STORE.command_values([name])
+            elif name in found and name not in bot and name != BOT_TOKEN:
+                values[name] = env[name]
+        if withheld and chosen is not None:
+            chosen = {n: v for n, v in chosen.items() if n not in withheld or n in bot}
         return chosen, values, f"{note}\n" if note else ""
 
-    def _with_bot(self, directory: Path, env: dict[str, str] | None) -> dict[str, str] | None:
+    async def _loaded(self, directory: Path, env: dict[str, str]) -> tuple[dict[str, str], str]:
+        """`env` with `directory`'s direnv, less what commands may never have."""
+        env, note = await direnv_env.command_env(directory, env, root=self._workdir)
+        return self._permitted(env), note
+
+    def _with_bot(
+        self, directory: Path, env: dict[str, str] | None, session: dict[str, str] | None
+    ) -> dict[str, str] | None:
         """`env` signed in as the project's bot, if it has one.
 
-        A command elsewhere follows that repository's choice. Outside any, this
+        A command in another repository uses that one's bot. If it has none, this
         session's still holds, so a `cwd` is no way around it.
         """
-        project = self._workdir
-        if directory != project:
+        if directory != self._workdir:
             from pcode.worktree import repo_scope
 
-            scope = repo_scope(directory)
-            if (scope / ".git").exists() and scope != repo_scope(project):
-                project = directory
-        return self._bot.environment(project, env)
+            if repo_scope(directory) != repo_scope(self._workdir):
+                chosen = self._bot.environment(directory, env)
+                if chosen is not env:
+                    return chosen
+        source = env
+        if env is not None and session is not env and (token := (session or {}).get(BOT_TOKEN)):
+            source = {**env, BOT_TOKEN: token}
+        chosen = self._bot.environment(self._workdir, source)
+        return env if chosen is source else chosen
 
     def _permitted(self, env: dict[str, str]) -> dict[str, str]:
         """`env` without the names commands may never have, whoever set them."""

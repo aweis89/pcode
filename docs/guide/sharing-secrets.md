@@ -38,7 +38,7 @@ Using a secret for something new, such as another host, asks you first.
 
 Your shell profile or a project's `.envrc` may export keys such as `GH_TOKEN`. Commands the agent runs inherit them, so `gh` and `git push` work without setup. pcode hides their values like shared ones: if a command prints its whole environment, the agent sees `GH_TOKEN=[secret:GH_TOKEN]`.
 
-pcode picks these out by name (`…_TOKEN`, `…_PASSWORD`, `…_API_KEY`) and by what the value looks like. It leaves paths, numbers, plain words and values under 8 characters alone, since hiding those would garble ordinary output. Correct a wrong guess by name:
+pcode picks these out by name (`…_TOKEN`, `…_PASSWORD`, `…_API_KEY`) and by what the value looks like. It leaves paths, numbers, short lowercase words (`DB_PASSWORD=postgres`) and values under 8 characters alone, since hiding those would garble ordinary output. Correct a wrong guess by name:
 
 ```sh
 pcode config set mask_env DB_PASSWORD,LEGACY_LOGIN   # Always secret

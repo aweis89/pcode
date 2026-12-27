@@ -23,6 +23,7 @@ import base64
 import json
 import mmap
 import re
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -49,6 +50,8 @@ _DIFF_GAP = r"[\\\"'\s:=$]"
 _DIFF_VALUE = re.compile(rf"({_DIFF_NAME}{_DIFF_GAP}{{1,8}})(eJ[\w-]{{14,}}=*)", re.ASCII)
 _DIFF_TAIL = re.compile(rf"{_DIFF_NAME}{_DIFF_GAP}{{0,8}}[\w-]*=*\Z", re.ASCII)
 _DIFF_VALUE_BYTES = re.compile(_DIFF_VALUE.pattern.encode())
+# What follows directly on a masked one was printed after the mask.
+_DIFF_REST_BYTES = re.compile(rb"(\[secret:%s\**\])([\w-]+=*)" % _DIFF_NAME.encode())
 _PADDED = re.compile(r"\[secret((?::[A-Za-z_][A-Za-z0-9_]*)?)\*+\]")
 
 
@@ -131,7 +134,6 @@ class Redactor:
                 self.names.setdefault(pattern, name)
         # Longest first, so a value containing another is replaced whole.
         self.patterns = sorted(self.names, key=len, reverse=True)
-        self._regex = re.compile("|".join(map(re.escape, self.patterns)) or r"(?!)")
         # Longest pattern in a log, for `scrub_file` to look back over.
         self._reach = max(map(len, self.patterns), default=0) * 4
         # Long texts already found clean: the same history is checked on every request.
@@ -151,9 +153,8 @@ class Redactor:
     def _redact(self, text: str, cut: bool) -> str:
         if cut and (size := self._leading_fragment(text)):
             text = "[secret]" + text[size:]
-        # Nearly all text has none, and looking for each is far quicker than the regex.
-        if any(pattern in text for pattern in self.patterns):
-            text = self._regex.sub(lambda match: f"[secret:{self.names[match[0]]}]", text)
+        if found := self._finder(text):
+            text = found.sub(lambda match: f"[secret:{self.names[match[0]]}]", text)
         if _DIFF_NAME in text:
             text = _DIFF_VALUE.sub(rf"\1[secret:{_DIFF_NAME}]", text)
         return _PADDED.sub(r"[secret\1]", text) if "[secret" in text else text
@@ -178,16 +179,25 @@ class Redactor:
     def split(self, text: str) -> int:
         """Where `text` can be cut so that no value, whole or begun, crosses the cut."""
         cut = min(len(text) - self.trailing_fragment(text), diff_start(text))
-        for match in self._regex.finditer(text):
-            if match.start() < cut < match.end():
-                return match.start()
+        if found := self._finder(text):
+            for match in found.finditer(text):
+                if match.start() < cut < match.end():
+                    return match.start()
         return cut
+
+    def _finder(self, text: str) -> re.Pattern[str] | None:
+        """Matches the values `text` holds, if any.
+
+        Text rarely has one, and looking for each in turn is far quicker than a
+        regex of them all.
+        """
+        present = [pattern for pattern in self.patterns if pattern in text]
+        return re.compile("|".join(map(re.escape, present))) if present else None
 
     def mask(self, data: bytes) -> bytes:
         """`data` with the values overwritten, every other byte where it was."""
-        data = self._bytes_regex.sub(
-            lambda match: _mask(self._byte_names[match[0]], len(match[0])), data
-        )
+        if found := self._bytes_finder(data):
+            data = found.sub(lambda match: _mask(self._byte_names[match[0]], len(match[0])), data)
         return _DIFF_VALUE_BYTES.sub(
             lambda match: match[1] + _mask(_DIFF_NAME, len(match[2])), data
         )
@@ -196,10 +206,10 @@ class Redactor:
     def _byte_names(self) -> dict[bytes, str]:
         return {pattern.encode(): name for pattern, name in self.names.items()}
 
-    @cached_property
-    def _bytes_regex(self) -> re.Pattern[bytes]:
-        ordered = sorted(self._byte_names, key=len, reverse=True)
-        return re.compile(b"|".join(map(re.escape, ordered)) or rb"(?!)")
+    def _bytes_finder(self, data, start: int = 0) -> re.Pattern[bytes] | None:
+        present = [pattern for pattern in self._byte_names if data.find(pattern, start) >= 0]
+        present.sort(key=len, reverse=True)
+        return re.compile(b"|".join(map(re.escape, present))) if present else None
 
     def scrub_file(self, path: Path, start: int = 0) -> int:
         """Overwrite the values in a file, keeping every byte offset. Returns its size.
@@ -216,10 +226,13 @@ class Redactor:
                 # Back to where a value cut off by the last call's end could begin.
                 start = max(0, start - self._reach)
                 if (found := data.find(_DIFF_NAME.encode(), max(0, start - MAX_LENGTH))) >= 0:
-                    for match in list(_DIFF_VALUE_BYTES.finditer(data, found)):
-                        data[match.start(2) : match.end(2)] = _mask(_DIFF_NAME, len(match[2]))
-                if any(data.find(pattern, start) >= 0 for pattern in self._byte_names):
-                    for match in list(self._bytes_regex.finditer(data, start)):
+                    # The rest of one that was still being printed last time comes first.
+                    for unfinished in (_DIFF_REST_BYTES, _DIFF_VALUE_BYTES):
+                        for match in list(unfinished.finditer(data, found)):
+                            size_found = len(match[2])
+                            data[match.start(2) : match.end(2)] = _mask(_DIFF_NAME, size_found)
+                if finder := self._bytes_finder(data, start):
+                    for match in list(finder.finditer(data, start)):
                         data[match.start() : match.end()] = _mask(
                             self._byte_names[match[0]], len(match[0])
                         )
@@ -274,6 +287,7 @@ class SecretStore:
         # Every value ever shared: a replaced or forgotten one may still turn up in output.
         self._seen: dict[tuple[str, str], None] = {}
         self._redactor = Redactor(())
+        self._lock = threading.Lock()
         # Whether it was told what this process inherited.
         self._observing = False
 
@@ -285,18 +299,20 @@ class SecretStore:
 
     def put(self, secret: Secret) -> None:
         self._secrets[secret.name] = secret
-        if (secret.name, secret.value) not in self._seen:
-            self._seen[secret.name, secret.value] = None
-            self._redactor = Redactor(self._seen)
+        with self._lock:
+            if (secret.name, secret.value) not in self._seen:
+                self._seen = {**self._seen, (secret.name, secret.value): None}
+                self._redactor = Redactor(self._seen)
 
     def observe(self, values: Iterable[tuple[str, str]]) -> None:
         """Hide values nobody shared: commands and requests can't ask for these here."""
-        self._observing = True
-        new = {pair: None for pair in values if pair not in self._seen}
-        # One value under two names keeps its first label.
-        if new:
-            self._seen.update(new)
-            self._redactor = Redactor(self._seen)
+        pairs = dict.fromkeys(values)
+        with self._lock:  # Commands started together observe from threads.
+            self._observing = True
+            # One value under two names keeps its first label.
+            if not pairs.keys() <= self._seen.keys():
+                self._seen = {**self._seen, **pairs}
+                self._redactor = Redactor(self._seen)
 
     def forget(self, name: str) -> bool:
         return self._secrets.pop(name, None) is not None

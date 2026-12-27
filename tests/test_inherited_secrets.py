@@ -38,6 +38,7 @@ def empty_store():
         ("ACME_TOKEN", TOKEN, TOKEN),
         ("EXA_API_KEY", "3f1c9b0a-1111-2222-3333-444455556666", None),
         ("AWS_SECRET_ACCESS_KEY", "/abc+DEF/ghi9jklMNOpqrSTUvwx", None),
+        ("DB_PASSWORD", "kqzvhwpdxnrtyl", None),
         # A telling value, whatever the name.
         ("THING", "ghp_abcdefghijklmnop1234", None),
         # Only the password, so the host stays readable.
@@ -61,6 +62,12 @@ def test_secret_looking_variables_are_found(name, value, hidden):
         ("AUTH_URL", "https://login.example.com/start"),
         ("PATH", "/usr/bin:/bin"),
         ("EDITOR", "nvim"),
+        ("TLS_KEY_FILE", "certs/server.key"),
+        ("SSH_KEY_NAME", "id_ed25519"),
+        ("DB_AUTH_USER", "aaron123"),
+        ("S3_KEY_PREFIX", "builds/release-v2"),
+        ("GIT_AUTH_HOST", "git.example.com:8443"),
+        ("AUTH_MODE", "oauth2-proxy"),
         ("DIRENV_DIFF", DIFF),
     ],
 )
@@ -127,6 +134,17 @@ def test_scrubbing_goes_on_where_it_left_off(tmp_path):
     assert TOKEN not in log.read_text()
 
 
+def test_a_direnv_record_caught_half_written_is_hidden_whole(tmp_path):
+    log = tmp_path / "log"
+    redactor = Redactor(())
+    log.write_text(f"DIRENV_DIFF={DIFF[:30]}")
+    done = redactor.scrub_file(log)
+    with log.open("a") as file:
+        file.write(DIFF[30:] + "\nafter")
+    redactor.scrub_file(log, done)
+    assert DIFF[30:40] not in log.read_text() and log.read_text().endswith("\nafter")
+
+
 def test_a_placeholder_is_not_written_over_the_real_value():
     inherited_secrets.observe({"ACME_TOKEN": TOKEN})
     with pytest.raises(ModelRetry, match="hidden from you"):
@@ -185,6 +203,13 @@ def test_a_secret_the_user_shared_wins_over_an_inherited_one(monkeypatch, tmp_pa
     STORE.put(Secret("ACME_TOKEN", "shared-on-purpose", commands=True))
     result, _ = run_shell(_job_shell(tmp_path), 'echo "${#ACME_TOKEN}"', secrets=["ACME_TOKEN"])
     assert result.startswith("17\n")
+
+
+def test_only_secrets_can_be_asked_for(monkeypatch, tmp_path):
+    monkeypatch.setenv("PLAIN", "x")
+    assert run_shell(_job_shell(tmp_path), 'echo "$PLAIN"', secrets=["PLAIN"])[0].startswith("x\n")
+    tool = _job_shell(tmp_path)._make_toolset()
+    assert asyncio.run(tool.environment(tmp_path, ["PLAIN"]))[1] == {}
 
 
 def test_provider_keys_cannot_be_asked_for(monkeypatch, tmp_path):

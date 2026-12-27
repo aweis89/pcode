@@ -225,7 +225,9 @@ def setup(pcode) -> None:
         pcode.ui.notify(f"Running outside sandbox: {command}", "info")
         from pcode.profile_secrets import command_env, withheld_names
 
-        env, note = await direnv_env.command_env(directory, command_env(), confirm=pcode.ui.confirm)
+        env, note = await direnv_env.command_env(
+            directory, command_env(), root=workspace, confirm=pcode.ui.confirm
+        )
         # Again: an `.envrc` may have set what these commands must not see.
         env = command_env(env, extra_denied=withheld_names(env))
         process = await asyncio.create_subprocess_shell(

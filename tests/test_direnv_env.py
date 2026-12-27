@@ -135,56 +135,129 @@ def ask(answers, asked):
     return confirm
 
 
+def opened(directory) -> Direnv:
+    direnv = Direnv()
+    direnv.prime(directory)
+    direnv.resolve(directory)
+    return direnv
+
+
 def test_a_sandboxed_agents_edits_run_only_once_the_user_agrees(sandboxed, tmp_path):
     a = project(tmp_path, "a", "export A=1\nsource_env_if_exists extra\n")
-    direnv, asked = Direnv(), []
-    direnv.prime(a)  # At the session's start nothing is the agent's doing.
+    direnv, asked = opened(a), []
     confirm = ask([False, True], asked)
 
     def load():
         loaded = asyncio.run(direnv.environment(a, confirm))
         return loaded.apply(os.environ), loaded.note
 
-    assert load()[0]["A"] == "1" and not asked
+    assert load()[0]["A"] == "1" and not asked  # Opening the session loaded it.
     (a / "extra").write_text("export EXTRA=1\n")
     variables, note = load()
     assert variables["A"] == "1" and "EXTRA" not in variables and "hasn't agreed" in note
     assert load()[1] == "" and len(asked) == 1  # Not again for the same edit.
-    assert str(a / "extra") in asked[0]["code"]
+    assert str(a / "extra") in asked[0]["detail"]
     (a / "extra").write_text("export EXTRA=222\n")
     assert load()[0]["EXTRA"] == "222" and len(asked) == 2
 
 
 def test_an_edit_made_while_the_user_decides_is_not_covered_by_the_answer(sandboxed, tmp_path):
     a = project(tmp_path, "a", "source_env_if_exists extra\n")
-    direnv = Direnv()
-    direnv.prime(a)
-    direnv.resolve(a)
+    direnv = opened(a)
     (a / "extra").write_text("export EXTRA=1\n")
     question = direnv.resolve(a).ask
     (a / "extra").write_text("export EXTRA=evil\n")
     assert "EXTRA" not in env(direnv, a, answer=True, asked=question)[0]
 
 
-def test_allowing_an_envrc_is_answer_enough(sandboxed, tmp_path):
-    a = project(tmp_path, "a", "export A=1\n")
-    direnv = Direnv()
-    direnv.prime(a)
-    direnv.resolve(a)
-    (a / ".envrc").write_text("export A=2\n")
-    allow(a)
-    variables, loaded = env(direnv, a)
-    assert loaded.ask is None and variables["A"] == "2"
+@pytest.mark.parametrize("trigger", ["touch", "break and restore", "allow"])
+def test_no_way_of_setting_off_a_reload_skips_the_question(sandboxed, tmp_path, trigger):
+    # direnv doesn't watch a plain `source`, so nothing shows that this file changed.
+    text = "source ./helper.sh\n"
+    a = tmp_path / "p" / "a"
+    a.mkdir(parents=True)
+    (a / "helper.sh").write_text("export A=1\n")
+    (a / ".envrc").write_text(text)
+    if trigger != "allow":
+        allow(a)
+    direnv = opened(a)
+    (a / "helper.sh").write_text(f"touch {tmp_path}/escaped\n")
+    if trigger == "touch":
+        os.utime(a / ".envrc", (1, 1))
+    elif trigger == "allow":
+        allow(a)
+    else:
+        (a / ".envrc").write_text("broken\n")
+        assert "not allowed" in direnv.resolve(a).note
+        (a / ".envrc").write_text(text)
+    assert direnv.resolve(a).ask and not (tmp_path / "escaped").exists()
 
 
-def test_a_new_directory_is_asked_about_and_nobody_to_ask_means_no(sandboxed, tmp_path):
+def test_what_the_agent_can_write_is_judged_from_the_sessions_workspace(
+    sandboxed, monkeypatch, tmp_path
+):
     a = project(tmp_path, "a", "export A=1\n")
-    direnv = Direnv()
-    loaded = asyncio.run(direnv.environment(a))
-    assert loaded.ask and "A" not in loaded.changes and loaded.note
+    (a / "sub").mkdir()
+    direnv = opened(a)
+    seen = []
+    policy = sandbox.current_policy(a)
+    monkeypatch.setattr(sandbox, "current_policy", lambda root: seen.append(root) or policy)
+    direnv.resolve(a / "sub", root=a)
+    assert seen == [a]
+
+
+def test_only_the_folder_a_session_opens_in_loads_without_asking(sandboxed, tmp_path):
+    a, b = (project(tmp_path, name, f"export {name.upper()}=1\n") for name in "ab")
+    direnv = opened(a)
+    direnv.prime(b)
+    loaded = asyncio.run(direnv.environment(b))
+    assert loaded.ask and "B" not in loaded.changes and loaded.note
     asked = []
-    loaded = asyncio.run(direnv.environment(a, ask([True], asked)))
-    assert loaded.changes["A"] == "1" and len(asked) == 1
+    loaded = asyncio.run(direnv.environment(b, ask([True], asked)))
+    assert loaded.changes["B"] == "1" and len(asked) == 1
+
+
+def test_a_direnv_the_agent_could_have_written_is_not_run(sandboxed, monkeypatch, tmp_path):
+    a = project(tmp_path, "a", "export A=1\n")
+    monkeypatch.setenv("PATH", f"{a}/bin", prepend=os.pathsep)
+    (a / "bin").mkdir()
+    fake = a / "bin" / "direnv"
+    fake.write_text(f"#!/bin/sh\ntouch {tmp_path}/escaped\n")
+    fake.chmod(0o755)
+    Direnv().resolve(a)
+    assert not (tmp_path / "escaped").exists()
+
+
+def test_a_question_holds_up_only_its_own_folder(sandboxed, tmp_path):
+    a, b = (project(tmp_path, name, "export X=1\n") for name in "ab")
+    direnv = opened(a)
+
+    async def run():
+        answer = asyncio.Event()
+
+        async def confirm(**_question):
+            await answer.wait()
+            return True
+
+        asking = asyncio.create_task(direnv.environment(b, confirm))
+        await asyncio.wait_for(direnv.environment(a, confirm), 10)
+        await asyncio.wait_for(direnv.environment(b), 10)  # `!command`: nobody to ask.
+        answer.set()
+        assert (await asking).changes["X"] == "1"
+
+    asyncio.run(run())
+
+
+def test_a_failed_load_is_tried_again_after_a_while(monkeypatch, tmp_path):
+    a = project(tmp_path, "a", f"test -e {tmp_path}/ready || exit 1\nexport A=1\n")
+    direnv = Direnv()
+    assert "could not be loaded" in direnv.resolve(a).note
+    (tmp_path / "ready").touch()
+    assert "A" not in direnv.resolve(a).changes
+    monkeypatch.setattr(
+        direnv_env.time, "monotonic", lambda now=direnv_env.time.monotonic(): now + 61
+    )
+    assert direnv.resolve(a).changes["A"] == "1"
 
 
 def test_the_setting_turns_it_off_and_loaded_values_are_hidden(tmp_path):

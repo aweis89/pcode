@@ -28,6 +28,15 @@ _NAME = re.compile(
     r"|AUTH|COOKIE)(?:_|$)|(?:TOKEN|SECRET|PASSWORD|APIKEY)$",
     re.IGNORECASE,
 )
+# What a name says about a secret rather than being one: `TLS_KEY_FILE`, `DB_AUTH_USER`.
+_ABOUT = re.compile(
+    r"_(?:FILE|FILENAME|PATH|DIR|NAME|USER|USERNAME|EMAIL|HOST|PORT|PREFIX|SUFFIX|MODE|TYPE|KIND"
+    r"|URL|URI|ENDPOINT|TTL|EXPIRY|EXPIRES|EXPIRATION|REGION|VERSION|METHOD|ALGORITHM|ALG|HELPER"
+    r"|SOCK|LENGTH|LEN|COUNT|SIZE|LIMIT|FORMAT|ENABLED|DISABLED)$",
+    re.IGNORECASE,
+)
+# Names that leave no doubt what the value is.
+_CERTAIN = re.compile(r"(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE)$", re.IGNORECASE)
 # Values that are secrets whatever they are called.
 _SHAPE = re.compile(
     r"gh[pousr]_\w{12,}|github_pat_\w{12,}|glpat-[\w-]{12,}|sk-[\w-]{12,}|xox[abeoprs]-[\w-]{8,}"
@@ -42,6 +51,8 @@ _PATH = re.compile(r"~|\.{0,2}/")
 # A single-case word or a few joined ones, short enough to have been typed by hand.
 _WORDS = re.compile(r"(?:[a-z]+|[A-Z]+)(?:[ _.-](?:[a-z]+|[A-Z]+))*")
 _WORDS_LENGTH = 20
+# One word this long under a certain name is likelier generated than `postgres`.
+_CERTAIN_LENGTH = 12
 
 
 def _is_path(value: str) -> bool:
@@ -67,7 +78,11 @@ def secret_part(name: str, value: str, *, forced: bool = False) -> str:
         return value if forced or _SHAPE.match(value) else ""
     if forced or _SHAPE.match(value):
         return value
-    return value if _NAME.search(name) and not _is_ordinary(value) else ""
+    if not _NAME.search(name) or _ABOUT.search(name):
+        return ""
+    if _CERTAIN.search(name) and len(value) >= _CERTAIN_LENGTH and value.isalpha():
+        return value
+    return value if not _is_ordinary(value) else ""
 
 
 def _is_ordinary(value: str) -> bool:

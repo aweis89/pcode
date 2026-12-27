@@ -6,9 +6,11 @@ may run elsewhere: in a worktree with its own `.envrc`, or in the shell tool's
 what to change, and direnv unloads the old directory as it loads the new one.
 
 Approval stays direnv's: a blocked `.envrc` is reported, never allowed. That
-approval covers the `.envrc` alone, though, not the files it sources, and direnv
-runs outside the sandbox. A sandboxed agent could edit such a file and have it
-run unsandboxed, so when one it can write changed, the user is asked first.
+approval covers the `.envrc` alone, though, not the files it runs, and direnv
+runs outside the sandbox. Nor does direnv know all of those files. So with the
+sandbox on the user is asked before anything runs again that the agent could have
+had a hand in, whatever seems to have changed. The exception is the folder a
+session opens in: opening it loads its direnv, as opening a terminal there does.
 What direnv or an `.envrc` prints is never shown: it can hold values.
 """
 
@@ -25,6 +27,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import zlib
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
@@ -34,6 +37,8 @@ from pathlib import Path
 from pcode import inherited_secrets
 
 TIMEOUT = 30.0
+# Before a failed load is tried again, doubling each time.
+RETRY_SECONDS = 60.0
 
 # A file as last seen: whether it exists, when it changed and its size.
 Stamp = tuple[bool, int, int]
@@ -45,9 +50,10 @@ CONFIRM: ContextVar[Confirm | None] = ContextVar("pcode_direnv_confirm", default
 
 @dataclass(frozen=True)
 class Ask:
-    """Files the agent could have edited, which loading `rc` would run."""
+    """An `.envrc` whose loading could run something the agent wrote."""
 
     rc: Path
+    # What is known to have changed. It may not be all.
     files: tuple[str, ...]
     stamps: Mapping[str, Stamp]
 
@@ -82,6 +88,9 @@ class _State:
     declined: Mapping[str, Stamp] | None = None
     # And when the agent was last told about them.
     noted: Mapping[str, Stamp] | None = None
+    # Failures in a row for a reason that may pass, and when to try again.
+    failures: int = 0
+    retry_at: float = 0.0
 
 
 def enabled() -> bool:
@@ -179,19 +188,30 @@ class Direnv:
 
     def __init__(self) -> None:
         self._states: dict[Path, _State] = {}
-        self._lock = threading.Lock()
+        # Per directory: a slow `.envrc` or an open question holds up only its own.
+        self._locks: dict[Path, threading.Lock] = {}
+        self._asking: dict[tuple[int, Path], asyncio.Lock] = {}
         self._priming: dict[Path, threading.Thread] = {}
-        self._asking: dict[int, asyncio.Lock] = {}
+        self._primed = False
+        self._program: str | None = None
+
+    def _find_program(self) -> str | None:
+        """direnv, looked up once: later a command could have put its own on `PATH`."""
+        if self._program is None:
+            self._program = shutil.which("direnv")
+        return self._program
 
     def prime(self, directory: Path) -> None:
-        """Load a session's own directory ahead of its first command.
+        """Load the directory this process's session opens in, without asking.
 
-        It hasn't run anything yet, so nothing there is the agent's doing and
-        nobody is asked. Later calls for the same directory do nothing.
+        Only the first call counts: a worker's or a later session's directory may
+        hold what an agent here already wrote.
         """
-        directory = directory.resolve()
-        if directory in self._states or directory in self._priming:
+        if self._primed:
             return
+        self._primed = True
+        directory = directory.resolve()
+        self._find_program()
         if nearest_envrc(directory) is None and not os.environ.get("DIRENV_DIR"):
             return
         thread = threading.Thread(
@@ -200,32 +220,44 @@ class Direnv:
         self._priming[directory] = thread
         thread.start()
 
-    async def environment(self, directory: Path, confirm: Confirm | None = None) -> Loaded:
-        """The changes for a command in `directory`, asking the user first if it must."""
+    async def environment(
+        self, directory: Path, confirm: Confirm | None = None, *, root: Path | None = None
+    ) -> Loaded:
+        """The changes for a command in `directory`, asking the user first if it must.
+
+        `root` is the session's workspace, whose sandbox policy says what the agent can write.
+        """
         directory = directory.resolve()
+        if confirm is None:
+            return await asyncio.to_thread(self.resolve, directory, root=root)
         # Commands started together would otherwise each ask.
-        lock = self._asking.setdefault(id(asyncio.get_running_loop()), asyncio.Lock())
-        async with lock:
-            loaded = await asyncio.to_thread(self.resolve, directory)
-            if loaded.ask is None or confirm is None:
+        key = (id(asyncio.get_running_loop()), directory)
+        async with self._asking.setdefault(key, asyncio.Lock()):
+            loaded = await asyncio.to_thread(self.resolve, directory, root=root)
+            if loaded.ask is None:
                 return loaded
             allowed = await confirm(
-                title="Reload direnv?",
+                title="Load direnv?",
                 message=(
-                    "Files this project's .envrc loads may have been edited by the agent. direnv "
-                    "runs them outside the sandbox."
+                    "direnv runs this .envrc and the files it loads outside the sandbox, and the "
+                    "agent may have edited some of them."
                 ),
-                code="\n".join(loaded.ask.files),
-                detail=f"For {loaded.ask.rc}",
-                allow_label="Reload",
+                code=str(loaded.ask.rc),
+                detail="Changed: " + ", ".join(loaded.ask.files) if loaded.ask.files else "",
+                allow_label="Load",
                 deny_label="Not now",
             )
             return await asyncio.to_thread(
-                self.resolve, directory, answer=bool(allowed), asked=loaded.ask
+                self.resolve, directory, root=root, answer=bool(allowed), asked=loaded.ask
             )
 
     def resolve(
-        self, directory: Path, *, answer: bool | None = None, asked: Ask | None = None
+        self,
+        directory: Path,
+        *,
+        root: Path | None = None,
+        answer: bool | None = None,
+        asked: Ask | None = None,
     ) -> Loaded:
         """The changes for `directory`, evaluated again only if something changed.
 
@@ -234,18 +266,22 @@ class Direnv:
         directory = directory.resolve()
         if (thread := self._priming.pop(directory, None)) is not None:
             thread.join()
-        return self._resolve(directory, answer=answer, asked=asked)
+        return self._resolve(directory, root=root or directory, answer=answer, asked=asked)
 
     def _resolve(
         self,
         directory: Path,
         *,
+        root: Path | None = None,
         answer: bool | None = None,
         asked: Ask | None = None,
         trusted: bool = False,
     ) -> Loaded:
-        with self._lock:
-            direnv = shutil.which("direnv")
+        with self._locks.setdefault(directory, threading.Lock()):
+            writable = None if trusted else _agent_writes(root or directory)
+            direnv = self._find_program()
+            if direnv is not None and writable is not None and writable(direnv):
+                direnv = None  # Perhaps the agent's own.
             rc = nearest_envrc(directory)
             state = self._states.get(directory)
             if state is None:
@@ -254,14 +290,19 @@ class Direnv:
                 return Loaded(state.changes)
             stamps = {path: _stamp(path) for path in state.stamps}
             changed = [path for path, stamp in stamps.items() if stamp != state.stamps[path]]
-            if rc == state.rc and stamps and not changed:
+            waiting = not state.failures or time.monotonic() < state.retry_at
+            if rc == state.rc and stamps and not changed and waiting:
                 self._states[directory] = state
                 return Loaded(state.changes)
 
             if rc is not None:
                 stamps[str(rc)] = _stamp(str(rc))
-                files = self._agent_files(directory, rc, state, changed)
-                if files and not trusted and self._allowed(direnv, directory) is not False:
+                # A project new to this session may run anything, so ask even where the
+                # agent can't write.
+                doubtful = writable is not None and (
+                    rc != state.rc or any(map(writable, [str(rc.parent), *stamps]))
+                )
+                if doubtful and self._allowed(direnv, directory) is not False:
                     approved = answer is True and asked is not None and asked.stamps == stamps
                     if not approved:
                         if answer is False:
@@ -272,8 +313,8 @@ class Direnv:
                             state.loaded = False
                         self._states[directory] = state
                         note = (
-                            f"[direnv: files that {rc} loads changed, and the user hasn't agreed "
-                            "to reload it. This command ran with "
+                            f"[direnv: {rc} is new or changed, and the user hasn't agreed to "
+                            "load it. This command ran with "
                             + ("the variables from before.]" if state.loaded else "none of it.]")
                         )
                         if answer is None and state.noted == stamps:
@@ -281,7 +322,7 @@ class Direnv:
                         state.noted = stamps
                         if state.declined == stamps:
                             return Loaded(state.changes, note)
-                        return Loaded(state.changes, note, Ask(rc, tuple(files), stamps))
+                        return Loaded(state.changes, note, Ask(rc, tuple(changed), stamps))
             return self._evaluate(direnv, directory, rc, state)
 
     def _evaluate(self, direnv: str, directory: Path, rc: Path | None, state: _State) -> Loaded:
@@ -296,7 +337,7 @@ class Direnv:
         found = _changes(output)
         stamps = {entry["path"]: _recorded(entry) for entry in _watches(found)}
         stamps.setdefault(str(rc), _stamp(str(rc)))
-        note = ""
+        note, failures = "", 0
         if code == 0:
             changes, loaded = _kept_path({**state.changes, **found}), True
         else:
@@ -307,6 +348,7 @@ class Direnv:
                     "don't run it yourself."
                 )
             else:
+                failures = state.failures + 1 if rc == state.rc else 1
                 note = f"{rc} could not be loaded" + (
                     f" within {TIMEOUT:g}s." if code is None else f" (direnv exited {code})."
                 )
@@ -322,7 +364,11 @@ class Direnv:
                 changes = self._unloaded(direnv, state)
                 note += " This command ran without its variables."
             note = f"[direnv: {note}]"
-        self._states[directory] = _State(changes, rc, stamps, loaded)
+        # What stopped it may pass (a slow download), but don't make every command wait.
+        retry_at = time.monotonic() + RETRY_SECONDS * 2 ** (failures - 1) if failures else 0.0
+        self._states[directory] = _State(
+            changes, rc, stamps, loaded, failures=failures, retry_at=retry_at
+        )
         return Loaded(changes, note)
 
     def _unloaded(self, direnv: str, state: _State) -> dict[str, str | None]:
@@ -342,24 +388,21 @@ class Direnv:
         except ValueError, KeyError, TypeError:
             return None
 
-    @staticmethod
-    def _agent_files(directory: Path, rc: Path, state: _State, changed: list[str]) -> list[str]:
-        """The files whose content the user hasn't approved and a sandboxed agent could write.
 
-        Not the `.envrc` itself: direnv checks its content against what was allowed.
-        """
-        from pcode import sandbox
+def _agent_writes(root: Path) -> Callable[[str], bool] | None:
+    """Whether a sandboxed agent working in `root` could write a path; None without a sandbox."""
+    from pcode import sandbox
 
-        try:
-            if not (sandbox.is_enabled() and sandbox.shell_sandboxed(sandbox.load_config())):
-                return []
-            policy = sandbox.current_policy(directory)
-        except ValueError:
-            return [str(rc)]  # An invalid policy: assume the worst.
-        if rc != state.rc or not state.stamps:
-            # What it loads is only known once it has run.
-            return [str(rc)] if policy.can_write(rc.parent) else []
-        return [path for path in changed if path != str(rc) and policy.can_write(Path(path))]
+    try:
+        if not (sandbox.is_enabled() and sandbox.shell_sandboxed(sandbox.load_config())):
+            return None
+        policy = sandbox.current_policy(root)
+    except ValueError:
+        return lambda path: True  # An invalid policy: assume the worst.
+    # By either name: a link may be the agent's, or point at what is.
+    return lambda path: (
+        policy.can_write(Path(path)) or policy.can_write(Path(os.path.realpath(path)))
+    )
 
 
 def _kept_path(changes: dict[str, str | None]) -> dict[str, str | None]:
@@ -376,12 +419,16 @@ DIRENV = Direnv()
 
 
 async def command_env(
-    directory: Path, env: Mapping[str, str], *, confirm: Confirm | None = None
+    directory: Path,
+    env: Mapping[str, str],
+    *,
+    root: Path | None = None,
+    confirm: Confirm | None = None,
 ) -> tuple[dict[str, str], str]:
     """`env` as commands in `directory` should have it, with a note for the agent."""
     if not enabled():
         return dict(env), ""
-    loaded = await DIRENV.environment(directory, confirm or CONFIRM.get())
+    loaded = await DIRENV.environment(directory, confirm or CONFIRM.get(), root=root)
     changed = loaded.apply(env)
     # Before the command can print them.
     await asyncio.to_thread(inherited_secrets.observe, changed)

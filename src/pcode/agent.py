@@ -308,9 +308,11 @@ def tool_call_repairs() -> list:
     ]
 
 
-def _job_shell(workspace: Path) -> JobShell:
+def _job_shell(workspace: Path, *, opening: bool = True) -> JobShell:
     """A persistent shell whose commands are named jobs the session can wait on,
     report and stop. See `pcode.shell_tools`.
+
+    `opening` is False when this isn't for the session the process opened.
 
     Built as a `Shell` first for its defaults, then copied field by field
     (including `id`) because a capability binds its instructions to its id in
@@ -342,7 +344,7 @@ def _job_shell(workspace: Path) -> JobShell:
     ]
     # pcode's own requests can carry these too, so hide them before the first one.
     inherited_secrets.observe(os.environ)
-    if direnv_env.enabled():
+    if opening and direnv_env.enabled():
         direnv_env.DIRENV.prime(workspace)
     return JobShell(**values, workdir=workspace, direnv=True)
 
