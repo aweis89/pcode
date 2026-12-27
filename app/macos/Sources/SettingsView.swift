@@ -126,6 +126,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case memory
     case browser
     case notifications
+    case phone
     case languageServers
 
     static let storageKey = "PCodeSettingsTab"
@@ -136,7 +137,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         [.providers],
         [.general, .appearance, .transcript, .editor, .speech, .shortcuts],
         [.profiles, .agents, .memory, .browser],
-        [.extensions, .notifications, .languageServers],
+        [.phone, .extensions, .notifications, .languageServers],
     ]
 
     /// Resolves any saved or requested tag, including retired ones, to a pane.
@@ -165,6 +166,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .browser: "Browser"
         case .extensions: "Extensions"
         case .notifications: "Notifications"
+        case .phone: "Phone"
         case .languageServers: "Language Servers"
         }
     }
@@ -184,6 +186,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .browser: "globe"
         case .extensions: "puzzlepiece.extension"
         case .notifications: "bell.badge"
+        case .phone: "iphone"
         case .languageServers: "curlybraces"
         }
     }
@@ -204,7 +207,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .browser: .cyan
         case .extensions: .brown
         case .notifications: .red
-        case .languageServers: .green
+        case .phone: .green
+        case .languageServers: .gray
         }
     }
 }
@@ -357,6 +361,7 @@ struct SettingsView: View {
         case .browser: BrowserSettingsPane()
         case .extensions: ExtensionsSettingsPane()
         case .notifications: NotificationSettingsPane()
+        case .phone: PhoneSettingsPane()
         case .languageServers: LSPSettingsPane()
         }
     }

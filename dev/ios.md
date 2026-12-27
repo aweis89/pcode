@@ -34,11 +34,10 @@ recordVideo`. `make ios-test` leaves these tests out.
 
 Once: sign in to Xcode with an Apple account (a free one will do), connect the
 phone by cable and tap Trust, turn on Settings > Privacy & Security > Developer
-Mode, and put the phone and the Mac on the same tailnet. Then:
+Mode, and put the phone and the Mac on the same tailnet. Then turn on Phone access in
+Pcode.app's Settings > Phone (or run `pcode mobile on`), and:
 
 ```sh
-pcode mobile                                             # leave running
-tailscale serve --bg --tcp 8790 tcp://127.0.0.1:8790     # `tailscale serve --tcp=8790 off` undoes it
 make ios-device
 ```
 
@@ -53,6 +52,20 @@ be sent the token (using it still takes access to the tailnet).
 
 If the phone stays `unsupported` in `xcrun devicectl list devices` after Trust, the
 CoreDeviceService process is stale: kill it by PID and it comes back on its own.
+
+## Connecting a phone
+
+`src/pcode/mobile_setup.py` does it all, for Pcode.app's Settings > Phone and for the
+command line alike: `pcode mobile status|on|off|link|reset`, one JSON line each. `on` is a
+LaunchAgent, `com.pcode.mobile`, which restarts itself within a minute of a pcode update.
+`link` is what the QR code holds, `pcode://connect?name=&url=&token=`, which the iPhone's
+own camera opens in the app.
+
+**To replace Tailscale** (with a relay, say), write a class with `name`, `check` and
+`connect` in `src/pcode/mobile_network.py` and return it from `current`. The tab, the
+code and the iPhone app only see its name, its address and what it says is wrong. A
+relay that needs more than the bearer token also needs a change to the link and to
+`Server` in the iPhone app.
 
 ## Decisions and why
 
@@ -90,8 +103,7 @@ CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 
 1. Approvals and questions, asked of every device at once with the first answer
    winning.
-2. Pairing a real iPhone with a QR code and one token per device in place of the
-   shared one, and `wss://` (`tailscale serve --tls-terminated-tcp`), which needs
+2. One token per device in place of the shared one, and `wss://` (`tailscale serve --tls-terminated-tcp`), which needs
    HTTPS certificates turned on for the tailnet. Before then: send a streaming
    answer's new text only (each flush now repeats the whole row, which is fine on
    loopback but not on cellular), and notice a dead connection with pings.

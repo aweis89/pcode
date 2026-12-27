@@ -99,6 +99,18 @@ struct ModelsTests {
         #expect(ModelName.provider("auto") == "")
     }
 
+    @Test func aScannedCodeIsAComputer() throws {
+        let link = "pcode://connect?name=Aaron%27s+Mac&url=ws%3A%2F%2Fa.example.ts.net%3A8790&token=a-_b"
+        let url = try #require(URL(string: link))
+        let server = try #require(Server(link: url))
+        #expect(server.name == "Aaron's Mac" && server.token == "a-_b")
+        #expect(server.url.absoluteString == "ws://a.example.ts.net:8790")
+        for bad in ["pcode://other?url=ws%3A%2F%2Fa&token=t", "pcode://connect?url=http%3A%2F%2Fa&token=t"] {
+            let url = try #require(URL(string: bad))
+            #expect(Server(link: url) == nil)
+        }
+    }
+
     @Test func aStartedSessionsAnswerHasItsID() throws {
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "session": "s"}"#)
             == .done(tag: "t", error: "", session: "s"))

@@ -528,7 +528,8 @@ def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host
 
         async def spawn(folder, *options) -> dict:
             nonlocal host
-            assert options == ("--continue", identity) and folder == tmp_path
+            assert options == ("--continue", identity) and folder == tmp_path and host is None
+            await asyncio.sleep(0.2)
             again = SavedSession.open(identity, tmp_path / "sessions", tmp_path)
             host = await start_host("aaaa1111", tmp_path, Script(), again)
             return {"id": "aaaa1111", "pid": os.getpid(), "log": ""}
@@ -558,8 +559,71 @@ def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host
                             started = started or seen.get("working", False)
                             answered = answered or seen["type"] == "done"
                     await request_host(host.entry, "cancel")
+                    # `/new` on the Mac: the phone goes on showing the session it opened.
+                    await until(lambda: not host.busy_with())
+                    monkeypatch.setattr(host, "push_state", lambda: None)
+                    host.update(session_id="another")
+                    assert (await receive(socket, "transcript"))["rows"][0]["text"] == "hi"
         finally:
             if host is not None:
                 await stop_host(host)
 
     asyncio.run(run())
+
+
+def test_a_message_to_a_stopped_session_is_sent_once_though_the_phone_goes_away(
+    tmp_path, host_dir, monkeypatch
+):
+    saved = saved_session(tmp_path, title="old", turns=1, status="complete")
+    resumed, sent = [], []
+
+    async def resume(found):
+        resumed.append(found.info.id)
+        await asyncio.sleep(0.3)
+        return HostEntry("aaaa1111", os.getpid(), "m", str(tmp_path), session_id=found.info.id)
+
+    async def request(entry, method, *args, **options):
+        return {}
+
+    async def send(entry, text):
+        sent.append(text)
+
+    monkeypatch.setattr(mobile, "resume_session", resume)
+    monkeypatch.setattr("pcode.remote.request_host", request)
+    monkeypatch.setattr("pcode.gateway.send_nowait", send)
+
+    async def run():
+        async with mobile.listen("secret", 0) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            headers = {"Authorization": "Bearer secret"}
+            for text in ("one", "two"):
+                async with connect(url, additional_headers=headers) as socket:
+                    message = {"type": "send", "session": saved.info.id, "tag": "t", "text": text}
+                    await socket.send(json.dumps(message))
+                    await receive(socket, "models")
+            await until(lambda: sorted(sent) == ["one", "two"])
+        assert resumed == [saved.info.id]
+
+    monkeypatch.setattr(mobile, "list_models", lambda: [])
+    asyncio.run(run())
+
+
+def test_a_copy_of_a_session_opened_elsewhere_is_not_written_to(tmp_path, host_dir, monkeypatch):
+    saved = saved_session(tmp_path, title="old", turns=1, status="complete")
+    stopped = []
+
+    async def spawn(folder, *options):
+        return {}
+
+    async def started(spawned):
+        return HostEntry("aaaa1111", 1, "m", str(tmp_path), session_id="a-copy"), ""
+
+    async def stop(entry):
+        stopped.append(entry.id)
+
+    monkeypatch.setattr(mobile, "_spawn_host", spawn)
+    monkeypatch.setattr(mobile, "_started", started)
+    monkeypatch.setattr("pcode.remote.stop_entry", stop)
+    with pytest.raises(mobile.StartError, match="just opened"):
+        asyncio.run(mobile.resume_session(mobile.Found(info=saved.info)))
+    assert stopped == ["aaaa1111"]

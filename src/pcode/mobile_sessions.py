@@ -142,7 +142,9 @@ class SessionIndex:
             "model": host.model if host else info.model,
             "state": state,
             "group": group,
-            "mark": f"{info.turns if info else 0}:{status}",
+            # A turn that fails is not counted, so the time tells two failures apart.
+            "mark": f"{info.turns if info else 0}:{status}"
+            + (f":{info.updated}" if failed else ""),
             "unseen": unseen,
             "updated": updated,
         }
@@ -157,7 +159,7 @@ class SessionIndex:
         if info.id not in self._prompts:
             prompt = first_prompt(info)
             if not info.turns:
-                return prompt  # It may not be written yet.
+                return prompt[:200]  # It may not be written yet.
             self._prompts[info.id] = prompt
         return self._prompts[info.id][:200]
 
