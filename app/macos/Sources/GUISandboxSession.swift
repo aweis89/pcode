@@ -102,7 +102,10 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     /// A picture of the apps is up.
     @Published var hasPicture = false
     /// The app that went last, to say so while the panel is still open.
-    private(set) var lastClosed: String?
+    @Published private(set) var lastClosed: String?
+    func forgetLastClosed() { lastClosed = nil }
+    /// Whether the apps have any window to show.
+    @Published var hasWindows = true
     /// Why the apps can't be shown.
     @Published var streamProblem: String?
     /// The view of the apps, kept so hiding the tab doesn't lose the keyboard's target.

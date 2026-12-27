@@ -1114,7 +1114,11 @@ final class InspectorState: ObservableObject {
         appsFraction = nil
         guard activeTab == .gui else { return }
         let previous = tabBeforeApps
-        if previous == nil { close() } else { isExpanded = false }
+        if previous == nil {
+            close()
+            closedForSplit = false  // Leaving the split has nothing to bring back.
+        }
+        isExpanded = false
         activeTab = previous ?? .files
     }
     @Published var focusedFilePath: String?
@@ -1243,7 +1247,9 @@ final class InspectorState: ObservableObject {
     }
 
     func closeForSplit() {
+        let replaced = tabBeforeApps
         close()
+        tabBeforeApps = replaced
         closedForSplit = true
     }
 

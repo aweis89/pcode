@@ -200,6 +200,28 @@ import Testing
         #expect(!state.isOpen && state.activeTab == .files)
     }
 
+    @Test func aSplitClosingTheAppsTabKeepsWhatItReplaced() {
+        let state = InspectorState(windowWidth: 1600)
+        state.close()
+        state.selectTab(.gui)
+        state.closeForSplit()
+        state.leaveApps()
+        state.reopenAfterSplit(hasRoom: true)
+        #expect(!state.isOpen)  // Only the apps had opened it.
+        state.selectTab(.activity)
+        state.selectTab(.gui)
+        state.closeForSplit()
+        state.reopenAfterSplit(hasRoom: true)
+        state.leaveApps()
+        #expect(state.isOpen && state.activeTab == .activity)
+        state.selectTab(.gui)
+        state.closeForSplit()
+        state.leaveApps()
+        #expect(!state.isOpen)
+        state.reopenAfterSplit(hasRoom: true)
+        #expect(state.isOpen && state.activeTab == .activity)
+    }
+
     @Test func theAppsTabWaitsForARelaunchBeforeItCloses() async throws {
         let composer = ComposerSession(
             directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe0002", existingHostID: "cafe0002")

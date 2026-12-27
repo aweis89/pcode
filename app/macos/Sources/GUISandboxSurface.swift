@@ -207,7 +207,9 @@ final class GUISandboxSurface: NSView, LiveSurface {
         let onScreen = session.onScreenWindows()
         fitPanel(to: onScreen, of: session)
         let windows = onScreen.map(\.frame)
-        guard let crop = GUIStageLayout.crop(windows: windows, display: display) else { return }
+        let crop = GUIStageLayout.crop(windows: windows, display: display)
+        if session.hasWindows != (crop != nil) { session.hasWindows = crop != nil }
+        guard let crop else { return }
         do {
             try await stream.show(crop, of: display, id: id, scope: scope)
             if session.streamProblem != nil { session.streamProblem = nil }

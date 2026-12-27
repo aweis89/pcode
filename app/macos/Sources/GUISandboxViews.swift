@@ -108,7 +108,7 @@ private struct GUISandboxSessionView: View {
                         }
                     }
                 } else if !session.hasPicture {
-                    GUISandboxOpening(name: session.apps.last?.name, icon: icon)
+                    GUISandboxOpening(name: session.apps.last?.name, icon: icon, hasWindows: session.hasWindows)
                 }
             }
         }
@@ -191,18 +191,25 @@ struct GUISandboxBackdrop: View {
 private struct GUISandboxOpening: View {
     let name: String?
     let icon: NSImage?
+    let hasWindows: Bool
     @State private var slow = false
+    /// Long enough that an app without a window isn't merely starting.
+    @State private var settled = false
+
+    private var isWindowless: Bool { settled && !hasWindows }
 
     var body: some View {
         VStack(spacing: 10) {
             if let icon { Image(nsImage: icon).resizable().frame(width: 64, height: 64).accessibilityHidden(true) }
-            Text(name.map { "Opening \($0)…" } ?? "Opening…").font(.callout).foregroundStyle(.secondary)
-            ProgressView().controlSize(.small).opacity(slow ? 1 : 0)
+            Text(isWindowless ? "\(name ?? "The app") has no open windows" : "Opening \(name ?? "the app")…").font(.callout).foregroundStyle(.secondary)
+            ProgressView().controlSize(.small).opacity(slow && !isWindowless ? 1 : 0)
         }
         .allowsHitTesting(false)
         .task {
             try? await Task.sleep(for: .milliseconds(400))
             slow = true
+            try? await Task.sleep(for: .seconds(2))
+            settled = true
         }
     }
 }

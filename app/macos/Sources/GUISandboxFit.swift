@@ -47,7 +47,9 @@ extension GUISandboxSession {
         return GUIStageFit.width(for: crop.size, height: height)
     }
 
+    /// Before the panel opens; once it is up, its surface measures the room there really is.
     func measureFit(height: CGFloat?) -> CGFloat? {
+        guard surface.window == nil else { return nil }
         fitWidth = fit(onScreenWindows(), height: height ?? .greatestFiniteMagnitude)
         return fitWidth
     }

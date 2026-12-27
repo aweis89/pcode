@@ -654,13 +654,15 @@ final class GUISandbox: ObservableObject {
         var windows = 0
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(250))
-            guard isLive(session), !session.takenOver, let bounds = display.bounds else { break }
+            guard isLive(session), !session.takenOver, session.apps.contains(where: { $0.pid == launched.pid }),
+                  let bounds = display.bounds else { break }
             let open = session.windows()
             GUIWindowMover.gather(open, onto: bounds, taken: othersWindows(than: session))
             windows = open.count
             if windows > 0, session.deviceHub?.isReady != false { break }
         }
         var note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"
+        if !session.apps.contains(where: { $0.pid == launched.pid }) { note = "it has already quit" }
         if resolved.isSimulator, session.deviceHub?.isReady == false {
             note += ". \(DeviceHubWindow.unreadable)"
         }
