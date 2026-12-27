@@ -147,6 +147,8 @@ def test_scopes_inheritance_and_reset(monkeypatch, tmp_path, prefix, toggle, res
         async with browser() as (ui, pipe, calls):
             pipe.send_text("model")
             await wait_for(lambda: ui.search.text == "model")
+            # On a busy machine the filter counts as slow and waits for a pause.
+            ui.searching.flush()
             # Exact name first is not required; select it from the filtered list.
             ui.selected = ui.matches.index("model")
             assert ui.effective("model") == ("provider:project-model", "project")
@@ -154,9 +156,11 @@ def test_scopes_inheritance_and_reset(monkeypatch, tmp_path, prefix, toggle, res
             pipe.send_text(toggle)
             await wait_for(lambda: ui.scope == "project")
             ui.search.text = ""
+            ui.searching.flush()
             assert not set(ui.matches) & preferences.USER_ONLY
             assert set(ui.matches) == set(config.listed_settings()) - preferences.USER_ONLY
             ui.search.text = "model"
+            ui.searching.flush()
             ui.selected = ui.matches.index("model")
             assert re.search(r'Project override:\s+"provider:project-model"', ui.details())
             pipe.send_text(reset)
@@ -176,6 +180,19 @@ def test_scopes_inheritance_and_reset(monkeypatch, tmp_path, prefix, toggle, res
             assert calls[-1] == ["unset", "model"]
             assert ui.effective("model") == ("provider:new", "project")
             assert "model" not in preferences.read_preferences()
+
+    asyncio.run(run())
+
+
+def test_reset_acts_on_what_was_typed_not_the_list_before_it(monkeypatch):
+    monkeypatch.setattr("pcode.prefix_keys.configured_prefix", lambda: "ctrl")
+
+    async def run():
+        async with browser() as (ui, pipe, calls):
+            ui.searching.slow = True
+            pipe.send_text("tool_max_lines\x12")
+            await wait_for(lambda: calls)
+            assert calls == [["unset", "tool_max_lines"]]
 
     asyncio.run(run())
 

@@ -18,8 +18,8 @@ from pcode.images import unsendable
 from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 
 DESCRIPTION = (
-    "Launch and drive macOS dev apps on a private virtual display owned by Pcode.app "
-    "(screenshots, video recordings, accessibility tree, clicks, typing)."
+    "Launch and drive macOS dev apps on a private virtual display "
+    "(screenshots, video, accessibility tree, clicks, typing)."
 )
 
 INSTRUCTIONS = """\
