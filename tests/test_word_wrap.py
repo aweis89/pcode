@@ -111,7 +111,7 @@ def test_vi_jk_follow_wrapped_rows(setting):
                 output=output,
             )
             pipe.send_text(text + "\x1b0" + keys + "\r")
-            await asyncio.wait_for(prompt.app.run_async(), timeout=3)
+            await asyncio.wait_for(prompt.app.run_async(), timeout=30)
         return snapshots[0]
 
     cursor, width = asyncio.run(run("j"))

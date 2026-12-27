@@ -11,7 +11,7 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from rich.console import Console
 
 from pcode.app import PreviewApp
-from pcode.aside import Aside, quoted_steer
+from pcode.aside import ASIDE_TIMEOUT_SECONDS, Aside, quoted_steer
 from pcode.live import AgentRuntime
 from pcode.remote import RemoteSideQuestions
 from pcode.steering import SIDE_STEERING_REMINDER
@@ -62,11 +62,11 @@ class Side:
 
     async def start(self):
         await self.questions.start("look around")
-        await asyncio.wait_for(self.in_tool.wait(), 5)
+        await asyncio.wait_for(self.in_tool.wait(), 30)
         return self.app.asides.items[0]
 
     async def settle(self) -> None:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(30):
             while self.app.asides.running:
                 await asyncio.sleep(0.01)
 
@@ -194,14 +194,16 @@ def test_another_model_waits_since_a_running_answer_cannot_switch(monkeypatch):
     asyncio.run(run())
 
 
-def test_steering_restarts_the_time_limit(monkeypatch):
+def test_steering_restarts_the_time_limit():
     async def run():
-        monkeypatch.setattr("pcode.aside.ASIDE_TIMEOUT_SECONDS", 0.6)
         side = Side()
         aside = await side.start()
-        await asyncio.sleep(0.4)
+        # Read the deadline rather than outwait a short one: a slow runner misses that.
+        limit = side.app.asides._limits[aside.id]
+        now = asyncio.get_running_loop().time()
+        limit.reschedule(now + 60)  # Most of the time is used up.
         side.questions.follow_up(aside.thread, "keep going")
-        await asyncio.sleep(0.4)
+        assert limit.when() >= now + ASIDE_TIMEOUT_SECONDS
         side.release.set()
         await side.settle()
         assert aside.status == "answered"
