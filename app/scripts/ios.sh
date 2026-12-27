@@ -1,12 +1,15 @@
 #!/bin/sh
-# Build the iPhone app (app/ios) and run or test it in the simulator.
+# Build the iPhone app (app/ios) and run or test it in the simulator, or on an iPhone.
 #
 #   ios.sh run    build, install and launch it, connected to `pcode mobile` on this Mac
+#   ios.sh device   sign it, install it on a paired iPhone and launch it, connected to
+#                 `pcode mobile` through `tailscale serve` (dev/ios.md)
 #   ios.sh test   run its unit tests
 #   ios.sh ui-test   tap through it against PCODE_MOBILE_URL. It sends messages to
 #                 the first session listed: use a throwaway one (dev/ios.md)
 #
-# PCODE_IOS_DEVICE names the simulator (default: a booted iPhone, else the first one).
+# PCODE_IOS_DEVICE names the simulator (default: a booted iPhone, else the first one)
+# or the iPhone. PCODE_IOS_TEAM is the signing team (default: the first one in Xcode).
 # PCODE_MOBILE_URL and PCODE_MOBILE_OPEN (a session id to open) pass through to the app.
 set -eu
 
@@ -14,6 +17,53 @@ cd "$(dirname "$0")/../ios"
 command=${1:-run}
 # Per checkout, so two worktrees never build into each other.
 derived="$HOME/Library/Caches/pcode/ios-build/$(pwd | shasum | cut -c1-12)"
+
+token_file="${XDG_STATE_HOME:-$HOME/.local/state}/pcode/mobile-token"
+need_token() {
+    if [ ! -s "$token_file" ]; then
+        echo "Start \`pcode mobile\` first; it makes the app's token." >&2
+        exit 1
+    fi
+}
+
+if [ "$command" = device ]; then
+    need_token
+    listing=$(mktemp)
+    trap 'rm -f "$listing"' EXIT
+    xcrun devicectl list devices --quiet --json-output "$listing" >/dev/null
+    phone=$(python3 -I -c '
+import json, sys
+wanted = sys.argv[2]
+for device in json.load(open(sys.argv[1]))["result"]["devices"]:
+    hardware, name = device["hardwareProperties"], device["deviceProperties"].get("name")
+    if hardware.get("reality") != "simulated" and hardware.get("deviceType") == "iPhone" and (
+            wanted in ("", name, hardware["udid"])):
+        print(hardware["udid"])
+        break
+' "$listing" "${PCODE_IOS_DEVICE:-}")
+    [ -n "$phone" ] || { echo "No iPhone found. Connect one and tap Trust." >&2; exit 1; }
+    team=${PCODE_IOS_TEAM:-$(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null |
+        sed -n 's/.*teamID = "\{0,1\}\([A-Z0-9]*\).*/\1/p' | head -1)}
+    [ -n "$team" ] || { echo "Sign in to Xcode (Settings > Apple Accounts), or set PCODE_IOS_TEAM." >&2; exit 1; }
+    url=${PCODE_MOBILE_URL:-}
+    if [ -z "$url" ]; then
+        host=$(tailscale status --json | python3 -I -c '
+import json, sys
+status = json.load(sys.stdin)
+print(status["Self"]["DNSName"].rstrip(".") if status["BackendState"] == "Running" else "")')
+        [ -n "$host" ] || { echo "Tailscale is not running on this Mac." >&2; exit 1; }
+        url="ws://$host:8790"
+    fi
+    xcodebuild -project PcodeMobile.xcodeproj -scheme PcodeMobile -quiet \
+        -destination "platform=iOS,id=$phone" -derivedDataPath "$derived" \
+        -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" build
+    xcrun devicectl device install app --device "$phone" \
+        "$derived/Build/Products/Debug-iphoneos/PcodeMobile.app"
+    # devicectl hands DEVICECTL_CHILD_* to the app, which keeps the token out of its arguments.
+    DEVICECTL_CHILD_PCODE_MOBILE_TOKEN=$(cat "$token_file") DEVICECTL_CHILD_PCODE_MOBILE_URL=$url \
+        xcrun devicectl device process launch --terminate-existing --device "$phone" com.pcode.mobile
+    exit
+fi
 
 device=$(xcrun simctl list devices available --json | python3 -I -c '
 import json, sys
@@ -44,11 +94,7 @@ ui-test)
         build test -only-testing:PcodeMobileUITests
     ;;
 run)
-    token_file="${XDG_STATE_HOME:-$HOME/.local/state}/pcode/mobile-token"
-    if [ ! -s "$token_file" ]; then
-        echo "Start \`pcode mobile\` first; it makes the app's token." >&2
-        exit 1
-    fi
+    need_token
     build build
     xcrun simctl bootstatus "$device" -b >/dev/null
     xcrun simctl install "$device" "$derived/Build/Products/Debug-iphonesimulator/PcodeMobile.app"
@@ -61,7 +107,7 @@ run)
     echo "Simulator: $device"
     ;;
 *)
-    echo "usage: ios.sh run|test|ui-test" >&2
+    echo "usage: ios.sh run|device|test|ui-test" >&2
     exit 2
     ;;
 esac

@@ -28,6 +28,26 @@ sends a message, and stops a long reply. It uses the first session listed on
 and a new session on a cheap model. Record it with `xcrun simctl io <device>
 recordVideo`. `make ios-test` leaves these tests out.
 
+## On an iPhone
+
+Once: sign in to Xcode with an Apple account (a free one will do), connect the
+phone by cable and tap Trust, turn on Settings > Privacy & Security > Developer
+Mode, and put the phone and the Mac on the same tailnet. Then:
+
+```sh
+pcode mobile                                             # leave running
+tailscale serve --bg --tcp 8790 tcp://127.0.0.1:8790     # `tailscale serve --tcp=8790 off` undoes it
+make ios-device
+```
+
+It hands the app the address and token, which the app keeps, so it opens from the
+Home Screen afterwards. The first launch may need approving in Settings > General >
+VPN & Device Management. An app signed with a free account stops opening after 7
+days: run it again.
+
+If the phone stays `unsupported` in `xcrun devicectl list devices` after Trust, the
+CoreDeviceService process is stale: kill it by PID and it comes back on its own.
+
 ## Decisions and why
 
 - **Rows are reduced on the Mac.** The app gets `prompt`, `answer`, `tool` and
@@ -49,8 +69,8 @@ recordVideo`. `make ios-test` leaves these tests out.
 
 1. Approvals and questions, asked of every device at once with the first answer
    winning.
-2. A real iPhone: signing, `tailscale serve`, and pairing with a QR code and one
-   token per device in place of the shared one. Before then: send a streaming
+2. Pairing a real iPhone with a QR code and one token per device in place of the
+   shared one. Before then: send a streaming
    answer's new text only (each flush now repeats the whole row, which is fine on
    loopback but not on cellular), and notice a dead connection with pings.
 3. Push notifications (needs a paid developer account).

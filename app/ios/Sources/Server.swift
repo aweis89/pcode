@@ -21,10 +21,15 @@ struct Server: Equatable {
 
     static func saved() -> Server? {
         #if DEBUG
-        // `make ios-run` passes these, so a simulator needs no typing.
+        // `make ios-run` and `make ios-device` pass these, so there is nothing to type.
         let environment = ProcessInfo.processInfo.environment
         if let token = environment["PCODE_MOBILE_TOKEN"] {
-            return Server(address: environment["PCODE_MOBILE_URL"] ?? defaultAddress, token: token)
+            let server = Server(address: environment["PCODE_MOBILE_URL"] ?? defaultAddress, token: token)
+            #if !targetEnvironment(simulator)
+            // A phone's app is next opened from its Home Screen, without them.
+            _ = server?.save()
+            #endif
+            return server
         }
         #endif
         guard let address = UserDefaults.standard.string(forKey: addressKey),
