@@ -186,13 +186,13 @@ struct ChangedFilePeekTests {
         #expect(second.height > first.height)
         #expect(second.maxY == first.maxY)
 
-        // A long one scrolls: it stays in the app's window, level with the list, with the
-        // conversation still showing under it.
+        // A long one goes from the list's top to the bottom of the app's window, then scrolls.
         rest(on: "long")
         let long = try #require(panel.shownFrame)
         #expect(app.frame.contains(long))
         #expect(long.maxY == first.maxY)
-        #expect(long.height < app.frame.height * 0.65)
+        #expect(abs(long.minY - app.frame.minY - FloatingCard.screenMargin) <= 1)
+        #expect(panel.peek.isScrollable)
 
         // One without a diff doesn't leave another file's up.
         rest(on: "none")
