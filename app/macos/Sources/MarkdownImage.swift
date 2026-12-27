@@ -189,6 +189,8 @@ enum MarkdownImage {
     /// later answer showing the same path measures it afresh.
     @MainActor final class Previews {
         private var rows: [String: [Preview]] = [:]
+        /// How the reader chose to see a comparison, by row.
+        var comparisonLayouts: [String: ComparisonLayout] = [:]
 
         func callAsFunction(_ files: [URL], row: String) -> [Preview] {
             guard !files.isEmpty else { return [] }
@@ -196,6 +198,15 @@ enum MarkdownImage {
             let measured = MarkdownImage.measure(files)
             rows[row] = measured
             return measured
+        }
+
+        /// A comparison's pictures as first measured, nil for one that can't be shown.
+        func sizes(in figure: TranscriptFigure, row: String) -> [CGSize?] {
+            guard case .comparison(let spec) = figure else { return [] }
+            return self(spec.files, row: row).map { preview in
+                if case .size(let size) = preview.extent { return size }
+                return nil
+            }
         }
 
         func toggleExpanded(_ index: Int, row: String) {

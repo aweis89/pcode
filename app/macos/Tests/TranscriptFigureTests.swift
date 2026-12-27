@@ -77,6 +77,145 @@ import Testing
         #expect(doc.plainTextForCopy(at: 0) == chart)
     }
 
+    private func comparison(_ code: String) -> ComparisonSpec? {
+        guard case .comparison(let spec)? = figure("compare", code) else { return nil }
+        return spec
+    }
+
+    @Test func aComparisonMayNameItsView() throws {
+        let sides = "Before: /a.png\nAfter: /b.png"
+        #expect(try #require(comparison(sides)).layout == nil)
+        #expect(comparison("view: side-by-side\n" + sides)?.layout == .sideBySide)
+        #expect(comparison("View: Side by Side\n" + sides)?.layout == .sideBySide)
+        #expect(comparison(sides + "\nview: slider")?.layout == .slider)
+        // An unknown view still shows the pictures.
+        let unknown = try #require(comparison("view: hologram\n" + sides))
+        #expect(unknown.layout == nil && unknown.after.path == "/b.png")
+        #expect(comparison("view: slider\nview: slider\n" + sides) == nil)
+        #expect(comparison("note: x\n" + sides) == nil)
+        #expect(comparison("View: /a.png\nAfter: /b.png")?.before.label == "View")
+    }
+
+    @Test func theReaderThenTheWriterThenTheShapePicksTheView() throws {
+        let sides = "Before: /a.png\nAfter: /b.png"
+        let plain = try #require(comparison(sides))
+        let beside = try #require(comparison("view: side-by-side\n" + sides))
+        let slider = try #require(comparison("view: slider\n" + sides))
+        let tall: [CGSize?] = [CGSize(width: 400, height: 800), CGSize(width: 400, height: 800)]
+        let wide: [CGSize?] = [CGSize(width: 1440, height: 900), CGSize(width: 1440, height: 900)]
+        func layout(
+            _ spec: ComparisonSpec, _ sizes: [CGSize?], width: CGFloat = 700, chosen: ComparisonLayout? = nil
+        ) -> ComparisonLayout {
+            ComparisonView.layout(for: spec, sizes: sizes, width: width, chosen: chosen)
+        }
+        #expect(layout(plain, tall) == .sideBySide)
+        #expect(layout(plain, wide) == .slider)
+        #expect(layout(slider, tall) == .slider)
+        #expect(layout(beside, wide) == .sideBySide)
+        // Too small to read, unless the reader wants it anyway.
+        #expect(layout(beside, wide, width: 400) == .slider)
+        #expect(layout(beside, wide, width: 400, chosen: .sideBySide) == .sideBySide)
+        #expect(layout(plain, tall, chosen: .slider) == .slider)
+        // One picture has nothing to go beside.
+        #expect(layout(beside, [tall[0], nil], chosen: .sideBySide) == .slider)
+        for width in [300, 400, 700] as [CGFloat] {
+            #expect(ComparisonView.fitted(wide, width: width, layout: .sideBySide).width <= width + 1)
+        }
+    }
+
+    private func picture(_ size: CGSize, in folder: URL, named name: String) throws -> URL {
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+            bitsPerPixel: 0))
+        let file = folder.appendingPathComponent(name)
+        try #require(rep.representation(using: .png, properties: [:])).write(to: file)
+        return file
+    }
+
+    private func folder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("compare-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    @Test func theControlSwitchesOneComparison() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let size = CGSize(width: 1200, height: 800)
+        let code = try "Before: \(picture(size, in: folder, named: "a.png").path)\nAfter: "
+            + picture(size, in: folder, named: "b.png").path
+        let (scroll, doc) = transcript([block("a-1", "compare", code), block("a-3", "compare", code)])
+        defer { withExtendedLifetime(scroll) {} }
+        let row = try #require(doc.mountedRow(forItemID: "a-1") as? FigureRowView)
+        let other = try #require(doc.mountedRow(forItemID: "a-3") as? FigureRowView)
+        let control = try #require(row.layoutControl)
+        #expect(row.comparison?.arrangement == .slider)
+        let before = doc.layoutEngine.entries.map(\.height)
+        // The transcript takes most clicks for itself.
+        let middle = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: doc.superview)
+        #expect(doc.hitTest(middle)?.isDescendant(of: control) == true)
+
+        let place = control.convert(control.bounds, to: doc)
+        control.selectedSegment = 1
+        control.sendAction(control.action, to: control.target)
+        #expect(row.comparison?.arrangement == .sideBySide)
+        #expect(other.comparison?.arrangement == .slider)
+        #expect(control.convert(control.bounds, to: doc) == place)
+        let after = doc.layoutEngine.entries.map(\.height)
+        #expect(after[0] < before[0] && after[1] == before[1])
+    }
+
+    private func largeView(_ layout: ComparisonLayout) throws -> (ComparisonStage, MediaViewer, () -> [ComparisonLayout]) {
+        let spec = try #require(comparison("Before: /gone/a.png\nAfter: /gone/b.png"))
+        let size = CGSize(width: 1200, height: 800)
+        var picked: [ComparisonLayout] = []
+        let stage = ComparisonStage(spec, sizes: [size, size], layout: layout) { picked.append($0) }
+        let viewer = MediaViewer(comparison: stage, ask: nil)
+        viewer.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        viewer.layoutSubtreeIfNeeded()
+        return (stage, viewer, { picked })
+    }
+
+    private func arrow(_ keyCode: UInt16) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode))
+    }
+
+    @Test func largePicturesSideBySideMoveAsOne() throws {
+        let (stage, viewer, _) = try largeView(.sideBySide)
+        defer { withExtendedLifetime(viewer) {} }
+        try #require(stage.zooms.count == 2)
+        for (leader, follower) in [(0, 1), (1, 0)] {
+            let leader = stage.zooms[leader], follower = stage.zooms[follower]
+            leader.zoom(by: 3)
+            leader.contentView.scroll(to: CGPoint(x: 120, y: 90))
+            leader.reflectScrolledClipView(leader.contentView)
+            #expect(abs(follower.magnification - leader.magnification) < 0.001)
+            #expect(abs(follower.contentView.bounds.minX - leader.contentView.bounds.minX) < 1)
+            #expect(abs(follower.contentView.bounds.minY - leader.contentView.bounds.minY) < 1)
+            leader.fit()
+            #expect(abs(follower.magnification - leader.magnification) < 0.001)
+        }
+    }
+
+    @Test func flippingNamesOnlyThePictureShowing() throws {
+        let (stage, viewer, picked) = try largeView(.sideBySide)
+        #expect(stage.labels.map(\.isHidden) == [false, false])
+        #expect(viewer.handles(try arrow(123)))
+        viewer.layoutSubtreeIfNeeded()
+        #expect(stage.arrangement == .slider && stage.labels.map(\.isHidden) == [false, true])
+        #expect(viewer.handles(try arrow(124)))
+        #expect(stage.labels.map(\.isHidden) == [true, false])
+        // Flipping is only a look; the control's choice is kept.
+        #expect(picked().isEmpty)
+        stage.pick(.sideBySide)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(stage.zooms.count == 2 && stage.labels.map(\.isHidden) == [false, false])
+        #expect(picked() == [.sideBySide])
+    }
+
     @Test func marksWhatIsWorthFinding() {
         let items = [
             TranscriptItem(id: "p", payload: .prompt(label: "", text: "Why?\nReally", isSide: false)),

@@ -14,6 +14,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     private let card = CALayer()
     private var chart: ChartHost?
     private(set) var comparison: ComparisonView?
+    private(set) var layoutControl: ComparisonLayoutControl?
     private var shown: (figure: TranscriptFigure, theme: TranscriptTheme)?
 
     private static let padding = CGSize(width: 16, height: 14)
@@ -41,20 +42,30 @@ final class FigureRowView: NSView, TranscriptRowHosting {
 
     /// `sizes` are the comparison's pictures as first measured, so a file that changes later
     /// can't move what is below.
-    static func height(of figure: TranscriptFigure, sizes: [CGSize?], width: CGFloat) -> CGFloat {
+    static func height(
+        of figure: TranscriptFigure, sizes: [CGSize?], width: CGFloat, chosen: ComparisonLayout? = nil
+    ) -> CGFloat {
         switch figure {
         case .chart: return ChartFigure.height
-        case .comparison: return ComparisonView.fitted(sizes, width: width).height
+        case .comparison(let spec):
+            let layout = ComparisonView.layout(for: spec, sizes: sizes, width: width, chosen: chosen)
+            return top(sizes) + ComparisonView.fitted(sizes, width: width, layout: layout).height
         }
+    }
+
+    /// The room over a comparison for its control.
+    private static func top(_ sizes: [CGSize?]) -> CGFloat {
+        ComparisonView.canChoose(sizes) ? ComparisonView.controlHeight : 0
     }
 
     /// Without `draws` (offscreen measuring) only the height is worked out.
     func configure(
         figure: TranscriptFigure, sourceLength: Int, sizes: [CGSize?], width: CGFloat, theme: TranscriptTheme,
-        draws: Bool, ask: ((ComposerQuote) -> Void)?
+        draws: Bool, ask: ((ComposerQuote) -> Void)?, chosen: ComparisonLayout? = nil,
+        choose: @escaping (ComparisonLayout) -> Void = { _ in }
     ) -> CGFloat {
         selectableTextLength = sourceLength
-        let height = Self.height(of: figure, sizes: sizes, width: width)
+        let height = Self.height(of: figure, sizes: sizes, width: width, chosen: chosen)
         guard draws else { return height }
         let changed = shown.map { $0.figure != figure || $0.theme != theme } ?? true
         shown = (figure, theme)
@@ -83,15 +94,42 @@ final class FigureRowView: NSView, TranscriptRowHosting {
                 comparison = view
             }
             view.ask = ask
+            view.choose = choose
             view.sizes = sizes
-            view.frame = CGRect(origin: .zero, size: ComparisonView.fitted(sizes, width: width))
+            let layout = ComparisonView.layout(for: spec, sizes: sizes, width: width, chosen: chosen)
+            if view.arrangement != layout { view.show(layout) }
+            view.frame = CGRect(
+                origin: CGPoint(x: 0, y: Self.top(sizes)),
+                size: ComparisonView.fitted(sizes, width: width, layout: layout))
+            place(control: layout, sizes: sizes, theme: theme, choose: choose)
         }
         return height
     }
 
+    private func place(
+        control layout: ComparisonLayout, sizes: [CGSize?], theme: TranscriptTheme,
+        choose: @escaping (ComparisonLayout) -> Void
+    ) {
+        guard ComparisonView.canChoose(sizes) else {
+            layoutControl?.removeFromSuperview()
+            layoutControl = nil
+            return
+        }
+        let control = layoutControl ?? ComparisonLayoutControl()
+        if layoutControl == nil { addSubview(control); layoutControl = control }
+        control.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        control.show(layout, choose: choose)
+        control.frame = CGRect(origin: .zero, size: control.fittingSize)
+    }
+
     private func drop(chart dropsChart: Bool = false, comparison dropsComparison: Bool = false) {
         if dropsChart { chart?.removeFromSuperview(); chart = nil }
-        if dropsComparison { comparison?.removeFromSuperview(); comparison = nil }
+        if dropsComparison {
+            comparison?.removeFromSuperview()
+            comparison = nil
+            layoutControl?.removeFromSuperview()
+            layoutControl = nil
+        }
     }
 
     func resetForTranscriptReuse() {
@@ -176,23 +214,88 @@ private final class ChartHost: NSView, TranscriptControl {
 
 // MARK: - Before and after
 
-/// Two pictures in one frame. The divider follows the pointer while it is pressed; a click
-/// opens them large.
+/// Chooses how a comparison shows its pictures.
+final class ComparisonLayoutControl: NSSegmentedControl, TranscriptControl {
+    private var choose: (ComparisonLayout) -> Void = { _ in }
+
+    convenience init() {
+        self.init(frame: .zero)
+        segmentCount = ComparisonLayout.allCases.count
+        trackingMode = .selectOne
+        controlSize = .small
+        target = self
+        action = #selector(chosen)
+        for (index, layout) in ComparisonLayout.allCases.enumerated() {
+            let image = NSImage(systemSymbolName: layout.symbol, accessibilityDescription: layout.title)
+            setImage(image, forSegment: index)
+            setWidth(30, forSegment: index)
+            setToolTip(layout.title, forSegment: index)
+        }
+        setAccessibilityLabel("Comparison view")
+    }
+
+    func show(_ layout: ComparisonLayout, choose: @escaping (ComparisonLayout) -> Void) {
+        selectedSegment = ComparisonLayout.allCases.firstIndex(of: layout) ?? 0
+        self.choose = choose
+    }
+
+    @objc private func chosen() {
+        guard ComparisonLayout.allCases.indices.contains(selectedSegment) else { return }
+        choose(ComparisonLayout.allCases[selectedSegment])
+    }
+}
+
+extension ComparisonLayout {
+    var title: String {
+        switch self {
+        case .slider: "Slider"
+        case .sideBySide: "Side by Side"
+        }
+    }
+
+    fileprivate var symbol: String {
+        switch self {
+        case .slider: "arrow.left.and.right"
+        case .sideBySide: "rectangle.split.2x1"
+        }
+    }
+}
+
+/// Two pictures, in one frame or next to each other. In one, the divider follows the pointer
+/// while it is pressed; a click opens them large.
 final class ComparisonView: NSView, TranscriptControl {
     let spec: ComparisonSpec
     var ask: ((ComposerQuote) -> Void)?
-    var sizes: [CGSize?] = [nil, nil] { didSet { canvas.sizes = sizes } }
+    var choose: (ComparisonLayout) -> Void = { _ in }
+    var sizes: [CGSize?] = [nil, nil] { didSet { canvases.forEach { $0.sizes = sizes } } }
+    private(set) var arrangement = ComparisonLayout.slider
+    /// The slider, or the first picture of the pair; the other holds the second.
     let canvas: ComparisonCanvas
+    private let second: ComparisonCanvas
+    private var canvases: [ComparisonCanvas] { [canvas, second] }
     private let labels: [NSTextField]
     private var pressed: NSPoint?
+    /// Where the reader left the divider.
+    private var split: CGFloat = 0.5
 
     static let maxHeight = MarkdownImage.maxHeight
+    static let gap: CGFloat = 8
+    /// The control's own line, over the pictures so it stays put when they change size.
+    static let controlHeight: CGFloat = 28
+    /// Narrower than this, a picture shrunk to go beside the other can't be read.
+    private static let leastPaneWidth: CGFloat = 260
 
     /// Room for both, at one scale; a picture that is not there leaves a plain slot.
-    static func fitted(_ sizes: [CGSize?], width: CGFloat) -> CGSize {
+    static func fitted(_ sizes: [CGSize?], width: CGFloat, layout: ComparisonLayout = .slider) -> CGSize {
         let whole = whole(sizes)
-        let scale = min(1, width / whole.width, maxHeight / whole.height)
-        return CGSize(width: max(1, (whole.width * scale).rounded()), height: max(1, (whole.height * scale).rounded()))
+        let scale = scale(whole, width: width, layout: layout)
+        let pane = CGSize(width: max(1, (whole.width * scale).rounded()), height: max(1, (whole.height * scale).rounded()))
+        return layout == .slider ? pane : CGSize(width: pane.width * 2 + gap, height: pane.height)
+    }
+
+    private static func scale(_ whole: CGSize, width: CGFloat, layout: ComparisonLayout) -> CGFloat {
+        let room = layout == .slider ? width : max(2, width - gap) / 2
+        return min(1, room / whole.width, maxHeight / whole.height)
     }
 
     static func whole(_ sizes: [CGSize?]) -> CGSize {
@@ -201,24 +304,57 @@ final class ComparisonView: NSView, TranscriptControl {
         return CGSize(width: known.map(\.width).max()!, height: known.map(\.height).max()!)
     }
 
+    /// Whether there are two pictures to choose a layout for.
+    static func canChoose(_ sizes: [CGSize?]) -> Bool { sizes.count == 2 && !sizes.contains(nil) }
+
+    /// The reader's choice, else the writer's unless that would be too small to read, else
+    /// next to each other when that costs hardly any size.
+    static func layout(
+        for spec: ComparisonSpec, sizes: [CGSize?], width: CGFloat, chosen: ComparisonLayout?
+    ) -> ComparisonLayout {
+        guard canChoose(sizes) else { return .slider }
+        if let chosen { return chosen }
+        let whole = whole(sizes)
+        let beside = scale(whole, width: width, layout: .sideBySide)
+        let isNearlyAsBig = beside >= scale(whole, width: width, layout: .slider) * 0.85
+        switch spec.layout {
+        case .slider: return .slider
+        case .sideBySide: return isNearlyAsBig || whole.width * beside >= leastPaneWidth ? .sideBySide : .slider
+        case nil: return isNearlyAsBig ? .sideBySide : .slider
+        }
+    }
+
     init(_ spec: ComparisonSpec) {
         self.spec = spec
         canvas = ComparisonCanvas(spec)
+        second = ComparisonCanvas(spec)
         labels = [spec.before.label, spec.after.label].map(ComparisonView.pill)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        addSubview(canvas)
+        for canvas in canvases {
+            canvas.layer?.cornerRadius = 8
+            canvas.layer?.cornerCurve = .continuous
+            canvas.layer?.masksToBounds = true
+            addSubview(canvas)
+        }
+        second.split = 0
         labels.forEach(addSubview)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Compare \(spec.before.label) and \(spec.after.label)")
-        toolTip = "Drag to compare, click to enlarge"
+        show(.slider)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func show(_ layout: ComparisonLayout) {
+        arrangement = layout
+        second.isHidden = layout == .slider
+        canvas.split = layout == .slider ? split : 1
+        toolTip = layout == .slider ? "Drag to compare, click to enlarge" : "Click to enlarge"
+        window?.invalidateCursorRects(for: self)
+        needsLayout = true
+    }
 
     static func pill(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
@@ -232,30 +368,53 @@ final class ComparisonView: NSView, TranscriptControl {
         return label
     }
 
-    static func place(_ labels: [NSTextField], in bounds: CGRect) {
+    /// Name each side of one frame. A picture the divider has covered has no name to show.
+    static func place(_ labels: [NSTextField], in bounds: CGRect, split: CGFloat) {
+        let isShown = [split > 0, split < 1]
         for (index, label) in labels.enumerated() {
             let size = label.intrinsicContentSize
             let width = min(size.width + 14, bounds.width / 2 - 12)
-            label.isHidden = width < 24
-            label.frame = CGRect(
-                x: index == 0 ? bounds.minX + 8 : bounds.maxX - width - 8, y: bounds.maxY - size.height - 8,
-                width: max(0, width), height: size.height)
+            place(label, width: width, x: index == 0 ? bounds.minX + 8 : bounds.maxX - width - 8, in: bounds)
+            label.isHidden = label.isHidden || !isShown[index]
         }
+    }
+
+    /// Name each of two panes.
+    static func place(_ labels: [NSTextField], in panes: [CGRect]) {
+        for (label, pane) in zip(labels, panes) {
+            place(label, width: min(label.intrinsicContentSize.width + 14, pane.width - 16), x: pane.minX + 8, in: pane)
+        }
+    }
+
+    private static func place(_ label: NSTextField, width: CGFloat, x: CGFloat, in bounds: CGRect) {
+        let height = label.intrinsicContentSize.height
+        label.isHidden = width < 24
+        label.frame = CGRect(x: x, y: bounds.maxY - height - 8, width: max(0, width), height: height)
     }
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: arrangement == .slider ? .resizeLeftRight : .pointingHand)
+    }
 
     override func layout() {
         super.layout()
-        canvas.frame = bounds
-        Self.place(labels, in: bounds)
+        switch arrangement {
+        case .slider:
+            canvas.frame = bounds
+            Self.place(labels, in: bounds, split: split)
+        case .sideBySide:
+            let width = max(0, bounds.width - Self.gap) / 2
+            canvas.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+            second.frame = CGRect(x: width + Self.gap, y: 0, width: width, height: bounds.height)
+            Self.place(labels, in: canvases.map(\.frame))
+        }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { canvas.load() }
+        if window != nil { ComparisonCanvas.load(canvases, maxPixels: 2400) }
     }
 
     override func mouseDown(with event: NSEvent) { pressed = event.locationInWindow }
@@ -263,7 +422,10 @@ final class ComparisonView: NSView, TranscriptControl {
     override func mouseDragged(with event: NSEvent) {
         if let pressed, abs(event.locationInWindow.x - pressed.x) < 3 { return }
         pressed = nil
-        canvas.split = convert(event.locationInWindow, from: nil).x / max(1, bounds.width)
+        guard arrangement == .slider else { return }
+        split = min(max(convert(event.locationInWindow, from: nil).x / max(1, bounds.width), 0), 1)
+        canvas.split = split
+        needsLayout = true
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -272,7 +434,7 @@ final class ComparisonView: NSView, TranscriptControl {
     }
 
     @discardableResult private func open() -> Bool {
-        WorkspacePreview.showComparison(spec, sizes: sizes, ask: ask, from: self)
+        WorkspacePreview.showComparison(spec, sizes: sizes, layout: arrangement, choose: choose, ask: ask, from: self)
     }
 
     override func accessibilityPerformPress() -> Bool { open() }
@@ -281,6 +443,14 @@ final class ComparisonView: NSView, TranscriptControl {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(BlockMenuItem("Open Large View") { [weak self] in self?.open() })
+        if Self.canChoose(sizes) {
+            menu.addItem(.separator())
+            for option in ComparisonLayout.allCases {
+                let item = BlockMenuItem(option.title) { [weak self] in self?.choose(option) }
+                item.state = option == arrangement ? .on : .off
+                menu.addItem(item)
+            }
+        }
         menu.addItem(.separator())
         if let ask {
             menu.addItem(BlockMenuItem("Ask About This") { [spec] in ComparisonView.quote(spec).map(ask) })
@@ -300,7 +470,8 @@ final class ComparisonView: NSView, TranscriptControl {
     }
 }
 
-/// The two pictures and the line between them. Under a `ZoomView` both zoom and pan as one.
+/// The two pictures and the line between them, or only one of them with the line at an edge.
+/// Under a `ZoomView` both zoom and pan as one.
 final class ComparisonCanvas: NSView {
     private static let reader = DispatchQueue(label: "pcode.comparisons", qos: .userInitiated)
 
@@ -311,8 +482,10 @@ final class ComparisonCanvas: NSView {
         didSet {
             split = min(max(split, 0), 1)
             place()
+            onSplit()
         }
     }
+    var onSplit: () -> Void = {}
     /// The line stays as thin however far in the reader zooms.
     var magnification: CGFloat = 1 { didSet { place() } }
 
@@ -350,17 +523,20 @@ final class ComparisonCanvas: NSView {
 
     override var isFlipped: Bool { true }
 
-    func load(maxPixels: Int = 2400) {
-        guard !hasLoaded else { return }
-        hasLoaded = true
-        Self.reader.async { [weak self, spec] in
+    /// Read the pictures once for all of `canvases`, which show the same comparison.
+    static func load(_ canvases: [ComparisonCanvas], maxPixels: Int) {
+        let waiting = canvases.filter { !$0.hasLoaded }
+        guard let spec = waiting.first?.spec else { return }
+        waiting.forEach { $0.hasLoaded = true }
+        reader.async {
             let pictures = spec.files.map { MarkdownImage.thumbnail($0, maxPixels: maxPixels) }
             DispatchQueue.main.async {
-                guard let self else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                self.before.contents = pictures[0]
-                self.after.contents = pictures[1]
+                for canvas in waiting {
+                    canvas.before.contents = pictures[0]
+                    canvas.after.contents = pictures[1]
+                }
                 CATransaction.commit()
             }
         }

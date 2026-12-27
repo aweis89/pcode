@@ -52,7 +52,7 @@ final class MediaViewer: NSView {
 
     init(
         files: [URL], index: Int, player: MediaPlayer?, ask: ((ComposerQuote) -> Void)?,
-        comparison: (spec: ComparisonSpec, sizes: [CGSize?])? = nil
+        comparison: ComparisonStage? = nil
     ) {
         self.files = files
         self.index = index
@@ -70,7 +70,8 @@ final class MediaViewer: NSView {
         header.spacing = 8
         let gap = NSView()
         gap.setContentHuggingPriority(.init(1), for: .horizontal)
-        for view in [title, detail, gap, askButton, areaButton, trimButton, moreButton, closeButton] {
+        layoutControl.isHidden = true
+        for view in [title, detail, gap, layoutControl, askButton, areaButton, trimButton, moreButton, closeButton] {
             header.addArrangedSubview(view)
         }
         askButton.isHidden = ask == nil
@@ -78,41 +79,39 @@ final class MediaViewer: NSView {
         previous.isHidden = files.count < 2
         next.isHidden = files.count < 2
         // Tab goes round the buttons here, and VoiceOver stays off the covered conversation.
-        let ring = [self, askButton, areaButton, trimButton, moreButton, closeButton, previous, next]
+        let ring = [self, layoutControl, askButton, areaButton, trimButton, moreButton, closeButton, previous, next]
         for (view, following) in zip(ring, ring.dropFirst() + [self]) { view.nextKeyView = following }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityModal(true)
-        if let comparison { load(comparison.spec, sizes: comparison.sizes) } else { load() }
+        if let comparison { load(comparison) } else { load() }
     }
 
-    /// Two pictures under one divider, zoomed as one.
-    private var comparison: (canvas: ComparisonCanvas, labels: [NSTextField])?
+    /// Two pictures at once, instead of `files` one at a time.
+    private var comparison: ComparisonStage?
+    private let layoutControl = ComparisonLayoutControl()
 
-    convenience init(comparison spec: ComparisonSpec, sizes: [CGSize?], ask: ((ComposerQuote) -> Void)?) {
-        self.init(files: spec.files, index: 0, player: nil, ask: ask, comparison: (spec, sizes))
+    convenience init(comparison: ComparisonStage, ask: ((ComposerQuote) -> Void)?) {
+        self.init(files: comparison.spec.files, index: 0, player: nil, ask: ask, comparison: comparison)
     }
 
-    private func load(_ spec: ComparisonSpec, sizes: [CGSize?]) {
-        let canvas = ComparisonCanvas(spec)
-        canvas.sizes = sizes
-        canvas.load(maxPixels: 8192)
-        let zoom = ZoomView()
-        let labels = [spec.before.label, spec.after.label].map(ComparisonView.pill)
-        comparison = (canvas, labels)
+    private func load(_ comparison: ComparisonStage) {
+        self.comparison = comparison
+        let spec = comparison.spec
         title.stringValue = "\(spec.before.label) and \(spec.after.label)"
         setAccessibilityLabel(title.stringValue)
-        trimButton.isHidden = true
-        areaButton.isHidden = true
-        moreButton.isHidden = true
-        previous.isHidden = true
-        next.isHidden = true
-        let shapes = sizes.map { $0.map { "\(Int($0.width)) × \(Int($0.height))" } ?? "missing" }
+        for view in [trimButton, areaButton, moreButton, previous, next] { view.isHidden = true }
+        let shapes = comparison.sizes.map { $0.map { "\(Int($0.width)) × \(Int($0.height))" } ?? "missing" }
         detail.stringValue = (shapes[0] == shapes[1] ? shapes[0] : "sizes differ: \(shapes[0]) and \(shapes[1])")
             + " · ← and → flip between them"
-        show(zoom)
-        zoom.show(canvas, size: ComparisonView.whole(sizes))
-        labels.forEach { addSubview($0) }
+        layoutControl.isHidden = !ComparisonView.canChoose(comparison.sizes)
+        layoutControl.appearance = NSAppearance(named: .darkAqua)
+        comparison.onArrange = { [weak self, weak comparison] in
+            guard let self, let comparison else { return }
+            layoutControl.show(comparison.arrangement) { [weak comparison] in comparison?.pick($0) }
+        }
+        comparison.onArrange()
+        show(comparison)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -207,7 +206,7 @@ final class MediaViewer: NSView {
         stage?.removeFromSuperview()
         stage = view
         nextKeyView = view
-        view.nextKeyView = askButton
+        view.nextKeyView = comparison == nil ? askButton : layoutControl
         view.wantsLayer = true
         view.layer?.cornerRadius = 8
         view.layer?.masksToBounds = true
@@ -311,9 +310,6 @@ final class MediaViewer: NSView {
                 x: (stageFrame.midX - width / 2).rounded(), y: stageFrame.maxY + Self.controlsGap,
                 width: width, height: controlsHeight)
         }
-        if let comparison, let stage {
-            ComparisonView.place(comparison.labels, in: showing(in: stage))
-        }
         if let selector = self.area, let stage {
             selector.frame = bounds
             selector.limits = showing(in: stage)
@@ -331,7 +327,7 @@ final class MediaViewer: NSView {
         if bar != nil { area.size.height = max(1, area.height - controlsHeight - Self.controlsGap) }
         switch stage {
         // Zoomed in, a picture may use all the room there is.
-        case is ZoomView: return area
+        case is ZoomView, is ComparisonStage: return area
         case is AVPlayerView where MarkdownImage.Kind(file) == .audio:
             size = CGSize(width: min(520, area.width), height: 64)
         case is AVPlayerView:
@@ -348,7 +344,7 @@ final class MediaViewer: NSView {
         // Players and documents pass on clicks they don't use, and a missed trim handle is not
         // a click outside. A picture only passes on the ones beside it.
         let point = convert(event.locationInWindow, from: nil)
-        if let stage, !(stage is ZoomView), stage.frame.contains(point) { return }
+        if let stage, !(stage is ZoomView), !(stage is ComparisonStage), stage.frame.contains(point) { return }
         if trimmer?.frame.contains(point) == true { return }
         onDismiss()
     }
@@ -373,8 +369,10 @@ final class MediaViewer: NSView {
         case 53 where trimmingFrom != nil: cancelTrim()
         case 53 where area != nil: endArea()
         case 53: onDismiss()
-        case 123 where comparison != nil: comparison?.canvas.split = 1
-        case 124 where comparison != nil: comparison?.canvas.split = 0
+        // With the keyboard on the control, they choose a view.
+        case 123, 124 where comparison != nil:
+            if window?.firstResponder === layoutControl { return false }
+            comparison?.flip(toFirst: event.keyCode == 123)
         // In a clip the arrows step through its frames.
         case 123 where !(stage is AVPlayerView): step(-1)
         case 124 where !(stage is AVPlayerView): step(1)
@@ -395,7 +393,7 @@ final class MediaViewer: NSView {
 
     /// Whether `key` zooms what is showing.
     private func zoom(_ key: String?) -> Bool {
-        let picture = stage as? ZoomView, document = stage as? PDFView
+        let picture = stage as? ZoomView ?? comparison?.zooms.first, document = stage as? PDFView
         guard picture != nil || document != nil else { return false }
         switch key {
         case "+", "=":
@@ -418,7 +416,7 @@ final class MediaViewer: NSView {
     private var time: CMTime? { MarkdownImage.Kind(file).plays ? player?.currentTime() : nil }
 
     private func askAbout() {
-        if let comparison { return ComparisonView.quote(comparison.canvas.spec).map(finish(asking:)) ?? () }
+        if let comparison { return ComparisonView.quote(comparison.spec).map(finish(asking:)) ?? () }
         guard let quote = selectedText.flatMap({ quoted($0) }) ?? MediaActions.quote(file, at: time) else { return }
         finish(asking: quote)
     }
@@ -707,11 +705,40 @@ final class ZoomView: NSScrollView {
     /// The document is a comparison: a drag moves its divider.
     private var comparison: ComparisonCanvas?
 
-    func show(_ canvas: ComparisonCanvas, size: CGSize) {
+    /// `divides` when a drag moves the canvas's line, rather than panning.
+    func show(_ canvas: ComparisonCanvas, size: CGSize, divides: Bool) {
         canvas.setFrameSize(size)
         documentView = canvas
-        comparison = canvas
+        comparison = divides ? canvas : nil
         fit()
+    }
+
+    /// The other picture of a pair, which zooms and pans with this one.
+    private weak var partner: ZoomView?
+    private var isFollowing = false
+    /// The document moved or changed size on screen.
+    var onMove: () -> Void = {}
+
+    func pair(with other: ZoomView) {
+        partner = other
+        other.partner = self
+    }
+
+    override func reflectScrolledClipView(_ clip: NSClipView) {
+        super.reflectScrolledClipView(clip)
+        if clip === contentView { moved() }
+    }
+
+    private func moved() {
+        let clip = contentView
+        if let partner, !isFollowing {
+            partner.isFollowing = true
+            if partner.magnification != magnification { partner.magnification = magnification }
+            partner.contentView.scroll(to: clip.bounds.origin)
+            partner.reflectScrolledClipView(partner.contentView)
+            partner.isFollowing = false
+        }
+        onMove()
     }
 
     override var magnification: CGFloat {
@@ -725,7 +752,9 @@ final class ZoomView: NSScrollView {
     }
 
     /// Whether it still shows whole, so a resized window should refit it.
-    private var isFitted = true
+    private var isFitted = true {
+        didSet { if isFitted != oldValue { partner?.isFitted = isFitted } }
+    }
 
     func fit() {
         magnification = fitting
@@ -749,6 +778,7 @@ final class ZoomView: NSScrollView {
         super.magnify(with: event)
         comparison?.magnification = magnification
         isFitted = false
+        moved()
         if event.phase == .ended, magnification <= fitting { fit() }
     }
 
@@ -790,6 +820,99 @@ final class ZoomView: NSScrollView {
         isDragging = false
         fittedDragStart = nil
     }
+}
+
+/// A comparison large: in one frame, or next to each other and zoomed and panned together.
+final class ComparisonStage: NSView {
+    let spec: ComparisonSpec
+    let sizes: [CGSize?]
+    private(set) var arrangement: ComparisonLayout
+    private(set) var zooms: [ZoomView] = []
+    private(set) var labels: [NSTextField]
+    var onArrange: () -> Void = {}
+    private let choose: (ComparisonLayout) -> Void
+    /// The slider, then one for each picture on its own.
+    private let canvases: [ComparisonCanvas]
+
+    private static let gap: CGFloat = 12
+
+    init(
+        _ spec: ComparisonSpec, sizes: [CGSize?], layout: ComparisonLayout,
+        choose: @escaping (ComparisonLayout) -> Void
+    ) {
+        self.spec = spec
+        self.sizes = sizes
+        self.choose = choose
+        arrangement = layout
+        canvases = [0.5, 1, 0].map { split in
+            let canvas = ComparisonCanvas(spec)
+            canvas.sizes = sizes
+            canvas.split = split
+            return canvas
+        }
+        labels = [spec.before.label, spec.after.label].map(ComparisonView.pill)
+        super.init(frame: .zero)
+        labels.forEach(addSubview)
+        canvases[0].onSplit = { [weak self] in self?.placeLabels() }
+        ComparisonCanvas.load(canvases, maxPixels: 8192)
+        arrange(layout)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    /// The reader's choice, which the answer keeps too.
+    func pick(_ layout: ComparisonLayout) {
+        canvases[0].split = 0.5
+        if layout != arrangement { arrange(layout) }
+        choose(layout)
+    }
+
+    /// Show one picture whole, in the place of the other. Only a way of looking: the answer
+    /// keeps its layout.
+    func flip(toFirst: Bool) {
+        if arrangement != .slider { arrange(.slider) }
+        canvases[0].split = toFirst ? 1 : 0
+    }
+
+    private func arrange(_ layout: ComparisonLayout) {
+        arrangement = layout
+        zooms.forEach { $0.removeFromSuperview() }
+        let shown = layout == .slider ? [canvases[0]] : Array(canvases.dropFirst())
+        zooms = shown.map { canvas in
+            let zoom = ZoomView()
+            zoom.show(canvas, size: ComparisonView.whole(sizes), divides: layout == .slider)
+            zoom.onMove = { [weak self] in self?.placeLabels() }
+            addSubview(zoom, positioned: .below, relativeTo: labels[0])
+            return zoom
+        }
+        if zooms.count == 2 { zooms[0].pair(with: zooms[1]) }
+        needsLayout = true
+        onArrange()
+    }
+
+    override func layout() {
+        super.layout()
+        let count = CGFloat(zooms.count)
+        let width = max(1, (bounds.width - Self.gap * (count - 1)) / count)
+        for (index, zoom) in zooms.enumerated() {
+            zoom.frame = CGRect(x: CGFloat(index) * (width + Self.gap), y: 0, width: width, height: bounds.height)
+        }
+        placeLabels()
+    }
+
+    private func placeLabels() {
+        let panes = zooms.map { convert($0.pictureBounds, from: $0.pictureView).intersection($0.frame) }
+        if panes.count == 2 {
+            ComparisonView.place(labels, in: panes)
+        } else if let pane = panes.first {
+            ComparisonView.place(labels, in: pane, split: canvases[0].split)
+        }
+    }
+
+    // A click beside the pictures closes the large view.
+    override func mouseDown(with event: NSEvent) { superview?.mouseDown(with: event) }
 }
 
 /// The picture under a `ZoomView`: a layer, so zooming never draws it again.

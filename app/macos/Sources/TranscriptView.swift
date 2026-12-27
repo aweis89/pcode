@@ -5322,11 +5322,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             return view.configure(
                 figure: figure,
                 sourceLength: (code as NSString).length,
-                sizes: figureSizes(figure, row: item.id),
+                sizes: imagePreviews.sizes(in: figure, row: item.id),
                 width: width,
                 theme: theme,
                 draws: !attributedCache.isMeasuringOffscreen,
-                ask: onAskAbout)
+                ask: onAskAbout,
+                chosen: imagePreviews.comparisonLayouts[item.id],
+                choose: { [weak self] in self?.showComparison(as: $0, inRow: item.id) })
 
         case (let view as TableBlockView, .table(let table)):
             let localSel = selection?.localRange(forItem: index, utf16Length: (table.plainText as NSString).length)
@@ -5487,13 +5489,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         mountViews(in: pcodeClipViewportRect)
     }
 
-    /// A comparison's pictures as first measured, nil for one that can't be shown.
-    private func figureSizes(_ figure: TranscriptFigure, row: String) -> [CGSize?] {
-        guard case .comparison(let spec) = figure else { return [] }
-        return imagePreviews(spec.files, row: row).map { preview in
-            if case .size(let size) = preview.extent { return size }
-            return nil
-        }
+    /// Lay a comparison's pictures out the way the reader picked; only the rows below it move.
+    func showComparison(as layout: ComparisonLayout, inRow id: String) {
+        guard imagePreviews.comparisonLayouts[id] != layout else { return }
+        unpinFromBottom()
+        imagePreviews.comparisonLayouts[id] = layout
+        shrinkHolds.readerResized(id)
+        appliedStates.removeValue(forKey: id)
+        mountViews(in: pcodeClipViewportRect)
     }
 
     /// Every file the answer around `row` shows, in order, for the large view to step through.
