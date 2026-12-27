@@ -17,8 +17,10 @@ therefore never the right move, and the instructions say so.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,14 +56,17 @@ _POLL_INTERVAL = 0.05
 # Bounds the events one wait emits into the live preview, matching the
 # model-visible tail so "capped" means the same thing in both places.
 _EVENT_BUDGET_BYTES = OUTPUT_TAIL_BYTES
-# When `wait_for_job` attaches to a job that has already printed a lot, start
-# near the tail instead of byte 0 so the live preview shows fresh output rather
-# than spending its whole budget on old lines and freezing.
+# When `wait_for_job` attaches to a job that has already printed a lot, or a
+# command prints faster than the preview reads, go on from near the tail so the
+# live preview shows fresh output rather than working through old lines.
 _TAIL_START_BYTES = _EVENT_BUDGET_BYTES // 4
 # `until_output` keeps reading past the preview budget, but not without end.
 _MATCH_READ_BYTES = 1_048_576
 # What it matches against: a readiness banner is a line, not a log.
 _MATCH_BUDGET_CHARS = 262_144
+# Every preview update carries the whole tail, so a command that never stops
+# printing updates it this often at most once it has printed a tail's worth.
+_BUSY_EMIT_SECONDS = 0.25
 
 
 class JobShellToolset(ShellToolset[AgentDepsT]):
@@ -463,10 +468,10 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
 class _OutputStream:
     """Incremental reader that turns a job's log into bounded UI events.
 
-    Emitting and matching have different budgets on purpose. The preview is a
-    transient view and stays small; `until_output` has to keep reading, because
-    a chatty server would otherwise print its readiness banner past the end of
-    a stream nobody is still watching.
+    Showing and matching treat a flood differently on purpose. The preview is a
+    transient view of the end, so it skips ahead when it falls behind;
+    `until_output` has to read what it would skip, because a chatty server
+    could print its readiness banner in there.
     """
 
     def __init__(
@@ -484,10 +489,14 @@ class _OutputStream:
         self.offset = self.start_offset
         self.matchable = ""
         self.truncated = False
+        self._pending = ""
+        self._emitted_at = 0.0
+        self._restart(cut=self.start_offset > 0)
+
+    def _restart(self, *, cut: bool) -> None:
+        """Read on from a place that doesn't follow what was read before."""
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self.redactor = (
-            StreamRedactor(STORE.redactor, cut=self.start_offset > 0) if STORE.active else None
-        )
+        self.redactor = StreamRedactor(STORE.redactor, cut=cut) if STORE.active else None
 
     @staticmethod
     def _tail_offset(job: Job) -> int:
@@ -498,50 +507,62 @@ class _OutputStream:
             start = size - _TAIL_START_BYTES
             with job.output_path.open("rb") as source:
                 source.seek(start)
-                # Advance past the first newline so we never split a UTF-8 sequence or line.
                 head = source.read(_TAIL_START_BYTES)
-            nl = head.find(b"\n")
-            return start + nl + 1 if nl != -1 else size
         except OSError:
             return 0
+        # Advance past the first line break, or the first redraw of a progress bar,
+        # so we never split a line. One endless line can only start on a character.
+        if (ending := re.search(rb"[\r\n](?=.)", head, re.DOTALL)) is not None:
+            return start + ending.end()
+        return start + len(head) - len(head.lstrip(bytes(range(0x80, 0xC0))))
+
+    def _skip_to_tail(self) -> None:
+        self.offset = max(self.offset, self._tail_offset(self.job))
+        self._restart(cut=True)
+        self._pending = "\n"
+        self.truncated = True
 
     async def emit(self) -> bool:
-        budget = _MATCH_READ_BYTES if self.matching else _EVENT_BUDGET_BYTES
-        emitted = self.offset - self.start_offset
-        if emitted >= budget:
-            self.truncated = True
-            return False
-        # Never read across the preview boundary, so a chunk is either wholly
-        # showable or wholly beyond it and the decoder stays in step.
-        cap = _EVENT_BUDGET_BYTES if emitted < _EVENT_BUDGET_BYTES else budget
-        limit = self.start_offset + cap
+        """Read what is new and show it when due. Returns whether there was anything."""
         try:
+            behind = self.job.output_path.stat().st_size - self.offset
+            if behind > _EVENT_BUDGET_BYTES and not (
+                self.matching and self.offset < _MATCH_READ_BYTES
+            ):
+                self._skip_to_tail()
             with self.job.output_path.open("rb") as source:
                 source.seek(self.offset)
-                chunk = source.read(limit - self.offset)
+                chunk = source.read(_MATCH_READ_BYTES if self.matching else _EVENT_BUDGET_BYTES)
         except OSError:
             return False
-        showable = emitted < _EVENT_BUDGET_BYTES
         self.offset += len(chunk)
-        if not chunk:
-            return False
-        text = self.decoder.decode(chunk)
-        if not text:
-            return True
-        # Matched as printed: the pattern came from the model, the text never reaches it.
-        shown = text if self.redactor is None else self.redactor.feed(text)
-        if not showable:
-            self.truncated = True
-        elif shown:
+        if text := self.decoder.decode(chunk):
+            # Matched as printed: the pattern came from the model, the text never reaches it.
+            self.matchable = (self.matchable + text)[-_MATCH_BUDGET_CHARS:]
+            self._pending += text if self.redactor is None else self.redactor.feed(text)
+            if len(self._pending) > _EVENT_BUDGET_BYTES:
+                self._pending = "\n" + self._pending[-_EVENT_BUDGET_BYTES:]
+                self.truncated = True
+        busy = self.offset - self.start_offset > _EVENT_BUDGET_BYTES
+        if not busy or time.monotonic() - self._emitted_at >= _BUSY_EMIT_SECONDS:
+            await self._show()
+        return bool(chunk)
+
+    async def _show(self) -> None:
+        if self._pending:
+            shown, self._pending = self._pending, ""
+            self._emitted_at = time.monotonic()
             await self.ctx.emit(CommandOutputEvent(text=shown))
-        self.matchable = (self.matchable + text)[-_MATCH_BUDGET_CHARS:]
-        return True
 
     async def drain(self) -> None:
-        while await self.emit():
-            pass
-        if self.redactor is not None and (held := self.redactor.finish()):
-            await self.ctx.emit(CommandOutputEvent(text=held))
+        # Only what is there now: a command left running may never stop printing.
+        with contextlib.suppress(OSError):
+            size = self.job.output_path.stat().st_size
+            while self.offset < size and await self.emit():
+                pass
+        if self.redactor is not None:
+            self._pending += self.redactor.finish()
+        await self._show()
 
 
 @dataclass

@@ -251,7 +251,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     }
 
     var peekAnchorRect: CGRect? {
-        guard !lastIsExpanded, lastCanExpand, let call = currentCall, !Self.isEffectivelyRunning(call) else { return nil }
+        guard !lastIsExpanded, lastCanExpand, let call = currentCall,
+              !Self.isEffectivelyRunning(call) || RowPeekContent.isLiveCommand(call)
+        else { return nil }
         return hugRect
     }
 
@@ -1235,8 +1237,9 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     }
 
     var peekAnchorRect: CGRect? {
-        guard let payload = lastPayload, !payload.isExpanded, payload.runningCount == 0,
-              payload.windowEntries.isEmpty
+        guard let payload = lastPayload, !payload.isExpanded,
+              (payload.runningCount == 0 && payload.windowEntries.isEmpty)
+                || RowPeekContent.liveCall(in: .toolGroup(payload)) != nil
         else { return nil }
         return hugRect
     }

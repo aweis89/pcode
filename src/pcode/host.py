@@ -2198,13 +2198,18 @@ class SessionHost:
                     self._fragments.append(before.text)
                 self._fragments.append(event.text)
                 return
-            if (
-                type(event) is type(before)
-                and isinstance(event, SNAPSHOT_EVENTS)
-                and event.call_id == before.call_id
-            ):
-                self.buffer[-1] = (method, args, kwargs)
-                return
+            if isinstance(event, SNAPSHOT_EVENTS):
+                # Commands running side by side take turns, each replacing its own last one.
+                for index in range(len(self._calls) - 1, -1, -1):
+                    earlier_method, earlier_args, _ = self._calls[index]
+                    if earlier_method != "turn_event" or not isinstance(
+                        earlier_args[0], SNAPSHOT_EVENTS
+                    ):
+                        break
+                    earlier = earlier_args[0]
+                    if type(event) is type(earlier) and event.call_id == earlier.call_id:
+                        self._calls[index] = (method, args, kwargs)
+                        return
         self.buffer.append((method, args, kwargs))
 
     def reset_buffer(self) -> None:

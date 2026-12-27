@@ -135,7 +135,7 @@ pcode config set show_commands off
 ────────────────────────────────────────────────────────────
 ```
 
-- **Live preview:** opens once a foreground `shell` command has streamed for a second (so quick commands don't flash), capped at `command_preview_lines` and 16,000 bytes (programs that buffer stdout need flushing, such as `python -u`). Hides with the rest of the activity panel (Ctrl+O).
+- **Live preview:** opens once a foreground `shell` command has streamed for a second (so quick commands don't flash), showing the last `command_preview_lines` lines, with progress bars redrawn in place (programs that buffer stdout need flushing, such as `python -u`). Hides with the rest of the activity panel (Ctrl+O).
 - **Mirrored blocks:** sanitized and trimmed to the last `command_scrollback_lines` wrapped rows (capture caps at 128 KiB). Verbose commands can push earlier conversation out of terminal history, so raise your terminal or tmux scrollback limit before enabling `scrollback`.
 - **Retroactive toggle:** **Ctrl+G** cycles modes and saves the default; `/show-commands off|activity-panel|scrollback` picks one and immediately redraws retained scrollback to reveal or remove command blocks without re-running anything.
 

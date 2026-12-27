@@ -255,6 +255,7 @@ QUERIES = {
     "check_bridge": attrgetter("side_questions.check_bridge"),
     "keep_thread": attrgetter("side_questions.keep_thread"),
     "navigate_tree": attrgetter("navigate_tree"),
+    "job_tail": attrgetter("job_tail"),
 }
 
 
@@ -276,6 +277,9 @@ ADVISOR_USAGE = "Usage: /advisor [MODEL | off] [--save]"
 # How long queued messages may wait with nothing running before
 # `_check_stalled_queue` logs what holds them.
 STALL_SECONDS = 60
+
+# How much of a job's log `job_tail` reads to show the end of.
+JOB_TAIL_READ_BYTES = 131_072
 
 STARTUP_FAILED = "Agent startup failed; choose another model with /model or restart pcode."
 
@@ -1535,7 +1539,7 @@ class SessionController:
         registry = getattr(self.runtime, "jobs", None)
         if registry is None:
             return []
-        from pcode.shell import REDUCED_SHELL_OUTPUT
+        from pcode.shell import REDUCED_SHELL_OUTPUT, shown_result
 
         finished = registry.take_announcements("ui", job_id)
         for job in finished:
@@ -1552,7 +1556,7 @@ class SessionController:
                 exit_code=exit_code,
                 elapsed_seconds=job.elapsed,
                 command=command_text(job.command),
-                result=command_text(result),
+                result=command_text(shown_result(result)),
                 purpose=command_text(job.purpose),
             )
             saved = getattr(self.runtime, "session", None)
@@ -2654,9 +2658,23 @@ class SessionController:
             self.activity.watched_job = ""
             return self._pin(None)
         tail, _ = registry.read_output(job, max_bytes=OUTPUT_TAIL_BYTES // 2)
-        return self._pin(
-            CommandOutput(WATCHED_PREFIX + job.id, job.command, preview_text(tail, final=True))
-        )
+        return self._pin(CommandOutput(WATCHED_PREFIX + job.id, job.command, preview_text(tail)))
+
+    def job_tail(self, job_id: str) -> dict | None:
+        """A job's latest output, for Pcode.app's hover card; None when there is no such job.
+
+        Asked for while the pointer rests on the job's row, so it leaves the
+        `/jobs watch` pin alone and costs nothing once nobody is looking.
+        """
+        from pcode.shell import preview_text
+
+        registry = getattr(self.runtime, "jobs", None)
+        job = registry.get(job_id) if registry is not None else None
+        if job is None:
+            return None
+        # Far more than is sent: a progress bar's old frames take up most of a log's end.
+        tail, _ = registry.read_output(job, max_bytes=JOB_TAIL_READ_BYTES)
+        return {"output": preview_text(tail)[-OUTPUT_TAIL_BYTES // 2 :], "running": job.running}
 
     def _pin(self, event: CommandOutput | None) -> bool:
         """Show `event` as the watched job's preview, replacing the last one."""

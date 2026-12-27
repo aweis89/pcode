@@ -353,6 +353,10 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                 return store.files(for: .session).first { $0.absolutePath == path }
             },
             project: { paneFor().flatMap { $0.commandWorkspace?.projectPath(for: $0) } })
+        scrollView.transcriptDocumentView.jobTail = { jobID in
+            guard let pane = paneFor() else { return nil }
+            return await HostControlRPC.jobTail(jobID, sessionID: pane.sessionID, hostID: pane.controlHostID)
+        }
         // Backlog task IDs in prose (`Backlog task filed (3552b884)`) open the task's detail sheet.
         func boardTask(_ id: String) -> (projectPath: String, task: BoardTask)? {
             guard let pane = paneFor() else { return nil }

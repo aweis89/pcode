@@ -74,7 +74,7 @@ from pcode.runtime import (
     ToolSummary,
     WorkerStatus,
 )
-from pcode.shell import ShellPreview
+from pcode.shell import ShellPreview, shown_result
 from pcode.tool_display import (
     COMMAND_TOOLS,
     JOB_HANDLE_TOOLS,
@@ -693,8 +693,6 @@ class EventTranslator:
             # snapshot the command can finish just after.
             status, failed = job_status(event.part.content)
             detail = target(name, args) + (f" → {status}" if status else "")
-            if shell_end.truncated:
-                detail += " · preview capped"
         self._forget_delegate(event.tool_call_id)
         end = self.delegation_ends.pop(event.tool_call_id, None)
         if end is not None:
@@ -720,7 +718,11 @@ class EventTranslator:
             detail,
             failed=failed,
             call_id=event.tool_call_id,
-            result=capture(event.part.content),
+            result=capture(
+                shown_result(event.part.content)
+                if name in COMMAND_TOOLS or name in ("wait_for_job", "job_output")
+                else event.part.content
+            ),
             run_id=self.run_id,
             outcome=outcome,
             process_id=(

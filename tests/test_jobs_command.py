@@ -356,3 +356,22 @@ def test_jobs_watch_pins_the_tail_until_the_job_ends(tmp_path):
     assert app.activity.watched_job == "" and "job:j1" not in app.activity.command_outputs
     with pytest.raises(ValueError, match="has finished"):
         run_jobs(app, "watch j1")
+
+
+def test_job_tail_shows_live_output_without_taking_the_watch_pin(tmp_path):
+    app, jobs = app_with_jobs()
+    live = jobs.launch(
+        command("import time; print('10%\\r20%', end='', flush=True); time.sleep(60)"),
+        cwd=tmp_path,
+    )
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        tail = asyncio.run(app.controller.query("job_tail", "j1"))
+        if tail["output"]:
+            break
+        time.sleep(0.02)
+    assert tail == {"output": "20%", "running": True}
+    assert app.activity.watched_job == ""
+    jobs.stop(live)
+    assert asyncio.run(app.controller.query("job_tail", "j1"))["running"] is False
+    assert asyncio.run(app.controller.query("job_tail", "j9")) is None

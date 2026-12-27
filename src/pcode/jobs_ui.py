@@ -92,7 +92,7 @@ def details(registry: JobRegistry, job: Job | None, *, code_theme: str, watched:
     if not job.output_path.exists():
         return [*blocks, Text("The log has been removed.", style="dim")]
     output, truncated = registry.read_output(job, max_bytes=LOG_BYTES)
-    output = preview_text(output, final=True)
+    output = preview_text(output)
     if truncated:
         blocks.append(Text(f"… earlier output is in {job.output_path}", style="dim"))
     blocks.append(Text(output) if output else Text("(no output yet)", style="dim"))

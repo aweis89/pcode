@@ -522,14 +522,68 @@ extension TranscriptTests {
         #expect(doc.rowPeekEventMonitor == nil)
     }
 
-    @Test @MainActor func runningAndLiveGroupRowsNeverPeek() {
+    @Test @MainActor func runningCommandPeekFollowsItsOutput() async throws {
+        let (window, _, doc) = peekHarness()
+        _ = window
+        func set(_ output: String, running: Bool = true, jobID: String? = nil) {
+            let call = PeekToolCall(
+                id: 50, name: "shell", detail: "make", failed: false, elapsedSeconds: nil, command: "make",
+                output: output, isRunning: running, startedAt: Date(), jobID: jobID)
+            doc.upsertItem(TranscriptItem(id: "call-50", payload: .tool(call, isExpanded: false), spacingAfter: 8))
+            doc.layoutSubtreeIfNeeded()
+        }
+        func shown() -> String {
+            doc.rowPeekView?.textView.textContentStorage.attributedString?.string ?? ""
+        }
+        #expect(doc.mountedRow(forItemID: "call-50")?.peekAnchorRect != nil)
+        showPeek(doc, "call-50")
+        #expect(shown().hasSuffix("a\nb"))
+
+        // New output replaces what the open card shows, at its end.
+        set((1...200).map { "line \($0)" }.joined(separator: "\n"))
+        #expect(doc.rowPeek.shownItemID == "call-50")
+        #expect(shown().hasSuffix("line 200"))
+        #expect(!shown().contains("line 160\n"))
+        let clip = try #require(doc.rowPeekView?.scrollView.contentView)
+        let text = try #require(doc.rowPeekView?.textView)
+        #expect(clip.bounds.maxY >= text.frame.height - 1)
+
+        // Scrolled back by the reader, it stays where they are.
+        clip.scroll(to: .zero)
+        set((1...201).map { "line \($0)" }.joined(separator: "\n"))
+        #expect(clip.bounds.minY == 0)
+
+        // Finishing leaves the card up on the result.
+        set("all done", running: false)
+        #expect(doc.rowPeek.shownItemID == "call-50")
+        #expect(shown().hasSuffix("all done"))
+        doc.rowPeek.cancel()
+
+        // A background job is asked about while its card is open, and only then.
+        var asked = 0
+        doc.jobTail = { id in
+            #expect(id == "j3")
+            asked += 1
+            return "50%"
+        }
+        set("", jobID: "j3")
+        showPeek(doc, "call-50")
+        for _ in 0..<100 where !shown().hasSuffix("50%") { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(shown().hasSuffix("50%"))
+        doc.rowPeek.cancel()
+        #expect(doc.livePeekTask == nil)
+        let before = asked
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(asked == before)
+    }
+
+    @Test @MainActor func liveGroupRowsWithoutACommandNeverPeek() {
         let (window, _, doc) = peekHarness()
         _ = window
         #expect(doc.mountedRow(forItemID: "g")?.peekAnchorRect != nil)
-        #expect(doc.mountedRow(forItemID: "call-50")?.peekAnchorRect == nil)
         #expect(doc.mountedRow(forItemID: "w")?.peekAnchorRect == nil)
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
-        for id in ["call-50", "w"] {
+        for id in ["w"] {
             guard let item = doc.item(withID: id) else {
                 Issue.record("Missing \(id)")
                 continue

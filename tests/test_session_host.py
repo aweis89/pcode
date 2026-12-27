@@ -4418,6 +4418,15 @@ def test_host_buffer_mid_stream_catch_up_and_reset(streaming_host):
     host.reset_buffer()
     host.view.turn_event(TextDelta("new"))
     assert host.buffer == [("turn_event", (TextDelta("new"),), {})]
+    # Commands streaming side by side each keep only their latest output.
+    host.reset_buffer()
+    for step in range(3):
+        for call in ("a", "b"):
+            host.view.turn_event(CommandOutput(call, "make", f"{step}"))
+    assert [args[0] for _, args, _ in host.buffer] == [
+        CommandOutput("a", "make", "2"),
+        CommandOutput("b", "make", "2"),
+    ]
 
 
 def test_host_delta_encoded_once_for_interested_peers(streaming_host):

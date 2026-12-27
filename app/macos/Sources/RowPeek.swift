@@ -3,7 +3,8 @@ import QuartzCore
 
 /// The transcript's hover peek: dwelling on a collapsed row floats a small card over the
 /// transcript showing what the row holds (a group's calls, a call's command and first lines
-/// of output, more of a collapsed note), without expanding or reflowing anything.
+/// of output, more of a collapsed note), without expanding or reflowing anything. A running
+/// command's card follows the end of its output, like a terminal.
 ///
 /// It is informational: a plain overlay view on the enclosing scroll view. One that fits
 /// hit-tests as nothing, so clicks, the cursor and scrolling all reach whatever is under
@@ -182,14 +183,22 @@ final class RowPeekView: NSView {
         return super.hitTest(point) ?? self
     }
 
+    /// Where a card's text starts out; `following` stays at the end unless the reader has
+    /// scrolled back from it.
+    enum Scroll { case toStart, toEnd, following }
+
     /// Lay out `text` for a peek at most `maxWidth` wide and `maxHeight` tall (content past
     /// that scrolls); returns the card's size.
     func configure(
         text: NSAttributedString,
         maxWidth: CGFloat,
         maxHeight: CGFloat = RowPeekView.maxHeight,
-        theme: TranscriptTheme
+        theme: TranscriptTheme,
+        scroll: Scroll = .toStart
     ) -> CGSize {
+        // Read before the new text moves anything.
+        let origin = scrollView.contentView.bounds.minY
+        let isAtEnd = origin + scrollView.contentView.bounds.height >= textView.frame.height - 1
         // Never wider than the room given, even below `minWidth` in a very narrow pane.
         let width = max(1, min(maxWidth, max(Self.minWidth, min(Self.maxWidth, maxWidth))))
         let textWidth = max(1, width - Self.padX * 2)
@@ -205,7 +214,13 @@ final class RowPeekView: NSView {
         // padding rather than over the text.
         scrollView.frame = CGRect(x: Self.padX, y: Self.padY, width: width - Self.padX, height: visibleHeight)
         textView.frame = CGRect(x: 0, y: 0, width: textWidth, height: ceil(textHeight))
-        scrollView.contentView.scroll(to: .zero)
+        let end = max(0, textView.frame.height - visibleHeight)
+        let y: CGFloat = switch scroll {
+        case .toStart: 0
+        case .toEnd: end
+        case .following: isAtEnd ? end : min(origin, end)
+        }
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: y))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         let size = CGSize(width: width, height: ceil(visibleHeight + Self.padY * 2))
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -237,7 +252,10 @@ enum RowPeekContent {
         typography: TypographySnapshot,
         theme: TranscriptTheme
     ) -> NSAttributedString? {
-        // Live rows (a spinner, a running group's preview line) already show what is
+        if let call = liveCall(in: item.payload) {
+            return live(call, output: nil, typography: typography, theme: theme)
+        }
+        // Other live rows (a spinner, a running group's preview line) already show what is
         // happening and change under the pointer, so they don't peek.
         switch item.payload {
         case .toolGroup(let payload)
@@ -253,6 +271,66 @@ enum RowPeekContent {
         default:
             return nil
         }
+    }
+
+    /// A command still running, whose output is worth watching.
+    static func isLiveCommand(_ call: PeekToolCall) -> Bool {
+        call.isRunning && call.isShellLike && !call.isDelegate
+    }
+
+    /// The running command a collapsed row stands for: its own, or the one a live group shows.
+    static func liveCall(in payload: TranscriptItem.Payload) -> PeekToolCall? {
+        switch payload {
+        case .tool(let call, let isExpanded) where !isExpanded && isLiveCommand(call):
+            return call
+        case .toolGroup(let group) where !group.isExpanded:
+            for entry in group.windowEntries.reversed() {
+                if case .tool(let call) = entry.content, isLiveCommand(call) { return call }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// The call `id` as a collapsed row has it now, running or not.
+    static func call(_ id: Int, in payload: TranscriptItem.Payload) -> PeekToolCall? {
+        switch payload {
+        case .tool(let call, let isExpanded) where !isExpanded && call.id == id:
+            return call
+        case .toolGroup(let group) where !group.isExpanded:
+            for entry in group.entries {
+                if case .tool(let call) = entry.content, call.id == id { return call }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// The command, then the end of its output, `output` being newer than the call's own.
+    static func live(
+        _ call: PeekToolCall,
+        output: String?,
+        typography: TypographySnapshot,
+        theme: TranscriptTheme
+    ) -> NSAttributedString {
+        let s = Styles(typography: typography, theme: theme)
+        let out = NSMutableAttributedString()
+        out.append(s.run(call.spokenDisplayName, s.primary, oneLine: true, font: s.label))
+        let summary = (call.isJobWait ? call.jobSubjectText : call.summaryText)
+            .split(separator: "\n").first.map(String.init) ?? ""
+        if !summary.isEmpty { out.append(s.run("  \(summary)", s.secondary, oneLine: true)) }
+        let shown = (output ?? call.output).trimmingCharacters(in: .newlines)
+        guard !shown.isEmpty else {
+            let empty = call.isRunning ? "Waiting for output…" : "No output"
+            out.append(s.run("\n\(empty)", s.dim, font: s.label))
+            return out
+        }
+        // One row per line, cut rather than wrapped, so a progress bar stays a bar.
+        let lines = shown.split(separator: "\n", omittingEmptySubsequences: false).suffix(maxOutputLines)
+        out.append(s.run("\n" + lines.joined(separator: "\n"), s.body, oneLine: true))
+        return out
     }
 
     struct Styles {
@@ -644,6 +722,12 @@ extension TranscriptDocumentView {
             showLinkPeek(target)
             return
         }
+        if let item = item(withID: id), let call = RowPeekContent.liveCall(in: item.payload) {
+            livePeek = (call.id, nil)
+            showLivePeek(for: id, isUpdate: false)
+            if rowPeek.shownItemID == id, let jobID = call.jobID { followJob(jobID, in: id) }
+            return
+        }
         guard let item = item(withID: id),
               let row = mountedRow(forItemID: id),
               let anchor = row.peekAnchorRect,
@@ -659,11 +743,52 @@ extension TranscriptDocumentView {
             textX: anchorRect.minX - anchor.minX + ToolRowHeader.textX)
     }
 
+    /// Show the followed command's latest output, or close the card once its row no longer
+    /// has that command. One that just finished stays, on its result.
+    private func showLivePeek(for id: String, isUpdate: Bool) {
+        guard let live = livePeek, let item = item(withID: id),
+              let call = RowPeekContent.call(live.callID, in: item.payload),
+              let row = mountedRow(forItemID: id), let anchor = row.peekAnchorRect
+        else {
+            if isUpdate { rowPeek.cancel() } else { rowPeek.showFailed() }
+            return
+        }
+        let text = RowPeekContent.live(
+            call, output: call.isRunning ? live.output : nil, typography: typography, theme: theme)
+        let anchorRect = row.convert(anchor, to: self)
+        presentPeek(
+            text, on: item, row: row, anchorRect: anchorRect,
+            textX: anchorRect.minX - anchor.minX + ToolRowHeader.textX,
+            isUpdate: isUpdate, followsEnd: true)
+    }
+
+    /// How often an open card asks for its job's output.
+    private static let jobTailInterval: Duration = .milliseconds(300)
+
+    /// A background job's output isn't streamed to the transcript, so ask for it while its
+    /// card is open. A host that can't say leaves the card on what the row has.
+    private func followJob(_ jobID: String, in id: String) {
+        livePeekTask?.cancel()
+        livePeekTask = Task { [weak self] in
+            while let ask = self?.jobTail, let output = await ask(jobID) {
+                guard !Task.isCancelled, let self, self.rowPeek.shownItemID == id, let live = self.livePeek
+                else { return }
+                if live.output != output {
+                    self.livePeek?.output = output
+                    self.showLivePeek(for: id, isUpdate: true)
+                }
+                try? await Task.sleep(for: Self.jobTailInterval)
+                if Task.isCancelled { return }
+            }
+        }
+    }
+
     /// Float `text` beside `anchorRect` (document coordinates), its own text starting at
-    /// `textX` where there is room. `isUpdate` replaces the text of a card already showing.
+    /// `textX` where there is room. `isUpdate` replaces the text of a card already showing;
+    /// `followsEnd` keeps it scrolled to the end as it grows.
     func presentPeek(
         _ text: NSAttributedString, on item: TranscriptItem, row: any TranscriptRowHosting,
-        anchorRect: CGRect, textX: CGFloat, isUpdate: Bool = false
+        anchorRect: CGRect, textX: CGFloat, isUpdate: Bool = false, followsEnd: Bool = false
     ) {
         guard let scrollView = enclosingScrollView else {
             rowPeek.showFailed()
@@ -682,9 +807,12 @@ extension TranscriptDocumentView {
             text: text,
             maxWidth: visible.width - margin * 2,
             maxHeight: max(roomBelow, roomAbove),
-            theme: theme)
+            theme: theme,
+            scroll: !followsEnd ? .toStart : isUpdate ? .following : .toEnd)
+        // A card that will grow picks its side for its full height, so it never switches.
+        let height = followsEnd ? RowPeekView.maxHeight : size.height
         let x = max(visible.minX + margin, min(textX - RowPeekView.padX, visible.maxX - size.width - margin))
-        let y = (size.height <= roomBelow || roomBelow >= roomAbove)
+        let y = (height <= roomBelow || roomBelow >= roomAbove)
             ? anchorRect.maxY + Self.peekGap
             : anchorRect.minY - Self.peekGap - size.height
         let frameInDocument = CGRect(x: x, y: y, width: size.width, height: size.height)
@@ -706,7 +834,7 @@ extension TranscriptDocumentView {
             peek.layer?.add(fade, forKey: "pcode.rowPeek.fade")
         }
         // Hint that a long peek scrolls.
-        if peek.isScrollable { peek.scrollView.flashScrollers() }
+        if peek.isScrollable, !(followsEnd && isUpdate) { peek.scrollView.flashScrollers() }
     }
 
     /// The pointer (window coordinates) is on a shown peek that takes the pointer (one that
@@ -720,6 +848,9 @@ extension TranscriptDocumentView {
 
     func hideRowPeek() {
         rowPeekShownState = nil
+        livePeek = nil
+        livePeekTask?.cancel()
+        livePeekTask = nil
         linkPeekTask?.cancel()
         linkPeekTask = nil
         guard let peek = rowPeekView, peek.superview != nil else { return }
@@ -757,6 +888,17 @@ extension TranscriptDocumentView {
                 if let target = linkPeekTarget, mountedRow(forItemID: target.itemID) == nil { rowPeek.cancel() }
             } else if let pending = rowPeek.pendingItemID, mountedRow(forItemID: pending)?.peekAnchorRect == nil {
                 rowPeek.cancel()
+            }
+            return
+        }
+        if livePeek != nil {
+            guard let item = item(withID: shown.id), let row = mountedRow(forItemID: shown.id) else {
+                rowPeek.cancel()
+                return
+            }
+            // New output or a nudge from above is what this card expects.
+            if item.revision != shown.revision || row.frame != shown.frame {
+                showLivePeek(for: shown.id, isUpdate: true)
             }
             return
         }

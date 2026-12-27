@@ -337,6 +337,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
     /// What hovering a link in an answer can show (`LinkPeek.swift`).
     var linkPeekSources = LinkPeekSources()
+    /// A running background job's latest output, asked for while its peek is open.
+    var jobTail: @MainActor (String) async -> String? = { _ in nil }
     /// The link the pointer rests on, or whose card is showing.
     var linkPeekTarget: LinkPeekTarget?
     var linkPeekTask: Task<Void, Never>?
@@ -556,6 +558,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var rowPeekView: RowPeekView?
     /// The shown peek's row as it was when the peek opened (`validateRowPeek`).
     var rowPeekShownState: (id: String, revision: UInt64, frame: CGRect)?
+    /// The command whose output the shown peek follows (`RowPeekContent.liveCall`), with what
+    /// its job last printed if it is one the host has to be asked about.
+    var livePeek: (callID: Int, output: String?)?
+    var livePeekTask: Task<Void, Never>?
     /// Closes the peek on any click or key press in the window while one is pending or shown.
     var rowPeekEventMonitor: Any?
     private var liveRunningTimer: Timer?

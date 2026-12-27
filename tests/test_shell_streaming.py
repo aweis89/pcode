@@ -16,7 +16,7 @@ from pcode.app import PreviewApp
 from pcode.jobs import registry
 from pcode.live import AgentRuntime
 from pcode.runtime import CommandOutput, ToolSummary
-from pcode.shell import preview_text
+from pcode.shell import ShellPreview, preview_text, shown_result
 from pcode.shell_tools import JobShell
 
 
@@ -88,15 +88,54 @@ def test_output_arrives_before_exit_and_final_result_is_unchanged(tmp_path):
     asyncio.run(run())
 
 
-def test_preview_sanitizes_before_clipping_and_waits_for_complete_lines():
-    assert preview_text("unfinished") == ""
+@pytest.mark.parametrize(
+    ("printed", "shown"),
+    [
+        ("start\n 10%|#    |\r 50%|###  |\r 90%|#### |", "start\n 90%|#### |"),
+        ("one\r\ntwo\r\n", "one\ntwo"),
+        ("downloading 100\rdone\x1b[K", "done"),
+        ("a 1%\nb 1%\n\x1b[2A\x1b[2Ka 9%\n\x1b[2Kb 9%\n", "a 9%\nb 9%"),
+        ("\x1b[32m 5%\x1b[0m\r\x1b[32m50%\x1b[0m", "50%"),
+        ("abc\x08\x08X", "aXc"),
+        ("old\nscreen\x1b[2Jnew", "new"),
+        ("top\x1b[9Aline", "topline"),
+    ],
+)
+def test_preview_redraws_progress_in_place(printed, shown):
+    assert preview_text(printed) == shown
+
+
+def test_a_long_progress_bar_keeps_the_lines_above_it():
+    from pydantic_ai_harness.shell import CommandOutputEvent, CommandStartedEvent
+
+    preview = ShellPreview()
+    preview.update(CommandStartedEvent(tool_call_id="c", command="install", pid=1))
+    shown = preview.update(CommandOutputEvent(tool_call_id="c", text="Resolving\n"))
+    for step in range(2000):
+        frame = f"\r\x1b[32m{'#' * 20}\x1b[0m {step}/2000"
+        # Pieces can end anywhere, an escape sequence included.
+        for piece in (frame[:4], frame[4:]):
+            shown = preview.update(CommandOutputEvent(tool_call_id="c", text=piece))
+    assert shown.output == f"Resolving\n{'#' * 20} 1999/2000"
+
+
+def test_finished_result_keeps_its_marker_below_a_redrawn_bar():
+    marker = "[j1 · exit 0 · 1.0s]"
+    assert shown_result(f" 1%\r99%\n{marker}") == f"99%\n{marker}"
+    assert shown_result({"not": "text"}) == {"not": "text"}
+
+
+def test_preview_sanitizes_before_clipping_and_shows_an_unfinished_line():
+    assert preview_text("unfinished") == "unfinished"
+    # Half an escape sequence waits for the rest of it.
+    for half in ("\x1b", "\x1b[", "\x1b[3", "\x1b]0;title", "\x1b]0;title\x1b"):
+        assert preview_text("text" + half) == "text"
     assert preview_text("token=abc\n") == "token=abc"
     output = preview_text("\x1b[31m[bold]literal[/bold]\x1b[0m\n")
     assert "\x1b" not in output
     assert "[bold]literal[/bold]" in output
     assert "界" in preview_text("界\n")
     assert len(preview_text("x\n" * 100000)) <= 131072
-    assert preview_text("last line", final=True) == "last line"
 
 
 @pytest.mark.parametrize("background", [False, True])
@@ -267,18 +306,17 @@ def test_parallel_commands_keep_their_own_call_identity(tmp_path):
     asyncio.run(run())
 
 
-def test_preview_cap_and_nonzero_status_come_from_upstream_events(tmp_path):
-    runtime = runtime_for(tmp_path, "import sys; print('x' * 20000); sys.exit(7)")
+def test_preview_keeps_the_end_of_long_output_and_reports_a_nonzero_status(tmp_path):
+    runtime = runtime_for(tmp_path, "import sys; print('x' * 20000 + 'END'); sys.exit(7)")
 
     async def run():
         events = [event async for event in runtime.stream("run")]
         result = next(e for e in events if isinstance(e, ToolSummary))
         # It ran and exited non-zero: marked apart from success, not a failure.
         assert not result.failed and result.exit_code == 7 and "exit 7" in result.detail
-        assert "preview capped" in result.detail
         assert "· exit 7 ·" in result.error
         previews = [e for e in events if isinstance(e, CommandOutput)]
-        assert "Live preview capped" in previews[-1].output
+        assert previews[-1].output.endswith("END")
         assert len(previews[-1].output) < 17000
 
     asyncio.run(run())
@@ -330,5 +368,59 @@ def test_wait_for_job_streams_tail_on_chatty_job(tmp_path):
         # `until_output` (`matching=True`) still starts at byte 0 so it never misses early banners.
         match_stream = _OutputStream(job, ctx, matching=True, from_tail=True)
         assert match_stream.start_offset == 0
+
+    asyncio.run(run())
+
+
+def test_preview_keeps_rolling_after_its_first_16_kb(tmp_path, monkeypatch):
+    """A long progress display goes on updating instead of freezing at a byte budget."""
+    from types import SimpleNamespace
+
+    from pcode import shell_tools
+
+    monkeypatch.setattr(shell_tools, "_BUSY_EMIT_SECONDS", 0)
+    log = tmp_path / "out.log"
+    log.write_text("")
+    emitted: list[str] = []
+
+    async def fake_emit(event):
+        emitted.append(event.text)
+
+    async def run():
+        stream = shell_tools._OutputStream(
+            SimpleNamespace(output_path=log), SimpleNamespace(emit=fake_emit)
+        )
+        for step in range(3000):
+            with log.open("a") as out:
+                out.write(f"\r{step:04d} of 3000")
+            await stream.emit()
+        assert emitted[-1] == "\r2999 of 3000" and not stream.truncated
+        # Far behind, it goes on from the end rather than through what it missed.
+        with log.open("a") as out:
+            out.write("\nmissed" * 20_000 + "\nlatest\n")
+        await stream.emit()
+        assert stream.truncated
+        assert emitted[-1].endswith("missed\nlatest\n") and len(emitted[-1]) < 16_000
+
+    asyncio.run(run())
+
+
+def test_until_output_reads_what_the_preview_skips(tmp_path):
+    from types import SimpleNamespace
+
+    from pcode.shell_tools import _OutputStream
+
+    log = tmp_path / "out.log"
+    log.write_text("x\n" * 5_000 + "READY\n" + "y\n" * 20_000)
+
+    async def emit(event):
+        pass
+
+    async def run():
+        stream = _OutputStream(
+            SimpleNamespace(output_path=log), SimpleNamespace(emit=emit), matching=True
+        )
+        await stream.emit()
+        assert "READY" in stream.matchable
 
     asyncio.run(run())

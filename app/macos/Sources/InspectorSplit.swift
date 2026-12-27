@@ -38,6 +38,20 @@ enum HostControlRPC {
         }
     }
 
+    /// The latest output of a job, redrawn as a terminal would show it; nil when the host
+    /// can't say (no such job, no host, or one from before `job_tail`).
+    static func jobTail(_ jobID: String, sessionID: String?, hostID: String?) async -> String? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard let socketPath = SessionInfo.hostSocketPath(forSessionID: sessionID, hostID: hostID),
+                      case .success(let value) = sendRequestWithReply(
+                        socketPath: socketPath, method: "query", args: ["job_tail", jobID])
+                else { return continuation.resume(returning: nil) }
+                continuation.resume(returning: (value as? [String: Any])?["output"] as? String)
+            }
+        }
+    }
+
     /// Ask the session's host to stop once its pane's terminal has gone and it
     /// is idle, keeping the worktree (`SessionHost.release`). False when the
     /// host is unreachable or too old to know `release`: then the pane must
