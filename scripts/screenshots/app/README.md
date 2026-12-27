@@ -30,6 +30,11 @@ touches your own Pcode.app, its sessions, or its logins.
    `@2x` resolution, and losslessly optimizes the PNGs with Pillow. The CSV
    review scene captures the default Sub-agent Overview before opening Activity.
 
+`setup` wipes the demo home and stops the app using it. If another session may be
+running this, take your own of everything: build with your own `BUNDLE_ID` and `--out`,
+then set `DOCSHOTS_ROOT` (a new folder under `/tmp`), `DOCSHOTS_BUNDLE_ID` and
+`DOCSHOTS_APP` for every `shots.py` command.
+
 ## What is real vs. faked
 
 - **Real:** Pcode.app's SwiftUI and AppKit rendering, real `pcode` session
@@ -64,7 +69,7 @@ touches your own Pcode.app, its sessions, or its logins.
   light).
 - **`gdbg snap` output path restriction:** `snap` only writes under `/tmp`,
   `$TMPDIR`, or `~/.local/state/pcode/snapshots`, so `shots.py` stages in
-  `/tmp/pcode-docshots/` and optimizes into `docs/assets/screenshots/app/`.
+  `stage/` in the demo home and optimizes into `docs/assets/screenshots/app/`.
 - **A transcript stuck after its first tool call means the app refused the
   host.** It only connects to processes named like a real host, so `launcher.py`
   renames itself (`name_as_host`). If that breaks, the composer still works but

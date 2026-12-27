@@ -141,6 +141,9 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     var processes: [pid_t: Process] = [:]
     /// The latest `tree`'s refs; a new tree replaces them all.
     var refs: [String: GUIAXNode] = [:]
+    /// How many refs earlier trees gave out. A ref is never used again, so an old one is
+    /// refused instead of naming something else.
+    var refsGiven = 0
     /// The app the last action went to: the default target for typing and keys.
     var lastPID: pid_t?
     /// Inline approval in the session's composer: answers true (allow), false (don't
@@ -231,6 +234,31 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     }
 
     func windows() -> [AXElement] { windows(of: runningPIDs()) }
+
+    /// The app keys go to when none is named: the last one used. One started through another
+    /// program (`npm start`) isn't the process that was launched, but one that process started.
+    var keyPID: pid_t? {
+        guard let used = lastPID ?? apps.last?.pid else { return nil }
+        let open = onScreenWindows().map(\.pid)
+        if open.contains(used) { return used }
+        var started = GUIAllowlist()
+        started.admit(used)
+        return open.first { started.allows($0) } ?? used
+    }
+
+    /// Electron and Chromium build their accessibility tree only when asked, each process once.
+    func askForTrees() {
+        let running = Set(runningPIDs())
+        // A number may be another process's by now.
+        askedForTree.formIntersection(running)
+        for pid in running.subtracting(askedForTree) where pid != deviceHub?.pid {
+            let reply = AXUIElementSetAttributeValue(
+                AXElement.application(pid).element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            // One still starting doesn't answer yet: ask again next time.
+            if reply != .cannotComplete, reply != .apiDisabled { askedForTree.insert(pid) }
+        }
+    }
+    private var askedForTree: Set<pid_t> = []
 
     /// Its windows on screen, front to back.
     func onScreenWindows() -> [GUIWindow] { onScreenWindows(of: Set(runningPIDs())) }

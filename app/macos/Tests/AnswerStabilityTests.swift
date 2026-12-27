@@ -116,19 +116,26 @@ extension TranscriptTests {
         #expect(hit(CGPoint(x: bar.playButton.frame.midX, y: bar.playButton.frame.midY)) === bar.playButton)
         // Dragging it moves the clip, which was playing faster and goes on like that.
         player.rate = 1.5
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        scroll.layoutSubtreeIfNeeded()
         func mouse(_ type: NSEvent.EventType, at fraction: CGFloat) throws -> NSEvent {
             let point = slider.convert(CGPoint(x: slider.bounds.width * fraction, y: slider.bounds.midY), to: nil)
             return try #require(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
-        NSApp.postEvent(try mouse(.leftMouseDragged, at: 0.6), atStart: false)
-        NSApp.postEvent(try mouse(.leftMouseUp, at: 0.6), atStart: false)
-        slider.mouseDown(with: try mouse(.leftMouseDown, at: 0.1))
+        window.sendEvent(try mouse(.leftMouseDown, at: 0.1))
+        window.sendEvent(try mouse(.leftMouseDragged, at: 0.4))
+        #expect(slider.isDragging && player.rate == 0)
+        window.sendEvent(try mouse(.leftMouseDragged, at: 0.8))
+        // It waits there while the button is down, so playing on can't be what got it there.
+        for _ in 0..<200 where abs(player.currentTime().seconds - 2.4) > 0.3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(abs(player.currentTime().seconds - 2.4) <= 0.3 && player.rate == 0)
+        // The knob's middle is under the pointer, and it can't go past the ends.
+        #expect(slider.doubleValue > 0.75 && slider.doubleValue < 0.95)
+        window.sendEvent(try mouse(.leftMouseUp, at: 0.8))
         #expect(!slider.isDragging && player.rate == 1.5)
-        // The clip is 3 seconds long.
-        for _ in 0..<200 where player.currentTime().seconds < 1.5 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(player.currentTime().seconds >= 1.5 && player.currentTime().seconds < 2.9)
         #expect(places() == before)
         // Turned all the way down, one press brings the sound back.
         player.volume = 0

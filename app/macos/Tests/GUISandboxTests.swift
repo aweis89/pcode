@@ -120,6 +120,21 @@ struct GUISandboxAllowlistTests {
 struct GUISandboxGeometryTests {
     let display = CGRect(x: 1512, y: 982, width: 1920, height: 1080)
 
+    @Test func aSecondSessionsWindowGoesBesideTheFirsts() {
+        let display = CGRect(x: 1512, y: 982, width: 1920, height: 1080)
+        let phone = CGRect(x: 0, y: 0, width: 289, height: 650)
+        let first = VirtualDisplayGeometry.placement(for: phone, on: display)
+        let second = VirtualDisplayGeometry.placement(for: phone, on: display, taken: [first])
+        let third = VirtualDisplayGeometry.placement(for: phone, on: display, taken: [first, second])
+        #expect(first.origin == CGPoint(x: 1536, y: 1006))
+        #expect(!second.intersects(first) && !third.intersects(first) && !third.intersects(second))
+        #expect([first, second, third].allSatisfy { display.contains($0) && $0.size == phone.size })
+        // No room beside it, or one already on the display: as before.
+        let wide = CGRect(x: 0, y: 0, width: 1700, height: 900)
+        #expect(VirtualDisplayGeometry.placement(for: wide, on: display, taken: [first]).minX == 1536)
+        #expect(VirtualDisplayGeometry.placement(for: first, on: display, taken: [first]) == first)
+    }
+
     @Test func displaySitsDiagonallyOffTheUnionOfPhysicalDisplays() {
         let origin = VirtualDisplayGeometry.diagonalOrigin(beside: [
             CGRect(x: 0, y: 0, width: 1512, height: 982),
@@ -210,8 +225,19 @@ struct GUISandboxTreeTests {
         window.children = (0..<50).map { FakeNode(role: "AXButton", title: "B\($0)", frame: CGRect(x: 10, y: 10, width: 10, height: 10)) }
         let tree = GUIAXTree.build(windows: [window], display: display, query: nil, maxNodes: 10)
         #expect(tree.refs.count == 10)
+        // The next tree's refs are all new: an old one is refused, not taken for something else.
+        let next = GUIAXTree.build(
+            roots: [.init(node: window, clip: display)], display: display, query: nil, maxNodes: 10, refsGiven: tree.refs.count)
+        #expect(next.refs["@g11"] != nil && Set(next.refs.keys).isDisjoint(with: tree.refs.keys))
         #expect(tree.truncated)
         #expect(tree.lines.last?.contains("truncated") == true)
+    }
+
+    @Test func aStalledAppOnlyHoldsUpTheTreeForSoLong() {
+        let window = FakeNode(role: "AXWindow", title: "Main", frame: display)
+        window.children = (0..<50).map { FakeNode(role: "AXButton", title: "B\($0)", frame: CGRect(x: 10, y: 10, width: 10, height: 10)) }
+        let tree = GUIAXTree.build(roots: [.init(node: window, clip: display)], display: display, query: nil, maxNodes: 100, within: -1)
+        #expect(tree.truncated && tree.refs.isEmpty && tree.text.contains("answering slowly"))
     }
 
     @Test func untitledContainersAndOffDisplayElementsAreSkipped() {
@@ -236,6 +262,20 @@ struct GUISandboxTreeTests {
         let tree = GUIAXTree.build(windows: [window], display: display, query: "needle", maxNodes: 20)
         #expect(tree.refs.count == 1)
         #expect(tree.text.contains("Needle finder"))
+    }
+
+    @Test @MainActor func typingIsRefusedWhileAnotherFieldHasTheKeyboard() {
+        let name = FakeNode(role: "AXTextField", frame: CGRect(x: 10, y: 10, width: 200, height: 24))
+        let email = FakeNode(role: "AXTextField", frame: CGRect(x: 10, y: 50, width: 200, height: 24))
+        let editor = FakeNode(role: "AXTextArea", frame: CGRect(x: 12, y: 12, width: 196, height: 20))
+        let button = FakeNode(role: "AXButton", frame: CGRect(x: 10, y: 90, width: 80, height: 24))
+        #expect(GUIGuards.isElsewhere(email, named: name))
+        // The field's own editor, something that takes no text, and no answer are all let through.
+        #expect(!GUIGuards.isElsewhere(editor, named: name))
+        #expect(!GUIGuards.isElsewhere(button, named: name))
+        #expect(!GUIGuards.isElsewhere(nil, named: name))
+        name.isFocused = true
+        #expect(!GUIGuards.isElsewhere(email, named: name))
     }
 
     @Test @MainActor func staleAndForeignRefsAreRefused() {

@@ -46,6 +46,16 @@ struct GUIRecordingShot: Equatable {
         CGPoint(x: (point.x - crop.minX) * size.width / crop.width, y: (point.y - crop.minY) * size.height / crop.height)
     }
 
+    /// The part of a display a close-up of `windows` shows, in points, and the size to show it
+    /// at: every pixel, up to what a model still reads without shrinking it.
+    static func closeUp(display: CGSize, scale: CGFloat, windows: [CGRect]) -> (part: CGRect, size: CGSize)? {
+        guard let pixels = area(around: windows, in: CGRect(origin: .zero, size: display), scale: scale) else { return nil }
+        let shrink = min(1, 2000 / max(pixels.width, pixels.height))
+        return (
+            CGRect(x: pixels.minX / scale, y: pixels.minY / scale, width: pixels.width / scale, height: pixels.height / scale),
+            CGSize(width: (pixels.width * shrink).rounded(), height: (pixels.height * shrink).rounded()))
+    }
+
     private static func area(around windows: [CGRect], in whole: CGRect, scale: CGFloat) -> CGRect? {
         let shown = windows
             .map { CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale) }

@@ -96,6 +96,8 @@ def test_capability_is_deferred_with_its_tools():
         ),
         ("gui_press", ("escape",), {}, ("press", {"key": "escape", "modifiers": []})),
         ("gui_scroll", (5, 6), {"dy": 100}, ("scroll", {"x": 5, "y": 6, "dx": 0, "dy": 100})),
+        ("gui_screenshot", (), {}, ("screenshot", {})),
+        ("gui_screenshot", (), {"close_up": True}, ("screenshot", {"close_up": True})),
         ("gui_close", (), {}, ("close", {})),
         ("gui_close", (), {"pid": 42}, ("close", {"pid": 42})),
     ],
@@ -441,3 +443,22 @@ def test_closing_the_last_app_hands_over_its_recording():
     reply = {"ok": True, "closed": [7], "message": "Closed 1 app(s).", "path": "/tmp/gui-1.mp4"}
     assert "](</tmp/gui-1.mp4>)" in run(Recorder(reply), "gui_close")
     assert run(Recorder({**reply, "path": None}), "gui_close") == "Closed 1 app(s)."
+
+
+@pytest.mark.parametrize("still_running", [True, False])
+def test_an_app_the_user_was_using_is_not_closed_behind_their_back(monkeypatch, still_running):
+    """Handed back, it may hold their work: look first. One they quit has nothing to look at."""
+    monkeypatch.setattr("pcode.gui_sandbox._POLL_SECONDS", 0)
+    calls = []
+
+    async def app(action, params):
+        calls.append(action)
+        if action == "status":
+            return {"ok": True, "paused": False, "apps": [{"pid": 3}] if still_running else []}
+        if calls.count("close") == 1:
+            return {"ok": False, "code": "paused", "error": "The user is using the app."}
+        return {"ok": True, "closed": [], "message": "Nothing to close."}
+
+    said = run(app, "gui_close")
+    assert calls.count("close") == (1 if still_running else 2)
+    assert ("look" in said) is still_running

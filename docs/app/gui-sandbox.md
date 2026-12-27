@@ -12,6 +12,7 @@ gui_tree()                            → @g1 AXWindow "MyApp" [0,0 1440x810]
                                           @g2 AXButton "Sign up" [620,380 200x44]
 gui_click(ref="@g2")                  → Pressed @g2.
 gui_screenshot()                      → (a 1440x810 PNG of the virtual display)
+gui_screenshot(close_up=True)         → (just the app, sharp enough to read small text)
 ```
 
 ## Allowing it
@@ -107,6 +108,8 @@ Pcode uses whichever your Mac has (Simulator if both), and with Device Hub:
   fields and scrolls by pages. It can't swipe, drag, long-press or double-tap, or tap in web
   pages and custom-drawn views. The same goes for your own clicks in the **Apps** tab; use
   **Move to My Screen** for the rest.
+- **If the agent only finds the buttons around the phone,** that simulator has accessibility off, as
+  a new one can. Pcode tells the agent how to turn it on, which restarts the simulator.
 - **It stays open.** Quitting Device Hub shuts down every simulator, so Pcode closes only the
   window it opened.
 

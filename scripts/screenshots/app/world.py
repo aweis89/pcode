@@ -5,6 +5,7 @@ starts run with HOME, CFFIXED_USER_HOME and the XDG directories pointed there,
 so the UI shows `~/acme-api` and nothing of the real machine.
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +15,8 @@ sys.path.insert(0, str(HERE.parent))
 
 from run import DEMO_FILES  # noqa: E402 - the terminal screenshots' demo repo
 
-ROOT = Path("/tmp/pcode-appshots")
+# Another session may be using the default one: `setup` wipes it.
+ROOT = Path(os.environ.get("DOCSHOTS_ROOT", "/tmp/pcode-appshots"))
 
 ORDERS = '''\
 """Orders: line items, discounts and totals."""

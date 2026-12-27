@@ -308,7 +308,8 @@ final class ComposerTextView: NSTextView {
     override func paste(_ sender: Any?) {
         // Text wins whenever there is any (`PastedImage.prefersImage`).
         let board = NSPasteboard.general
-        if PastedImage.prefersImage(board), onPasteImage?(board) == true { return }
+        if PastedImage.prefersImage(board) || PastedImage.transientPath(in: board) != nil,
+           onPasteImage?(board) == true { return }
         pasteAsPlainText(sender)
     }
 
