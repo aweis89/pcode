@@ -23,8 +23,13 @@ enum VirtualDisplayCapture {
     /// A PNG of `displayID` at `VirtualDisplayGeometry.agentSize`, showing only the
     /// windows in `scope`: the display is shared, so one session's screenshot must not
     /// show another session's apps, or anything else that strays onto it.
-    static func png(of displayID: CGDirectDisplayID, scope: GUICaptureScope) async throws -> Data {
-        let image = try await image(of: displayID, size: VirtualDisplayGeometry.agentSize, scope: scope)
+    ///
+    /// With `part`, only that much of it, in points from its top left, at `size`.
+    static func png(
+        of displayID: CGDirectDisplayID, scope: GUICaptureScope, part: CGRect? = nil,
+        size: CGSize = VirtualDisplayGeometry.agentSize
+    ) async throws -> Data {
+        let image = try await image(of: displayID, size: size, scope: scope, part: part)
         let rep = NSBitmapImageRep(cgImage: image)
         guard let data = rep.representation(using: .png, properties: [:]) else {
             throw VirtualDisplayError(description: "Could not encode the screenshot as PNG.")
@@ -32,13 +37,13 @@ enum VirtualDisplayCapture {
         return data
     }
 
-    static func image(of displayID: CGDirectDisplayID, size: CGSize, scope: GUICaptureScope) async throws -> CGImage {
+    static func image(of displayID: CGDirectDisplayID, size: CGSize, scope: GUICaptureScope, part: CGRect? = nil) async throws -> CGImage {
         let (filter, _) = try await filter(for: displayID, scope: scope)
         let config = SCStreamConfiguration()
         config.width = Int(size.width)
         config.height = Int(size.height)
         config.scalesToFit = true
-        config.sourceRect = wholeDisplay(displayID)
+        config.sourceRect = part ?? wholeDisplay(displayID)
         config.showsCursor = false
         config.captureResolution = .best
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)

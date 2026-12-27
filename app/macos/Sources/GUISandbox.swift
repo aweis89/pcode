@@ -280,11 +280,16 @@ final class GUISandbox: ObservableObject {
         if session.apps.isEmpty, session.pendingLaunches == 0 { display.release(session.holderKey) }
     }
 
+    private func othersWindows(than session: GUISandboxSession) -> [CGRect] {
+        sessions.values.filter { $0 !== session && !$0.apps.isEmpty }.flatMap { $0.onScreenWindows().map(\.frame) }
+    }
+
     private func sweepOnce() {
         for session in sessions.values where !session.apps.isEmpty {
             pruneExited(session)
             guard !session.apps.isEmpty, !session.takenOver, let bounds = display.bounds, Self.controlsAnyApp else { continue }
-            GUIWindowMover.gather(session.windows(), onto: bounds)
+            session.askForTrees()
+            GUIWindowMover.gather(session.windows(), onto: bounds, taken: othersWindows(than: session))
             session.recorder?.follow(session.captureScope(), windows: session.onScreenWindows().map(\.frame))
         }
         updateSweep()
@@ -301,7 +306,14 @@ final class GUISandbox: ObservableObject {
         // a permission taken away or the sandbox turned off.
         if action == "record", params["on"] as? Bool == false { return await stopRecording(session) }
         if let refusal = await gate(action, session: session) { return refusal }
-        if action == "close" { return await closeSaving(params, session: session) }
+        if action == "close" {
+            pruneExited(session)
+            // Quitting an app under the user's hands would lose what they are doing in it.
+            if session.paused || session.userDriving, !session.apps.isEmpty {
+                return Self.failure(.paused, "The user is using the app, so it wasn't closed.")
+            }
+            return await closeSaving(params, session: session)
+        }
         // The user is clicking or typing in the app: act once they stop, as the live browser does.
         for _ in 0..<200 where session.userDriving && !session.paused { try? await Task.sleep(for: .milliseconds(100)) }
         guard isLive(session) else { return Self.failure(.disabled, "The session closed or the GUI Sandbox was turned off.") }
@@ -342,7 +354,7 @@ final class GUISandbox: ObservableObject {
 
     private func run(_ action: String, _ params: [String: Any], target: GUIActionTarget) async -> [String: Any] {
         switch action {
-        case "screenshot": return await target.screenshot()
+        case "screenshot": return await target.screenshot(closeUp: params["close_up"] as? Bool == true)
         case "record": return await startRecording(target.session, displayID: target.displayID)
         case "tree": return target.tree(params)
         case "click": return target.click(params)
@@ -628,8 +640,7 @@ final class GUISandbox: ObservableObject {
             releaseIfUnused(session)
             return interrupted
         }
-        // Electron/Chromium build their accessibility tree only when asked.
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(launched.pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        session.askForTrees()
         updateSweep()
         // Give the app a moment to open its first window, then put it on the display.
         var windows = 0
@@ -637,13 +648,13 @@ final class GUISandbox: ObservableObject {
             try? await Task.sleep(for: .milliseconds(250))
             guard isLive(session), !session.takenOver, let bounds = display.bounds else { break }
             let open = session.windows()
-            GUIWindowMover.gather(open, onto: bounds)
+            GUIWindowMover.gather(open, onto: bounds, taken: othersWindows(than: session))
             windows = open.count
             if windows > 0, session.deviceHub?.isReady != false { break }
         }
         var note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"
         if resolved.isSimulator, session.deviceHub?.isReady == false {
-            note += "; nothing on its screen can be read yet (it may still be starting), so look again in a few seconds"
+            note += ". \(DeviceHubWindow.unreadable)"
         }
         return [
             "ok": true, "pid": Int(launched.pid), "name": launched.name, "windows": windows,

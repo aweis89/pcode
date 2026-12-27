@@ -180,6 +180,12 @@ replaced it. Measured with Xcode 27.3 on macOS 27.3:
 - **Typing sets `AXValue`.** Posted text without key codes arrives as "a", and iOS autocorrects
   real key presses. An empty field's value is its placeholder. `AXFocused` can't be set (press the
   field instead), and setting `AXSelectedTextRange` reports success but does nothing.
+- **A phone whose accessibility is off shows only the buttons around it**, forever: a new simulator,
+  or one last used by XCUITest. `com.apple.Accessibility` needs `AccessibilityEnabled` and
+  `ApplicationAccessibilityEnabled`, and then a shutdown and boot. The launch and the tree tell the
+  agent; Pcode doesn't do it, because a reboot ends whatever runs there, for other sessions too.
+- **Some SwiftUI fields don't tell their app about a set `AXValue`** (a multi-line `TextField`): the
+  text shows, but Send stays disabled until a real key press. The reply to `type` says so.
 - **Keys go to the app's main window**, whichever that is. Setting `AXMain` changes it without
   activating the app. The phone ignores modifier flags; Shift has to be pressed as a key.
 - **The phone's elements appear only some time after the first request for them**, so a launch
@@ -198,7 +204,7 @@ window onto the virtual display brings it to a Space that shows.
 | --- | --- | --- |
 | `status` | `{}` | `enabled, paused` (the user is using or has taken the apps), `held` (taken), `uncollected` (a recording the agent hasn't collected), `accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
 | `launch` | `target: str, args: [str]` | `pid, name, windows: int, message` |
-| `screenshot` | `{}` (only the session's own windows are captured) | `png_base64, width, height, message` |
+| `screenshot` | `close_up?: bool` (only the session's own windows are captured; a close-up is cropped to them at up to 2000 px, so its pixels are not agent pixels) | `png_base64, width, height, message` |
 | `record` | `on: bool` (false collects the recording, even one that already ended) | `message`; when off also `path, seconds` |
 | `tree` | `query?: str, max_nodes: int` | `tree: str, count: int, truncated: bool, message` |
 | `click` | `ref?` or `x, y`; `button: left/right/middle, clicks: 1-3` | `message` |
@@ -206,6 +212,9 @@ window onto the virtual display brings it to a Space that shows.
 | `press` | `key: str, modifiers: [cmd/shift/option/control/fn]` | `message` |
 | `scroll` | `x, y, dx, dy` (agent pixels; positive dy scrolls down) | `message` |
 | `close` | `pid?` (all of the session's apps when absent) | `closed: [int], message`; `path` too if that ended a recording |
+
+`close` is refused with `paused` while the user is using or has taken the apps. Refs are
+numbered on from one `tree` to the next in a session and never reused.
 
 `tree` lines look like `@g3 AXButton "Save" [120,40 80x24] focused` (bounds in
 agent pixels; `disabled`/`focused` flags only when set). Secure text fields

@@ -106,10 +106,9 @@ launch. `--json` prints the raw reply.
   thread, so presents that land during a capture are merged or lost, and the
   capturing slows the app it measures. A flagged flash is real; no flag is not
   proof of no flash. It stops at 900 frames (`hit_frame_cap` in the reply).
-- **Synthetic mouse events skip AppKit tracking loops.** Terminals don't run
-  one, so clicks and drags on them are faithful. A control that does (buttons,
-  split dividers, scrollers, a right-click menu) may stay pressed or open; check
-  with `snap`, and press `escape` or click elsewhere to clear it.
+- **Synthetic clicks press buttons in a background window too**, but a split divider, a
+  stock `NSSlider` or a right-click menu may ignore them or stay open: check with `snap`,
+  and press `escape` or click elsewhere to clear it.
 - **A synthetic click on an `NSTextView` hangs the app.** Its `mouseDown:` runs a
   selection-tracking loop that waits for a mouse-up the harness never sends, so
   the main thread blocks and every socket call times out (clicking the native

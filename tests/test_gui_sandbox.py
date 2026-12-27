@@ -96,6 +96,8 @@ def test_capability_is_deferred_with_its_tools():
         ),
         ("gui_press", ("escape",), {}, ("press", {"key": "escape", "modifiers": []})),
         ("gui_scroll", (5, 6), {"dy": 100}, ("scroll", {"x": 5, "y": 6, "dx": 0, "dy": 100})),
+        ("gui_screenshot", (), {}, ("screenshot", {})),
+        ("gui_screenshot", (), {"close_up": True}, ("screenshot", {"close_up": True})),
         ("gui_close", (), {}, ("close", {})),
         ("gui_close", (), {"pid": 42}, ("close", {"pid": 42})),
     ],

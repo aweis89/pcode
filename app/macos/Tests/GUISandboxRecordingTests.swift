@@ -153,6 +153,17 @@ struct GUISandboxRecordingTests {
         }
     }
 
+    @Test func aCloseUpIsThePhoneAtEveryPixel() throws {
+        let phone = CGRect(x: 24, y: 24, width: 289, height: 650)
+        let shot = try #require(GUIRecordingShot.closeUp(display: Self.display, scale: 2, windows: [phone]))
+        #expect(shot.part == CGRect(x: 8, y: 8, width: 321, height: 682))
+        #expect(shot.size == CGSize(width: 642, height: 1364))
+        // A big window is shrunk to what is still read as it is, in the same shape.
+        let whole = try #require(GUIRecordingShot.closeUp(display: Self.display, scale: 2, windows: [CGRect(x: 0, y: 0, width: 1920, height: 1080)]))
+        #expect(whole.size == CGSize(width: 2000, height: 1125))
+        #expect(GUIRecordingShot.closeUp(display: Self.display, scale: 2, windows: []) == nil)
+    }
+
     @Test func theShotFollowsWindowsWithoutChangingSize() {
         var shot = GUIRecordingShot(display: Self.display, scale: 2, windows: [Self.phone])
         let start = shot
@@ -340,6 +351,18 @@ struct GUISandboxRecordingTests {
         #expect(reply["path"] as? String == file.path)
         #expect((reply["message"] as? String)?.contains("The user took the app over.") == true)
         #expect(sandbox.status(session)["uncollected"] as? Bool == false)
+    }
+
+    @Test @MainActor func anAppInTheUsersHandsIsNotClosed() async throws {
+        let (sandbox, session, file) = try Self.recording()
+        defer { try? FileManager.default.removeItem(at: file) }
+        session.paused = true
+        let refused = await sandbox.perform("close", params: [:], session: session)
+        #expect(refused["code"] as? String == "paused")
+        #expect(!session.apps.isEmpty)
+        session.paused = false
+        let reply = await sandbox.perform("close", params: [:], session: session)
+        #expect(reply["ok"] as? Bool == true && session.apps.isEmpty)
     }
 
     @Test @MainActor func turningTheSandboxOffKeepsTheRecordingForItsSession() async throws {

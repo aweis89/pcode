@@ -141,6 +141,9 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     var processes: [pid_t: Process] = [:]
     /// The latest `tree`'s refs; a new tree replaces them all.
     var refs: [String: GUIAXNode] = [:]
+    /// How many refs earlier trees gave out. A ref is never used again, so an old one is
+    /// refused instead of naming something else.
+    var refsGiven = 0
     /// The app the last action went to: the default target for typing and keys.
     var lastPID: pid_t?
     /// Inline approval in the session's composer: answers true (allow), false (don't
@@ -231,6 +234,23 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     }
 
     func windows() -> [AXElement] { windows(of: runningPIDs()) }
+
+    /// The app keys go to when none is named: the last one used, or whichever has a window. One
+    /// started through another program (`npm start`) isn't the process that was launched.
+    var keyPID: pid_t? {
+        let open = onScreenWindows().map(\.pid)
+        if let lastPID, open.isEmpty || open.contains(lastPID) { return lastPID }
+        return open.first ?? apps.last?.pid
+    }
+
+    /// Electron and Chromium build their accessibility tree only when asked, each process once.
+    func askForTrees() {
+        for pid in runningPIDs() where pid != deviceHub?.pid && askedForTree.insert(pid).inserted {
+            AXUIElementSetAttributeValue(
+                AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
+    }
+    private var askedForTree: Set<pid_t> = []
 
     /// Its windows on screen, front to back.
     func onScreenWindows() -> [GUIWindow] { onScreenWindows(of: Set(runningPIDs())) }

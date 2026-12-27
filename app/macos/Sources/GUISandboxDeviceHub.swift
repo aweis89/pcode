@@ -228,6 +228,16 @@ struct DeviceHubWindow: Equatable {
     /// when first asked.
     var isReady: Bool { window.flatMap(Self.screen)?.children.isEmpty == false }
 
+    /// For the agent, while `isReady` is false. It looks like a phone that is still starting,
+    /// but one with its accessibility off stays like this: a new simulator's can be.
+    static let unreadable = """
+        Nothing on the phone's screen can be read yet, only the buttons around it. If it is still starting, look again \
+        in a few seconds. If that doesn't help, its accessibility is off. For a simulator of your own (not one someone \
+        else is using: this restarts it), run `xcrun simctl spawn <udid> defaults write com.apple.Accessibility \
+        AccessibilityEnabled -bool true`, the same for ApplicationAccessibilityEnabled, then `xcrun simctl shutdown \
+        <udid>`, `xcrun simctl boot <udid>` and `xcrun simctl bootstatus <udid>`, and launch it here again.
+        """
+
     /// What `gui_tree` walks, each with the part of the display it can be seen in: content
     /// scrolled off the phone's screen still has a place, over whatever is there.
     func treeRoots() -> [GUIAXTree.Root] {

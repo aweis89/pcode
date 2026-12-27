@@ -184,7 +184,7 @@ def gui_sandbox_capability(pcode: Any):
                 return format_gui_error(status)
             if "paused" not in status:  # An older app: there is no telling when they are done.
                 return format_gui_error(result)
-            if action in _INPUT:
+            if action in _INPUT or action == "close":
                 CONTROL.told()  # This says it.
                 return CONTROL.with_recording(_HANDED_BACK)
             result = await pcode.ui.gui_action(action, sent)
@@ -232,9 +232,14 @@ def gui_sandbox_capability(pcode: Any):
         )
         return f"{line} {message}".rstrip()
 
-    async def gui_screenshot(ctx: RunContext) -> Any:
-        """Capture the virtual display as a 1440x810 PNG, the space all coordinates use."""
-        result = await _call(ctx, "screenshot")
+    async def gui_screenshot(ctx: RunContext, close_up: bool = False) -> Any:
+        """Capture the virtual display as a 1440x810 PNG, the space all coordinates use.
+
+        Args:
+            close_up: Only your apps' windows, sharp enough to read small text, such
+                as on a phone. For looking, not for coordinates: act by ref then.
+        """
+        result = await _call(ctx, "screenshot", close_up=close_up or None)
         if isinstance(result, str):
             return result
         encoded = result.get("png_base64")

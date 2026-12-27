@@ -295,6 +295,26 @@ enum DebugInput {
         }
     }
 
+    /// Whether a press at `point` is for a button, a slider or another control in a window that
+    /// isn't in use, which `track` has to send.
+    private static func isControl(at point: NSPoint, in window: NSWindow) -> Bool {
+        guard !(NSApp.isActive && window.isKeyWindow), let hit = hitView(point, in: window) else { return false }
+        return hit is NSControl && !inSwiftUI(hit)
+    }
+
+    /// Send a whole press to a control. AppKit may follow it inside `mouseDown`, reading the
+    /// rest from the queue, or return at once and take the rest as it comes, so do both: queue
+    /// the rest first, then send on whatever is still there.
+    static func track(_ events: [NSEvent], in window: NSWindow) {
+        guard let down = events.first else { return }
+        for event in events.dropFirst() { NSApp.postEvent(event, atStart: false) }
+        window.sendEvent(down)
+        while let left = NSApp.nextEvent(
+            matching: [.leftMouseDragged, .leftMouseUp], until: .distantPast, inMode: .eventTracking, dequeue: true) {
+            window.sendEvent(left)
+        }
+    }
+
     /// Whether `view` is drawn by SwiftUI rather than being an AppKit view it
     /// hosts (a terminal, a text view), which takes its events directly.
     private static func inSwiftUI(_ view: NSView) -> Bool {
@@ -342,6 +362,11 @@ enum DebugInput {
         var steps: [() -> Void] = [{ hover(point, in: window, mods: mods) }]
         for clicks in 1...count {
             steps.append {
+                if !right, isControl(at: point, in: window) {
+                    return track([down, up].compactMap {
+                        mouseEvent($0, at: point, in: window, mods: mods, clicks: clicks)
+                    }, in: window)
+                }
                 for type in [down, up] {
                     sendMouse(mouseEvent(type, at: point, in: window, mods: mods, clicks: clicks),
                               in: window, pressed: &pressed)
@@ -366,15 +391,20 @@ enum DebugInput {
         func send(_ type: NSEvent.EventType, _ point: NSPoint) {
             sendMouse(mouseEvent(type, at: point, in: window, mods: mods), in: window, pressed: &pressed)
         }
+        let points = (1...count).map { step in
+            let t = CGFloat(step) / CGFloat(count)
+            return NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+        }
+        if isControl(at: start, in: window) {
+            let gesture = [(NSEvent.EventType.leftMouseDown, start)] + points.map { (.leftMouseDragged, $0) } + [(.leftMouseUp, end)]
+            track(gesture.compactMap { mouseEvent($0.0, at: $0.1, in: window, mods: mods) }, in: window)
+            return reply(mouseReply(start, in: window))
+        }
         var steps: [() -> Void] = [
             { hover(start, in: window, mods: mods) },
             { send(.leftMouseDown, start) },
         ]
-        for step in 1...count {
-            let t = CGFloat(step) / CGFloat(count)
-            let point = NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-            steps.append { send(.leftMouseDragged, point) }
-        }
+        for point in points { steps.append { send(.leftMouseDragged, point) } }
         steps.append { send(.leftMouseUp, end) }
         play(steps, gap: (args["gap"] as? NSNumber)?.doubleValue ?? 0.016) {
             reply(mouseReply(start, in: window))

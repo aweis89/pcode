@@ -30,7 +30,7 @@ import script  # noqa: E402
 import world  # noqa: E402
 
 ROOT = world.ROOT
-BUNDLE_ID = "com.pcode.terminal.docshots"
+BUNDLE_ID = os.environ.get("DOCSHOTS_BUNDLE_ID", "com.pcode.terminal.docshots")
 APP = Path(os.environ.get("DOCSHOTS_APP", "/tmp/pcode-docshots/PcodeDocshots.app"))
 SOCKET = ROOT / "app-debug.sock"
 COMMAND = HERE / "pcode-demo"
@@ -316,7 +316,7 @@ def new_session(project: str, prompt: str, *, wait: float) -> None:
     time.sleep(wait)
 
 
-STAGE = Path("/tmp/pcode-docshots")
+STAGE = ROOT / "stage"
 
 
 def snap(

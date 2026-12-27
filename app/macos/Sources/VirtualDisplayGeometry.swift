@@ -50,8 +50,9 @@ enum VirtualDisplayGeometry {
     }
 
     /// Where a window of `frame` should sit on `display`: kept if already fully on it,
-    /// else cascaded from the top-left by `index` and shrunk to fit.
-    static func placement(for frame: CGRect, on display: CGRect, index: Int = 0) -> CGRect {
+    /// else cascaded from the top-left by `index` and shrunk to fit. Beside those at `taken`
+    /// if it can be.
+    static func placement(for frame: CGRect, on display: CGRect, index: Int = 0, taken: [CGRect] = []) -> CGRect {
         if display.contains(frame) { return frame }
         let inset: CGFloat = 24
         let step = CGFloat(index % 8) * 28
@@ -59,7 +60,13 @@ enum VirtualDisplayGeometry {
         let height = min(max(frame.height, 150), display.height - inset * 2)
         let x = min(display.minX + inset + step, display.maxX - width)
         let y = min(display.minY + inset + step, display.maxY - height)
-        return CGRect(x: x, y: y, width: width, height: height)
+        let place = CGRect(x: x, y: y, width: width, height: height)
+        let taken = taken.filter { overlaps($0, display) }
+        // Left edges worth trying: its own, and just past each window in the way.
+        let free = ([x] + taken.map { $0.maxX + inset }.sorted())
+            .map { CGRect(x: $0, y: y, width: width, height: height) }
+            .first { spot in spot.maxX <= display.maxX && !taken.contains { overlaps($0, spot) } }
+        return free ?? place
     }
 
     /// Whether `frame` lies at least partly on `display`.

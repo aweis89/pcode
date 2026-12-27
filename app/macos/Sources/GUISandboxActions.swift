@@ -70,7 +70,14 @@ enum GUIGuards {
         return .success(hit.pid)
     }
 
-    static func onScreenWindows() -> [(pid: pid_t, frame: CGRect)] { GUIWindow.onScreen().map { ($0.pid, $0.frame) } }
+    /// Whether the keyboard is in some other text field than the one the agent named: typed keys
+    /// would go there. A field's own editor, or a web page's stand-in for it, is in the same place.
+    @MainActor
+    static func isElsewhere(_ focused: GUIAXNode?, named: GUIAXNode) -> Bool {
+        guard let focused, focused.takesText, !named.isFocused else { return false }
+        guard !named.frame.isNull, !focused.frame.isNull else { return false }
+        return !VirtualDisplayGeometry.overlaps(focused.frame, named.frame)
+    }
 }
 
 struct GUIRefusal: Error {
@@ -105,9 +112,23 @@ struct GUIActionTarget {
         session.onAgentPoint?(point)
     }
 
-    func screenshot() async -> [String: Any] {
+    func screenshot(closeUp: Bool = false) async -> [String: Any] {
         if let hub = session.deviceHub, hub.window == nil { return hub.refusal.reply }
         do {
+            if closeUp {
+                let scale = CGDisplayCopyDisplayMode(displayID).map { CGFloat($0.pixelWidth) / CGFloat(max(1, $0.width)) } ?? 2
+                let windows = session.onScreenWindows().map { $0.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY) }
+                guard let shot = GUIRecordingShot.closeUp(
+                    display: CGSize(width: bounds.width * scale, height: bounds.height * scale), scale: scale, windows: windows)
+                else { return GUISandbox.failure(.noApp, "No window of this session's apps is on the display.") }
+                let png = try await VirtualDisplayCapture.png(
+                    of: displayID, scope: session.captureScope(), part: shot.part, size: shot.size)
+                return [
+                    "ok": true, "png_base64": png.base64EncodedString(),
+                    "width": Int(shot.size.width), "height": Int(shot.size.height),
+                    "message": "A close-up, only for looking: its pixels aren't the ones gui_click and gui_scroll take. Use refs, or a normal screenshot.",
+                ]
+            }
             let png = try await VirtualDisplayCapture.png(of: displayID, scope: session.captureScope())
             let size = VirtualDisplayGeometry.agentSize
             return [
@@ -123,6 +144,7 @@ struct GUIActionTarget {
     func tree(_ params: [String: Any]) -> [String: Any] {
         let query = params["query"] as? String
         let maxNodes = (params["max_nodes"] as? NSNumber)?.intValue ?? 120
+        session.askForTrees()
         let roots = session.runningPIDs()
             // The app in use first: a big one before it could use up the element budget.
             .sorted { ($0 == session.lastPID ? 0 : 1, $0) < ($1 == session.lastPID ? 0 : 1, $1) }
@@ -130,9 +152,12 @@ struct GUIActionTarget {
                 if let hub = session.deviceHub, hub.pid == pid { return hub.treeRoots() }
                 return AXElement.application(pid).windows.map { .init(node: $0, clip: bounds) }
             }
-        let result = GUIAXTree.build(roots: roots, display: bounds, query: query, maxNodes: maxNodes)
+        let result = GUIAXTree.build(
+            roots: roots, display: bounds, query: query, maxNodes: maxNodes, refsGiven: session.refsGiven)
         session.refs = result.refs
-        let text = result.lines.isEmpty ? "(no elements on the GUI Sandbox\(query.map { " matching \"\($0)\"" } ?? ""))" : result.text
+        session.refsGiven += result.refs.count
+        var text = result.lines.isEmpty ? "(no elements on the GUI Sandbox\(query.map { " matching \"\($0)\"" } ?? ""))" : result.text
+        if session.deviceHub?.isReady == false { text += "\n\(DeviceHubWindow.unreadable)" }
         return [
             "ok": true, "tree": text, "count": result.refs.count, "truncated": result.truncated,
             "message": "\(result.refs.count) element(s)\(result.truncated ? ", truncated" : "").",
@@ -192,7 +217,7 @@ struct GUIActionTarget {
             case .failure(let refusal): return refusal.reply
             case .success(let value): point = value
             }
-            switch GUIGuards.owner(at: point, windows: GUIGuards.onScreenWindows(), allows: allows) {
+            switch GUIGuards.owner(at: point, windows: session.onScreenWindows().map { ($0.pid, $0.frame) }, allows: allows) {
             case .failure(let refusal): return refusal.reply
             case .success(let value): pid = value
             }
@@ -237,7 +262,7 @@ struct GUIActionTarget {
         let sent = focused && posts && ours && field.isFocused && GUIInput.keyCode("return").map { hub.key($0, shift: false) } == true
         session.recorder?.mark(.typed(text, submit: sent))
         if ours { session.lastPID = hub.pid }
-        return ["ok": true, "message": "Filled in \(text.count) character(s)\(!submit ? "" : sent ? " and pressed Return" : ", but couldn't press Return; press the button that submits it")."]
+        return ["ok": true, "message": "Filled in \(text.count) character(s)\(!submit ? "" : sent ? " and pressed Return" : ", but couldn't press Return; press the button that submits it").\(sent ? "" : " Some SwiftUI fields show text set this way without telling their app: if the button that needs it stays disabled, press the field, gui_type all but the last character and gui_press that one.")"]
     }
 
     func type(_ params: [String: Any]) async -> [String: Any] {
@@ -262,7 +287,7 @@ struct GUIActionTarget {
             if node.isSingleLineField { replacing = node as? AXElement }
             pid = node.pid
         } else {
-            guard let last = session.lastPID ?? session.apps.last?.pid else {
+            guard let last = session.keyPID else {
                 return GUISandbox.failure(.noApp, "No app to type into.")
             }
             pid = last
@@ -275,6 +300,9 @@ struct GUIActionTarget {
         let focused = AXElement.application(pid).focusedElement
         if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) {
             return refusal.reply
+        }
+        if posts, let named, GUIGuards.isElsewhere(focused, named: named) {
+            return GUISandbox.failure(.badArgs, "Another text field kept the keyboard, so nothing was typed. Click the field first, then type without a ref.")
         }
         let submit = params["submit"] as? Bool == true
         if !posts {
@@ -317,7 +345,7 @@ struct GUIActionTarget {
         case .failure(let error): return GUISandbox.failure(.badArgs, error.description)
         case .success(let value): flags = value
         }
-        guard let pid = session.lastPID ?? session.apps.last?.pid else {
+        guard let pid = session.keyPID else {
             return GUISandbox.failure(.noApp, "No app to send keys to.")
         }
         guard session.allows(pid) else {
@@ -358,7 +386,7 @@ struct GUIActionTarget {
         case .failure(let refusal): return refusal.reply
         case .success(let value): point = value
         }
-        switch GUIGuards.owner(at: point, windows: GUIGuards.onScreenWindows(), allows: allows) {
+        switch GUIGuards.owner(at: point, windows: session.onScreenWindows().map { ($0.pid, $0.frame) }, allows: allows) {
         case .failure(let refusal): return refusal.reply
         case .success(let value): pid = value
         }

@@ -30,6 +30,24 @@ extension GUIAXNode {
     var takesText: Bool { isSingleLineField || role == "AXTextArea" }
 }
 
+/// A node with each thing about it asked for once: to the app that is a question every time,
+/// and a line of the tree needs some of them four times over.
+private final class ReadOnce: GUIAXNode {
+    let node: GUIAXNode
+    init(_ node: GUIAXNode) { self.node = node }
+    var pid: pid_t { node.pid }
+    lazy var role = node.role
+    lazy var subrole = node.subrole
+    lazy var title = node.title
+    lazy var label = node.label
+    lazy var value = isSecure ? "" : node.value
+    lazy var frame = node.frame
+    lazy var isEnabled = node.isEnabled
+    lazy var isFocused = node.isFocused
+    lazy var children = node.children
+    var isAlive: Bool { node.isAlive }
+}
+
 /// A compact, bounded text tree of the sandboxed apps' windows, with `@gN` refs.
 struct GUIAXTree {
     struct Result {
@@ -61,16 +79,22 @@ struct GUIAXTree {
         build(roots: windows.map { Root(node: $0, clip: display) }, display: display, query: query, maxNodes: maxNodes)
     }
 
-    static func build(roots: [Root], display: CGRect, query: String?, maxNodes: Int) -> Result {
+    /// Refs are numbered from after `refsGiven`. Stops after `time`, since a stalled app takes
+    /// a quarter of a second for every answer it doesn't give.
+    static func build(
+        roots: [Root], display: CGRect, query: String?, maxNodes: Int, refsGiven: Int = 0, within time: TimeInterval = 3
+    ) -> Result {
+        let deadline = Date(timeIntervalSinceNow: time)
         let limit = max(1, min(maxNodes, 400))
         let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         var result = Result(lines: [], refs: [:], truncated: false)
         var visited = 0
 
-        func visit(_ node: GUIAXNode, clip: CGRect, depth: Int) {
+        func visit(_ live: GUIAXNode, clip: CGRect, depth: Int) {
             guard !result.truncated else { return }
+            let node = ReadOnce(live)
             visited += 1
-            if visited > visitBudget || depth > maxDepth {
+            if visited > visitBudget || depth > maxDepth || deadline < .now {
                 result.truncated = true
                 return
             }
@@ -83,8 +107,8 @@ struct GUIAXTree {
                     result.truncated = true
                     return
                 }
-                let ref = "@g\(result.refs.count + 1)"
-                result.refs[ref] = node
+                let ref = "@g\(refsGiven + result.refs.count + 1)"
+                result.refs[ref] = live
                 let indent = needle.isEmpty ? String(repeating: "  ", count: min(depth, 12)) : ""
                 result.lines.append(indent + line(ref: ref, node: node, display: display))
             }
@@ -365,11 +389,13 @@ final class AXElement: GUIAXNode {
 /// Moves the sandboxed apps' windows: onto the virtual display, or back to a real one.
 enum GUIWindowMover {
     /// Put every one of `windows` that isn't fully on `display` onto it.
-    static func gather(_ windows: [AXElement], onto display: CGRect) {
+    /// Beside the ones at `taken`, where there is room: another session's window in front would
+    /// be out of this one's sight, but in the way of its simulator.
+    static func gather(_ windows: [AXElement], onto display: CGRect, taken: [CGRect] = []) {
         for (index, window) in windows.enumerated() {
             let frame = window.frame
             guard !frame.isNull else { continue }
-            let target = VirtualDisplayGeometry.placement(for: frame, on: display, index: index)
+            let target = VirtualDisplayGeometry.placement(for: frame, on: display, index: index, taken: taken)
             if target != frame { window.setFrame(target) }
         }
     }
