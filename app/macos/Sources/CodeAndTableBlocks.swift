@@ -924,7 +924,10 @@ final class TableBlockView: NSView, TranscriptRowHosting {
             return
         }
         let lowest = heights.dropLast().reduce(0, +) - heights[0]
-        pinnedHeader.frame = CGRect(x: 0, y: min(visibleTop, lowest), width: scrollView.frame.width, height: heights[0])
+        // No wider than the table: it is opaque, and the chart button sits beside it.
+        pinnedHeader.frame = CGRect(
+            x: 0, y: min(visibleTop, lowest),
+            width: min(gridView.frame.width, scrollView.frame.width), height: heights[0])
         pinnedHeader.isHidden = visibleTop >= gridView.frame.height
     }
 

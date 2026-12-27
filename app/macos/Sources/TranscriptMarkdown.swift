@@ -46,6 +46,8 @@ struct MarkdownIndent: Equatable {
     var quoteDepth = 0
     /// The callout the outermost quote is, if it is one.
     var callout: MarkdownCallout?
+    /// Whether this slice is the callout's first, whose marker becomes the title.
+    var opensCallout = false
     /// For a slice of a split ordered list (its items, or one item's leading prose): the whole
     /// original list's largest number, so every slice uses the same marker column. Both are
     /// rounded up to the widest number of the same digit count (see `NestedCodeSplitter`).
@@ -1043,6 +1045,13 @@ private struct NestedCodeSplitter {
             inner.quoteDepth += 1
             inner.slicedListMaxIndex = nil
             walk(Array(blockQuote.children), strips: strips + [.quote], indent: inner)
+            if indent.quoteDepth == 0, inner.callout != nil, startIdx < blocks.count,
+               case .prose(let markdown, let definitions, var opening, let copyText) = blocks[startIdx]
+            {
+                opening.opensCallout = true
+                blocks[startIdx] = .prose(
+                    markdown: markdown, referenceDefinitions: definitions, indent: opening, quoteCopyText: copyText)
+            }
             if indent.quoteDepth == 0,
                let quoteCopy = TranscriptMarkdown.quoteCopyText(for: blockQuote, in: lines)
             {
@@ -1391,7 +1400,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
     mutating func enterContainers(_ indent: MarkdownIndent) {
         blockquoteDepth += indent.quoteDepth
         callout = indent.callout
-        awaitsCalloutTitle = callout != nil
+        awaitsCalloutTitle = indent.opensCallout
         for maxIndex in indent.listMaxIndices {
             listStack.append(ListState(
                 ordered: false,

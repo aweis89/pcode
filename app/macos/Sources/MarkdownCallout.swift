@@ -54,7 +54,8 @@ enum MarkdownCallout: String, CaseIterable {
     /// `text`, a quote without its `>` markers, less the line that only names the callout.
     static func droppingMarker(from text: String) -> String {
         let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-        guard lines.count == 2, kind(ofLine: String(lines[0])) != nil else { return text }
+        // Indented further, it is code that happens to start like one.
+        guard lines.count == 2, !lines[0].hasPrefix("    "), !lines[0].hasPrefix("\t"), kind(ofLine: String(lines[0])) != nil else { return text }
         return lines[1].trimmingCharacters(in: .newlines)
     }
 

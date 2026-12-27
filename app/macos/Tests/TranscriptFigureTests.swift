@@ -70,6 +70,9 @@ import Testing
         let top = view.chartButton.frame.minY
         view.pinHeader(toVisibleTop: 100)
         #expect(view.chartButton.frame.minY == top + 100)
+        // The pinned copy is opaque, so it must not reach over the button.
+        let pinned = try #require(view.subviews.last)
+        #expect(!pinned.isHidden && pinned.frame.maxX <= view.chartButton.frame.minX)
 
         // A table that fills its row still leaves the button room.
         let wide = "| Build | Time |\n|---|---|\n| \(String(repeating: "long words ", count: 30)) | 1 s |\n| b | 2 s |"

@@ -487,7 +487,10 @@ final class ProseRowView: NSView, TranscriptRowHosting {
     private func applyQuoteHeaderBarColor() {
         guard !quoteHeaderBarLayer.isHidden else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            quoteHeaderBarLayer.backgroundColor = NSColor.labelColor.withAlphaComponent(0.20).cgColor
+            let text = textView.textContentStorage.attributedString
+            let callout = (text?.length ?? 0) > 0
+                ? text?.attribute(.pcodeCalloutColor, at: 0, effectiveRange: nil) as? NSColor : nil
+            quoteHeaderBarLayer.backgroundColor = MarkdownCallout.barColor(callout, level: 0).cgColor
         }
     }
 

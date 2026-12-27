@@ -37,7 +37,7 @@ _QUOTE_MARKER = re.compile(r"^[ \t]*> ?")
 # The first line of a GitHub alert (`> [!NOTE]`), which names the callout and isn't its text.
 # The app's `MarkdownCallout` drops it too.
 _CALLOUT_MARKER = re.compile(
-    r"\A[ \t]*\[!(?:note|tip|important|warning|caution)\][ \t]*\n+", re.IGNORECASE
+    r"\A {0,3}\[!(?:note|tip|important|warning|caution)\][ \t]*\n+", re.IGNORECASE
 )
 _ROW_WIDTH = 80
 # Tables as the transcript renders them (`pcode.markdown`), so a table's rows

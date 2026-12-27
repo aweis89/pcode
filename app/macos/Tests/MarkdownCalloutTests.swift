@@ -54,6 +54,12 @@ import Testing
             return nil
         }
         #expect(code.map(\.callout) == [.warning])
+
+        // Only its own first line is a title: a marker after the code stays as written.
+        let later = try rendered("> [!NOTE]\n> Run:\n>\n> ```sh\n> make\n> ```\n>\n> > [!TIP]\n> > Use -j.")
+        #expect(later.count == 2)
+        #expect(later[0].string == "Note\nRun:")
+        #expect(later[1].string.contains("[!TIP]") && !later[1].string.contains("Note"))
     }
 
     @Test func listsAndQuotesInsideKeepTheirShape() throws {
@@ -66,8 +72,9 @@ import Testing
 
     @Test func copyLeavesTheMarkerOut() {
         let snippets = TranscriptMarkdown.copyableSnippets(
-            from: "> [!NOTE]\n>\n> Restart\n> it.\n\n> [!NOTE] inline").snippets
-        #expect(snippets.map(\.text) == ["Restart it.", "[!NOTE] inline"])
+            from: "> [!NOTE]\n>\n> Restart\n> it.\n\n> [!NOTE] inline\n\n>     [!NOTE]\n>     code").snippets
+        #expect(snippets.first?.text == "Restart it.")
+        #expect(snippets.dropFirst().allSatisfy { $0.text.contains("[!NOTE]") })
     }
 
     @Test func aStreamedCalloutNeverShowsItsMarker() throws {
