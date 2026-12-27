@@ -245,6 +245,23 @@ final class Gateway {
         return (outbox[key(session)] ?? []).filter { !$0.isShown(in: transcript) }
     }
 
+    /// Why nothing goes out to `session`: a message that comes after another makes no sense
+    /// without it.
+    func hold(on session: String) -> String? {
+        if status != .connected { return "Sends when connected" }
+        let isStuck = outbox[key(session)]?.contains { if case .failed = $0.state { true } else { false } }
+        return isStuck == true ? "Waits for the one above" : nil
+    }
+
+    /// Forget messages the conversation has by now: one can arrive though its answer was lost.
+    private func settle() {
+        guard let transcript else { return }
+        let key = key(transcript.session)
+        guard let items = outbox[key], items.contains(where: { $0.isShown(in: transcript) }) else { return }
+        outbox[key] = items.filter { $0.state == .sending || !$0.isShown(in: transcript) }
+        deliver(to: key)
+    }
+
     func resend(_ item: Outgoing, to session: String) {
         update(item.id) { $0.state = .waiting }
         deliver(to: key(session))
@@ -258,6 +275,8 @@ final class Gateway {
         outbox[key]?.removeAll { $0.id == item.id }
         drafts[key] = [item.text, drafts[key] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments[key] = item.files + (attachments[key] ?? [])
+        // It may have held up others.
+        deliver(to: key)
     }
 
     /// Wherever it is: a session that just started can be known by another name by now.
@@ -272,11 +291,11 @@ final class Gateway {
     /// written. Without a connection it waits for the next one.
     private func deliver(to session: String) {
         func next() -> Outgoing? {
-            guard status == .connected else { return nil }
-            return outbox[key(session)]?.first { $0.state == .waiting && $0.server == server?.id }
+            guard status == .connected, let first = outbox[key(session)]?.first(where: { $0.state != .sent }),
+                  first.state == .waiting, first.server == server?.id else { return nil }
+            return first
         }
-        guard let first = next(), outbox[key(session)]?.contains(where: { $0.state == .sending }) != true
-        else { return }
+        guard let first = next() else { return }
         // Now, not once the task runs: another call must find it under way.
         update(first.id) { $0.state = .sending }
         deliveries += 1
@@ -300,20 +319,24 @@ final class Gateway {
         guard let message else {
             return update(item.id) { $0.state = .failed(problem ?? "") }
         }
-        var shown = 0
-        if let transcript, key(transcript.session) == key(session) { shown = transcript.count(of: message) }
+        var shown: Int?
+        if let transcript, transcript.isLoaded, key(transcript.session) == key(session) {
+            shown = transcript.count(of: message)
+        }
         update(item.id) { item in
             item.message = message
             item.shownBefore = shown
         }
         if let error = await request(["type": "send", "session": key(session), "text": message]).error {
-            return update(item.id) { $0.state = .failed(error) }
+            update(item.id) { $0.state = .failed(error) }
+            return settle()
         }
         update(item.id) { $0.state = .sent }
+        settle()
         Task {
             // The conversation shows it within moments, if it is open.
             try? await Task.sleep(for: .seconds(3))
-            outbox[key(session)]?.removeAll { $0.id == item.id }
+            for key in outbox.keys { outbox[key]?.removeAll { $0.id == item.id } }
         }
     }
 
@@ -515,6 +538,7 @@ final class Gateway {
                 isTranscriptCurrent = true
             }
             transcript?.apply(message)
+            settle()
         }
         return true
     }

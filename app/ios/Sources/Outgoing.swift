@@ -17,13 +17,14 @@ struct Outgoing: Identifiable, Equatable {
     /// The computer it is for: another can be connected by the time it goes.
     let server: UUID?
     var state = State.waiting
-    /// What went to the Mac, with its files named, and how often the conversation had it before.
+    /// What went to the Mac, with its files named.
     var message: String?
-    var shownBefore = 0
+    /// How often the conversation had it before. Nil if it wasn't open to tell.
+    var shownBefore: Int?
 
     /// Whether the conversation shows it by now, so that it isn't there twice.
     func isShown(in transcript: Transcript?) -> Bool {
-        guard let message, let transcript else { return false }
+        guard let message, let shownBefore, let transcript, transcript.isLoaded else { return false }
         return transcript.count(of: message) > shownBefore
     }
 }
@@ -40,7 +41,8 @@ extension Transcript {
 /// A message not in the conversation yet, with what is keeping it.
 struct OutgoingBubble: View {
     let item: Outgoing
-    let isConnected: Bool
+    /// Why it isn't on its way, if it isn't.
+    let hold: String?
     let retry: () -> Void
     let edit: () -> Void
 
@@ -66,8 +68,8 @@ struct OutgoingBubble: View {
                         Button("Try Again", action: retry).fontWeight(.semibold)
                     }
                     .frame(minHeight: 32)
-                } else if item.state == .waiting, !isConnected {
-                    Text("Sends when connected").foregroundStyle(.secondary)
+                } else if item.state == .waiting, let hold {
+                    Text(hold).foregroundStyle(.secondary)
                     Button("Edit", action: edit).frame(minHeight: 32)
                 } else {
                     Text("Sending").foregroundStyle(.secondary).accessibilityIdentifier("sending")

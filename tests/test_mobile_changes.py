@@ -104,11 +104,15 @@ def test_a_shared_checkout_shows_the_edits_made_there(repo, sessions, tmp_path, 
 
 def test_a_huge_diff_is_cut_short(monkeypatch):
     lines = "\n".join(f"+{number}" for number in range(3000))
-    patch, cut = mobile_changes._shorten(f"@@ -0,0 +1,3000 @@\n{lines}", False)
+    patch, cut = mobile_changes._shorten([f"@@ -0,0 +1,3000 @@\n{lines}"], False)
     assert cut and len(patch.split("\n")) == mobile_changes.MAX_LINES
-    patch, cut = mobile_changes._shorten(f"@@ -0,0 +1 @@\n+{'x' * 9000}", False)
+    patch, cut = mobile_changes._shorten([f"@@ -0,0 +1 @@\n+{'x' * 9000}"], False)
     assert not cut and len(patch.split("\n")[1]) == mobile_changes.MAX_LINE
-    assert mobile_changes._shorten("Binary files a/x and b/x differ", False)[0] == "Binary file"
+    assert mobile_changes._shorten(["Binary files a/x and b/x differ"], False)[0] == "Binary file"
+    # The next one is read right though this one ends in the middle of a hunk.
+    parts = ["@@ -1,9 +1,9 @@\n-a", "--- a/x.py\n+++ b/x.py\n@@ -5 +5 @@\n-b\n+c"]
+    shown = "@@ -1,9 +1,9 @@\n-a\n@@ -5 +5 @@\n-b\n+c"
+    assert mobile_changes._shorten(parts, True) == (shown, True)
 
 
 def test_pull_requests_are_the_branchs_and_those_the_session_made(repo, saved, tree, monkeypatch):
@@ -187,4 +191,30 @@ def test_a_repository_that_is_gone_breaks_nothing(repo, saved, tree):
     changes = SessionChanges(saved.directory, saved.info)
     found = changes.look()
     assert found["state"] == "" and found["count"] == 1
-    assert changes.diff(found["files"][0]["id"]) == ("", False)
+    with pytest.raises(OSError):
+        changes.diff(found["files"][0]["id"])
+
+
+def test_only_the_sessions_own_files_say_where_it_stands(repo, saved, tree, look_again):
+    commit(tree.path, "one.py", "a\n")
+    git(repo, "merge", "-q", "--ff-only", "feature")
+    (tree.path / "junk.bin").write_bytes(b"\0")
+    session_changes.record(saved.directory, tree.path)
+    changes = SessionChanges(saved.directory, saved.info)
+    assert changes.look()["state"] == "merged"
+    # Never committed, and gone with the worktree: not all of it is merged.
+    (tree.path / "new.txt").write_text("x\n")
+    session_changes.record(saved.directory, tree.path)
+    git(repo, "worktree", "remove", "--force", str(tree.path))
+    assert changes.look()["state"] == ""
+
+
+def test_commits_git_threw_away_show_nothing_else(repo, saved, tree):
+    commit(tree.path, "one.py", "a\n")
+    session_changes.record(saved.directory, tree.path)
+    record = saved.directory / "changes.json"
+    data = json.loads(record.read_text())
+    record.write_text(json.dumps(data | {"commits": ["1" * 40]}))
+    changes = SessionChanges(saved.directory, saved.info)
+    (file,) = changes.look()["files"]
+    assert changes.diff(file["id"]) == ("", False)

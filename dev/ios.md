@@ -108,7 +108,8 @@ relay that needs more than the bearer token also needs a change to the link and 
   bubble until the conversation has it. One at a time per session, so they arrive in order;
   with no connection they wait for the next one. A connection lost while a file goes up starts
   that message over, but one lost after the message itself went out is "Not sent", since the
-  Mac may have it. The outbox is in memory, as drafts are: closing the app loses it.
+  Mac may have it (it goes once the conversation shows it). Later ones wait for a failed one
+  to be retried or taken back. The outbox is in memory, as drafts are: closing the app loses it.
 - **What a session changed** (`mobile_changes.py`) is worked out in Python as Pcode.app does in
   Swift: Git's record of the session's worktrees (`changes.json`), which outlives the merge,
   then the edit events for files anywhere else. Change one side's rules and change the other's

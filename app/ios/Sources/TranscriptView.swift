@@ -60,7 +60,7 @@ struct TranscriptView: View {
                 }
                 ForEach(gateway.outgoing(to: session)) { item in
                     OutgoingBubble(
-                        item: item, isConnected: gateway.status == .connected,
+                        item: item, hold: gateway.hold(on: session),
                         retry: { gateway.resend(item, to: session) }, edit: { gateway.edit(item, to: session) })
                 }
                 if let ended = transcript?.ended {

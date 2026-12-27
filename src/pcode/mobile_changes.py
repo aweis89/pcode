@@ -232,7 +232,7 @@ class SessionChanges:
             for part, was_cut in _patches(tree, names):
                 parts.append(part)
                 cut |= was_cut
-        return _shorten("\n".join(parts), cut)
+        return _shorten(parts, cut)
 
 
 def _changed(path: Path) -> int:
@@ -268,8 +268,13 @@ def _standing(tree: dict) -> tuple[str, str] | None:
     and the user can have committed or merged since."""
     base = tree["base"]
     try:
-        if _is_there(tree) and _git(Path(tree["root"]), "status", "--porcelain"):
-            return UNCOMMITTED, base
+        if _is_there(tree):
+            # Its own files: the record leaves out what else lies around there.
+            names = [name for file in tree["files"] for name in (file["path"], *file["names"])]
+            if _git(Path(tree["root"]), "status", "--porcelain", "--", *names):
+                return UNCOMMITTED, base
+        elif tree["uncommitted"]:
+            return None  # Some of it went with the worktree, whatever became of the rest.
         if not base or not tree["commits"]:
             return None
         merged, pushed = tree["merged"], tree["pushed"]
@@ -342,7 +347,7 @@ def _patches(tree: dict, names: list[str]):
 
 def _read_some(cwd: Path, *args: str) -> tuple[str, bool]:
     """The start of Git's output, and whether there was more. A generated file's diff can be
-    any size, so the rest is never read."""
+    any size, so the rest is never read. OSError when Git could not say."""
     process = subprocess.Popen(
         ["git", "-C", str(cwd), "-c", "core.quotePath=false", *args],
         stdin=subprocess.DEVNULL,
@@ -355,22 +360,32 @@ def _read_some(cwd: Path, *args: str) -> tuple[str, bool]:
     try:
         with process.stdout:
             data = process.stdout.read(MAX_READ + 1)
+            if cut := len(data) > MAX_READ:
+                process.kill()
+        code = process.wait()
     finally:
         deadline.cancel()
         process.kill()
         process.wait()
-    return data[:MAX_READ].decode("utf-8", "replace"), len(data) > MAX_READ
+    # With `--no-index`, 1 says that the files differ.
+    if not cut and code and not (code == 1 and "--no-index" in args):
+        raise OSError(f"git {args[0]} failed: {code}")
+    return data[:MAX_READ].decode("utf-8", "replace"), cut
 
 
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 _SAID = ("Binary files ", "rename from ", "rename to ", "old mode ", "new mode ")
 
 
-def _shorten(patch: str, cut: bool) -> tuple[str, bool]:
-    """A patch's hunks as a phone shows them, and what Git says of a file with none."""
+def _shorten(patches: list[str], cut: bool) -> tuple[str, bool]:
+    """The patches' hunks as a phone shows them, and what Git says of a file with none."""
     lines: list[str] = []
     size = old = new = 0
-    for line in patch.split("\n"):
+    # Each on its own: one can end in the middle of a hunk.
+    for line in (line for patch in patches for line in (None, *patch.split("\n"))):
+        if line is None:
+            old = new = 0
+            continue
         line = line.removesuffix("\r")
         if old > 0 or new > 0:
             # By the hunk's own counts, so a removed `-- x` is not taken for a file's header.
@@ -434,7 +449,8 @@ class Pulls:
         self._due = 0.0
         self._branch: dict | None = None
         self._answers: dict[tuple[str, int], dict] = {}
-        self._answered = False
+        # Nobody can be asked: the project isn't trusted, or its environment doesn't load.
+        self._cannot_ask = False
 
     def rows(self) -> list[dict]:
         """As a phone gets them. `own` speaks for the session's changes; the rest are links."""
@@ -444,7 +460,7 @@ class Pulls:
             answer = self._answers.get((pull["repo"].lower(), pull["number"]))
             if answer is None:
                 # Its command could also have named the branch's earlier one.
-                if not pull["confirmed"] and not self._answered:
+                if not pull["confirmed"] and not self._cannot_ask:
                     continue
             elif _timestamp(answer.get("createdAt")) < pull["started"] - 60:
                 continue  # Older than the command, which only found it.
@@ -477,7 +493,7 @@ class Pulls:
                 )
                 for row in answer or []:
                     self._answers[row["repo"].lower(), row["number"]] = row
-        self._answered = True
+        self._cannot_ask = env is None
         self._asked_for = wanted
         states = [row["state"] for row in self.rows()]
         wait = min((PULL_SECONDS.get(state, NO_PULL_SECONDS) for state in states), default=60.0)

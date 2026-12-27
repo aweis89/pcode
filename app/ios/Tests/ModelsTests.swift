@@ -481,6 +481,9 @@ struct ModelsTests {
         #expect(item.shownBefore == 1 && !item.isShown(in: transcript))
         transcript.apply(try decode(#"{"type": "status", "session": "s", "working": true, "queued": ["again"]}"#))
         #expect(item.isShown(in: transcript) && !item.isShown(in: nil))
+        // Not open when it went: an older one just like it must not hide that this one failed.
+        item.shownBefore = nil
+        #expect(!item.isShown(in: transcript))
     }
 
     @Test func aMacSaysWhetherItTakesFiles() throws {
