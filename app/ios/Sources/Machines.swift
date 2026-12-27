@@ -168,7 +168,7 @@ enum NoAnswer {
     static let silent = """
         It may be asleep or offline. Wake it, and check that Tailscale is on there and on this phone.
         """
-    static let notPcode = "It is on, but Pcode isn't answering. Turn on Phone access in its Settings, under Phone."
+    static let notPcode = "Pcode isn't answering there. On that Mac, turn on Phone access in Pcode's Settings, under Phone."
     static let other = "Check that it is awake, and that Tailscale is on there and on this phone."
 
     static func reason(for error: Error) -> String {

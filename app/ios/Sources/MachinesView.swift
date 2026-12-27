@@ -11,7 +11,7 @@ struct MachineMark: View {
             .font(.system(size: size, weight: .bold))
             .foregroundStyle(color)
             .symbolEffect(.pulse, isActive: isBusy && !reduceMotion)
-            .frame(width: 16)
+            .frame(width: 16, height: 14)
             .accessibilityLabel(state.title)
     }
 
@@ -62,7 +62,7 @@ struct LastSeen: View {
     }
 
     static func text(_ date: Date?, now: Date) -> String {
-        guard let date else { return "Never reached" }
+        guard let date else { return "Not seen yet" }
         guard now.timeIntervalSince(date) >= 60 else { return "Last seen just now" }
         let format = RelativeDateTimeFormatter()
         format.unitsStyle = .short
@@ -219,7 +219,7 @@ struct ConnectionNotice: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             MachineMark(state: state).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(server.name): \(state.title.lowercased(with: .current))")
+                Text(state.title)
                     .font(.subheadline.weight(.medium))
                 Group {
                     if let advice = state.advice { Text(advice) }

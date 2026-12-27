@@ -224,7 +224,7 @@ struct ModelsTests {
         #expect(next.lastSeen[id] == then && next.latency[id] == nil)
         next.forget(id)
         #expect(Machines(defaults: defaults).lastSeen.isEmpty)
-        #expect(LastSeen.text(nil, now: then) == "Never reached")
+        #expect(LastSeen.text(nil, now: then) == "Not seen yet")
         #expect(LastSeen.text(then, now: then + 59) == "Last seen just now")
         #expect(LastSeen.text(then, now: then + 300).contains("5 min"))
     }
