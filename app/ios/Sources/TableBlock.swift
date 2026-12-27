@@ -24,6 +24,10 @@ struct TableBlock: View, Equatable {
                     records
                 }
             }
+            // Read out a row at a time, each figure with its column's name.
+            .accessibilityRepresentation {
+                if table.rows.isEmpty { Text(table.headers.joined(separator: ", ")) } else { records }
+            }
             // Later it would push down what was already being read below.
             if offersChart, !isGrowing, let spec = layout.chart {
                 Button("View as Chart", systemImage: "chart.bar") { chart = spec }
@@ -146,7 +150,8 @@ struct TableLayout {
     init(_ table: MarkdownBlock.Table) {
         func plain(_ text: String) -> String { String(MarkdownText.inline(text).characters) }
         let headers = table.headers.map(plain), rows = table.rows.map { $0.map(plain) }
-        alignments = ColumnAlignment.resolved(table.alignments, rows: rows, count: headers.count)
+        let alignments = ColumnAlignment.resolved(table.alignments, rows: rows, count: headers.count)
+        self.alignments = alignments
         chart = ChartSpec(headers: headers, rows: rows)
         let lengths = headers.indices.map { column in
             rows.reduce(headers[column].count) { max($0, column < $1.count ? $1[column].count : 0) }
@@ -155,9 +160,11 @@ struct TableLayout {
         // More than about five lines reads better as a record.
         wrapping = long.count == 1 && lengths[long[0]] <= 100 ? long[0] : nil
         let figures = headers.indices.dropFirst().filter { column in
-            ColumnAlignment.isNumeric(rows.compactMap { column < $0.count ? $0[column] : nil })
+            alignments[column] == .right
+                || ColumnAlignment.isNumeric(rows.compactMap { column < $0.count ? $0[column] : nil })
         }
-        isForComparing = figures.count >= 2 && figures.count * 2 >= headers.count - 1 && lengths[0] <= 20
+        // With no rows yet there are no records to show, only names.
+        isForComparing = rows.isEmpty || figures.count >= 2 && figures.count * 2 >= headers.count - 1 && lengths[0] <= 20
             && long.isEmpty
     }
 }

@@ -75,7 +75,7 @@ struct ChartSheet: View {
             text.reduce(into: "") { $0 += ("\\`*_[]<>~&!".contains($1) ? "\\" : "") + String($1) }
         }
         return MarkdownBlock.Table(
-            headers: ([spec.axis] + spec.series.map(\.name)).map(literal), alignments: [.left],
+            headers: ([spec.axis] + spec.series.map(\.name)).map(literal), alignments: [.left] + spec.series.map { _ in .right },
             rows: spec.labels.indices.map { row in
                 [literal(spec.labels[row])] + spec.series.map { $0.values[row].map(spec.spoken) ?? "—" }
             })

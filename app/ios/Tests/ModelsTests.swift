@@ -96,6 +96,9 @@ struct ModelsTests {
         // Rows come whole.
         let table = MarkdownBlock.Table(headers: ["a", "b"], alignments: [.left, .right], rows: [["1", "2"]])
         #expect(streaming("| a | b |\n|:--|--:|\n| 1 | 2 |\n| 3 |") == [.table(table)])
+        #expect(streaming("a | b\n:--|--:\n1 | 2\nchec") == [.table(table)])
+        #expect(streaming("a | b\n:--|--:\n1 | 2\nAfter it\n") == [.table(table), .text("After it")])
+        #expect(streaming("So:\n``") == [.text("So:")])
         #expect(streaming("a|b, not a table\nmore") == [.text("a|b, not a table\nmore")])
         #expect(streaming("```chart\nbar") == [.code("chart", "bar", isOpen: true)])
         #expect(streaming("```chart\nbar\n```") == [.code("chart", "bar")])
@@ -113,6 +116,11 @@ struct ModelsTests {
         #expect(numbers.isForComparing && numbers.alignments == [.left, .right, .right, .right])
         #expect(!layout([["a", "web", "api"]]).isForComparing)
         #expect(!layout([[long, "1", "2"]]).isForComparing)
+        // Units the rule for figures doesn't know, in columns said to be figures.
+        let declared = MarkdownBlock.Table(
+            headers: ["a", "b", "c"], alignments: [.left, .right, .right], rows: [["x", "2 users", "3 users"]])
+        #expect(TableLayout(declared).isForComparing)
+        #expect(TableLayout(.init(headers: ["a", "b"], alignments: [], rows: [])).isForComparing)
     }
 
     private func row(_ id: String, _ kind: String, state: String? = nil, final: Bool? = nil) -> Row {

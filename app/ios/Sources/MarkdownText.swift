@@ -178,6 +178,8 @@ enum MarkdownBlock: Equatable {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
             index += 1
+            // The start of a fence.
+            if isStreaming, index == lines.count, ["`", "``", "~", "~~"].contains(trimmed) { break }
             // One with a backtick further on is code within a line.
             if trimmed.hasPrefix("~~~")
                 || trimmed.hasPrefix("```") && !trimmed.drop(while: { $0 == "`" }).contains("`") {
@@ -248,6 +250,8 @@ enum MarkdownBlock: Equatable {
                     if !isStreaming || index < lines.count - 1 { rows.append(cells(lines[index])) }
                     index += 1
                 }
+                // The start of a row, before its first `|`. A longer one is text.
+                if isStreaming, index == lines.count - 1, lines[index].count < 40 { index += 1 }
                 blocks.append(.table(Table(headers: cells(trimmed), alignments: alignments, rows: rows)))
             } else if isStreaming, trimmed.hasPrefix("|"), index >= lines.count - 1,
                       lines[index...].allSatisfy({ $0.allSatisfy { "|-: \t".contains($0) } }) {
