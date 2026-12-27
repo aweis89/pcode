@@ -1,7 +1,7 @@
 # iPhone app
 
 Status: first step (2026-12-26). It lists the running sessions and follows one
-live, sends it messages and stops it, in the simulator.
+live, sends it messages and stops it, in the simulator or on an iPhone.
 
 ```
 app/ios (SwiftUI) ── WebSocket, bearer token ── pcode mobile (src/pcode/mobile.py) ── session hosts
