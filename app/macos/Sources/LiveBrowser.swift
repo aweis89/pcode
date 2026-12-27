@@ -131,8 +131,8 @@ final class LiveBrowser: ObservableObject {
     /// Where that was, or "" when only everything can be saved.
     @Published private(set) var siteOffered = ""
     private var declinedToSave = false
-    /// A sign-in noticed while logins were being saved, to see to after.
-    private var signedInMeanwhile: String?
+    /// Sites signed in to while logins were being saved, to see to after.
+    private var signedInMeanwhile: [String] = []
     /// The tab a password was sent from, until it is known whether it was accepted.
     private var signingInOn: String?
     @Published private(set) var managed: Managed?
@@ -603,10 +603,7 @@ final class LiveBrowser: ObservableObject {
             show(Notice(
                 action: message["action"] as? String ?? "", site: message["site"] as? String ?? "",
                 error: message["error"] as? String ?? "", project: logins?.project ?? "this project"))
-            if let site = signedInMeanwhile {
-                signedInMeanwhile = nil
-                signedIn(to: site)
-            }
+            while !changingLogins, !signedInMeanwhile.isEmpty { signedIn(to: signedInMeanwhile.removeFirst()) }
         case "taken":
             guard message["id"] as? Int == takes else { return }
             takePending = false
@@ -693,15 +690,16 @@ final class LiveBrowser: ObservableObject {
     private func watchForSignIn() {
         let offers = !offersToSave && !declinedToSave
         guard let logins, offers || logins.sites?.isEmpty == false, signingInOn == nil, let id = shownID else { return }
+        let asking = pages.first { $0.id == id }?.site ?? ""  // The page may be gone by the answer.
         evaluate(LiveBrowserScripts.passwordFilled) { [weak self] filled in
             guard let self, filled as? Bool == true, signingInOn == nil, shownID == id else { return }
             signingInOn = id
-            checkSignIn(on: id, tries: 48)  // Two minutes, for a code sent to a phone.
+            checkSignIn(on: id, from: asking, tries: 48)  // Two minutes, for a code sent to a phone.
         }
     }
 
     /// Signed in once the page no longer asks for a password or a code, however it got there.
-    private func checkSignIn(on id: String, tries: Int) {
+    private func checkSignIn(on id: String, from asking: String, tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -711,18 +709,21 @@ final class LiveBrowser: ObservableObject {
                 self.evaluate(LiveBrowserScripts.asksForPassword) { asks = $0 as? Bool ?? true }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     MainActor.assumeIsolated {
-                        guard !asks, self.shownID == id else { return self.checkSignIn(on: id, tries: tries - 1) }
+                        guard !asks, self.shownID == id else { return self.checkSignIn(on: id, from: asking, tries: tries - 1) }
                         self.signingInOn = nil
-                        self.signedIn(to: self.pages.first { $0.id == id }?.site ?? "")
+                        self.signedIn(to: self.pages.first { $0.id == id }?.site ?? "", from: asking)
                     }
                 }
             }
         }
     }
 
-    func signedIn(to site: String = "") {
+    /// `asking` is where the password was typed, when that was elsewhere, as with single sign-on. It is
+    /// saved too if it is on the list, but never offered: it may open every site that uses it.
+    func signedIn(to site: String = "", from asking: String = "") {
         guard let logins else { return }
-        guard !changingLogins else { return signedInMeanwhile = site }
+        if asking != site, logins.sites?.contains(asking) == true { signedIn(to: asking) }
+        guard !changingLogins else { return signedInMeanwhile.append(site) }
         if logins.sites?.contains(site) == true { return changeLogins("refresh_site", site: site) }
         guard !declinedToSave else { return }
         siteOffered = logins.sites == nil ? "" : site

@@ -108,9 +108,9 @@ to open one profile twice, so every live browser starts on a copy.
   opening its pages.
 - Known limit: a site that names its signed-out session like its login has it overwritten when a
   sign-in is misjudged. The user signs in again.
-- Only a sign-in the user makes in the app triggers it, on the host the page ends up at. There is
-  no guess at whether a login still works, nothing for a single sign-on's own host, and no save on
-  close. Keep it that way until a real site needs more.
+- Only a sign-in the user makes in the app triggers it, on the host the page ends up at, and on
+  the one that asked for the password if that is listed too (single sign-on). That one is never
+  offered. There is no guess at whether a login still works, and no save on close. Keep it that way until a real site needs more.
 - The sandbox hides both directories from the agent's commands and file tools.
 
 The app offers to save after a sign-in it can only guess at (`watchForSignIn`): the user

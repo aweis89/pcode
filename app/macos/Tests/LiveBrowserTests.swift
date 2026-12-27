@@ -95,6 +95,27 @@ import Testing
         #expect(browser.changingLogins)  // The sign-in during that save has its turn.
     }
 
+    @Test func aListedSignInPageIsSavedWithTheSiteItLeadsTo() throws {
+        let browser = try browser()
+        var message = state()
+        message["logins"] = ["project": "shop", "saved": true, "sites": ["okta.com"]]
+        browser.heardFromHost(message)
+        browser.signedIn(to: "app.com", from: "login.example.com")
+        #expect(browser.siteOffered == "app.com" && !browser.changingLogins)  // Never offered itself.
+        browser.signedIn(to: "app.com", from: "okta.com")
+        #expect(browser.changingLogins && !browser.offersToSave)
+        let saved: LiveBrowserSocket.Message = ["type": "logins", "action": "refresh", "site": "okta.com", "error": ""]
+        browser.heardFromHost(saved)
+        #expect(!browser.changingLogins && browser.offersToSave && browser.siteOffered == "app.com")
+        message["logins"] = ["project": "shop", "saved": true, "sites": ["app.com", "okta.com"]]
+        browser.heardFromHost(message)
+        browser.signedIn(to: "app.com", from: "okta.com")
+        browser.heardFromHost(saved)
+        #expect(browser.changingLogins)  // Now the other.
+        browser.heardFromHost(saved)
+        #expect(!browser.changingLogins)
+    }
+
     @Test func aHostTooOldForSitesOffersToSaveEverything() throws {
         let browser = try browser()
         var message = state()

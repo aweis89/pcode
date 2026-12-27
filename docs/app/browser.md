@@ -80,6 +80,9 @@ again each time you sign in to it there, so an expired login is replaced without
   sites that share a sign-in page with others, and for those where **Always Save** isn't
   enough: it keeps only a site's cookies. Later, choose **Update Saved Logins**. It replaces
   everything saved before, so sites you aren't signed in to in that browser are lost.
+- **Single sign-on:** to keep a sign-in page such as Okta's too, open it while signed in and
+  choose **Always Save** in the **…** menu. It is then saved again whenever you type your password
+  there, whichever site that leads to. The agent may then get in to every site that uses it.
 - Nothing else is ever saved. **Sites Always Saved** in the same menu lists the sites, and
   takes them off.
 - Your passwords are never saved. You type them, or paste them, yourself.
