@@ -2780,9 +2780,8 @@ def read_carry(path: Path | None) -> dict | None:
 def remote_resume_workspace(info, workspace: Path, profile) -> Path:
     """Where a remote session resumes: its own worktree, else a fresh one.
 
-    A local resume whose worktree was merged or cleaned away falls back to the
-    project checkout. An unattended one must never work in the shared
-    checkout, so it gets a new worktree instead.
+    A local resume whose worktree is gone for good falls back to the project
+    checkout. An unattended one must never work there, so it gets a new worktree.
     """
     from pcode.app import _enter_worktree
     from pcode.worktree_recovery import wait_for_removal
