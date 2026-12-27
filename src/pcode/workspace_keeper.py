@@ -13,6 +13,7 @@ import asyncio
 import io
 import os
 from contextlib import suppress
+from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,13 @@ if TYPE_CHECKING:
 def session_owners(info) -> tuple[str, ...]:
     """A session and the one it was copied from: both may tidy its worktree."""
     return () if info is None else (info.id, info.forked_from or "")
+
+
+def _created(info) -> float:
+    try:
+        return datetime.fromisoformat(info.created).timestamp()
+    except AttributeError, TypeError, ValueError:
+        return 0
 
 
 class WorkspaceKeeper:
@@ -76,9 +84,9 @@ class WorkspaceKeeper:
         async with self._lock:
             if controller.workspace_removed:
                 return
+            session = getattr(controller.runtime, "session", None)
+            info = session.info if session is not None else None
             if not workspace_present(workspace):
-                session = getattr(controller.runtime, "session", None)
-                info = session.info if session is not None else None
                 if info is not None and info.workspace != str(workspace):
                     return  # Repointed on purpose (it was left or removed here).
                 owners = (controller.worktree_owner, *session_owners(info))
@@ -96,6 +104,7 @@ class WorkspaceKeeper:
                 except FileNotFoundError:  # The old folder; the new one has the same path.
                     with suppress(OSError):
                         os.chdir(workspace)
-            if notice := take_notice(workspace):
+            identity = info.id if info is not None else controller.worktree_owner or ""
+            if notice := take_notice(workspace, identity, _created(info)):
                 self.notes.append(notice)
                 controller.view.warning(notice)

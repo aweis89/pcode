@@ -13,7 +13,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Coroutine
-from contextlib import aclosing, suppress
+from contextlib import aclosing, contextmanager, suppress
 from dataclasses import replace
 from functools import partial
 from operator import attrgetter
@@ -3727,8 +3727,8 @@ class SessionController:
                 raise ValueError("Branch has unmerged commits; /worktree merge first.")
 
             def remove() -> list[str]:
-                result = worktree.remove(linked)
-                self.workspace_removed = True  # Not for the next turn to recreate.
+                with self._removing_workspace():
+                    result = worktree.remove(linked)
                 self._leave_worktree(linked)
                 return [result, "This session's workspace no longer exists; /quit."]
 
@@ -3736,14 +3736,24 @@ class SessionController:
         elif action == "finish":
             # Refusals raise before anything is deleted, so the session stays put.
             def finish() -> list[str]:
-                result = worktree.finish(linked)
-                self.workspace_removed = True
+                with self._removing_workspace():
+                    result = worktree.finish(linked)
                 self._mark_session_tasks_done(linked.main)
                 self._leave_worktree(linked)
                 self.running = False
                 return [f"\u2713 {result}"]
 
             self.command_jobs.defer("Finishing worktree", linked.branch, finish)
+
+    @contextmanager
+    def _removing_workspace(self):
+        """Not for a turn or side question to recreate, from the start unless it fails."""
+        self.workspace_removed = True
+        try:
+            yield
+        except BaseException:
+            self.workspace_removed = False
+            raise
 
     def _leave_worktree(self, linked) -> None:
         """Point the saved session at the mainline so `pcode -c` still finds a directory."""

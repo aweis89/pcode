@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from pcode.board_evidence import Evidence
+from pcode.session_paths import workspace_present
 from pcode.worktree import BASE_FILE, OWNER_FILE
 
 # Reflog actions that create a commit, whichever program ran Git. Checkouts,
@@ -704,7 +705,7 @@ class _Checks:
         commits += [head for _, head in session.integrations]
         if left := self.git("for-each-ref", "--format=%(objectname)", f"refs/heads/{name}"):
             commits.append(left)
-        if session.workspace.exists():
+        if workspace_present(session.workspace):
             top = ("rev-parse", "--show-toplevel")
             shared = self.git(*top, cwd=session.workspace) == self.git(*top)
             # Other sessions' edits in the shared checkout say nothing about this one.
@@ -824,7 +825,7 @@ def completion_reason(
             commits = commits + [c for c in checks.integrated(integrations) if c not in commits]
         if policy.get("requirement", "merged") == "merged" and merge_candidates and paths:
             merges = checks.session_merges(session_id, merge_candidates)
-            if merges and withdrawn and not workspace.exists():
+            if merges and withdrawn and not workspace_present(workspace):
                 paths = [path for path in paths if path not in withdrawn]
             if paths:
                 commits = commits + merges
@@ -832,7 +833,7 @@ def completion_reason(
                 not commits
                 and start_commit
                 and len(merge_candidates) == 1
-                and not workspace.exists()
+                and not workspace_present(workspace)
                 and paths
             ):
                 commits = checks.session_fast_forward(

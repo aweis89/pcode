@@ -855,7 +855,9 @@ class SavedSession(SessionJournal):
         # thread (`worktree._reopened_elsewhere`).
         self.lock = FileLock(directory / ".lock", mode=0o600, thread_local=False)
         try:
-            self.lock.acquire(timeout=0)
+            # Not at once: `is_open` holds it for an instant to ask, and a caller
+            # finding the session busy goes on with a copy of it.
+            self.lock.acquire(timeout=0.1, poll_interval=0.01)
         except Timeout:
             raise SessionBusy("This session is already open in another process.") from None
         try:

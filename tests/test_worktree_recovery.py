@@ -2,7 +2,9 @@
 """A deleted session worktree comes back, silently only when nothing can have been lost."""
 
 import asyncio
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -133,8 +135,10 @@ def test_deleting_the_folder_keeps_commits_and_staged_files(repo):
     assert (created.path / "kept.txt").exists()
     assert (created.path / "staged.txt").read_text() == "staged\n"
     assert git(created.path, "status", "--porcelain") == "A  staged.txt"
-    assert take_notice(created.path) == notice
-    assert take_notice(created.path) == "", "delivered once"
+    assert take_notice(created.path, "one") == notice
+    assert take_notice(created.path, "one") == "", "delivered once"
+    assert take_notice(created.path, "fork") == notice, "a session sharing it hears it too"
+    assert take_notice(created.path, "new", time.time()) == "", "not one started since"
 
 
 def test_restoring_one_worktree_keeps_what_is_known_of_another(repo):
@@ -382,3 +386,168 @@ worktree.leave_worktree(path, session, ask=None, notify=print, hibernate=True)
             assert Path(successor.info.workspace) == created.path
         finally:
             successor.close()
+
+
+def test_a_second_opener_hears_the_notice_while_setup_still_runs(repo, monkeypatch):
+    created = worktree.create(repo, "pcode-abc")
+    shutil.rmtree(created.path)
+    heard = []
+
+    def setup(tree, stream=None):
+        heard.append(take_notice(tree.path, "other"))
+        raise worktree.WorktreeError("setup exited 1")
+
+    monkeypatch.setattr(worktree, "run_setup", setup)
+    restore(created.path)
+    assert "may be lost" in heard[0]
+    assert "setup exited 1" in take_notice(created.path, "other")
+
+
+def test_a_failing_checkout_hook_does_not_make_the_restore_silent(repo):
+    created = worktree.create(repo, "pcode-abc")
+    (created.path / "staged.txt").write_text("staged\n")
+    git(created.path, "add", "staged.txt")
+    shutil.rmtree(created.path)
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\necho no lfs >&2\nexit 1\n")
+    hook.chmod(0o755)
+    notice = restore(created.path, ("owner",))
+    assert "no lfs" in notice and "may be lost" in notice
+    assert (created.path / "staged.txt").exists()
+    assert worktree.owners_of(worktree.describe(created.path)) == {"owner"}
+
+
+def test_a_folder_git_forgot_but_could_not_empty_is_recovered(repo):
+    created = worktree.create(repo, "pcode-abc")
+    (repo / ".git" / "info" / "exclude").write_text("cache/\n/.worktrees/\n")
+    cache = created.path / "cache"
+    cache.mkdir()
+    (cache / "f").write_text("x")
+    cache.chmod(0o555)
+    try:
+        with pytest.raises(worktree.WorktreeError, match="removed only part"):
+            worktree.remove(created, in_use=lambda: "")
+        assert not workspace_present(created.path)
+        assert "leftover-1" in restore(created.path)
+        assert git(created.path, "status", "--porcelain") == ""
+    finally:
+        for folder in repo.glob(".worktrees/*/cache"):
+            folder.chmod(0o755)
+
+
+def test_a_removal_cut_short_is_undone(repo, tmp_path):
+    created, session, _ = make(repo, tmp_path, turns=1)
+    marker = worktree._removing_marker(created)
+    marker.touch()
+    (created.path / "README").unlink()
+    session.close()
+    assert restore(created.path) is None
+    assert (created.path / "README").exists() and not marker.exists()
+    (created.path / "README").unlink()  # The session's own deletion, later on.
+    restore(created.path)
+    assert not (created.path / "README").exists()
+
+
+def test_the_lock_lasts_as_long_as_the_git_that_deletes(repo):
+    """Killing the host does not stop its `git worktree remove`."""
+    code = """
+import subprocess, sys, os
+from pathlib import Path
+from pcode.task_worktrees import parent_operation
+with parent_operation(Path(sys.argv[1]), Path(sys.argv[2])) as lock:
+    subprocess.Popen(["sleep", "30"], pass_fds=(lock,), stdout=subprocess.DEVNULL)
+    print("ready", flush=True)
+    os._exit(1)
+"""
+    created = worktree.create(repo, "pcode-abc")
+    holder = subprocess.Popen(
+        [sys.executable, "-c", code, str(created.path), str(repo)],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    assert holder.stdout.readline() == "ready\n"
+    holder.wait(10)
+    try:
+        with pytest.raises(worktree.WorktreeBusy), parent_operation(created.path, repo):
+            pass
+    finally:
+        os.killpg(holder.pid, signal.SIGKILL)
+
+
+def test_opening_a_checkout_drops_the_receipt_of_an_earlier_one(repo, tmp_path):
+    created, session, _ = make(repo, tmp_path, turns=1)
+    session.close()
+    leave(created, session, hibernate=True)
+    git(repo, "worktree", "add", "-q", "-b", "pcode-abc", str(created.path))
+    worktree_recovery.wait_for_removal(created.path)
+    git(repo, "worktree", "remove", "--force", str(created.path))
+    assert "may be lost" in restore(created.path)
+
+
+def test_a_failed_restore_keeps_what_it_knew(repo):
+    created = worktree.create(repo, "pcode-abc")
+    (created.path / "staged.txt").write_text("staged\n")
+    git(created.path, "add", "staged.txt")
+    shutil.rmtree(created.path)
+    real = worktree.create
+    with pytest.MonkeyPatch.context() as patched:
+
+        def fail(*args, **kw):
+            raise worktree.WorktreeError("no")
+
+        patched.setattr(worktree, "create", fail)
+        assert restore(created.path) is None
+    assert worktree.create is real and not created.path.exists()
+    assert "staged" in restore(created.path)
+    assert (created.path / "staged.txt").exists()
+
+
+def test_a_detached_checkout_names_what_it_could_not_bring_back(repo):
+    created = worktree.create(repo, "pcode-abc")
+    git(created.path, "checkout", "-q", "--detach")
+    commit(created.path, "loose.txt")
+    tip = git(created.path, "rev-parse", "HEAD")
+    (created.path / "staged.txt").write_text("staged\n")
+    git(created.path, "add", "staged.txt")
+    shutil.rmtree(created.path)
+    notice = restore(created.path)
+    assert tip[:12] in notice
+    tree = notice.split("is in git tree ")[1].split(".")[0]
+    assert "staged.txt" in git(repo, "ls-tree", "--name-only", tree)
+
+
+def test_relative_worktree_paths_are_recovered(repo):
+    git(repo, "config", "worktree.useRelativePaths", "true")
+    created = worktree.create(repo, "pcode-abc")
+    commit(created.path, "work.txt")
+    assert workspace_present(created.path)
+    shutil.rmtree(created.path)
+    notice = restore(created.path)
+    assert (created.path / "work.txt").exists()
+    assert take_notice(created.path) == notice
+
+
+def test_an_unknown_last_commit_is_said_to_be_unknown(repo):
+    created = worktree.create(repo, "pcode-abc")
+    git(created.path, "switch", "-qc", "feature")
+    commit(created.path, "work.txt")
+    git(repo, "worktree", "remove", str(created.path))
+    assert "a branch other than pcode-abc" in restore(created.path)
+
+
+def test_a_side_question_leaves_a_worktree_being_finished_alone(repo, tmp_path, monkeypatch):
+    created, session, app = make(repo, tmp_path)
+    controller = app.controller
+
+    def finish(linked):
+        worktree.remove(linked)
+        asyncio.run(controller.workspace_keeper.start_side_question())
+        raise worktree.WorktreeError("refused")
+
+    with pytest.raises(worktree.WorktreeError), controller._removing_workspace():
+        finish(created)
+    session.close()
+    assert not created.path.exists()
+    assert controller.workspace_removed is False, "a failure gives it back"

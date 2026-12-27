@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pcode.session_connection import Exit, Previous, State
+from pcode.session_paths import workspace_present
 from pcode.ui import Activity
 
 if TYPE_CHECKING:
@@ -252,12 +253,14 @@ class SessionHosts:
                 return await self._connect(HostLaunch.running(existing))
             controller = self.controller
             workspace = controller.workspace
-            if not workspace.is_dir():
+            if not workspace_present(workspace):
                 from pcode.app import _resumed_workspace
                 from pcode.sessions import read_info, resolve_session
 
                 path = resolve_session(launch.resume, controller.session_dir, Path.cwd())
-                workspace = _resumed_workspace(read_info(path), None).resolve()
+                info = read_info(path)
+                # Off the loop: it may wait for a removal, and run the setup.
+                workspace = (await asyncio.to_thread(_resumed_workspace, info, None)).resolve()
             identity, process, log = await spawn_host_async(
                 identity=app_host_id(launch.directory),
                 model=controller.model,

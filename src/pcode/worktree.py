@@ -56,9 +56,15 @@ class Worktree:
     note: str = field(default="", compare=False)
 
 
-def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+def _git(
+    cwd: Path, *args: str, check: bool = True, pass_fds: tuple[int, ...] = ()
+) -> subprocess.CompletedProcess:
     result = subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        pass_fds=pass_fds,
     )
     if check and result.returncode:
         detail = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
@@ -358,7 +364,6 @@ def create(
         raise WorktreeError(f"{path} already exists")
     path.parent.mkdir(exist_ok=True)
     _exclude_worktrees_dir(main)
-    drop_receipt(main, name)
     branch = branch or name
     exists = _git(main, "show-ref", "--quiet", "--verify", f"refs/heads/{branch}", check=False)
     if exists.returncode == 0:
@@ -368,6 +373,7 @@ def create(
         start, note = (base, "") if base else _start_point(main, mainline_branch(main))
         # Untracked: its upstream would be the mainline, and a plain push would aim there.
         _git(main, "worktree", "add", "--no-track", "-b", branch, str(path), start)
+    drop_receipt(main, name)
     created = Worktree(path=path, branch=branch, main=main, note=note)
     _record_base(created, base)
     return created
@@ -721,9 +727,9 @@ def remove(
         if drop_branch:
             delete_branch(worktree, force=force_branch)
         return f"removed {worktree.path}"
-    with parent_operation(worktree.path, worktree.main):
+    with parent_operation(worktree.path, worktree.main) as lock:
         _check_unused(in_use)
-        result = _remove(worktree, force, verified=in_use is not None)
+        result = _remove(worktree, lock, force, verified=in_use is not None)
         if drop_branch:
             delete_branch(worktree, force=force_branch)
         return result
@@ -734,9 +740,11 @@ def _check_unused(in_use: Callable[[], str] | None) -> None:
         raise WorktreeInUse(reason)
 
 
-def _remove(worktree: Worktree, force: bool = False, verified: bool = False) -> str:
+def _remove(worktree: Worktree, lock: int, force: bool = False, verified: bool = False) -> str:
     """Remove an ordinary checkout with its parent operation lock held.
 
+    `lock` is that lock's descriptor. Git keeps it while it deletes, or killing
+    this process would let a session into a checkout still being emptied.
     `verified`: no session was using it, so a clean removal loses nothing.
     """
     from pcode.task_worktrees import keep_reason as task_keep_reason
@@ -757,7 +765,8 @@ def _remove(worktree: Worktree, force: bool = False, verified: bool = False) -> 
             marker.touch()
     receipt = describe_removal(worktree, verified and not force)
     flags = ["--force"] if force else []
-    result = _git(worktree.main, "worktree", "remove", *flags, str(worktree.path), check=False)
+    command = ("worktree", "remove", *flags, str(worktree.path))
+    result = _git(worktree.main, *command, check=False, pass_fds=(lock,))
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
         if not workspace_present(worktree.path):
@@ -776,7 +785,7 @@ def _remove(worktree: Worktree, force: bool = False, verified: bool = False) -> 
             f"If that work is disposable: git worktree remove --force {worktree.path}"
         )
     if receipt is not None:
-        write_receipt(worktree, receipt)
+        write_receipt(worktree.main, worktree.path.name, receipt)
     return f"removed {worktree.path}"
 
 
@@ -926,14 +935,14 @@ def finish(worktree: Worktree, *, in_use: Callable[[], str] | None = None) -> st
 
     if task_for(worktree):
         return remove(worktree)  # refuses pending tasks; never merges one into mainline
-    with parent_operation(worktree.path, worktree.main):
+    with parent_operation(worktree.path, worktree.main) as lock:
         _check_unused(in_use)
         if reason := children_reason(worktree.path):
             raise WorktreeError(f"not finishing {worktree.path}: {reason}")
         if conflicted_files(worktree.path) or is_dirty(worktree.path):
             _merge(worktree)  # raises with the precise reason
         merged = _merge(worktree) if unmerged_commits(worktree) else None
-        _remove(worktree, verified=in_use is not None)
+        _remove(worktree, lock, verified=in_use is not None)
         delete_branch(worktree)
         if merged:
             return f"{merged} and removed its worktree"
@@ -1436,6 +1445,8 @@ def leave_worktree(
             )
             return False
         notify("worktree: " + finish(linked, in_use=in_use))
+        if _reopened_elsewhere(session):
+            return False  # Its session.json is the successor's now.
         repoint()
         forget()
     except WorktreeInUse as reason:

@@ -14,32 +14,38 @@ import json
 import logging
 import time
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from pcode import worktree as wt
-from pcode.session_paths import is_session_path, workspace_present
+from pcode.session_paths import admin_dir, is_session_path, workspace_present
 
 log = logging.getLogger(__name__)
 
 RECEIPTS_DIR = "pcode-removed"
 RECEIPT_DAYS = 180
-# In git's admin directory for the worktree, until a turn delivers it.
+# In git's admin directory for the worktree: a line of JSON per notice.
 NOTICE_FILE = "pcode-notice"
 # Deleting a big checkout can take most of a minute. Below Pcode.app's 60 s spawn limit.
 REMOVAL_WAIT = 45.0
 
 
-@dataclass(frozen=True)
+@dataclass
 class Receipt:
-    """What a removed worktree held, written once it was gone."""
+    """What is known about a checkout that is gone, or about to be."""
 
-    tip: str
-    branch: str
+    tip: str = ""
+    branch: str = ""
     # Clean, and checked under the lifecycle lock that no session was using it.
-    verified: bool
+    verified: bool = False
     # Top-level ignored paths that went with it. Never restored, so worth logging.
-    ignored: list[str]
+    ignored: list[str] = field(default_factory=list)
+    # The tree that was staged, when that differs from `tip`.
+    staged: str = ""
+    # The index had unresolved conflicts, which make no tree.
+    conflicted: bool = False
+    # Where files found in a half-removed folder were moved.
+    leftovers: list[str] = field(default_factory=list)
 
 
 def _common_dir(main: Path) -> Path:
@@ -64,10 +70,10 @@ def describe_removal(tree: wt.Worktree, verified: bool) -> Receipt | None:
     return Receipt(wt.head_commit(tree.path) or "", tree.branch, verified, tops)
 
 
-def write_receipt(tree: wt.Worktree, receipt: Receipt) -> None:
+def write_receipt(main: Path, name: str, receipt: Receipt) -> None:
     """Best effort: without one the next restore warns, which is the safe way to be wrong."""
     with contextlib.suppress(OSError, wt.WorktreeError):
-        path = _receipt_path(tree.main, tree.path.name)
+        path = _receipt_path(main, name)
         path.parent.mkdir(exist_ok=True)
         expired = time.time() - RECEIPT_DAYS * 86400
         for old in path.parent.glob("*.json"):
@@ -93,7 +99,9 @@ def _registration(main: Path, path: Path) -> Path | None:
     """Git's admin directory for a checkout deleted behind its back, if it still has one."""
     for backref in (_common_dir(main) / "worktrees").glob("*/gitdir"):
         with contextlib.suppress(OSError):
-            if Path(backref.read_text().strip()) == path / ".git":
+            # Relative to itself with `worktree.useRelativePaths`.
+            target = backref.parent / backref.read_text().strip()
+            if target.resolve() == path.resolve() / ".git":
                 return backref.parent
     return None
 
@@ -107,35 +115,22 @@ def _last_head(admin: Path) -> str:
         return ""
 
 
-@dataclass
-class _Evidence:
-    """What is known about the checkout that disappeared."""
-
-    tip: str = ""
-    branch: str = ""
-    verified: bool = False
-    ignored: tuple[str, ...] = ()
-    # The tree that was staged, when that differs from `tip`.
-    staged: str = ""
-
-
-def _evidence(main: Path, path: Path) -> _Evidence:
+def _evidence(main: Path, path: Path) -> Receipt:
     # A registration means the checkout outlived any receipt of an earlier one.
-    if admin := _registration(main, path):
-        at = f"--git-dir={admin}"
-        tip = wt._git(main, at, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
-        branch = wt._git(main, at, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-        found = _Evidence(tip.stdout.strip() or _last_head(admin), branch.stdout.strip())
-        # A missing index would write an empty tree: every file staged for deletion.
-        if found.tip and (admin / "index").is_file():
-            tree = wt._git(main, at, "write-tree", check=False).stdout.strip()
-            committed = wt._git(main, "rev-parse", f"{found.tip}^{{tree}}", check=False)
-            if tree != committed.stdout.strip():
-                found.staged = tree
-        return found
-    if receipt := _read_receipt(main, path.name):
-        return _Evidence(receipt.tip, receipt.branch, receipt.verified, tuple(receipt.ignored))
-    return _Evidence()
+    if (admin := _registration(main, path)) is None:
+        return _read_receipt(main, path.name) or Receipt()
+    at = f"--git-dir={admin}"
+    tip = wt._git(main, at, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
+    branch = wt._git(main, at, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    found = Receipt(tip.stdout.strip() or _last_head(admin), branch.stdout.strip())
+    # A missing index would write an empty tree: every file staged for deletion.
+    if found.tip and (admin / "index").is_file():
+        tree = wt._git(main, at, "write-tree", check=False)
+        committed = wt._git(main, "rev-parse", f"{found.tip}^{{tree}}", check=False)
+        found.conflicted = bool(tree.returncode)
+        if tree.stdout.strip() != committed.stdout.strip():
+            found.staged = tree.stdout.strip()
+    return found
 
 
 def _set_aside(path: Path) -> Path | None:
@@ -157,10 +152,30 @@ def _has_branch(main: Path, name: str) -> bool:
     return not wt._git(main, "show-ref", "--quiet", "--verify", ref, check=False).returncode
 
 
+def _check_out(main: Path, name: str, base: str | None = None, branch: str | None = None):
+    """`worktree.create`, and what git complained of if it left a checkout all the same.
+
+    A failing `post-checkout` hook does that.
+    """
+    try:
+        return wt.create(main, name, base, branch=branch), ""
+    except wt.WorktreeError as error:
+        path = main / wt.WORKTREES_DIR / name
+        tree = wt.describe(path) if workspace_present(path) else None
+        if tree is None or tree.path != path.resolve():
+            raise
+        drop_receipt(main, name)
+        return tree, str(error)
+
+
 def _recreate(main: Path, path: Path, at_tip: bool) -> tuple[wt.Worktree, list[str]]:
     """Check the worktree out again; what may be lost, one sentence each, if anything."""
     found = _evidence(main, path)
-    aside = _set_aside(path)
+    if (aside := _set_aside(path)) is not None:
+        found.leftovers.append(str(aside))
+        found.verified = False
+    # Kept until there is a checkout again: git is about to forget, and that may fail.
+    write_receipt(main, path.name, found)
     if _registration(main, path) is not None:
         # Only this one: `git worktree prune` would destroy what is known of others.
         wt._git(main, "worktree", "remove", "--force", str(path))
@@ -176,32 +191,66 @@ def _recreate(main: Path, path: Path, at_tip: bool) -> tuple[wt.Worktree, list[s
     )
     branch = next((b for b in (found.branch, path.name) if b and _has_branch(main, b)), "")
     if branch:
-        created = wt.create(main, path.name, branch=branch)
+        created, problem = _check_out(main, path.name, branch=branch)
         held = [f"refs/heads/{branch}", *mainline]
-        if found.tip and wt._commits_past(main, found.tip, held) != 0:
+        if not found.tip:
+            lost.append(
+                f"Its last commit is unknown: any made on a branch other than {branch} "
+                "are not in it."
+            )
+        elif wt._commits_past(main, found.tip, held) != 0:
             lost.append(f"Its last commit was {found.tip[:12]}, which {branch} does not contain.")
     else:
         start = found.tip if known and (at_tip or not merged) else None
-        created = wt.create(main, path.name, start)
+        created, problem = _check_out(main, path.name, start)
         if not known:
             lost.append(
-                "Its branch was gone too, so it starts from "
-                f"{wt.mainline_branch(main)}: any commits not merged there are not in it."
+                "Its branch was gone too: any commits not merged into the main branch "
+                "are not in it."
             )
+    if problem:
+        lost.append(f"Git reported a problem checking it out ({problem}).")
     if not found.verified:
         lost.append(
             "Files that were not committed (edits and new files) may be lost; "
             "pcode cannot tell whether there were any."
         )
-        if found.staged and wt.head_commit(created.path) == found.tip:
-            staged = wt._git(created.path, "read-tree", "--reset", "-u", found.staged, check=False)
-            if not staged.returncode:
-                lost.append("What had been staged with `git add` was restored.")
-    if aside is not None:
-        lost.append(f"Files still in the old folder were moved to {aside}.")
+    if found.staged:
+        same = wt.head_commit(created.path) == found.tip
+        if (
+            same
+            and not wt._git(
+                created.path, "read-tree", "--reset", "-u", found.staged, check=False
+            ).returncode
+        ):
+            lost.append("What had been staged with `git add` was restored.")
+        else:
+            lost.append(f"What had been staged with `git add` is in git tree {found.staged}.")
+    if found.conflicted:
+        lost.append("A merge with unresolved conflicts was under way, and was not restored.")
+    for leftover in found.leftovers:
+        lost.append(f"Files still in the old folder were moved to {leftover}.")
     if found.ignored:
         log.warning("%s: ignored paths not restored: %s", path, ", ".join(found.ignored))
     return created, lost
+
+
+def _settle_present(main: Path, path: Path) -> None:
+    """Put right a checkout found in place, with its lifecycle lock held.
+
+    A removal killed partway leaves tracked files missing, all of them still in
+    git: it began only once the checkout was clean. And a receipt would be of
+    an earlier checkout, so it must not vouch for this one.
+    """
+    drop_receipt(main, path.name)
+    marker = admin_dir(path)
+    marker = marker and marker / wt.REMOVING_MARKER
+    if marker is None or not marker.exists():
+        return
+    if wt.half_removed(path):
+        wt._git(path, "checkout", "--", ":/", check=False)
+        log.warning("put back the files of %s, whose removal was cut short", path)
+    marker.unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -241,8 +290,12 @@ def wait_for_removal(path: Path) -> bool:
     if (main := _main_of(path)) is not None:
         # Busy past its patience may be something harmless, a merge say; a turn
         # notices if it was not.
-        with contextlib.suppress(wt.WorktreeBusy), _removal_finished(path, main):
-            pass
+        with (
+            contextlib.suppress(wt.WorktreeError, OSError),
+            _removal_finished(path, main),
+        ):
+            if workspace_present(path):
+                _settle_present(main, path)
     return workspace_present(path)
 
 
@@ -267,11 +320,25 @@ def restore(path: Path, owners=(), stream=None, *, at_tip: bool = False) -> str 
     try:
         with _removal_finished(path, main):
             if workspace_present(path):
+                with contextlib.suppress(wt.WorktreeError, OSError):
+                    _settle_present(main, path)
                 return None
             try:
                 created, lost = _recreate(main, path, at_tip)
                 for owner in dict.fromkeys(filter(None, owners)):
                     wt.claim(created, owner)
+                head = (wt.head_commit(path) or "")[:12]
+                notice = " ".join(
+                    [
+                        f"The session worktree {path} was deleted and has been recreated "
+                        f"on branch {created.branch}, at commit {head}.",
+                        *lost,
+                    ]
+                )
+                log.warning("%s", notice)
+                if lost:
+                    # Before the setup, which can take minutes and be cut short.
+                    _leave_notice(path, notice)
             except (wt.WorktreeError, OSError) as error:
                 log.warning("could not recreate %s: %s", path, error)
                 return None
@@ -282,40 +349,39 @@ def restore(path: Path, owners=(), stream=None, *, at_tip: bool = False) -> str 
     try:
         wt.run_setup(created, stream=stream)
     except (wt.WorktreeError, OSError) as error:
-        lost.append(f"Its setup failed ({error}).")
-    head = (wt.head_commit(path) or "")[:12]
-    log.warning("recreated %s on %s at %s. %s", path, created.branch, head, " ".join(lost))
-    if not lost:
-        return None
-    notice = " ".join(
-        [
-            f"The session worktree {path} was deleted and has been recreated "
-            f"on branch {created.branch}, at commit {head}.",
-            *lost,
-        ]
-    )
-    if admin := _admin_dir(path):
-        with contextlib.suppress(OSError):
-            (admin / NOTICE_FILE).write_text(notice)
-    return notice
+        failure = f"The setup of the recreated worktree {path} failed ({error})."
+        _leave_notice(path, failure)
+        return f"{notice} {failure}" if lost else failure
+    return notice if lost else None
 
 
-def _admin_dir(path: Path) -> Path | None:
-    """The git directory a linked checkout's `.git` file names, read without git."""
-    try:
-        line = (path / ".git").read_text().strip()
-    except OSError, UnicodeDecodeError:
-        return None
-    return Path(line.removeprefix("gitdir:").strip()) if line.startswith("gitdir:") else None
+def _leave_notice(path: Path, text: str) -> None:
+    if admin := admin_dir(path):
+        with (admin / NOTICE_FILE).open("a") as file:
+            file.write(json.dumps({"time": time.time(), "text": text}) + "\n")
 
 
-def take_notice(path: Path) -> str:
-    """The notice `restore` left at `path` (perhaps in another process), once; else ""."""
-    if not is_session_path(path) or (admin := _admin_dir(path)) is None:
+def take_notice(path: Path, session: str = "", since: float = 0) -> str:
+    """What `restore` left at `path` (perhaps in another process) for `session`, once; else "".
+
+    Sessions can share a worktree, a fork with its original, and each may have
+    lost files, so each hears it. Notices older than `since`, when the
+    session was created, are not about its files.
+    """
+    if not is_session_path(path) or (admin := admin_dir(path)) is None:
         return ""
     try:
-        notice = (admin / NOTICE_FILE).read_text()
-        (admin / NOTICE_FILE).unlink()
+        lines = (admin / NOTICE_FILE).read_text().splitlines()
     except OSError:
         return ""
-    return notice
+    told = admin / f"{NOTICE_FILE}-told-{session}"
+    try:
+        heard = int(told.read_text())
+    except OSError, ValueError:
+        heard = 0
+    if heard >= len(lines):
+        return ""
+    with contextlib.suppress(OSError):
+        told.write_text(str(len(lines)))
+    notices = [json.loads(line) for line in lines[heard:]]
+    return " ".join(notice["text"] for notice in notices if notice["time"] >= since)

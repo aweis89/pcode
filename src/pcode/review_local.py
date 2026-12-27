@@ -72,7 +72,7 @@ def resolve_change(
     checks.clean_others(evidence.others)
     commits = evidence.commits.copy()
     commits += [c for c in checks.integrated(evidence.integrations) if c not in commits]
-    if paths and evidence.merge_candidates and not workspace.exists():
+    if paths and evidence.merge_candidates and not workspace_present(workspace):
         merges = checks.session_merges(session_id, evidence.merge_candidates)
         if merges:
             paths.difference_update(evidence.withdrawn)
@@ -89,7 +89,9 @@ def resolve_change(
     if not checks.contains(head, verified):
         raise _Unverified("Session commits are not all included in the latest session commit")
     branch = ""
-    if dedicated or (workspace.exists() and checks.git("rev-parse", "HEAD", cwd=workspace) == head):
+    if dedicated or (
+        workspace_present(workspace) and checks.git("rev-parse", "HEAD", cwd=workspace) == head
+    ):
         branch = _branch(checks, workspace)
     if checks.contains(tip, [head]):
         diff_base = _landed_base(checks, verified)

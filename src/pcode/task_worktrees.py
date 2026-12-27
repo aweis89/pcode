@@ -102,7 +102,11 @@ class TaskWorktrees:
 
     @contextmanager
     def _lock(self, *, wait: bool = False, timeout: float = 0):
-        """Exclusive; `wait` blocks until free, else give up after `timeout` seconds."""
+        """Exclusive; `wait` blocks until free, else give up after `timeout` seconds.
+
+        Yields the lock's file descriptor: a child process given it keeps the
+        lock for as long as it runs, should this one be killed.
+        """
         key = hashlib.sha256(str(self.parent).encode()).hexdigest()
         with (self.directory / f"parent-{key}.lock").open("a") as lock:
             deadline = time.monotonic() + timeout
@@ -118,7 +122,7 @@ class TaskWorktrees:
                         ) from error
                 time.sleep(0.1)
             try:
-                yield
+                yield lock.fileno()
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
@@ -468,8 +472,8 @@ def parent_operation(parent: Path, repo: Path, *, wait: float = 0):
     """
     manager = TaskWorktrees(repo)
     manager.parent = parent.resolve()
-    with manager._lock(timeout=wait):
-        yield
+    with manager._lock(timeout=wait) as lock:
+        yield lock
 
 
 def discard_integrated(tree: wt.Worktree, record: TaskRecord) -> None:
