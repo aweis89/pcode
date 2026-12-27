@@ -10,13 +10,14 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import secrets
 import shlex
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from pcode import mobile_network
 from pcode.mobile import DEFAULT_PORT, computer_name, load_token, token_path
@@ -63,27 +64,38 @@ def _local() -> str:
     return f"ws://127.0.0.1:{DEFAULT_PORT}"
 
 
-def status() -> dict:
-    network = mobile_network.current()
-    enabled = _plist_path().exists()
-    running = mobile_network.answers(_local())
-    # Nothing answers through the network either while it is not running.
-    reach = network.check(DEFAULT_PORT) if running else mobile_network.Reach()
+def _state(running: bool) -> dict:
     return {
-        "enabled": enabled,
+        "enabled": _plist_path().exists(),
         "running": running,
-        "network": network.name,
-        "reach": reach.as_dict(),
+        "network": mobile_network.current().name,
+        "reach": mobile_network.Reach().as_dict(),
         "error": "",
     }
 
 
+def status() -> dict:
+    running = mobile_network.answers(_local())
+    state = _state(running)
+    if running:  # Else nothing answers through the network either.
+        state["reach"] = mobile_network.current().check(DEFAULT_PORT).as_dict()
+    return state
+
+
 def turn_on() -> dict:
     load_token()  # Made here, so a problem with it is told and not only logged.
-    path = _plist_path()
+    path, wanted = _plist_path(), plistlib.dumps(service())
+    running = mobile_network.answers(_local())
+    if running and path.exists() and path.read_bytes() == wanted:
+        return _connect()  # Restarting it would drop what phones are doing.
     path.parent.mkdir(parents=True, exist_ok=True)
     _launchctl("bootout", f"{_domain()}/{LABEL}")
-    path.write_bytes(plistlib.dumps(service()))
+    time.sleep(0.5)  # A moment for it to stop answering.
+    if mobile_network.answers(_local()):
+        path.unlink(missing_ok=True)
+        message = "`pcode mobile` is already running in a terminal. Stop it there first."
+        return {**status(), "error": message}
+    path.write_bytes(wanted)
     # launchd refuses for a moment while the old one goes.
     for _ in range(20):
         result = _launchctl("bootstrap", _domain(), str(path))
@@ -95,9 +107,15 @@ def turn_on() -> dict:
         return {**status(), "error": f"macOS could not start it: {result.stderr.strip()}"}
     if not _wait_until_running():
         log = token_path().with_name("mobile.log")
+        turn_off()  # Or launchd goes on trying.
         return {**status(), "error": f"It did not start. See {log}"}
-    mobile_network.current().connect(DEFAULT_PORT)
-    return status()
+    return _connect()
+
+
+def _connect() -> dict:
+    """Open the network to it; why that failed is only known here."""
+    reach = mobile_network.current().connect(DEFAULT_PORT)
+    return {**_state(running=True), "reach": reach.as_dict()}
 
 
 def turn_off() -> dict:
@@ -110,17 +128,29 @@ def link() -> dict:
     now = status()
     if not now["reach"]["ready"]:
         return {"link": "", "error": now["reach"]["detail"] or "Phone access is off."}
-    query = urlencode({"name": computer_name(), "url": now["reach"]["url"], "token": load_token()})
+    query = urlencode(
+        {"name": computer_name(), "url": now["reach"]["url"], "token": load_token()},
+        quote_via=quote,
+    )
     return {"link": f"pcode://connect?{query}", "error": ""}
 
 
 def reset() -> dict:
     """A new token: no phone connected before gets in again until it scans the new code."""
-    token_path().unlink(missing_ok=True)
-    load_token()
-    if _plist_path().exists():
-        _launchctl("kickstart", "-k", f"{_domain()}/{LABEL}")
-        _wait_until_running()
+    was_running = mobile_network.answers(_local())
+    path = token_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Replaced whole: the server may read it at any moment.
+    new = path.with_name(f"{path.name}.new")
+    new.unlink(missing_ok=True)
+    descriptor = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as file:
+        file.write(secrets.token_urlsafe(32))
+    new.replace(path)
+    # Whoever serves reads the new token by itself, and drops the phones that had the old one.
+    if was_running and not _wait_until_running():
+        message = "The new code is not in use yet. Stop every `pcode mobile` and turn it on again."
+        return {**status(), "error": message}
     return status()
 
 

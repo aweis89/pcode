@@ -1,54 +1,121 @@
 import SwiftUI
 
 struct TranscriptView: View {
+    /// How near the end still counts as reading along.
+    private static let nearEnd: CGFloat = 48
+
     let session: String
 
     @Environment(Gateway.self) private var gateway
     @State private var isPicking = false
+    @State private var opened: Work?
+    @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
+    /// Whether new text scrolls into view: only while the reader is at the end.
+    @State private var isFollowing = true
+    @State private var isAtEnd = true
+    /// The reader's finger moved it, and it has not come to rest.
+    @State private var isScrolling = false
+    @State private var hasLanded = false
 
     private var transcript: Transcript? {
         gateway.transcript?.session == session ? gateway.transcript : nil
     }
 
     var body: some View {
+        let items = TranscriptItem.items(
+            transcript?.rows ?? [], isWorking: transcript?.isWorking == true,
+            isWaiting: transcript?.queued.isEmpty == false)
         ScrollView {
-            // Not lazy: guessed row heights make the bottom anchor open past the end. The
-            // Mac sends 200 rows at most to begin with.
-            VStack(alignment: .leading, spacing: 14) {
+            // Not lazy: guessed row heights make the end jump. The Mac sends 400 rows at
+            // most to begin with, and most of those fold into a line per turn.
+            VStack(alignment: .leading, spacing: 0) {
                 if transcript?.truncated == true {
                     Text("Earlier messages are on your Mac.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
+                        .padding(.bottom, 12)
                 }
-                ForEach(transcript?.rows ?? []) { RowView(row: $0) }
+                ForEach(items) { item in
+                    ItemView(item: item) { opened = $0 }
+                        .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id))
+                }
                 ForEach(Array((transcript?.queued ?? []).enumerated()), id: \.offset) { _, text in
                     VStack(alignment: .trailing, spacing: 4) {
                         PromptBubble(text: text).opacity(0.6)
                         Text("Waiting").font(.caption2).foregroundStyle(.secondary)
                     }
+                    .padding(.top, 14)
                 }
                 if let ended = transcript?.ended {
                     Label(ended, systemImage: "moon.zzz")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .padding(.top, 14)
                 }
             }
+            .scrollTargetLayout()
             // Full width even with no rows, or the overlay below is squeezed into none.
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
-        // Opens at the newest message, and stays there while a reply streams in.
-        .defaultScrollAnchor(.bottom)
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            // The visible part runs on under the bars.
+            geometry.visibleRect.maxY - geometry.contentInsets.bottom
+                >= geometry.contentSize.height - Self.nearEnd
+        } action: { _, atEnd in
+            isAtEnd = atEnd
+        }
+        // The text grew, or the keyboard took some of the room.
+        .onScrollGeometryChange(for: CGSize.self) { geometry in
+            CGSize(width: geometry.contentSize.height, height: geometry.containerSize.height)
+        } action: { _, _ in
+            if isFollowing, hasLanded { position.scrollTo(edge: .bottom) }
+        }
+        .onScrollPhaseChange { _, phase in
+            switch phase {
+            case .tracking, .interacting:
+                isFollowing = false
+                isScrolling = true
+            case .idle where isScrolling:
+                // Not after an animation of our own: the text may have grown past it.
+                isScrolling = false
+                isFollowing = isAtEnd
+            default: break
+            }
+        }
+        .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
+            if isLoaded, !hasLanded { land(on: items) }
+        }
+        // What was just sent, wherever the reader was.
+        .onChange(of: transcript?.queued.count ?? 0) { old, new in
+            if new > old, hasLanded { followToEnd() }
+        }
         .overlay {
             if let transcript, transcript.rows.isEmpty, transcript.ended == nil {
-                if transcript.isLoaded {
-                    ContentUnavailableView("No messages yet", systemImage: "text.bubble")
-                } else {
+                if !transcript.isLoaded {
                     ProgressView()
+                } else if !transcript.isWorking, transcript.queued.isEmpty {
+                    ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if !isAtEnd, !isFollowing, hasLanded {
+                Button("Latest", systemImage: "arrow.down", action: followToEnd)
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .background(.regularMaterial, in: .capsule)
+                    .overlay(Capsule().strokeBorder(Color(.separator), lineWidth: 0.5))
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 10)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: isAtEnd)
         .safeAreaInset(edge: .bottom) {
             if let transcript, transcript.isLoaded {
                 Composer(
@@ -64,134 +131,114 @@ struct TranscriptView: View {
             await gateway.tune(session, to: ModelChoice(
                 model: new.model == transcript?.choice?.model ? "" : new.model, effort: new.effort))
         }
+        .sheet(item: $opened) { work in
+            // As it is now, while it is still going.
+            WorkSheet(work: items.compactMap { item in
+                if case .work(let now) = item, now.id == work.id { now } else { nil }
+            }.first ?? work)
+        }
         .onAppear { gateway.open(session) }
         .onDisappear { gateway.close(session) }
+    }
+
+    /// Where to start reading: a finished answer's first line, else what is happening now.
+    private func land(on items: [TranscriptItem]) {
+        Task {
+            // Once it is laid out: scrolling to what has no place yet does nothing.
+            try? await Task.sleep(for: .milliseconds(50))
+            if transcript?.isWorking != true, case .answer(let answer) = items.last {
+                isFollowing = false
+                position.scrollTo(id: answer.id, anchor: .top)
+            } else {
+                position.scrollTo(edge: .bottom)
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            hasLanded = true
+            isFollowing = isAtEnd
+        }
+    }
+
+    private func followToEnd() {
+        isFollowing = true
+        withAnimation { position.scrollTo(edge: .bottom) }
+    }
+
+    private func topSpace(of item: TranscriptItem, isFirst: Bool) -> CGFloat {
+        if isFirst { return 0 }
+        switch item {
+        case .prompt: return 26
+        // Its tap target has room of its own.
+        case .work: return 2
+        case .answer: return 6
+        case .note: return 10
+        }
+    }
+}
+
+private struct ItemView: View {
+    let item: TranscriptItem
+    let open: (Work) -> Void
+
+    var body: some View {
+        switch item {
+        case .prompt(let row): PromptBubble(text: row.text)
+        case .work(let work): WorkLine(work: work) { open(work) }
+        case .answer(let row): MarkdownText(markdown: row.text)
+        case .note(let row): NoteView(row: row)
+        }
     }
 }
 
 private struct PromptBubble: View {
+    private static let foldedLines = 8
+
     let text: String
+    @State private var isOpen = false
+    @Environment(\.colorScheme) private var scheme
+
+    /// About what fits in the folded lines. Exact is not worth measuring for.
+    private var isLong: Bool {
+        text.count > 320 || text.components(separatedBy: "\n").count > Self.foldedLines
+    }
 
     var body: some View {
-        Text(text)
-            .textSelection(.enabled)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, 40)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text)
+                .textSelection(.enabled)
+                .lineLimit(isLong && !isOpen ? Self.foldedLines : nil)
+            if isLong {
+                Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
+                    .font(.footnote.weight(.medium))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.accentColor.opacity(scheme == .dark ? 0.3 : 0.14), in: .rect(cornerRadius: 18))
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 44)
     }
 }
 
-private struct RowView: View {
+private struct NoteView: View {
     let row: Row
 
     var body: some View {
-        switch row.kind {
-        case "prompt":
-            PromptBubble(text: row.text)
-        case "answer":
-            MarkdownText(markdown: row.text)
-        case "tool":
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: toolSymbol)
-                    .foregroundStyle(row.state == "failed" ? .red : .secondary)
-                    .symbolEffect(.pulse, isActive: row.state == "running")
-                Text(row.title ?? "").fontWeight(.medium)
-                Text(row.text).foregroundStyle(.secondary)
+        if row.state == "failed" || row.state == "warning" {
+            let color: Color = row.state == "failed" ? .red : .orange
+            Label {
+                Text(row.text).textSelection(.enabled)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(color)
             }
-            .font(.footnote)
-            .lineLimit(1)
-        default:
+            .font(.subheadline)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color.opacity(0.1), in: .rect(cornerRadius: 12))
+        } else {
             Text(row.text)
                 .font(.footnote)
-                .foregroundStyle(row.state == "failed" ? .red : .secondary)
+                .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         }
-    }
-
-    private var toolSymbol: String {
-        switch row.state {
-        case "running": "circle.dotted"
-        case "failed": "xmark.circle"
-        case "stopped": "stop.circle"
-        default: "checkmark.circle"
-        }
-    }
-}
-
-/// Markdown split into paragraphs, headings and code blocks, with inline styles.
-/// Tables and nested lists show as their source text for now.
-struct MarkdownText: View {
-    let markdown: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(MarkdownBlock.parse(markdown).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .text(let text):
-                    Text(Self.inline(text))
-                case .heading(let text):
-                    Text(Self.inline(text)).font(.headline)
-                case .code(let code):
-                    ScrollView(.horizontal) {
-                        Text(code).font(.footnote.monospaced()).padding(10)
-                    }
-                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 10))
-                }
-            }
-        }
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private static func inline(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-    }
-}
-
-enum MarkdownBlock: Equatable {
-    case text(String)
-    case heading(String)
-    case code(String)
-
-    static func parse(_ markdown: String) -> [MarkdownBlock] {
-        var blocks: [MarkdownBlock] = []
-        var lines: [String] = []
-        var fence: String?
-
-        func flushText() {
-            if !lines.isEmpty { blocks.append(.text(lines.joined(separator: "\n"))) }
-            lines = []
-        }
-
-        for line in markdown.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let open = fence {
-                // Closed by a line of at least as many of the same mark, and nothing else.
-                if trimmed.hasPrefix(open), trimmed.allSatisfy({ $0 == open.first }) {
-                    blocks.append(.code(lines.joined(separator: "\n")))
-                    lines = []
-                    fence = nil
-                } else {
-                    lines.append(line)
-                }
-            } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                flushText()
-                fence = String(trimmed.prefix { $0 == trimmed.first })
-            } else if trimmed.isEmpty {
-                flushText()
-            } else if let heading = trimmed.firstMatch(of: /^#{1,6}\s+(.+)$/) {
-                flushText()
-                blocks.append(.heading(String(heading.1)))
-            } else {
-                lines.append(line)
-            }
-        }
-        // A fence still open is a code block still streaming in.
-        if fence != nil { blocks.append(.code(lines.joined(separator: "\n"))) } else { flushText() }
-        return blocks
     }
 }

@@ -71,13 +71,13 @@ def test_what_is_wrong_with_tailscale_is_said(tailscale, monkeypatch):
     assert tailscale.check(8790).fix_target.startswith("https://")
 
 
-def test_only_pcode_mobile_counts_as_an_answer():
+def test_only_pcode_mobile_counts_as_an_answer(monkeypatch, tmp_path):
     ready, stop, ports = threading.Event(), None, []
 
     async def serve():
         nonlocal stop
         stop = asyncio.Event()
-        async with mobile.listen("secret", 0) as server:
+        async with mobile.listen(mobile.load_token, 0) as server:
             ports.append(server.sockets[0].getsockname()[1])
             loop.append(asyncio.get_running_loop())
             ready.set()
@@ -89,6 +89,9 @@ def test_only_pcode_mobile_counts_as_an_answer():
     ready.wait(10)
     try:
         assert mobile_network.answers(f"ws://127.0.0.1:{ports[0]}")
+        # One with another token is some other Mac's, or a stranger's.
+        monkeypatch.setattr(mobile, "load_token", lambda: "another")
+        assert not mobile_network.answers(f"ws://127.0.0.1:{ports[0]}")
     finally:
         loop[0].call_soon_threadsafe(stop.set)
         thread.join(10)
@@ -124,6 +127,8 @@ def test_on_hands_it_to_launchd_and_off_takes_it_back(home, monkeypatch):
     [plist] = (home / "Library" / "LaunchAgents").glob("*.plist")
     service = plistlib.loads(plist.read_bytes())
     assert service["KeepAlive"] and service["ProgramArguments"][-1].endswith("mobile --service")
+    # Again leaves the one that runs alone.
+    assert mobile_setup.turn_on()["running"] and calls == ["bootout", "bootstrap"]
     # Nothing that anyone can read holds the token.
     token = mobile.load_token()
     assert token not in plist.read_text()
@@ -139,3 +144,40 @@ def test_on_hands_it_to_launchd_and_off_takes_it_back(home, monkeypatch):
     assert mobile_setup.link()["link"] == ""
     mobile_setup.reset()
     assert mobile.load_token() != token
+
+
+def test_on_says_so_when_one_already_runs_in_a_terminal(home, monkeypatch):
+    done = subprocess.CompletedProcess((), 0, "", "")
+    monkeypatch.setattr(mobile_setup, "_launchctl", lambda *arguments: done)
+    monkeypatch.setattr(mobile_network, "answers", lambda url, timeout=3: True)
+    monkeypatch.setattr(mobile_setup.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(Tailscale, "check", lambda self, port: Reach())
+    on = mobile_setup.turn_on()
+    assert "already running" in on["error"] and not on["enabled"]
+
+
+def test_a_reset_cuts_off_a_connected_phone(monkeypatch):
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+    monkeypatch.setattr(mobile, "TOKEN_SECONDS", 0.01)
+    monkeypatch.setattr(mobile, "list_models", lambda: [])
+
+    async def run():
+        old = {"Authorization": f"Bearer {mobile.load_token()}"}
+        async with mobile.listen(mobile.load_token, 0) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            async with connect(url, additional_headers=old) as phone:
+                await phone.recv()
+                mobile.token_path().unlink()
+                async with asyncio.timeout(10):
+                    with pytest.raises(ConnectionClosed):
+                        while True:
+                            await phone.recv()
+            with pytest.raises(InvalidStatus):
+                await connect(url, additional_headers=old)
+            new = {"Authorization": f"Bearer {mobile.load_token()}"}
+            async with connect(url, additional_headers=new):
+                pass
+
+    asyncio.run(run())

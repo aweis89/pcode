@@ -32,9 +32,8 @@ extension Server {
         guard link.scheme == "pcode", link.host() == "connect",
               let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems
         else { return nil }
-        // `+` is a space in what pcode writes, which URLComponents leaves alone.
         func value(_ name: String) -> String {
-            items.first { $0.name == name }?.value?.replacingOccurrences(of: "+", with: " ") ?? ""
+            items.first { $0.name == name }?.value ?? ""
         }
         self.init(name: value("name"), address: value("url"), token: value("token"))
     }
@@ -55,6 +54,8 @@ final class ServerStore {
 
     private(set) var servers: [Server] = []
     private(set) var selected: Server?
+    /// Whether the sheet that adds a computer is open.
+    var isAdding = false
     /// Computers whose token the keychain would not give now, kept for the next launch.
     private var unreadable: [Saved] = []
     private let defaults: UserDefaults

@@ -112,11 +112,22 @@ final class SessionUITests: XCTestCase {
         let stop = app.buttons["Stop"]
         XCTAssertTrue(stop.waitForNonExistence(timeout: 30))
 
-        send("Write a 900 word story about a lighthouse. Use no tools.")
+        send("Write a 2500 word story about a lighthouse. Use no tools.")
         XCTAssertTrue(stop.waitForExistence(timeout: 60))
         // Long enough for some of the story to arrive first.
         Thread.sleep(forTimeInterval: 6)
-        stop.tap()
+        // It follows the text until the reader scrolls away, and again when asked to.
+        let latest = app.buttons["Latest"]
+        XCTAssertFalse(latest.exists)
+        app.swipeDown()
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        attach("scrolled away")
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(latest.exists)
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
+        attach("streaming")
+        if stop.exists { stop.tap() }
         XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 30))
         XCTAssertTrue(stop.waitForNonExistence(timeout: 30))
 

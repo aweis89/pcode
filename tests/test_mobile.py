@@ -99,7 +99,7 @@ def test_a_job_ending_after_its_row_was_trimmed_sends_nothing():
     transcript = Transcript()
     transcript.call(*event(ToolStarted("shell", "old", "c1")))
     transcript.call(*event(ToolStarted("shell", "new", "c2")))
-    assert transcript.trim(1) is True and transcript.trim(1) is False
+    assert transcript.trim(1) is False and len(transcript.rows) == 1
     transcript.take_changed()
     transcript.call(*event(ToolSummary("shell", "old", call_id="c1")))
     transcript.call(*event(ToolSummary("shell", "new", call_id="c2")))
@@ -627,3 +627,49 @@ def test_a_copy_of_a_session_opened_elsewhere_is_not_written_to(tmp_path, host_d
     with pytest.raises(mobile.StartError, match="just opened"):
         asyncio.run(mobile.resume_session(mobile.Found(info=saved.info)))
     assert stopped == ["aaaa1111"]
+
+
+def test_a_turns_last_answer_is_the_one_to_read_and_the_rest_is_progress():
+    transcript = Transcript()
+    records = [
+        {"kind": "turn_started", "prompt": "fix it", "time": "2026-01-01T00:00:00+00:00"},
+        {"kind": "Message", "markdown": "Looking."},
+        {"kind": "ToolStarted", "name": "read_file", "detail": "a.py", "call_id": "c1"},
+        {"kind": "ToolStarted", "name": "shell", "purpose": "running tests", "call_id": "c2"},
+        {"kind": "Message", "markdown": "Fixed."},
+        {"kind": "turn_completed", "time": "2026-01-01T00:01:05+00:00"},
+        {"kind": "turn_started", "prompt": "more"},
+        {"kind": "Message", "markdown": "Cut off here"},
+        {"kind": "turn_started", "prompt": "and now"},
+        {"kind": "Message", "markdown": "Working on it"},
+    ]
+    transcript.load(records)
+    answers = [row for row in transcript.rows if row["kind"] == "answer"]
+    assert [(row["text"], row["final"], row.get("seconds")) for row in answers] == [
+        ("Looking.", False, None),
+        ("Fixed.", True, 65.0),
+        ("Cut off here", True, None),
+        ("Working on it", False, None),
+    ]
+    labels = [row["label"] for row in transcript.rows if row["kind"] == "tool"]
+    assert labels == ["Read a.py", "Running tests"]
+    transcript.call("after_turn", [], {})
+    transcript.call("after_turn", [], {})
+    assert transcript.rows[-1]["final"] is True
+
+
+def test_a_long_turn_loses_its_oldest_steps_and_not_what_was_said():
+    transcript = Transcript()
+    for turn in range(2):
+        transcript.call("turn_started", [f"ask {turn}"], {})
+        for step in range(50):
+            transcript.call(*event(ToolStarted("shell", "ls", f"{turn}-{step}")))
+        transcript.call(*event(Message(f"answer {turn}")))
+        transcript.call("after_turn", [], {})
+    assert transcript.trim(34) is False
+    assert len(transcript.rows) == 34
+    said = [(row["text"], row.get("omitted")) for row in transcript.rows if row["kind"] != "tool"]
+    assert said == [("ask 0", 50), ("answer 0", None), ("ask 1", 20), ("answer 1", None)]
+    # Only then what was said, from the start.
+    assert transcript.trim(2) is True
+    assert [row["text"] for row in transcript.rows] == ["ask 1", "answer 1"]

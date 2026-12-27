@@ -1311,10 +1311,10 @@ final class ProfileStore: ObservableObject {
     }
 
     /// The real `CLIRunner`: `pcode` via the login-shell launch config.
-    nonisolated static func runPcodeCLI(_ args: [String], stdin: Data?) -> CLIOutput {
+    nonisolated static func runPcodeCLI(_ args: [String], stdin: Data?, timeout: TimeInterval = 30) -> CLIOutput {
         WorkspaceMode.awaitLoginShellCache(timeout: 3)
         let launch = WorkspaceMode.launchConfig(args, directory: NSHomeDirectory())
-        return runSubprocess(command: launch.command, env: launch.env, stdin: stdin, timeout: 30)
+        return runSubprocess(command: launch.command, env: launch.env, stdin: stdin, timeout: timeout)
     }
 
     /// The app's environment minus other profiles' credential paths, plus `env`.
