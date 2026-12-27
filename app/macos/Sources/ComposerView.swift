@@ -869,7 +869,7 @@ struct NativeSessionPaneContent: View {
             Image(systemName: icon)
                 .font(.system(size: 9.5 * controlScale, weight: .semibold))
             Text(title)
-                .font(.system(size: 10.5 * controlScale, weight: .semibold))
+                .font(.system(size: Typography.secondarySize * controlScale, weight: .semibold))
                 .lineLimit(1)
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -901,7 +901,7 @@ struct NativeSessionPaneContent: View {
                 .font(.system(size: 10 * scale, weight: .semibold))
             if !iconOnly {
                 Text(labelText)
-                    .font(.system(size: 10.5 * scale, weight: .medium))
+                    .font(.system(size: Typography.secondarySize * scale, weight: .medium))
                     .lineLimit(1)
             }
         }
@@ -953,7 +953,7 @@ struct NativeSessionPaneContent: View {
                     .font(.system(size: 10 * scale, weight: .medium))
                 if !iconOnly {
                     Text("Clear")
-                        .font(.system(size: 10.5 * scale, weight: .medium))
+                        .font(.system(size: Typography.secondarySize * scale, weight: .medium))
                         .lineLimit(1)
                 }
             }
@@ -983,7 +983,7 @@ struct NativeSessionPaneContent: View {
             ? .orange
             : (status.sendModeOnce ? Color(nsColor: theme.accent) : .primary)
         let pill = Text(labelText)
-            .font(.system(size: 10.5 * controlScale, weight: labelText == "steering" ? .regular : .medium))
+            .font(.system(size: Typography.secondarySize * controlScale, weight: labelText == "steering" ? .regular : .medium))
             .foregroundStyle(isInterrupt || status.sendModeOnce ? pillTint : .secondary)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)

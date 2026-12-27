@@ -47,7 +47,8 @@ enum NativeSheetPresenter {
             closeSheet(dismiss, with: picker)
             content = AnyView(NativePickerView(
                 picker: picker, title: title, icon: pickerIcons[title] ?? "list.bullet",
-                sizing: .fill, onClose: { picker.cancel() }
+                sizing: .fill, onClose: { picker.cancel() },
+                rowText: title == OutsideSessions.pickerTitle ? OutsideSessions.rowText : NativePickerView.defaultText
             ).frame(minWidth: 420, minHeight: 300).background(Color(nsColor: .windowBackgroundColor)))
             size = pickerSheetSize
         case .modelPicker(let picker):
@@ -81,7 +82,9 @@ enum NativeSheetPresenter {
     }
 
     /// The header icon for each picker sheet's title.
-    private static let pickerIcons = ["Links": "link", "Copy": "doc.on.doc"]
+    private static let pickerIcons = [
+        "Links": "link", "Copy": "doc.on.doc", OutsideSessions.pickerTitle: "square.and.arrow.down",
+    ]
     private static let pickerSheetSize = NSSize(width: 480, height: 440)
 
     static let sheetIdentifier = NSUserInterfaceItemIdentifier("PCodeNativeCommandSheet")

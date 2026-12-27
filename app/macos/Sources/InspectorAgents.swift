@@ -2291,8 +2291,8 @@ extension InspectorActivityView {
 
     // MARK: - Markdown Report
 
-    /// The transcript typography shrunk to the inspector's dense chrome (about 12pt at the
-    /// default 15pt), still following ⌘+/⌘-.
+    /// The transcript typography shrunk to the inspector's dense chrome (about 13pt at the
+    /// default 16pt), still following ⌘+/⌘-.
     static func reportTypography(_ base: TypographySnapshot) -> TypographySnapshot {
         TypographySnapshot(
             style: base.style,

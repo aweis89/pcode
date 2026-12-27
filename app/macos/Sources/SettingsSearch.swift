@@ -167,7 +167,7 @@ enum SettingsSearch {
                 Entry(.appearance, "appearance.lineWidth", "Line width", in: "Text",
                       ["column", "wrap", "measure", "characters", "prose width"]),
                 Entry(.appearance, "appearance.palette", "Colors", in: "Theme",
-                      ["colours", "palette", "accent", "purple", "violet", "blue", "highlight", "buttons", "spinner"]),
+                      ["colours", "palette", "accent", "purple", "violet", "adaptive", "ember", "blue", "highlight", "buttons", "spinner"]),
                 Entry(.appearance, "appearance.matchesModel", "Match model", in: "Theme",
                       ["claude", "gpt", "gemini", "grok", "per model", "palette", "colors", "automatic", "logo"]),
                 Entry(.appearance, "appearance.windowAppearance", "Appearance", in: "Theme",

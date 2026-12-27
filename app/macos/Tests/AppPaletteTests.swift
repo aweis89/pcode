@@ -79,7 +79,7 @@ struct AppPaletteTests {
         let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: file))
         #expect(catalog.colors.count == 2)
         for entry in catalog.colors {
-            let accent = try rgb(AppPalette.violet.color(.accent), dark: entry.appearances != nil)
+            let accent = try rgb(AppPalette.adaptive.color(.accent), dark: entry.appearances != nil)
             for (name, value) in [
                 ("red", accent.redComponent), ("green", accent.greenComponent), ("blue", accent.blueComponent),
             ] {
@@ -151,12 +151,14 @@ struct AppPaletteTests {
         let scratch = ScratchDefaults("palette")
         defer { scratch.remove() }
         let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
-        #expect(typography.palette == .violet)
+        #expect(typography.palette == .adaptive)
         typography.palette = .ember
         #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .ember)
+        typography.palette = .violet
+        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .violet)
         typography.reset()
-        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .violet)
+        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .adaptive)
         scratch.defaults.set("no-such-palette", forKey: "PcodeColorPalette")
-        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .violet)
+        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .adaptive)
     }
 }

@@ -46,12 +46,12 @@ struct DictationBar: View {
             if let startedAt = dictation.startedAt {
                 TimelineView(.periodic(from: startedAt, by: 1)) { context in
                     Text(Self.elapsed(context.date.timeIntervalSince(startedAt)))
-                        .font(.system(size: 10.5 * scale, weight: .medium).monospacedDigit())
+                        .font(.system(size: ComposerToolbarLayout.labelSize * scale, weight: .medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             }
             Text(status)
-                .font(.system(size: 10.5 * scale, weight: .medium))
+                .font(.system(size: ComposerToolbarLayout.labelSize * scale, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -59,7 +59,7 @@ struct DictationBar: View {
             if let onStop { StripStopButton(help: "Stop turn", action: onStop) }
             Button("Cancel") { Dictation.shared.cancel() }
                 .buttonStyle(.plain)
-                .font(.system(size: 10.5 * scale, weight: .medium))
+                .font(.system(size: ComposerToolbarLayout.labelSize * scale, weight: .medium))
                 .foregroundStyle(.secondary)
                 .help("Cancel dictation and restore the draft (Esc)")
             Button {
