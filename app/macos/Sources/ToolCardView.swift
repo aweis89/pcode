@@ -710,8 +710,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
         let picturesWidth = isExpanded || call.picture.isEmpty ? 0 : RowPictures.width(count: 1)
         let textX = header.textX
-        // Reserve controls on rows with a visible clock or resting metadata so hovering never moves either.
-        let reserveControls: CGFloat = (lastHovered || durationWidth != nil || restingMeta != nil) ? controlsWidth : 0
+        let reserveControls = header.reservedControlsWidth(
+            controlsWidth, hasTrailing: durationWidth != nil || restingMeta != nil, hovered: lastHovered)
         // Metadata gives way before the row's text does: it narrows (a model name truncates),
         // then falls back to its shorter resting tag (e.g. "exit 2"), then goes, once the text
         // would be left less than `minCollapsedTextWidth`.
@@ -1503,7 +1503,8 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         let textWidth = header.maxTextWidth(
             rowWidth: width - picturesWidth,
             durationWidth: durationWidth,
-            controlsWidth: lastHovered || durationWidth != nil ? controlsWidth : 0)
+            controlsWidth: header.reservedControlsWidth(
+                controlsWidth, hasTrailing: durationWidth != nil, hovered: lastHovered))
         let measuredHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let windowRowCount = payload.windowEntries.count

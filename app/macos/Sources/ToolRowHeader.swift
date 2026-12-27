@@ -253,6 +253,14 @@ enum ToolRowHeader {
         return controlGap + CGFloat(count) * controlSize + CGFloat(count - 1) * controlGap
     }
 
+    /// What a row keeps clear for its controls. A row with trailing text always keeps at least
+    /// one control's room, even with no control to show, so stacked rows' trailing text ends
+    /// on one edge and hovering never moves it. Without any, only a hovered row makes room.
+    static func reservedControlsWidth(_ controlsWidth: CGFloat, hasTrailing: Bool, hovered: Bool) -> CGFloat {
+        if hasTrailing { return max(controlsWidth, self.controlsWidth(count: 1)) }
+        return hovered ? controlsWidth : 0
+    }
+
     /// Width of the clock's slot in a row that also shows metadata: the clock's own, or the
     /// standard slot when that is wider (or the row has no clock yet).
     static func clockSlotWidth(_ text: String?) -> CGFloat {

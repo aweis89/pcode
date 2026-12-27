@@ -355,7 +355,8 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         let maxTextWidth = header.maxTextWidth(
             rowWidth: width,
             durationWidth: durationWidth,
-            controlsWidth: (isExpanded || lastHovered || durationWidth != nil) ? controlsWidth : 0)
+            controlsWidth: header.reservedControlsWidth(
+                controlsWidth, hasTrailing: durationWidth != nil, hovered: isExpanded || lastHovered))
 
         let headerTextHeight = headerText.configure(attributedText: headerAttr, width: maxTextWidth)
         headerText.frame = CGRect(

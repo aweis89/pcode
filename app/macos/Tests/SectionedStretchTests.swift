@@ -682,6 +682,7 @@ extension TranscriptTests {
         let targetMetaRoom = ceil((restingWidth + fullWidth) * 0.5)
         let baseOverhead = header.textX + ToolCardView.minCollapsedTextWidth
             + header.durationGap + clockWidth + header.hugTrailingPad + header.trailingInset
+            + header.controlsWidth(count: 1)
         let narrowWidth = baseOverhead + targetMetaRoom
 
         let card = ToolCardView(frame: .zero)

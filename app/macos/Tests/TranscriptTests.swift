@@ -6950,7 +6950,8 @@ struct TranscriptTests {
         #expect(card.metaLabel.frame.minX >= card.textView.frame.maxX)
         #expect(card.elapsedLabel.frame.width == ToolRowHeader.clockSlotWidth("1.4s"))
         #expect(card.elapsedLabel.frame.width > ToolRowHeader.durationWidth("1.4s"))
-        #expect(abs(card.hugRect.maxX - (width - ToolRowHeader.trailingInset)) <= 1)
+        let trailingRoom = ToolRowHeader.trailingInset + ToolRowHeader.controlsWidth(count: 1)
+        #expect(abs(card.hugRect.maxX - (width - trailingRoom)) <= 1)
         #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + ToolRowHeader.hugTrailingPad)) < 0.5)
         // The chevron sits on the prose's left edge; the text follows a step in.
         #expect(card.textView.frame.minX == ToolRowHeader.textX)
@@ -7147,6 +7148,39 @@ struct TranscriptTests {
         #expect(card.tapButton.accessibilityLabel()?.contains("3 shells") == true)
     }
 
+    @Test @MainActor func trailingTextEndsOnOneEdgeWithOrWithoutAnInspectButton() {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let snap = Typography.shared.snapshot
+        let call = PeekToolCall(
+            id: 1, name: "grep", detail: "needle", failed: false, elapsedSeconds: 12, command: "")
+        let entries = (0..<2).map { ToolGroupEntry(id: "call-\($0)", content: .tool(call), depth: 0) }
+        let payload = ToolGroupPayload(entries: entries, isExpanded: false)
+        func groupEdge(_ onInspect: (() -> Void)?) -> CGFloat {
+            let card = ToolGroupCardView()
+            _ = card.configure(
+                payload: payload,
+                attributedText: ToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme),
+                width: 600, lineHeight: ToolGroupCardView.lineHeight(snap), theme: theme,
+                selectedRange: nil, onToggle: {}, onInspect: onInspect)
+            #expect(!card.elapsedLabel.isHidden)
+            return card.elapsedLabel.frame.maxX
+        }
+        func toolEdge(_ onInspect: (() -> Void)?) -> CGFloat {
+            let card = ToolCardView()
+            _ = card.configure(
+                call: call, isExpanded: false,
+                attributedText: ToolCardView.attributedText(
+                    for: call, isExpanded: false, typography: snap, theme: theme),
+                width: 600, theme: theme, selectedRange: nil, onToggle: {}, onInspect: onInspect)
+            #expect(!card.elapsedLabel.isHidden)
+            return card.elapsedLabel.frame.maxX
+        }
+        let edge = groupEdge({})
+        #expect(groupEdge(nil) == edge)
+        #expect(toolEdge({}) == edge)
+        #expect(toolEdge(nil) == edge)
+    }
+
     @Test @MainActor func disclosureHeaderTogglesOnlyOnStillSingleClick() {
         let start = NSPoint(x: 10, y: 10)
         #expect(DisclosureHeaderButton.isToggleClick(from: start, to: NSPoint(x: 12, y: 11), clickCount: 1))
@@ -7173,7 +7207,8 @@ struct TranscriptTests {
         #expect(card.headerTapButton.frame == card.hugRect)
         #expect(card.headerTapButton.frame.minX < card.glyphView.frame.minX)
         #expect(card.headerTapButton.frame.maxX > card.elapsedLabel.frame.maxX)
-        #expect(card.headerTapButton.frame.maxX == 400 - ToolRowHeader.trailingInset)
+        #expect(card.headerTapButton.frame.maxX
+            == 400 - ToolRowHeader.trailingInset - ToolRowHeader.controlsWidth(count: 1))
         #expect(card.headerTapButton.accessibilityLabel()?.hasPrefix("Expand") == true)
         // Outside a window the press reports false, but it still fires the action.
         _ = card.headerTapButton.accessibilityPerformPress()
