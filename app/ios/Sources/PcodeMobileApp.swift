@@ -52,7 +52,9 @@ struct ConnectView: View {
                 Section {
                     TextField("Address", text: $address)
                         .keyboardType(.URL)
-                    SecureField("Token", text: $token)
+                    // Not a SecureField: iOS offers to save what is typed in one to
+                    // Passwords, which syncs, and the token must stay on this phone.
+                    TextField("Token", text: $token)
                 } footer: {
                     Text("Run `pcode mobile` on your Mac. It prints the address and where the token is.")
                 }
