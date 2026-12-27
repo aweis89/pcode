@@ -77,6 +77,7 @@ struct MachinesView: View {
 
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -91,9 +92,10 @@ struct MachinesView: View {
                         }
                         .swipeActions {
                             Button("Remove", systemImage: "trash", role: .destructive) {
+                                // The one in use takes the screen under this sheet with it.
+                                if store.selected?.id == server.id { store.isShowingComputers = false }
                                 store.remove(server)
                                 gateway.machines.forget(server.id)
-                                if store.servers.isEmpty { store.isShowingComputers = false }
                             }
                         }
                     }
@@ -118,6 +120,9 @@ struct MachinesView: View {
                     await checkAll()
                     try? await Task.sleep(for: .seconds(Self.checkSeconds))
                 }
+            }
+            .onChange(of: scenePhase) {
+                if scenePhase == .active { Task { await checkAll() } }
             }
             .onDisappear { gateway.machines.forgetChecks() }
             .sheet(isPresented: Binding { store.isAdding } set: { store.isAdding = $0 }) {

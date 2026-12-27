@@ -62,6 +62,8 @@ final class Machines {
     /// Those being asked now.
     private(set) var asking: Set<UUID> = []
     private let defaults: UserDefaults
+    /// Changes when the results so far are dropped, and with them those still to come.
+    private var round = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -82,9 +84,10 @@ final class Machines {
 
     func check(_ server: Server) async {
         await asking(server.id) {
+            let asked = round
             let (check, milliseconds) = await Self.ask(server)
-            // The sheet closed meanwhile.
-            guard !Task.isCancelled else { return }
+            // The sheet closed meanwhile, or the computer was removed.
+            guard !Task.isCancelled, asked == round else { return }
             checks[server.id] = check
             if check == .answered { heard(from: server.id, after: milliseconds) }
         }
@@ -99,11 +102,13 @@ final class Machines {
 
     /// Nothing is checked in the background, so an old result says nothing.
     func forgetChecks() {
+        round += 1
         checks = [:]
         latency = [:]
     }
 
     func forget(_ id: UUID) {
+        round += 1
         lastSeen[id] = nil
         latency[id] = nil
         checks[id] = nil
@@ -169,7 +174,10 @@ enum NoAnswer {
         It may be asleep or offline. Wake it, and check that Tailscale is on there and on this phone.
         """
     static let notPcode = "Pcode isn't answering there. On that Mac, turn on Phone access in Pcode's Settings, under Phone."
-    static let other = "Check that it is awake, and that Tailscale is on there and on this phone."
+    static let other = """
+        Check that it is awake, that Tailscale is on there and on this phone, and that Phone \
+        access is on in its Pcode Settings.
+        """
 
     static func reason(for error: Error) -> String {
         switch (error as? URLError)?.code {
@@ -177,7 +185,7 @@ enum NoAnswer {
         case .cannotFindHost, .dnsLookupFailed: "This phone can't find it. Turn on Tailscale on this phone."
         case .notConnectedToInternet, .dataNotAllowed: "This phone is offline."
         // Something at its address refused, so the computer itself is up.
-        case .cannotConnectToHost, .networkConnectionLost, .badServerResponse: notPcode
+        case .cannotConnectToHost, .badServerResponse: notPcode
         default: other
         }
     }

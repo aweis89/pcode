@@ -29,9 +29,10 @@ final class Gateway {
     static let version = 2
 
     /// How often to make sure the computer is still there, and how long it may take to
-    /// answer. Not less: an answer waits behind a long conversation still coming in.
+    /// answer: longer while a conversation is coming in, which the answer waits behind.
     private static let pingSeconds = 10.0
     private static let answerSeconds = 15.0
+    private static let loadingSeconds = 60.0
     /// The most to wait between tries.
     private static let retrySeconds = 15.0
 
@@ -280,11 +281,13 @@ final class Gateway {
     private func pingSocket() async {
         guard let socket, let server else { return }
         let start = ContinuousClock.now
+        let isLoading = !isListCurrent || (transcript != nil && !isTranscriptCurrent)
+        let deadline = isLoading ? Self.loadingSeconds : Self.answerSeconds
         let answered = await withCheckedContinuation { continuation in
             let once = Once(continuation)
             socket.sendPing { once.resume($0 == nil) }
             Task {
-                try? await Task.sleep(for: .seconds(Self.answerSeconds))
+                try? await Task.sleep(for: .seconds(deadline))
                 once.resume(false)
             }
         }

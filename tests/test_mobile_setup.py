@@ -160,6 +160,7 @@ def test_status_says_whether_a_phone_is_connected_and_when_one_last_was(monkeypa
     from websockets.asyncio.client import connect
 
     monkeypatch.setattr(mobile, "list_models", lambda: [])
+    monkeypatch.setattr(mobile, "SEEN_SECONDS", 0.01)
     assert mobile.phones() == {"connected": 0, "last_seen": 0.0}
 
     async def until(connected):
@@ -173,6 +174,10 @@ def test_status_says_whether_a_phone_is_connected_and_when_one_last_was(monkeypa
             headers = {"Authorization": f"Bearer {mobile.load_token()}"}
             async with connect(url, additional_headers=headers):
                 await until(1)
+                mobile.record_phones(0)
+                noting = asyncio.create_task(mobile._note_phones(server))
+                await until(1)  # Noted again while it stays.
+                noting.cancel()
                 assert mobile_setup._state(running=True)["phones"] == 1
                 # A count left by a server that was killed.
                 assert mobile_setup._state(running=False)["phones"] == 0

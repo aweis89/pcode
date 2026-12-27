@@ -105,6 +105,10 @@ TOKEN_SECONDS = 1.0
 START_SECONDS = 300.0
 # Switching to a model builds its agent, which can mean a first import of its SDK.
 TUNE_SECONDS = 60.0
+# How often a phone that stays connected is noted as seen.
+SEEN_SECONDS = 60.0
+# A phone answers a ping only after what was sent before it, which can be a long conversation.
+PONG_SECONDS = 60.0
 
 
 def token_path() -> Path:
@@ -769,7 +773,7 @@ async def listen(
             on_phones(connected)
 
     # `origins=[None]` refuses web pages: a browser always says where it is from.
-    options = {"process_request": authorize, "origins": [None]}
+    options = {"process_request": authorize, "origins": [None], "ping_timeout": PONG_SECONDS}
     try:
         async with serve(handle, "127.0.0.1", port, **options) as server:
             watching = asyncio.create_task(_drop_old_phones(server, current))
@@ -795,6 +799,14 @@ async def _drop_old_phones(server, token: Callable[[], str]) -> None:
             await asyncio.gather(*(phone.close() for phone in server.connections))
 
 
+async def _note_phones(server) -> None:
+    """Keep the time right for when this is killed with a phone connected."""
+    while True:
+        await asyncio.sleep(SEEN_SECONDS)
+        if server.connections:
+            record_phones(len(server.connections))
+
+
 def computer_name() -> str:
     """What the user calls this Mac."""
     try:
@@ -810,9 +822,13 @@ def computer_name() -> str:
 async def _serve(port: int, service: bool = False) -> None:
     keeper = _Keeper()
     load_token()
-    async with listen(load_token, port, keeper, record_phones) as server:
-        # A server that was killed left its count behind.
-        record_phones(0, seen=False)
+    # Settings shows the service's phones, not those of one run beside it on another port.
+    note = record_phones if port == DEFAULT_PORT else lambda connected: None
+    async with listen(load_token, port, keeper, note) as server:
+        if port == DEFAULT_PORT:
+            # A server that was killed left its count behind.
+            record_phones(0, seen=False)
+            noting = asyncio.create_task(_note_phones(server))  # noqa: F841 (kept alive)
         print(f"Serving pcode sessions on ws://127.0.0.1:{port}")
         print(f"The app's token is in {token_path()}", flush=True)
         if not service:

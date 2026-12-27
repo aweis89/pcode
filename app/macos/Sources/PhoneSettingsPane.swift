@@ -72,6 +72,18 @@ final class PhoneAccessStore: ObservableObject {
         read(output)
     }
 
+    /// Look again without being asked to. What the last action said went wrong stays: a
+    /// plain status doesn't know it.
+    func poll() async {
+        guard running == nil, let output = await perform("status"),
+              var now = Self.decode(PhoneAccess.self, from: output) else { return }
+        if let access, !access.reach.ready, !now.reach.ready,
+           (access.enabled, access.running) == (now.enabled, now.running) {
+            now.reach = access.reach
+        }
+        access = now
+    }
+
     func setEnabled(_ on: Bool) async {
         link = nil
         guard let output = await perform(on ? "on" : "off") else { return }
@@ -168,9 +180,15 @@ struct PhoneSettingsPane: View {
         .formStyle(.grouped)
         .task {
             // Phones come and go while it is open.
+            await store.refresh()
             while !Task.isCancelled {
-                await store.refresh()
                 try? await Task.sleep(for: .seconds(5))
+                // A closed Settings window is only hidden, and this goes on.
+                if SettingsController.shared.window?.isVisible == true {
+                    await store.poll()
+                } else {
+                    store.hideCode()
+                }
             }
         }
         // Back from the app that was to be turned on.

@@ -19,7 +19,7 @@ struct SessionListView: View {
                         Section(group.title) {
                             ForEach(sessions) { session in
                                 NavigationLink(value: session.id) {
-                                    SessionRow(session: session, group: group, isLive: !isOffline)
+                                    SessionRow(session: session, group: group, isLive: gateway.isListCurrent)
                                 }
                                 .accessibilityIdentifier("session")
                             }
@@ -33,12 +33,12 @@ struct SessionListView: View {
             .overlay {
                 if gateway.sessions.isEmpty {
                     switch gateway.status {
-                    case .connected:
+                    case .connected where gateway.isListCurrent:
                         ContentUnavailableView(
                             "No sessions yet", systemImage: "terminal",
                             description: Text(gateway.projects.isEmpty
                                 ? "Start one in pcode on your Mac." : "Start one with the pencil above."))
-                    case .connecting, .disconnected:
+                    case .connecting, .disconnected, .connected:
                         ProgressView("Connecting")
                     case .failed:
                         EmptyView()
@@ -129,6 +129,7 @@ private struct SessionRow: View {
         }
         .padding(.vertical, 2)
         .opacity(isLive ? 1 : 0.55)
+        .animation(.easeInOut(duration: 0.25), value: isLive)
         .accessibilityElement(children: .combine)
     }
 }
