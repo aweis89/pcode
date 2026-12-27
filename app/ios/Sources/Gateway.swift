@@ -8,7 +8,15 @@ final class Gateway {
         case disconnected
         case connecting
         case connected
-        case failed(String)
+        case failed(Problem)
+    }
+
+    enum Problem: Equatable {
+        /// It was connected until just now.
+        case lost
+        case unreachable(String)
+        case refused
+        case incompatible
     }
 
     /// How a request went: `error` is nil once the Mac did it.
@@ -20,7 +28,19 @@ final class Gateway {
     /// `VERSION` in `src/pcode/mobile.py`.
     static let version = 2
 
+    /// How often to make sure the computer is still there, and how long it may take to
+    /// answer: longer while a conversation is coming in, which the answer waits behind.
+    private static let pingSeconds = 10.0
+    private static let answerSeconds = 15.0
+    private static let loadingSeconds = 60.0
+    /// The most to wait between tries.
+    private static let retrySeconds = 15.0
+
+    let machines: Machines
     private(set) var status = Status.disconnected
+    /// Whether this connection has sent its session list, and the open conversation.
+    private(set) var isListCurrent = false
+    private(set) var isTranscriptCurrent = false
     private(set) var sessions: [Session] = []
     /// Where a session can start. Empty for a pcode too old to start one from here.
     private(set) var projects: [Project] = []
@@ -38,18 +58,62 @@ final class Gateway {
 
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
+    private var server: Server?
+    /// The socket was closed here, as nothing came back.
+    private var wentSilent = false
     /// Requests the Mac has not answered yet, by tag.
     private var waiting: [String: CheckedContinuation<Reply, Never>] = [:]
+
+    init(machines: Machines = Machines()) {
+        self.machines = machines
+    }
 
     /// Connect, and keep reconnecting until `disconnect`.
     func connect(to server: Server) {
         disconnect()
+        self.server = server
         connection = Task { [weak self] in
+            var wait = 2.0
             while !Task.isCancelled {
-                let retry = await self?.run(server) ?? false
-                guard retry else { return }
-                try? await Task.sleep(for: .seconds(2))
+                guard await self?.run(server) ?? false else { return }
+                if self?.status == .failed(.lost) { wait = 2 }
+                try? await Task.sleep(for: .seconds(wait))
+                wait = min(wait * 2, Self.retrySeconds)
             }
+        }
+    }
+
+    /// Try again now, and not when the wait is over.
+    func retry() {
+        // Not while suspended, nor over a try that has only begun.
+        guard let server, case .failed = status else { return }
+        let before = status
+        connect(to: server)
+        // Until it worked, keep saying what went wrong.
+        status = before
+    }
+
+    /// Ask a computer whether it is there: over the connection to the one in use, which is
+    /// made anew if nothing comes back.
+    func ping(_ server: Server) async {
+        guard server.id == self.server?.id else { return await machines.check(server) }
+        if status == .connected {
+            await machines.asking(server.id) { await pingSocket() }
+        } else {
+            retry()
+            await machines.check(server)
+        }
+    }
+
+    func state(of server: Server) -> MachineState {
+        guard server.id == self.server?.id else { return machines.state(of: server.id) }
+        switch status {
+        case .connected: return isListCurrent ? .connected : .updating
+        case .connecting, .disconnected: return .connecting
+        case .failed(.lost): return .reconnecting
+        case .failed(.unreachable(let reason)): return .unreachable(reason)
+        case .failed(.refused): return .refused
+        case .failed(.incompatible): return .incompatible
         }
     }
 
@@ -59,7 +123,7 @@ final class Gateway {
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         status = .disconnected
-        dropWaiting()
+        dropped()
     }
 
     /// Disconnect, and drop what this Mac sent: the next server may be another one.
@@ -74,6 +138,7 @@ final class Gateway {
 
     func open(_ session: String) {
         if transcript?.session != session { transcript = Transcript(session: session) }
+        isTranscriptCurrent = false
         markRead(session)
         send(["type": "open", "session": session])
     }
@@ -146,7 +211,9 @@ final class Gateway {
         }
     }
 
-    private func dropWaiting() {
+    private func dropped() {
+        isListCurrent = false
+        isTranscriptCurrent = false
         let dropped = waiting.values
         waiting = [:]
         for continuation in dropped {
@@ -165,8 +232,21 @@ final class Gateway {
         // A long conversation arrives as one message; the default limit is 1 MB.
         socket.maximumMessageSize = 64 * 1024 * 1024
         self.socket = socket
+        wentSilent = false
         socket.resume()
-        defer { socket.cancel(with: .goingAway, reason: nil) }
+        let watch = Task { [weak self] in
+            // A computer that is asleep doesn't refuse, and the system would wait a minute.
+            try? await Task.sleep(for: .seconds(Self.answerSeconds))
+            while !Task.isCancelled, let self, self.socket === socket {
+                guard status == .connected else { return giveUp(on: socket) }
+                await pingSocket()
+                try? await Task.sleep(for: .seconds(Self.pingSeconds))
+            }
+        }
+        defer {
+            watch.cancel()
+            socket.cancel(with: .goingAway, reason: nil)
+        }
         do {
             while true {
                 let message = try await socket.receive()
@@ -178,9 +258,44 @@ final class Gateway {
         } catch {
             guard !Task.isCancelled else { return false }
             let refused = (socket.response as? HTTPURLResponse)?.statusCode == 401
-            status = .failed(refused ? "The Mac refused this token." : error.localizedDescription)
-            dropWaiting()
+            if refused {
+                status = .failed(.refused)
+            } else if status == .connected {
+                status = .failed(.lost)
+            } else {
+                status = .failed(.unreachable(wentSilent ? NoAnswer.silent : NoAnswer.reason(for: error)))
+            }
+            dropped()
             return !refused
+        }
+    }
+
+    private func giveUp(on socket: URLSessionWebSocketTask) {
+        guard self.socket === socket else { return }
+        wentSilent = true
+        // `receive` ends with it, which reports it and reconnects.
+        socket.cancel(with: .goingAway, reason: nil)
+    }
+
+    /// An open socket proves nothing: it stays open when the computer goes to sleep.
+    private func pingSocket() async {
+        guard let socket, let server else { return }
+        let start = ContinuousClock.now
+        let isLoading = !isListCurrent || (transcript != nil && !isTranscriptCurrent)
+        let deadline = isLoading ? Self.loadingSeconds : Self.answerSeconds
+        let answered = await withCheckedContinuation { continuation in
+            let once = Once(continuation)
+            socket.sendPing { once.resume($0 == nil) }
+            Task {
+                try? await Task.sleep(for: .seconds(deadline))
+                once.resume(false)
+            }
+        }
+        guard self.socket === socket else { return }
+        if answered {
+            machines.heard(from: server.id, after: Machines.milliseconds(since: start))
+        } else {
+            giveUp(on: socket)
         }
     }
 
@@ -188,14 +303,16 @@ final class Gateway {
         switch message {
         case .hello(let version):
             guard version == Self.version else {
-                status = .failed("This app and the Mac's pcode are too far apart. Update both.")
+                status = .failed(.incompatible)
                 return false
             }
             status = .connected
+            if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.
             if let session = transcript?.session { open(session) }
         case .sessions(let sessions):
             self.sessions = sessions
+            isListCurrent = true
             // One opened as it started went by its host, and now has an ID of its own.
             for session in sessions {
                 guard let host = session.host, host != session.id else { continue }
@@ -215,6 +332,11 @@ final class Gateway {
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil))
         default:
+            if case .transcript(let session, _, _) = message, session == transcript?.session {
+                isTranscriptCurrent = true
+            } else if case .ended(let session, _) = message, session == transcript?.session {
+                isTranscriptCurrent = true
+            }
             transcript?.apply(message)
         }
         return true
@@ -225,5 +347,22 @@ final class Gateway {
               let data = try? JSONEncoder().encode(message) else { return }
         // A failed send also ends `receive`, which reports it and reconnects.
         socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
+    }
+}
+
+/// Resumes a continuation the first time only: a ping's answer and its deadline race, and
+/// closing the socket can report a ping twice.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+
+    func resume(_ value: Bool) {
+        let waiting = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        waiting?.resume(returning: value)
     }
 }

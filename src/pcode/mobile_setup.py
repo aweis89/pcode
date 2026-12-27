@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from pcode import mobile_network
-from pcode.mobile import DEFAULT_PORT, computer_name, load_token, token_path
+from pcode.mobile import DEFAULT_PORT, computer_name, load_token, phones, token_path
 
 LABEL = "com.pcode.mobile"
 # How long `on` waits for the service to answer.
@@ -65,11 +65,14 @@ def _local() -> str:
 
 
 def _state(running: bool) -> dict:
+    seen = phones()
     return {
         "enabled": _plist_path().exists(),
         "running": running,
         "network": mobile_network.current().name,
         "reach": mobile_network.Reach().as_dict(),
+        "phones": seen["connected"] if running else 0,
+        "phone_last_seen": seen["last_seen"],
         "error": "",
     }
 

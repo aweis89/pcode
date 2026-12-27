@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 
 @main
@@ -22,6 +23,7 @@ struct PcodeMobileApp: App {
             .onOpenURL { link in
                 // The sheet that says to scan a code would hide the question.
                 store.isAdding = false
+                store.isShowingComputers = false
                 Task {
                     try? await Task.sleep(for: .seconds(0.6))
                     offered = Server(link: link)
@@ -46,6 +48,10 @@ struct PcodeMobileApp: App {
                 gateway.forget()
                 reconnect()
             }
+            // Tailscale came on, or there is Wi-Fi again: no need to wait for the next try.
+            .task {
+                for await path in NWPathMonitor() where path.status == .satisfied { gateway.retry() }
+            }
             // iOS drops the socket of a suspended app, so start afresh on return.
             .onChange(of: scenePhase) {
                 if scenePhase == .background {
@@ -65,6 +71,7 @@ struct PcodeMobileApp: App {
 /// Asks for a computer's address and token: the first one, or another in a sheet.
 struct ConnectView: View {
     var onCancel: (() -> Void)?
+    var onAdd: (() -> Void)?
 
     @Environment(ServerStore.self) private var store
     @State private var name = ""
@@ -96,7 +103,7 @@ struct ConnectView: View {
                 .autocorrectionDisabled()
                 Button("Connect") {
                     guard let server else { return }
-                    if store.add(server) { onCancel?() } else { saveFailed = true }
+                    if store.add(server) { onAdd?() } else { saveFailed = true }
                 }
                 .disabled(server == nil)
             }

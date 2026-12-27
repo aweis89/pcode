@@ -56,6 +56,8 @@ final class ServerStore {
     private(set) var selected: Server?
     /// Whether the sheet that adds a computer is open.
     var isAdding = false
+    /// Whether the sheet that lists the computers is open.
+    var isShowingComputers = false
     /// Computers whose token the keychain would not give now, kept for the next launch.
     private var unreadable: [Saved] = []
     private let defaults: UserDefaults

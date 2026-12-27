@@ -202,6 +202,55 @@ struct ModelsTests {
         }
     }
 
+    @Test func onlyAComputerThatKnowsTheTokenIsAvailable() {
+        // As `proof("secret", "abc")` in mobile_network.py says it.
+        let proof = "523892e247254cf47848b5be211c0df1944fb4fbfec87c46524a723ba144cbd2"
+        #expect(Machines.proof(of: "secret", for: "abc") == proof)
+        let refusal = "Wrong or missing token."
+        #expect(Machines.read("\(refusal) \(proof)\n", to: "abc", token: "secret") == .answered)
+        #expect(Machines.read("\(refusal) \(proof)\n", to: "abc", token: "old") == .refused)
+        #expect(Machines.read("<html>", to: "abc", token: "secret") == .failed(NoAnswer.notPcode))
+    }
+
+    @MainActor @Test func whenAComputerWasSeenIsRemembered() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let id = UUID(), then = Date(timeIntervalSince1970: 1000)
+        let machines = Machines(defaults: defaults)
+        #expect(machines.state(of: id) == .unknown)
+        machines.heard(from: id, after: 12, at: then)
+        let next = Machines(defaults: defaults)
+        #expect(next.lastSeen[id] == then && next.latency[id] == nil)
+        next.forget(id)
+        #expect(Machines(defaults: defaults).lastSeen.isEmpty)
+        #expect(LastSeen.text(nil, now: then) == "Not seen yet")
+        #expect(LastSeen.text(then, now: then + 59) == "Last seen just now")
+        #expect(LastSeen.text(then, now: then + 300).contains("5 min"))
+    }
+
+    @MainActor @Test func nothingIsGreenBeforeItAnswers() async throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gateway = Gateway(machines: Machines(defaults: defaults))
+        let gone = try #require(Server(address: "ws://127.0.0.1:9", token: "t"))
+        gateway.connect(to: gone)
+        #expect(gateway.state(of: gone) == .connecting)
+        while gateway.status == .connecting || gateway.status == .disconnected {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(gateway.state(of: gone) == .unreachable(NoAnswer.notPcode))
+        gateway.retry()
+        #expect(gateway.state(of: gone) == .unreachable(NoAnswer.notPcode))
+        gateway.disconnect()
+        // One it is not connected to is only ever checked.
+        let other = try #require(Server(address: "ws://127.0.0.1:9", token: "t"))
+        await gateway.ping(other)
+        #expect(gateway.state(of: other) == .unreachable(NoAnswer.notPcode))
+        #expect(gateway.machines.lastSeen.isEmpty)
+    }
+
     @Test func aStartedSessionsAnswerHasItsID() throws {
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "session": "s"}"#)
             == .done(tag: "t", error: "", session: "s"))
