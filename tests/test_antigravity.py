@@ -450,6 +450,30 @@ def test_a_session_that_cannot_resume_is_replayed(fake_agy, tmp_path):
     assert "[User]\none" in prompts(fake_agy)[-1][0]["text"]
 
 
+@pytest.mark.parametrize(
+    ("output", "said"),
+    [("short", None), ("x" * 150_000, "its older tool output was cut")],
+)
+def test_a_history_trimmed_to_fit_is_said_so(fake_agy, tmp_path, monkeypatch, output, said):
+    told = []
+    monkeypatch.setattr("pcode.claude_notices.tell", told.append)
+    earlier = []
+    for number in range(60):
+        call = f"call-{number}"
+        earlier += [
+            ModelRequest(parts=[UserPromptPart(f"prompt {number}")]),
+            ModelResponse(parts=[ToolCallPart("shell", {"command": "ls"}, call)]),
+            ModelRequest(parts=[ToolReturnPart("shell", output, call)]),
+            ModelResponse(parts=[TextPart("ok")]),
+        ]
+    run(agent_for(AcpModel("fake-neon"), tmp_path).run("two", message_history=earlier))
+    if said is None:
+        assert told == []
+    else:
+        (text,) = told
+        assert said in text and "Antigravity" in text
+
+
 def test_an_unknown_model_names_the_offered_ones(fake_agy, tmp_path):
     with pytest.raises(
         AcpError, match="Models this account offers: fake-neon, fake-flash, fake-fixed"

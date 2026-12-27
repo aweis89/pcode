@@ -128,6 +128,23 @@ Sessions running in a [background host](#background-sessions) are not copied; `-
 
 Every fork records its origin (`forked from <id>`) and nests under its parent in `/resume` and `/attach`. To branch within a single session instead, use [`/tree`](conversation-tree.md).
 
+### Continuing a session from another tool
+
+`/import` copies a conversation from **Claude Code, Antigravity, Grok Build or Codex** into pcode, so you can carry on with it on any model. It lists this project's sessions (worktrees included), newest first, and copies the one you pick with its prompts, answers and tool calls. The original is only read. In `/resume`, **Ctrl+O** opens the same list, and in a project you haven't used pcode in, a new session says what it finds from Claude Code and Codex.
+
+Images come over as placeholders, thinking is left out, and very long tool outputs are shortened. Sessions pcode made itself are not listed, nor are scripted runs (`claude -p`, `codex exec`).
+
+From a shell:
+
+```sh
+pcode import                    # list this project's sessions
+pcode import claude:SESSION_ID  # copy one; prints how to continue it
+```
+
+**Going back and forth with Claude Code.** `/open-in-claude` continues the conversation in Claude Code: Pcode.app opens it in a terminal tab, and a terminal shows the command to run. The last answer has to come from a `claude:` model, unless you just imported the session from Claude Code. When you come back, pcode says if there are new turns, and `/catch-up` adds them. If you had also carried on in pcode meanwhile, they go on a branch of their own in [`/tree`](conversation-tree.md), so nothing is mixed or lost.
+
+`/catch-up` also works for sessions imported from the other tools. Only the conversation moves: Claude Code won't have pcode's own tools, sub-agents or plan. Take turns rather than running both at once, since they would be editing the same files.
+
 ### When the workspace was deleted
 
 If a session's worktree was removed externally, `--continue` falls back to `-C DIR` or the repo's main checkout (and `/resume` stays in the current workspace). Only a session whose repository is gone is refused. If a workspace is deleted mid-session, the next tool call stops with an error; quit and resume elsewhere.

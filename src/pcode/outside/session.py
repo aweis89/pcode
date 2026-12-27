@@ -95,7 +95,8 @@ class OutsideSessions:
         if turns and self.link == shared:
             self._told = True
             self.controller.view.note(
-                f"{turn_count(len(turns))} in {LABELS[shared['tool']]}. /catch-up brings them here."
+                f"{turn_count(len(turns))} in {LABELS[shared['tool']]}. "
+                f"/catch-up brings {'it' if len(turns) == 1 else 'them'} here."
             )
 
     async def catch_up(self, argument: str) -> None:

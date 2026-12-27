@@ -72,6 +72,7 @@ from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
+from pcode import claude_notices
 from pcode.acp_backend import AcpBackend
 from pcode.outside.own import record as record_own
 from pcode.review_policy import known_instruction
@@ -1789,7 +1790,23 @@ class AcpModel(Model):
             )
             if text:
                 blocks = [{"type": "text", "text": text}]
+            if not (self._side or self._worker):
+                self._tell_trimmed(text)
         return self._session, blocks, False
+
+    def _tell_trimmed(self, replayed: str) -> None:
+        """Say so when a long conversation did not fit in the prompt that replays it."""
+        # The notice follows the header, so an old turn quoting one is not taken for it.
+        head = replayed.partition("<conversation>")[2].lstrip()
+        if head.startswith((REPLAY_CONDENSED[:-1], REPLAY_TOOLS_DROPPED[:-1])):
+            lost = "its older tool output was cut"
+        elif not replayed or head.startswith(REPLAY_OMITTED[:-1]):
+            lost = "its oldest part was left out"
+        else:
+            return
+        claude_notices.tell(
+            f"This conversation was too long for {self.backend.label} to take whole, so {lost}."
+        )
 
 
 def _all_from(earlier: list[ModelMessage], session_id: str, system: str = SYSTEM) -> bool:

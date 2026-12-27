@@ -110,6 +110,13 @@ def notice(info, now: datetime | None = None) -> str | None:
     return describe(info, now)
 
 
+def tell(text: str) -> None:
+    """Leave a provider's warning in the transcript, as a model swap's is."""
+    notifier = _model_notifier() if _model_notifier is not None else None
+    if notifier is not None:
+        notifier(text)
+
+
 def report(info) -> None:
     """Pass a rate-limit change to the registered notifier, if it is news."""
     notifier = _notifier() if _notifier is not None else None

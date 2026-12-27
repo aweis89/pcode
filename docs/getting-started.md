@@ -65,6 +65,9 @@ pcode -m anthropic:claude-sonnet-5       # API key (ANTHROPIC_API_KEY, etc.)
 start new sessions on it too. See [providers and models](providers.md) for the full list and
 fallback chains, and [sub-agents](subagents.md) for delegation controls.
 
+Already have work going in Claude Code, Antigravity, Grok Build or Codex? `/import`
+[continues one of those sessions](sessions.md#continuing-a-session-from-another-tool) in pcode.
+
 ## Your first session
 
 **In Pcode.app:** open a project (`⇧⌘N`), start a session (`⌘N`), pick a model
