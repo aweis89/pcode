@@ -3,7 +3,7 @@ dock: y=1172 h=1472 c=1472 slack=0 pinned turn=t4/t4 | h4@-23+48 n4-b0@33+25 a4@
 dock and steering: y=1232 h=1472 c=1472 slack=0 pinned turn=t4/t4 | a4@6+24 b4@30+24 m4-b0@62+46 m4-b1@116+46 m4-b2@170+46 | y1232
 ask: y=1232 h=1525 c=1525 slack=0 pinned gliding link turn=t4/t4 | a4@6+24 b4@30+24 m4-b0@62+46 m4-b1@116+46 m4-b2@170+46 stream-turn-1-prompt@224+41 | c1525 glide+ h1525
 say: y=1232 h=1673 c=1673 slack=0 pinned gliding link turn=t4/t4 | a4@6+24 b4@30+24 m4-b0@62+46 m4-b1@116+46 m4-b2@170+46 stream-turn-1-prompt@224+41 m-b0@277+25 m-b1@314+25 m-b2@351+25 m-b3@388+25 | c1562 h1562 c1599 h1599 c1636 h1636 c1673 h1673
-frames 10: y=1246.5 h=1673 c=1673 slack=0 pinned gliding link turn=t4/t4 | a4@-8.5+24 b4@15.5+24 m4-b0@47.5+46 m4-b1@101.5+46 m4-b2@155.5+46 stream-turn-1-prompt@209.5+41 m-b0@262.5+25 m-b1@299.5+25 m-b2@336.5+25 m-b3@373.5+25 | y1232.5...y1246.5(10 #247f9f)
+frames 10: y=1252 h=1673 c=1673 slack=0 pinned gliding link turn=t4/t4 | a4@-14+24 b4@10+24 m4-b0@42+46 m4-b1@96+46 m4-b2@150+46 stream-turn-1-prompt@204+41 m-b0@257+25 m-b1@294+25 m-b2@331+25 m-b3@368+25 | y1232.5...y1252(10 #142896)
 dock grows mid-glide: y=1493 h=1673 c=1673 slack=0 pinned link turn=t5/t4 | stream-turn-1-prompt@-37+41 m-b0@16+25 m-b1@53+25 m-b2@90+25 m-b3@127+25 | glide- y1493
 frames 200: y=1493 h=1673 c=1673 slack=0 pinned turn=t5/t4 | stream-turn-1-prompt@-37+41 m-b0@16+25 m-b1@53+25 m-b2@90+25 m-b3@127+25 | 
 scroll up: y=1403 h=1673 c=1673 slack=0 up turn=t4/t4 | m4-b2@-1+46 stream-turn-1-prompt@53+41 m-b0@106+25 m-b1@143+25 m-b2@180+25 m-b3@217+25 | y1403

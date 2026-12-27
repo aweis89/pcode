@@ -386,7 +386,7 @@ final class ScrollFollowing {
 
     // MARK: Gliding
 
-    private var glide = SmoothScrollGlide()
+    private var glide = SmoothScrollGlide(lagLimit: RevealQueue.scrollLagLimit)
     private var showsGlide = false
     /// Times arriving text, which the glide paces itself by.
     var clock: () -> TimeInterval = CACurrentMediaTime

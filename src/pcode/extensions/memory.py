@@ -22,7 +22,7 @@ from pydantic_ai_harness.memory import Memory, MemoryFile
 
 from pcode import memory as memories
 from pcode import remote_profile, schedules
-from pcode.conversation_ids import base_conversation
+from pcode.delegation import lead_conversation
 from pcode.trust import workspace_authority
 from pcode.worker_channel import current_worker
 
@@ -105,7 +105,7 @@ def setup(pcode) -> None:
 
     def source(ctx: RunContext, session: memories.SessionMemory) -> dict:
         return {
-            "source_session": base_conversation(getattr(ctx, "conversation_id", None)) or "",
+            "source_session": lead_conversation(ctx),
             "source_project": session.project.project,
         }
 

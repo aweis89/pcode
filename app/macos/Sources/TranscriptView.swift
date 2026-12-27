@@ -26,74 +26,6 @@ private final class DisplayLinkProxy: NSObject {
 /// frame-coalesced streaming.
 final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLinkResolving, TaskLinkResolving, CommitLinkResolving, VirtualizedDocumentView {
     static let horizontalPadding: CGFloat = 24
-    /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
-    static let wideCodeColumns: CGFloat = 106
-    /// A code card's width beyond its text: insets on both sides plus the line slack.
-    static let wideCardChrome: CGFloat = CodeBlockView.textInsetX * 2 + CodeBlockView.lineSlack
-    /// English-like sample for average advance (letter frequency and spaces of real prose).
-    private static let measureSample =
-        "When the cache misses, the loader reads the file from disk, parses each record, "
-        + "and stores the result so the next request returns quickly."
-
-    /// Horizontal reading column. Rows are `proseWidth` wide and start at `originX`; code
-    /// and diffs grow to fit their content up to `wideWidth`, and a table that cannot fit
-    /// the prose measure takes all of `wideWidth`. A wider top-level row
-    /// shares `originX` unless `minX(forWidth:)` slides it left to stay inside `maxX`;
-    /// indented rows keep `originX + indent` and are capped at `maxX` instead.
-    struct Column: Equatable {
-        let originX: CGFloat
-        let proseWidth: CGFloat
-        let wideWidth: CGFloat
-        /// Right edge rows stay inside: the window less `horizontalPadding`.
-        let maxX: CGFloat
-
-        /// Width for a row whose content asks for `natural` points.
-        func width(fitting natural: CGFloat) -> CGFloat {
-            min(wideWidth, max(proseWidth, natural))
-        }
-
-        /// Left edge of a row `width` wide: the column's, unless that would run the row
-        /// past `maxX`, in which case it slides left just enough to fit.
-        func minX(forWidth width: CGFloat) -> CGFloat {
-            max(TranscriptDocumentView.horizontalPadding, min(originX, maxX - width))
-        }
-    }
-
-    private static var measureCache: (typography: TypographySnapshot, prose: CGFloat, wide: CGFloat)?
-
-    /// Unclamped prose and wide measures for `typography`: average advance of real text in
-    /// the prose font times `typography.proseWidth` (characters, spaces included), and `wideCodeColumns` of the code-block
-    /// font plus card padding (never narrower than prose).
-    static func readingMeasures(for typography: TypographySnapshot) -> (prose: CGFloat, wide: CGFloat) {
-        if let cached = measureCache, cached.typography == typography {
-            return (cached.prose, cached.wide)
-        }
-        func averageAdvance(_ font: NSFont) -> CGFloat {
-            let width = (measureSample as NSString).size(withAttributes: [.font: font]).width
-            return width / CGFloat(measureSample.count)
-        }
-        let prose = ceil(averageAdvance(typography.proseNSFont()) * CGFloat(typography.proseWidth))
-        let codeFont = typography.codeNSFont(scale: typography.codeBlockScale)
-        let wide = max(prose, ceil(averageAdvance(codeFont) * wideCodeColumns + wideCardChrome))
-        measureCache = (typography, prose, wide)
-        return (prose, wide)
-    }
-
-    static func columnMetrics(forAvailableWidth availableWidth: CGFloat, typography: TypographySnapshot) -> Column {
-        let measures = readingMeasures(for: typography)
-        return columnMetrics(forAvailableWidth: availableWidth, proseMeasure: measures.prose, wideMeasure: measures.wide)
-    }
-
-    /// The prose column is centered, so replies and tool cards sit square under the
-    /// composer; wider rows share its left edge and grow right (see `Column.minX`). Both
-    /// clamp to the window and never start before `horizontalPadding`.
-    static func columnMetrics(forAvailableWidth availableWidth: CGFloat, proseMeasure: CGFloat, wideMeasure: CGFloat) -> Column {
-        let usable = max(1, availableWidth - horizontalPadding * 2)
-        let prose = min(usable, proseMeasure)
-        let wide = min(usable, max(prose, wideMeasure))
-        let originX = max(horizontalPadding, floor((availableWidth - prose) * 0.5))
-        return Column(originX: originX, proseWidth: prose, wideWidth: wide, maxX: horizontalPadding + usable)
-    }
 
     func columnMetrics(forAvailableWidth availableWidth: CGFloat) -> Column {
         Self.columnMetrics(forAvailableWidth: availableWidth, typography: typography)
@@ -135,9 +67,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             return (column.originX + indent, max(1, column.proseWidth - indent))
         }
         let width = column.width(fitting: naturalWidth(for: item) + indent)
-        if indent > 0 {
+        if indent > 0 || draftedCodeIDs.contains(item.id) {
             // Nested rows (lists, quotes, sub-agents) keep the column's edge, so their
             // indent and quote bars line up with the prose around them; they scroll instead.
+            // So does code seen being written, which a longer line would slide sideways.
             return (column.originX + indent, max(1, min(width, column.maxX - column.originX) - indent))
         }
         return (column.minX(forWidth: width), width)
@@ -526,6 +459,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         var tableMetrics: TableMetrics?
     }
     /// `naturalMeasure` per item ID, valid for that revision and typography; invalidated with the attributed cache.
+    /// Code rows that were on screen while their block was still being written.
+    private var draftedCodeIDs: Set<String> = []
     private var naturalWidthCache: [String: (revision: UInt64, typography: TypographySnapshot, measure: NaturalMeasure)] = [:]
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
@@ -1159,6 +1094,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         hoveredItemID = nil
         liveTurn.rowsReplaced()
         reveals.rowsReplaced()
+        draftedCodeIDs.removeAll(keepingCapacity: false)
         following.rowsReplaced(passing: pinToBottom ? latestAnswerID : nil)
         reportGlide()
         refreshJumpToBottomVisibility()
@@ -2922,7 +2858,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
         if reveal {
             updateStreamingDraft(of: message)
-            scheduleTextPause()
+            // Code shows whole lines: text that hasn't finished one is no reason to wait.
+            if !message.isDraftingCode { scheduleTextPause() }
         }
     }
 
@@ -2937,7 +2874,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// only once the call starts, which can be seconds later: rather than leave the last word
     /// out and the ones before it half faded until then, show it all. More text types on from there.
     func textPaused() {
-        guard reveals.paceMode == .typed, isPaneActive, !isReloadingHistory, let message = liveTurn.message
+        guard reveals.paceMode != .off, isPaneActive, !isReloadingHistory, let message = liveTurn.message
         else { return }
         flushPendingProjection()
         if let row = message.pausedDraft() { growDraft(to: row) }
@@ -2959,8 +2896,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Show what is certain of the block still being written.
     private func updateStreamingDraft(of message: LiveMessage) {
-        guard reveals.paceMode == .typed, isPaneActive, !isReloadingHistory else { return }
-        switch message.updateDraft(minimumInterval: liveTurn.minimumDraftInterval) {
+        guard reveals.paceMode != .off, isPaneActive, !isReloadingHistory else { return }
+        switch message.updateDraft(
+            minimumInterval: liveTurn.minimumDraftInterval, includesProse: reveals.paceMode == .typed)
+        {
         case .unchanged:
             return
         case .waiting(let timer):
@@ -2978,16 +2917,46 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             finishStreamedItemsUpdate()
         case .grown(let row):
             growDraft(to: row)
+        case .code(let changed, let new):
+            growCodeDraft(changed: changed, new: new, messageID: message.id)
         }
+    }
+
+    private func growCodeDraft(changed: [TranscriptItem], new: [TranscriptItem], messageID: String) {
+        if new.isEmpty {
+            textArrived()
+            refreshLiveHeading()
+        } else {
+            settleRowsAbove(messageID: messageID)
+        }
+        find.contentWillChange()
+        for row in changed {
+            if new.isEmpty { resumeDraftRevealIfNeeded(for: row) }
+            updateStreamedItem(row)
+            // A chunk with another below it is full, and the next one waits for its reveal.
+            if new.isEmpty { reveals.textPaused(row.id, false) } else { reveals.textFinished(row.id) }
+        }
+        for row in new {
+            draftedCodeIDs.insert(row.id)
+            appendStreamedItem(row, reveal: true, isOpen: row.id == new.last?.id)
+        }
+        scheduleTextPause()
+        if reveals.isActive { ensureDisplayLinkRunning() }
+        finishStreamedItemsUpdate()
     }
 
     /// Leaving the pane finishes a drafted row's reveal. Pick it up past the text already
     /// shown, so what comes next types out without fading anything on screen again.
     private func resumeDraftRevealIfNeeded(for item: TranscriptItem) {
         guard reveals.state(of: item.id) == nil, isRevealRowInView(item.id),
-              let shown = mountedViews[item.id]?.primaryTextView?.totalInkSweepLength
+              let row = mountedViews[item.id]
         else { return }
-        startRevealIfNeeded(for: item, estimatedHeight: 0, isOpen: true, alreadyShown: shown)
+        if item.kind == .codeBlock {
+            let height = row.frame.height
+            startRevealIfNeeded(for: item, estimatedHeight: height, isOpen: true, alreadyShown: height)
+        } else if let shown = row.primaryTextView?.totalInkSweepLength {
+            startRevealIfNeeded(for: item, estimatedHeight: 0, isOpen: true, alreadyShown: shown)
+        }
     }
 
     /// Finalize the active streaming message: settle any remaining tail block into the reveal
@@ -3121,8 +3090,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let settled = message.settle(blocks)
         find.contentWillChange()
         if let gap = settled.gapAbove { raiseSpacingAfter(ofItemID: gap.rowID, to: gap.spacing) }
-        if let row = settled.draftedRow { settleDraft(as: row, reveal: reveal) }
+        for row in settled.draftedRows { settleDraft(as: row, reveal: reveal) }
+        let draftedGroup = settled.draftedRows.last?.codeBlockGroupID
         for (offset, row) in settled.newRows.enumerated() {
+            // The rest of a code card already on screen lines up with it.
+            if let draftedGroup, row.codeBlockGroupID == draftedGroup { draftedCodeIDs.insert(row.id) }
             appendStreamedItem(row, reveal: reveal && offset >= settled.shownCount, isOpen: false)
         }
         finishStreamedItemsUpdate()

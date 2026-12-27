@@ -57,8 +57,8 @@ struct LiveTurnTests {
         #expect(grown.id == "m-b0" && Self.words(grown) == "Some words and more")
 
         let settled = Self.settle(message, "still.\n\nNext.\n\n")
-        #expect(settled.draftedRow?.id == "m-b0")
-        #expect(Self.words(settled.draftedRow) == "Some words and more still.")
+        #expect(settled.draftedRows.map(\.id) == ["m-b0"])
+        #expect(Self.words(settled.draftedRows.first) == "Some words and more still.")
         #expect(settled.newRows.map(\.id) == ["m-b1"])
         #expect(settled.shownCount == 0)
         #expect(settled.gapAbove == nil)
@@ -75,7 +75,7 @@ struct LiveTurnTests {
         _ = drafted.updateDraft(minimumInterval: 0)
         let settled = Self.settle(drafted, "it.\n\n# Head\n\n")
         #expect(settled.gapAbove == nil)
-        #expect(settled.draftedRow?.spacingAfter == gap.spacing)
+        #expect(settled.draftedRows.first?.spacingAfter == gap.spacing)
 
         let together = Self.settle(Self.message(), "Above.\n\n# Head\n\n")
         #expect(together.gapAbove == nil)
@@ -87,7 +87,7 @@ struct LiveTurnTests {
         _ = message.append("1. First\n2. Second\n")
         _ = message.updateDraft(minimumInterval: 0)
         let settled = Self.settle(message, "   ```sh\n   make\n   ```\n3. Third\n\n# Next\n\n")
-        #expect(settled.draftedRow != nil)
+        #expect(settled.draftedRows.count == 1)
         #expect(settled.newRows.prefix(settled.shownCount).allSatisfy { $0.kind == .prose })
         #expect(settled.shownCount == 1)
     }
@@ -142,13 +142,86 @@ struct LiveTurnTests {
         #expect(next.id == "m-b1")
     }
 
-    @Test func anOpenFenceIsNotDrafted() {
+    private static func code(_ rows: [TranscriptItem]) -> [String] {
+        rows.compactMap {
+            if case .codeBlock(_, let code, _, _, _, _) = $0.payload { return code }
+            return nil
+        }
+    }
+
+    @Test func anOpenFenceShowsItsCompleteLines() throws {
         let message = Self.message()
-        #expect(message.append("```\nlet a = 1\n").isEmpty)
+        _ = message.append("```swift\n")
         guard case .unchanged = message.updateDraft(minimumInterval: 0) else {
-            Issue.record("a fence shows once it closes")
+            Issue.record("no code yet")
             return
         }
+        _ = message.append("let a = 1\nlet b")
+        guard case .code(let none, let first) = message.updateDraft(minimumInterval: 0, includesProse: false) else {
+            Issue.record("expected a code row")
+            return
+        }
+        #expect(none.isEmpty && first.map(\.id) == ["m-b0"] && Self.code(first) == ["let a = 1"])
+        _ = message.append(" = [2]: \n")
+        guard case .code(let grown, let new) = message.updateDraft(minimumInterval: 0) else {
+            Issue.record("expected the row to grow")
+            return
+        }
+        #expect(new.isEmpty && Self.code(grown) == ["let a = 1\nlet b = [2]: "])
+        let settled = Self.settle(message, "```\n\nAfter.\n\n")
+        #expect(Self.code(settled.draftedRows) == ["let a = 1\nlet b = [2]: "])
+        #expect(settled.newRows.map(\.id) == ["m-b1"])
+        _ = message.settle(message.finish())
+        #expect(try #require(message.finalRows()).extraRowIDs.isEmpty)
+    }
+
+    /// A long fence goes on in a second row, and settles as the rows it was shown in.
+    @Test func aLongFenceDraftsTheChunksItSettlesAs() throws {
+        let message = Self.message()
+        let line = "print(1)\n", limit = TranscriptMarkdown.maxCodeLinesPerItem
+        _ = message.append("```\n" + String(repeating: line, count: limit))
+        _ = message.updateDraft(minimumInterval: 0)
+        _ = message.append(line)
+        guard case .code(let changed, let new) = message.updateDraft(minimumInterval: 0) else {
+            Issue.record("expected another row")
+            return
+        }
+        #expect(changed.map(\.id) == ["m-b0"] && changed.first?.spacingAfter == 0)
+        #expect(new.map(\.id) == ["m-b1"])
+        #expect(message.draftRowID == "m-b1")
+        _ = message.append(line)
+        guard case .code(let last, _) = message.updateDraft(minimumInterval: 0) else {
+            Issue.record("expected the last row to grow")
+            return
+        }
+        #expect(last.map(\.id) == ["m-b1"])
+        let settled = Self.settle(message, "```\n\n")
+        #expect(settled.draftedRows.map(\.id) == ["m-b0", "m-b1"] && settled.newRows.isEmpty)
+        #expect(settled.draftedRows.map(\.codeBlockGroupID) == [changed[0].codeBlockGroupID, new[0].codeBlockGroupID])
+        _ = message.finish()
+        let finished = try #require(message.finalRows())
+        #expect(finished.rows.count == 2 && finished.extraRowIDs.isEmpty)
+        #expect(finished.rows[1].codeBlockGroupID == new[0].codeBlockGroupID)
+    }
+
+    /// Tokens that don't finish a line change nothing, and cost nothing.
+    @Test func anUnfinishedLineOfCodeIsNoUpdate() {
+        let message = Self.message()
+        _ = message.append("```\nlet a = 1\n")
+        _ = message.updateDraft(minimumInterval: 0)
+        #expect(message.isDraftingCode)
+        _ = message.append("let b")
+        guard case .unchanged = message.updateDraft(minimumInterval: 0) else {
+            Issue.record("expected to wait for the whole line")
+            return
+        }
+    }
+
+    @Test(arguments: ["```chart\nbar | Speed\n", "~~~\n", "```a`b```\ntext\n", "| a |\n|---|\n| 1 |\n"])
+    func whatIsNoCodeYetIsNotDraftedAsCode(source: String) {
+        let message = Self.message()
+        _ = message.append(source)
+        if case .code = message.updateDraft(minimumInterval: 0) { Issue.record("drafted as code") }
     }
 
     // MARK: A finished message

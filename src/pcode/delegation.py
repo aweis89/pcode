@@ -49,6 +49,7 @@ from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
 from pcode.background_delegation import DelegationDelivered, DelegationDetached
 from pcode.cache_warnings import CacheBustEvent
 from pcode.capability_notice import displayed_result
+from pcode.conversation_ids import base_conversation
 from pcode.diagnostics import quota_exhausted, transient
 from pcode.error_report import error_message
 from pcode.filesystem import FileChangeEvent
@@ -80,6 +81,8 @@ from pcode.tool_display import (
 from pcode.worker_channel import WorkerUpdate, current_worker, notify
 
 _parent: ContextVar[RunContext | None] = ContextVar("delegation_parent", default=None)
+# The conversation the outermost delegation came from: a worker runs under an id of its own.
+_lead_conversation: ContextVar[str] = ContextVar("delegation_lead_conversation", default="")
 logger = logging.getLogger(__name__)
 
 # A worker refused for a rate limit or overload waits and resends, a turn does
@@ -150,11 +153,25 @@ def _output(event) -> ChildOutput | None:
     return None
 
 
+def lead_conversation(ctx: RunContext) -> str:
+    """The saved session `ctx` works for, also inside a (nested) worker."""
+    return _lead_conversation.get() or base_conversation(ctx.conversation_id) or ""
+
+
+def leading(ctx: RunContext):
+    """`with leading(ctx):` runs workers that report `ctx`'s session as `lead_conversation`."""
+    return _lead_conversation.set(lead_conversation(ctx))
+
+
 class DelegationReporting(AbstractCapability):
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if call.tool_name != "delegate_task":
             return await handler(args)
-        with _parent.set(ctx), change_events.worker(ctx.tool_call_id or ""):
+        with (
+            _parent.set(ctx),
+            leading(ctx),
+            change_events.worker(ctx.tool_call_id or ""),
+        ):
             return await handler(args)
 
 

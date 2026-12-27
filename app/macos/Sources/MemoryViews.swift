@@ -98,10 +98,16 @@ struct MemoryRequestsView: View {
         if !entries.isEmpty {
             if let title { Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
             ForEach(entries) { entry in
-                MemoryRequestCard(entry: entry, currentSession: workspace.selectedPane?.sessionID) { id in
-                    center.setPresented(false, by: workspace)
-                    _ = workspace.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
-                }
+                MemoryRequestCard(
+                    entry: entry, currentSession: workspace.selectedPane?.sessionID,
+                    openSession: { id in
+                        center.setPresented(false, by: workspace)
+                        _ = workspace.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
+                    },
+                    ask: {
+                        center.setPresented(false, by: workspace)
+                        workspace.askAbout(entry)
+                    })
             }
         }
     }
@@ -113,6 +119,7 @@ struct MemoryRequestCard: View {
     /// The session on screen, which needs no button to open it.
     var currentSession: String?
     let openSession: (String) -> Void
+    let ask: () -> Void
     @ObservedObject private var center = MemoryCenter.shared
     @ObservedObject private var profiles = ProfileStore.shared
 
@@ -141,6 +148,7 @@ struct MemoryRequestCard: View {
                 if !entry.sourceSession.isEmpty, entry.sourceSession != currentSession {
                     Button("Open Session") { openSession(entry.sourceSession) }.buttonStyle(.link)
                 }
+                MemoryAskButton(ask: ask)
                 Spacer()
                 Button("Decline") { center.decline(entry) }
                 Button("Approve") { center.approve(entry) }.buttonStyle(.borderedProminent)
@@ -160,6 +168,17 @@ struct MemoryRequestCard: View {
         case .update: "Change"
         case .remove: "Forget"
         }
+    }
+}
+
+/// Asks the session that filed a memory about it (`Workspace.askAbout`).
+struct MemoryAskButton: View {
+    let ask: () -> Void
+
+    var body: some View {
+        Button("Ask About This", action: ask)
+            .buttonStyle(.link)
+            .help("Ask in a side thread of the session that filed it, or in a new session if that one is gone")
     }
 }
 

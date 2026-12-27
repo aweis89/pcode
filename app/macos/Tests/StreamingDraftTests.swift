@@ -366,4 +366,184 @@ import Testing
         #expect(Double(frames) / 120 < 3.8)
         #expect(last < 90)
     }
+
+    // MARK: - Open code
+
+    private static func code(_ doc: TranscriptDocumentView) -> [String] {
+        doc.items.compactMap {
+            if case .codeBlock(_, let code, _, _, _, _) = $0.payload { return code }
+            return nil
+        }
+    }
+
+    /// Where the solid part of a row's curtain ends, from its top.
+    @MainActor private static func shownHeight(_ row: any TranscriptRowHosting) -> CGFloat {
+        guard let mask = row.layer?.mask as? CAGradientLayer else { return row.frame.height }
+        return CGFloat(truncating: mask.locations?.first ?? 0) * mask.frame.height
+    }
+
+    @Test(arguments: [StreamingPaceMode.typed, .rows])
+    @MainActor func openCodeShowsLineByLineInOneRow(pace: StreamingPaceMode) throws {
+        let (_, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        doc.reveals.paceMode = pace
+        doc.appendStreamingDelta("```swift\nlet a = 1\nlet b")
+        #expect(Self.code(doc) == ["let a = 1"])
+        let id = try #require(doc.items.last?.id)
+        var top: CGFloat?, x: CGFloat?, shown: CGFloat = 0
+        for line in 0..<12 {
+            doc.appendStreamingDelta(" = 2\nlet longer\(line) = \"\(String(repeating: "wide ", count: line * 3))\"")
+            let row = try #require(doc.mountedRow(forItemID: id))
+            #expect(top == nil || row.frame.minY == top)
+            #expect(x == nil || row.frame.minX == x)
+            (top, x) = (row.frame.minY, row.frame.minX)
+            // Growing never fades what was already shown.
+            #expect(Self.shownHeight(row) >= shown - 0.5)
+            for _ in 0..<15 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+            #expect(Self.shownHeight(row) >= shown - 0.5)
+            shown = Self.shownHeight(row)
+        }
+        #expect(shown > 100)
+        doc.appendStreamingDelta("\n```\n\nAfter.\n\n")
+        #expect(Self.code(doc).count == 1 && doc.items.filter { $0.id == id }.count == 1)
+        for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        #expect(!doc.reveals.isActive)
+        #expect(doc.mountedRow(forItemID: id)?.layer?.mask == nil)
+        doc.finishStreamingTurn(status: .complete)
+        #expect(Set(doc.items.map(\.id)).count == doc.items.count)
+    }
+
+    @Test @MainActor func codeWithoutPacingWaitsToSettle() {
+        let (_, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        doc.reveals.paceMode = .off
+        doc.appendStreamingDelta("```\nlet a = 1\n")
+        #expect(Self.code(doc).isEmpty)
+        doc.appendStreamingDelta("```\n\n")
+        #expect(Self.code(doc) == ["let a = 1"])
+    }
+
+    /// The last line's soft edge moves off it when the model stops to think.
+    @Test @MainActor func pausedCodeShowsInFullAndGoesOn() throws {
+        let (_, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        doc.appendStreamingDelta("```\none\ntwo\nthree\n")
+        for _ in 0..<120 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        let row = try #require(doc.items.last.flatMap { doc.mountedRow(forItemID: $0.id) })
+        #expect(Self.shownHeight(row) < row.frame.height && !doc.isDisplayLinkRunningForTesting)
+        doc.textPaused()
+        for _ in 0..<60 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        #expect(row.layer?.mask == nil)
+        let whole = row.frame.height
+        doc.appendStreamingDelta("four\n")
+        #expect(row.frame.height > whole)
+        #expect(Self.shownHeight(row) >= whole - 0.5)
+        doc.appendStreamingDelta("five\nsix\n")
+        for _ in 0..<120 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        #expect(Self.shownHeight(row) > whole)
+    }
+
+    // MARK: - Lag limit
+
+    /// Text shows within the limit of arriving, however fast it comes.
+    @Test(arguments: [CGFloat(4_000), 20_000, 100_000], [RevealQueue.Style.inkSweep, .curtain])
+    func revealsKeepWithinTheLagLimit(speed: CGFloat, style: RevealQueue.Style) {
+        var queue = RevealQueue()
+        let dt = 1.0 / 120, rowLength: CGFloat = 3_000
+        var finished = 0
+        for frame in 0..<1200 {
+            let time = Double(frame) * dt
+            if frame % 6 == 0 {
+                let row = Int(CGFloat(time) * speed / rowLength)
+                for index in max(0, row - 40)...row where index >= queue.entries.count + finished {
+                    queue.enqueue(itemID: "\(index)", style: style, targetExtent: rowLength)
+                }
+            }
+            finished += queue.step(dt: dt, isVisible: { _ in true }).filter {
+                $0.frontier == nil && $0.curtainProgress == nil
+            }.count
+            let due = Int(max(0, CGFloat(time - RevealQueue.lagLimit - 0.1)) * speed / rowLength)
+            #expect(finished >= due)
+        }
+    }
+
+    @Test func unhurriedRevealsKeepTheirPace() {
+        var queue = RevealQueue()
+        queue.enqueue(itemID: "short", style: .inkSweep, targetExtent: 1_000)
+        _ = queue.step(dt: 1.0 / 120, isVisible: { _ in true })
+        #expect(abs((queue.entries.first?.progress ?? 0) - 2240.0 / 120) < 0.1)
+    }
+
+    /// Rows the reader has scrolled away from don't fall due and flash in on return.
+    @Test func rowsOutOfSightDoNotFallDue() {
+        var queue = RevealQueue()
+        queue.enqueue(itemID: "p", style: .inkSweep, targetExtent: 1_000)
+        _ = queue.step(dt: 1.0 / 120, isVisible: { _ in false })
+        _ = queue.step(dt: 1.0 / 120, isVisible: { _ in true })
+        #expect((queue.entries.first?.progress ?? 1_000) < 40)
+    }
+
+    /// Rows queued below the fold don't rush the one in view.
+    @Test func rowsOutOfSightDoNotHurryTheOneInView() {
+        var queue = RevealQueue()
+        for index in 0...10 { queue.enqueue(itemID: "\(index)", style: .curtain, targetExtent: 200) }
+        for _ in 0..<10 { _ = queue.step(dt: 1.0 / 120, isVisible: { $0 == "0" }) }
+        // The whole backlog still sets the usual pace, up to its top speed.
+        #expect((queue.entries.first?.progress ?? 200) <= 1_400.0 * 10 / 120 + 0.5)
+    }
+
+    /// A row that waited below the fold past the limit is still seen arriving.
+    @Test func rowsComingIntoViewLateDoNotFlashIn() {
+        var queue = RevealQueue()
+        for id in ["tall", "next"] { queue.enqueue(itemID: id, style: .curtain, targetExtent: 200) }
+        for _ in 0..<240 {
+            _ = queue.step(dt: 1.0 / 120, isVisible: { $0 == "tall" }, maxProgress: { _ in 10 })
+        }
+        var frames = 0
+        while !queue.isEmpty, frames < 1_200 {
+            _ = queue.step(dt: 1.0 / 120, isVisible: { _ in true })
+            frames += 1
+        }
+        #expect(frames > 18)
+    }
+
+    /// The last words of a paragraph get as long as any others, however late the ones before.
+    @Test func closingWithMoreTextStartsItsOwnClock() {
+        var queue = RevealQueue()
+        queue.enqueue(itemID: "p", style: .inkSweep, targetExtent: 1_000, isOpen: true)
+        for _ in 0..<108 { _ = queue.step(dt: 1.0 / 120, isVisible: { _ in true }, maxProgress: { _ in 500 }) }
+        queue.close(itemID: "p")
+        queue.updateExtent(for: "p", targetExtent: 8_000)
+        for _ in 0..<18 { _ = queue.step(dt: 1.0 / 120, isVisible: { _ in true }) }
+        #expect((queue.entries.first?.progress ?? 8_000) < 4_000)
+    }
+
+    /// Chunks that arrive as the block settles line up with the ones already on screen.
+    @Test @MainActor func aLongCardKeepsOneLeftEdge() throws {
+        let (view, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        view.frame.size.width = 820
+        view.layoutSubtreeIfNeeded()
+        let line = "let value = \"" + String(repeating: "wide ", count: 24) + "\"\n"
+        doc.appendStreamingDelta("```swift\n" + line)
+        doc.appendStreamingDelta(String(repeating: line, count: 250) + "```\n\n")
+        let rows = doc.items.filter { $0.kind == .codeBlock }
+        #expect(rows.count == 2)
+        let column = doc.columnMetrics(forAvailableWidth: 820)
+        #expect(Set(rows.map { doc.rowHorizontalSpan(for: $0, column: column, availableWidth: 820).x }).count == 1)
+    }
+
+    @Test func glideKeepsWithinItsLagLimit() {
+        var glide = SmoothScrollGlide(lagLimit: 0.7)
+        var added: [CGFloat] = []
+        for frame in 0..<1200 {
+            if frame % 6 == 0 { glide.addOffset(100, at: Double(frame) / 120) }
+            added.append(CGFloat(frame / 6 + 1) * 100)
+            _ = glide.step(dt: 1.0 / 120)
+            let position = (added.last ?? 0) - glide.remainingOffset
+            if frame > 96 { #expect(position >= added[frame - 96] - 45) }
+        }
+        while glide.isActive { _ = glide.step(dt: 1.0 / 120) }
+        #expect(glide.remainingOffset == 0)
+    }
 }

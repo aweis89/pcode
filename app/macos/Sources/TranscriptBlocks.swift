@@ -114,18 +114,20 @@ extension TranscriptRowHosting {
 
         let h = max(1, bounds.height)
         let featherFrac = CurtainEdge.featherFraction(rowHeight: h)
-        let lead = min(1.0, clamped * (1.0 + featherFrac))
+        let lead = clamped * (1.0 + featherFrac)
         let solidEnd = max(0.0, lead - featherFrac)
+        // Room below the row for the soft edge to run off it, as stops can't be past the end.
+        let reach = 1.0 + featherFrac
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        maskLayer.frame = bounds
+        maskLayer.frame = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: h * reach)
         maskLayer.locations = RevealEffectRenderer.softEdge.map {
-            NSNumber(value: Double(solidEnd + (lead - solidEnd) * $0.location))
+            NSNumber(value: Double((solidEnd + (lead - solidEnd) * $0.location) / reach))
         }
         CurtainEdge.update(
             in: self, layer: layer, effect: effect, params: params,
-            solidEndY: solidEnd * h, leadY: lead * h)
+            solidEndY: solidEnd * h, leadY: min(1.0, lead) * h)
         CATransaction.commit()
     }
 }

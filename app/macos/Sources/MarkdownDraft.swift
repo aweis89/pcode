@@ -7,6 +7,8 @@ import Foundation
 /// the last word with no inline markup still open already looks the way it will when
 /// finished. Anything less certain (tables, fences, quotes, headings, link definitions, an
 /// unclosed `**` or link) waits for `MarkdownSettler`, as it always has.
+///
+/// A top-level code fence is certain a line at a time: see `codeChunks`.
 enum MarkdownDraft {
     /// The stable start of `tail` (the settler's unsettled source), or `nil` when none of it
     /// can be shown yet.
@@ -90,6 +92,23 @@ enum MarkdownDraft {
               last != "*" || lastLine.last(where: { $0 != "*" })?.isWhitespace == false
         else { return stablePrefix(of: tail) }
         return stablePrefix(of: tail + " ")
+    }
+
+    /// The complete lines of the code fence `tail` starts with, in the chunks they settle as, or
+    /// `nil` if it doesn't start with one or it has no code yet. A figure waits until it is whole.
+    static func codeChunks(of tail: String) -> [MarkdownBlock]? {
+        guard let first = tail.first(where: { !$0.isWhitespace }), first == "`" || first == "~",
+              let end = tail.utf8.lastIndex(of: UInt8(ascii: "\n"))
+        else { return nil }
+        let chunks = TranscriptMarkdown.parseBlocks(String(tail[...end])).prefix { block in
+            if case .codeBlock = block { return true }
+            return false
+        }
+        guard case .codeBlock(let language, _, let fullCode, _, let count, _) = chunks.first,
+              !fullCode.isEmpty, !TranscriptFigure.isNamed(by: language ?? "")
+        else { return nil }
+        // Past the closing fence is the next block's business.
+        return Array(chunks.prefix(count))
     }
 
     /// How many of `blocks`, from the first, are prose that `draft` already showed in full.

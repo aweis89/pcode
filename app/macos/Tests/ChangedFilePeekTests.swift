@@ -148,7 +148,7 @@ struct ChangedFilePeekTests {
         var linesOfA = 2
         let diffs: (SessionResults.ChangedFile) -> FileDiff? = {
             $0.id == "none" ? nil : DiffParser.parseFile(
-                Self.patch($0.id == "a" ? linesOfA : 100), path: $0.path, lastModifiedAt: .distantPast)
+                Self.patch($0.id == "a" ? linesOfA : $0.id == "long" ? 900 : 12), path: $0.path, lastModifiedAt: .distantPast)
         }
         func rest(on name: String) {
             peek.hoverChanged(true, file: Self.file(name), theme: theme, diff: diffs)
@@ -170,6 +170,15 @@ struct ChangedFilePeekTests {
         #expect(second.width >= first.width)
         #expect(second.height > first.height)
         #expect(second.maxY == first.maxY)
+
+        // A long one takes the screen's full height, still clear of the list.
+        rest(on: "long")
+        let long = try #require(panel.shownFrame)
+        // The list's own screen: another can be the main one.
+        let shownOn = try #require(list.screen).visibleFrame
+        #expect(long.height > shownOn.height - 2 * FloatingCard.screenMargin - 2)
+        #expect(shownOn.contains(long))
+        #expect(long.minX == second.minX)
 
         // One without a diff doesn't leave another file's up.
         rest(on: "none")

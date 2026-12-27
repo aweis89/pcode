@@ -22,10 +22,14 @@ enum TranscriptFigure: Equatable {
         }
     }
 
+    /// Whether a fence in this language is meant as a figure, whatever its body holds.
+    static func isNamed(by language: String) -> Bool {
+        (language.count == 5 || language.count == 7) && ["chart", "compare"].contains(language.lowercased())
+    }
+
     /// `init`, remembered: every layout pass asks each row what kind it is.
     static func of(language: String?, code: String) -> TranscriptFigure? {
-        guard let language, language.count == 5 || language.count == 7,
-              ["chart", "compare"].contains(language.lowercased()) else { return nil }
+        guard let language, isNamed(by: language) else { return nil }
         let key = "\(language)\n\(code)" as NSString
         if let known = cache.object(forKey: key) { return known.figure }
         let figure = TranscriptFigure(language: language, code: code)
