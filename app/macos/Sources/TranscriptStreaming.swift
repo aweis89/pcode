@@ -142,6 +142,8 @@ final class MarkdownSettler {
 ///   in `.rows` mode): compositor-only top-to-bottom gradient mask at 16–70 rows/s (320–1400 pt/s),
 ///   0.9s catch-up, so it keeps up with the scroll glide.
 /// - **Monotonic speed:** speed never decreases mid-reveal (`max(speed, targetSpeed)`).
+/// - **Lag limit:** text shows within `lagLimit` of arriving. Everything above speeds up as much
+///   as that takes, and no more; what is overdue shows at once.
 /// - **Open entries:** a block still being written (`isOpen`) is followed at the pace its text
 ///   arrives, and holds at its last word with the soft edge still on it until it settles or
 ///   the text pauses (`isPaused`).
@@ -171,9 +173,40 @@ struct RevealQueue {
         var pace: CGFloat = 1
         /// An open row's text has stopped arriving, so the soft edge moves off its last word too.
         var isPaused = false
+        /// How far the row's content reached at each time it grew, oldest first, for what isn't
+        /// revealed yet.
+        fileprivate var arrivals: [Arrival] = []
+
+        fileprivate struct Arrival: Equatable {
+            var extent: CGFloat
+            let at: TimeInterval
+        }
 
         /// How far the frontier goes on the text there is.
-        var span: CGFloat { targetExtent + (isOpen && !isPaused ? 0 : featherMargin) }
+        var span: CGFloat {
+            guard isOpen, !isPaused else { return targetExtent + featherMargin }
+            // A curtain's soft edge leads its frontier.
+            return style == .curtain ? targetExtent / leadFactor : targetExtent
+        }
+
+        /// How far ahead of a curtain's frontier the first hint of the content is.
+        private var leadFactor: CGFloat { 1 + CurtainEdge.featherFraction(rowHeight: targetExtent) }
+
+        /// The row was measured, or its content grew at `now`.
+        fileprivate mutating func setExtent(_ extent: CGFloat, at now: TimeInterval) {
+            let lead = progress * leadFactor
+            targetExtent = max(1, extent)
+            // The soft edge is a share of the height: keep it where it is on screen, or lines
+            // already shown would fade again as the row grows.
+            if style == .curtain, progress > 0 { progress = min(targetExtent, lead / leadFactor) }
+            if isOpen, let last = arrivals.last, targetExtent > last.extent + 0.5, now > last.at {
+                arrivals.append(Arrival(extent: targetExtent, at: now))
+            } else if arrivals.isEmpty {
+                arrivals.append(Arrival(extent: targetExtent, at: now))
+            } else {
+                arrivals[arrivals.count - 1].extent = targetExtent
+            }
+        }
 
         /// Everything there is to show of a row still being written is shown.
         var isWaitingForText: Bool { isOpen && progress >= span - 0.01 }
@@ -199,8 +232,14 @@ struct RevealQueue {
 
     /// How far behind the newest word the edge of an open entry trails.
     static let openCatchUpSeconds: CGFloat = 0.25
+    /// The longest text on screen stays hidden after it arrives. Longer than the scroll's own
+    /// `SmoothScrollGlide.lagLimit`, which has to bring it on screen first.
+    static let lagLimit: TimeInterval = 1.0
 
     private(set) var entries: [Entry] = []
+    /// Time spent revealing. It stands still while nothing on screen is left to reveal, so rows
+    /// waiting out of sight don't fall due.
+    private var now: TimeInterval = 0
 
     var isEmpty: Bool { entries.isEmpty }
 
@@ -232,7 +271,8 @@ struct RevealQueue {
             speed: 0,
             featherMargin: margin,
             isOpen: isOpen,
-            pace: pace))
+            pace: pace,
+            arrivals: [.init(extent: safeExtent, at: now)]))
     }
 
     /// The row's text is all there: run on to the end at the usual pace.
@@ -249,7 +289,7 @@ struct RevealQueue {
 
     mutating func updateExtent(for itemID: String, targetExtent: CGFloat) {
         guard let idx = entries.firstIndex(where: { $0.itemID == itemID }) else { return }
-        entries[idx].targetExtent = max(1, targetExtent)
+        entries[idx].setExtent(targetExtent, at: now)
     }
 
     mutating func remove(itemID: String) {
@@ -307,6 +347,8 @@ struct RevealQueue {
         let clampedDt = CGFloat(min(max(dt, 1.0 / 240.0), 0.05))
         // Down to 0.05x so the reveal playground can slow the sweep enough to study effects.
         let mult = max(0.05, speedMultiplier)
+        now += TimeInterval(clampedDt)
+        let boost = lagBoost(dt: clampedDt, mult: mult)
         var updates: [StepUpdate] = []
         var remainingDt = clampedDt
 
@@ -319,40 +361,10 @@ struct RevealQueue {
 
             if head.isWaitingForText { break }
 
-            let minSpeed: CGFloat
-            let maxSpeed: CGFloat
-            let catchUp: CGFloat
-            let backlog: CGFloat
-            switch head.style {
-            case .inkSweep:
-                // Ghostty Smooth: 280 cells/s min (~2240 pt/s), 2400 cells/s max, 2.0s catch-up.
-                minSpeed = 2240.0 * mult
-                maxSpeed = 19200.0 * mult
-                catchUp = 2.0 / mult
-                backlog = entries
-                    .filter { $0.style == .inkSweep }
-                    .reduce(0) { $0 + max(0, ($1.targetExtent + $1.featherMargin) - $1.progress) }
-            case .curtain:
-                minSpeed = 320.0 * mult * head.pace
-                maxSpeed = 1400.0 * mult
-                catchUp = 0.9 / mult
-                backlog = entries
-                    .filter { $0.style == .curtain }
-                    .reduce(0) { $0 + max(0, $1.targetExtent - $1.progress) }
-            }
-
             let totalSpan = head.span
-            let speed: CGFloat
-            if head.isOpen {
-                // Words land a few at a time: ease towards the newest rather than dashing
-                // to it and stopping, so the edge moves steadily at the model's own pace.
-                let slowest: CGFloat = head.isPaused ? 240 : 60
-                speed = min(maxSpeed, max(slowest * mult, (totalSpan - head.progress) / Self.openCatchUpSeconds * mult))
-            } else {
-                // Monotonic speed: never decelerate mid-reveal.
-                speed = max(head.speed, min(maxSpeed, max(minSpeed, backlog / max(0.1, catchUp))))
-            }
-            entries[0].speed = speed
+            let paced = pacedSpeed(of: head, mult: mult)
+            entries[0].speed = paced
+            let speed = paced * boost
 
             let distNeeded = max(0, totalSpan - head.progress)
             var distStep = speed * remainingDt
@@ -395,6 +407,59 @@ struct RevealQueue {
 
         return updates
     }
+
+    /// The speed `entry` reveals at while there is no hurry.
+    private func pacedSpeed(of entry: Entry, mult: CGFloat) -> CGFloat {
+        let minSpeed: CGFloat
+        let maxSpeed: CGFloat
+        let catchUp: CGFloat
+        switch entry.style {
+        case .inkSweep:
+            // Ghostty Smooth: 280 cells/s min (~2240 pt/s), 2400 cells/s max, 2.0s catch-up.
+            minSpeed = 2240.0 * mult
+            maxSpeed = 19200.0 * mult
+            catchUp = 2.0 / mult
+        case .curtain:
+            minSpeed = 320.0 * mult * entry.pace
+            maxSpeed = 1400.0 * mult
+            catchUp = 0.9 / mult
+        }
+        if entry.isOpen {
+            // Words land a few at a time: ease towards the newest rather than dashing
+            // to it and stopping, so the edge moves steadily at the model's own pace.
+            let slowest: CGFloat = entry.isPaused ? 240 : 60
+            return min(maxSpeed, max(slowest * mult, (entry.span - entry.progress) / Self.openCatchUpSeconds * mult))
+        }
+        let backlog = entries.reduce(CGFloat(0)) {
+            guard $1.style == entry.style else { return $0 }
+            return $0 + max(0, $1.targetExtent + $1.featherMargin - $1.progress)
+        }
+        // Monotonic speed: never decelerate mid-reveal.
+        return max(entry.speed, min(maxSpeed, max(minSpeed, backlog / max(0.1, catchUp))))
+    }
+
+    /// How many times faster than its usual pace the queue must go for everything in it to show
+    /// within `lagLimit` of arriving.
+    private mutating func lagBoost(dt: CGFloat, mult: CGFloat) -> CGFloat {
+        let limit = Self.lagLimit / TimeInterval(mult)
+        var boost: CGFloat = 1
+        // How long the rows before this one take at their usual pace.
+        var wait: CGFloat = 0
+        for index in entries.indices {
+            var entry = entries[index]
+            let shown = entry.isWaitingForText ? entry.targetExtent : entry.progress
+            entry.arrivals.removeAll { $0.extent <= shown }
+            entries[index].arrivals = entry.arrivals
+            let speed = pacedSpeed(of: entry, mult: mult)
+            for arrival in entry.arrivals {
+                let extent = arrival == entry.arrivals.last ? entry.span : arrival.extent
+                let left = max(dt, CGFloat(limit - (now - arrival.at)))
+                boost = max(boost, (wait + max(0, extent - entry.progress) / speed) / left)
+            }
+            wait += max(0, entry.span - entry.progress) / speed
+        }
+        return boost
+    }
 }
 
 /// Backlog-paced conveyor smooth-scroll glide for sticky-bottom streaming.
@@ -403,6 +468,8 @@ struct RevealQueue {
 /// - `catchUpSeconds = 1.2s`: a bigger backlog moves faster, so it never falls far behind.
 /// - While growth keeps arriving, the last stretch is spread out until the next one is due, so
 ///   streamed lines scroll as one steady motion instead of a dash and a stop each.
+/// - With a `lagLimit`, growth comes into view within it: the glide speeds up as much as that
+///   takes, past `maxSpeed` if need be, and jumps over what is overdue.
 /// - It speeds up gently and brakes at a constant rate, coming to rest without a crawl.
 struct SmoothScrollGlide: Equatable {
     var minSpeed: CGFloat
@@ -432,6 +499,21 @@ struct SmoothScrollGlide: Equatable {
     /// Glide time since the last growth.
     private var sinceArrival: CGFloat = 0
 
+    /// How long a growth may stay below the fold, or nil for as long as the pace above takes.
+    private let lagLimit: TimeInterval?
+    /// Left for the soft landing, which is on screen but for its last line or two.
+    private static let landingRoom: CGFloat = 40
+    /// Where the bottom was after each growth still ahead, oldest first, on a scale where it is
+    /// `bottom` now, and the glide time it happened at.
+    private var growths: [Growth] = []
+    private var bottom: CGFloat = 0
+    private var elapsed: TimeInterval = 0
+
+    private struct Growth: Equatable {
+        var bottom: CGFloat
+        let at: TimeInterval
+    }
+
     var isActive: Bool {
         remainingOffset > 0.25
     }
@@ -441,8 +523,10 @@ struct SmoothScrollGlide: Equatable {
         maxSpeed: CGFloat = 1400.0,
         catchUpSeconds: CGFloat = 1.2,
         maxOffset: CGFloat = 2400.0,
-        landingDeceleration: CGFloat = 700.0
+        landingDeceleration: CGFloat = 700.0,
+        lagLimit: TimeInterval? = nil
     ) {
+        self.lagLimit = lagLimit
         self.minSpeed = max(20, minSpeed)
         self.maxSpeed = max(self.minSpeed, maxSpeed)
         self.catchUpSeconds = max(0.2, catchUpSeconds)
@@ -454,6 +538,8 @@ struct SmoothScrollGlide: Equatable {
         remainingOffset = 0
         velocity = 0
         isResumeGlide = false
+        growths.removeAll(keepingCapacity: true)
+        bottom = 0
     }
 
     /// Begin a gentle resume glide from zero velocity across `offset` points without clamping
@@ -463,8 +549,8 @@ struct SmoothScrollGlide: Equatable {
             reset()
             return
         }
+        reset()
         remainingOffset = offset
-        velocity = 0
         isResumeGlide = true
     }
 
@@ -476,6 +562,10 @@ struct SmoothScrollGlide: Equatable {
             remainingOffset += delta
         } else {
             remainingOffset = min(remainingOffset + delta, maxOffset)
+            if lagLimit != nil {
+                bottom += delta
+                growths.append(Growth(bottom: bottom, at: elapsed))
+            }
         }
     }
 
@@ -495,6 +585,8 @@ struct SmoothScrollGlide: Equatable {
     mutating func absorbShrink(_ shrinkAmount: CGFloat) {
         guard shrinkAmount.isFinite, shrinkAmount > 0, remainingOffset > 0 else { return }
         remainingOffset = max(0, remainingOffset - shrinkAmount)
+        bottom -= shrinkAmount
+        for index in growths.indices { growths[index].bottom = min(growths[index].bottom, bottom) }
         if remainingOffset <= 0.25 {
             reset()
         }
@@ -527,6 +619,8 @@ struct SmoothScrollGlide: Equatable {
         let effCatchUp = max(0.15, catchUpSeconds / mult)
 
         sinceArrival += clampedDt
+        elapsed += TimeInterval(clampedDt)
+        let due = dueSpeed(dt: clampedDt, mult: mult)
 
         var floorSpeed = effMin
         if !isResumeGlide, let gap = arrivalGap {
@@ -536,19 +630,36 @@ struct SmoothScrollGlide: Equatable {
         }
         let cruise = min(effMax, max(floorSpeed, remainingOffset / effCatchUp))
         let landing = sqrt(2 * landingDeceleration * mult * remainingOffset)
-        let rawTarget = max(12, min(cruise, landing))
+        let rawTarget = max(12, min(cruise, landing), due.speed)
 
         // Ease in, so new blocks never kick, but brake promptly enough to follow the landing.
         let blend = 1.0 - exp((rawTarget > velocity ? -8.0 : -24.0) * clampedDt)
         velocity = velocity + (rawTarget - velocity) * blend
 
-        let advance = velocity * clampedDt
+        let advance = max(velocity * clampedDt, due.overdue)
         if advance >= remainingOffset - 0.25 {
             reset()
             return 0
         }
         remainingOffset -= advance
         return remainingOffset
+    }
+
+    /// The speed that brings every growth into view in time, and how far to go this frame for
+    /// those already late.
+    private mutating func dueSpeed(dt: CGFloat, mult: CGFloat) -> (speed: CGFloat, overdue: CGFloat) {
+        guard let lagLimit else { return (0, 0) }
+        let position = bottom - remainingOffset
+        growths.removeAll { $0.bottom - position <= Self.landingRoom }
+        var speed: CGFloat = 0
+        var overdue: CGFloat = 0
+        for growth in growths {
+            let distance = growth.bottom - position - Self.landingRoom
+            let left = CGFloat(lagLimit / TimeInterval(mult) - (elapsed - growth.at))
+            if left <= dt { overdue = max(overdue, distance) }
+            speed = max(speed, distance / max(left, dt))
+        }
+        return (speed, overdue)
     }
 }
 

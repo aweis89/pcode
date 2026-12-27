@@ -135,9 +135,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             return (column.originX + indent, max(1, column.proseWidth - indent))
         }
         let width = column.width(fitting: naturalWidth(for: item) + indent)
-        if indent > 0 {
+        if indent > 0 || draftedCodeIDs.contains(item.id) {
             // Nested rows (lists, quotes, sub-agents) keep the column's edge, so their
             // indent and quote bars line up with the prose around them; they scroll instead.
+            // So does code seen being written, which a longer line would slide sideways.
             return (column.originX + indent, max(1, min(width, column.maxX - column.originX) - indent))
         }
         return (column.minX(forWidth: width), width)
@@ -526,6 +527,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         var tableMetrics: TableMetrics?
     }
     /// `naturalMeasure` per item ID, valid for that revision and typography; invalidated with the attributed cache.
+    /// Code rows that were on screen while their block was still being written.
+    private var draftedCodeIDs: Set<String> = []
     private var naturalWidthCache: [String: (revision: UInt64, typography: TypographySnapshot, measure: NaturalMeasure)] = [:]
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
@@ -1157,6 +1160,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         hoveredItemID = nil
         liveTurn.rowsReplaced()
         reveals.rowsReplaced()
+        draftedCodeIDs.removeAll(keepingCapacity: false)
         following.rowsReplaced(passing: pinToBottom ? latestAnswerID : nil)
         reportGlide()
         refreshJumpToBottomVisibility()
@@ -2935,7 +2939,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// only once the call starts, which can be seconds later: rather than leave the last word
     /// out and the ones before it half faded until then, show it all. More text types on from there.
     func textPaused() {
-        guard reveals.paceMode == .typed, isPaneActive, !isReloadingHistory, let message = liveTurn.message
+        guard reveals.paceMode != .off, isPaneActive, !isReloadingHistory, let message = liveTurn.message
         else { return }
         flushPendingProjection()
         if let row = message.pausedDraft() { growDraft(to: row) }
@@ -2957,8 +2961,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Show what is certain of the block still being written.
     private func updateStreamingDraft(of message: LiveMessage) {
-        guard reveals.paceMode == .typed, isPaneActive, !isReloadingHistory else { return }
-        switch message.updateDraft(minimumInterval: liveTurn.minimumDraftInterval) {
+        guard reveals.paceMode != .off, isPaneActive, !isReloadingHistory else { return }
+        switch message.updateDraft(
+            minimumInterval: liveTurn.minimumDraftInterval, includesProse: reveals.paceMode == .typed)
+        {
         case .unchanged:
             return
         case .waiting(let timer):
@@ -2976,16 +2982,45 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             finishStreamedItemsUpdate()
         case .grown(let row):
             growDraft(to: row)
+        case .code(let changed, let new):
+            growCodeDraft(changed: changed, new: new, messageID: message.id)
         }
+    }
+
+    private func growCodeDraft(changed: [TranscriptItem], new: [TranscriptItem], messageID: String) {
+        if new.isEmpty {
+            textArrived()
+            refreshLiveHeading()
+        } else {
+            settleRowsAbove(messageID: messageID)
+        }
+        find.contentWillChange()
+        for row in changed {
+            if new.isEmpty { resumeDraftRevealIfNeeded(for: row) }
+            updateStreamedItem(row)
+            // A chunk with another below it is full, and the next one waits for its reveal.
+            if new.isEmpty { reveals.textPaused(row.id, false) } else { reveals.textFinished(row.id) }
+        }
+        for row in new {
+            draftedCodeIDs.insert(row.id)
+            appendStreamedItem(row, reveal: true, isOpen: row.id == new.last?.id)
+        }
+        if reveals.isActive { ensureDisplayLinkRunning() }
+        finishStreamedItemsUpdate()
     }
 
     /// Leaving the pane finishes a drafted row's reveal. Pick it up past the text already
     /// shown, so what comes next types out without fading anything on screen again.
     private func resumeDraftRevealIfNeeded(for item: TranscriptItem) {
         guard reveals.state(of: item.id) == nil, isRevealRowInView(item.id),
-              let shown = mountedViews[item.id]?.primaryTextView?.totalInkSweepLength
+              let row = mountedViews[item.id]
         else { return }
-        startRevealIfNeeded(for: item, estimatedHeight: 0, isOpen: true, alreadyShown: shown)
+        if item.kind == .codeBlock {
+            let height = row.frame.height
+            startRevealIfNeeded(for: item, estimatedHeight: height, isOpen: true, alreadyShown: height)
+        } else if let shown = row.primaryTextView?.totalInkSweepLength {
+            startRevealIfNeeded(for: item, estimatedHeight: 0, isOpen: true, alreadyShown: shown)
+        }
     }
 
     /// Finalize the active streaming message: settle any remaining tail block into the reveal
@@ -3119,7 +3154,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let settled = message.settle(blocks)
         find.contentWillChange()
         if let gap = settled.gapAbove { raiseSpacingAfter(ofItemID: gap.rowID, to: gap.spacing) }
-        if let row = settled.draftedRow { settleDraft(as: row, reveal: reveal) }
+        for row in settled.draftedRows { settleDraft(as: row, reveal: reveal) }
         for (offset, row) in settled.newRows.enumerated() {
             appendStreamedItem(row, reveal: reveal && offset >= settled.shownCount, isOpen: false)
         }

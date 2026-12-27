@@ -21,7 +21,7 @@ back: y=1412 h=1832 c=1832 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@
 jump: y=1412 h=1832 c=1832 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | 
 ask: y=1412 h=1885 c=1885 slack=0 pinned gliding link turn=t4/t4 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 stream-turn-1-prompt@404+41 | c1885 glide+ h1885 turn:t4
 open command: y=1412 h=2144 c=2144 slack=0 pinned gliding link turn=t4/t4 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 stream-turn-1-prompt@404+41 | c2144 h2144
-frames 6: y=1421 h=2144 c=2144 slack=0 pinned gliding link turn=t5/t4 | m4-b2@-19+46 p5@35+41 h5@88+48 n5-b0@144+25 a5@177+24 b5@201+24 m5-b0@233+46 m5-b1@287+46 m5-b2@341+46 stream-turn-1-prompt@395+41 | y1412.5 y1413.5 y1415 y1417 y1419 y1421
+frames 6: y=1426.5 h=2144 c=2144 slack=0 pinned gliding link turn=t5/t4 | m4-b2@-24.5+46 p5@29.5+41 h5@82.5+48 n5-b0@138.5+25 a5@171.5+24 b5@195.5+24 m5-b0@227.5+46 m5-b1@281.5+46 m5-b2@335.5+46 stream-turn-1-prompt@389.5+41 | y1413 y1414.5 y1416.5 y1419.5 y1423 y1426.5
 streaming narrower: y=1828 h=2248 c=2248 slack=0 pinned link turn=t6/t4 | m5-b1@-58+67 m5-b2@17+67 stream-turn-1-prompt@92+41 a@145+251 | h2144 c2248 glide- h2248 y1828
 streaming settled: y=1870 h=2290 c=2290 slack=0 pinned link turn=t6/t4 | m5-b1@-58+67 m5-b2@17+67 stream-turn-1-prompt@92+41 a@145+251 | c2290 h2290 y1870
 streaming wider: y=1828 h=2248 c=2248 slack=0 pinned link turn=t6/t4 | m5-b1@-16+46 m5-b2@38+46 stream-turn-1-prompt@92+41 a@145+251 | h2290 c2248 y1828 h2248
