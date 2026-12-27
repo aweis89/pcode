@@ -23,7 +23,7 @@ These wait while a session is working in the same checkout.
 
 Click the **changes** for the details:
 
-- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and a list of changed files that opens in [Files](files.md). Rest the pointer on a file to read its diff beside the list, then move down the list to go through the rest. The buttons on each file open its diff or the file itself in the side panel. This is what Git and GitHub report, checked while the session is on screen, so a pull request someone merges elsewhere turns **Merged** here without a pull or another turn. Changes are compared with the pull request’s target, or else the branch the worktree was made from. Pull requests need a [trusted folder](../configuration.md).
+- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and a list of changed files that opens in [Files](files.md). Rest the pointer on a file to read its diff beside the list, then move down the list to go through the rest. Its buttons open its diff or the file itself in the side panel. This is what Git and GitHub report, checked while the session is on screen, so a pull request someone merges elsewhere turns **Merged** here without a pull or another turn. Changes are compared with the pull request’s target, or else the branch the worktree was made from. Pull requests need a [trusted folder](../configuration.md).
 - **Work** lists the session's [tracked work](../work-types.md): each item's phase, summary, next step, any question for you, and its attachments. This is the agent's own report.
 
 A work item appears under the answer by itself only when it asks you something or one of its checks failed.
@@ -117,7 +117,14 @@ Text in a picture can be selected and copied. With some selected, in a picture o
 
 ### Before and after
 
-When a change is something you can see, ask for a comparison. Both pictures share one frame: drag across it to move the line between them. Click it for the large view, where both zoom together and `←` and `→` flip between them, which makes a small shift easy to spot.
+When a change is something you can see, ask for a comparison. It comes in one of two views:
+
+- **Side by Side** shows both pictures whole, so a changed price or a new layout stands out at a glance.
+- **Slider** puts both in one frame. Drag across it to move the line between them, which suits wide screenshots and small shifts.
+
+The agent picks the view that suits the change, or else Pcode picks from the shape of the pictures. Side by side is skipped when it would make them too small to read. To switch, use the control above the pictures or right-click them. Your choice applies only to that comparison.
+
+Click a comparison for the large view, where both pictures zoom and scroll together. There, `←` and `→` flip between them in one frame, which makes a small shift easy to spot.
 
 ### Charts
 

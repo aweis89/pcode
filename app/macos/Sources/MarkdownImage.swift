@@ -189,6 +189,10 @@ enum MarkdownImage {
     /// later answer showing the same path measures it afresh.
     @MainActor final class Previews {
         private var rows: [String: [Preview]] = [:]
+        /// How the reader chose to see a comparison, by row.
+        private(set) var chosenLayouts: [String: ComparisonLayout] = [:]
+        /// How each was first drawn. Resizing the window must not swap one view for another.
+        private var firstLayouts: [String: (spec: ComparisonSpec, layout: ComparisonLayout)] = [:]
 
         func callAsFunction(_ files: [URL], row: String) -> [Preview] {
             guard !files.isEmpty else { return [] }
@@ -196,6 +200,32 @@ enum MarkdownImage {
             let measured = MarkdownImage.measure(files)
             rows[row] = measured
             return measured
+        }
+
+        /// A comparison's pictures as first measured, nil for one that can't be shown.
+        func sizes(in figure: TranscriptFigure, row: String) -> [CGSize?] {
+            guard case .comparison(let spec) = figure else { return [] }
+            return self(spec.files, row: row).map { preview in
+                if case .size(let size) = preview.extent { return size }
+                return nil
+            }
+        }
+
+        /// `isDrawn` keeps the answer for the row; measuring ahead must not settle it.
+        func layout(of figure: TranscriptFigure, row: String, width: CGFloat, isDrawn: Bool) -> ComparisonLayout {
+            guard case .comparison(let spec) = figure else { return .slider }
+            let sizes = sizes(in: figure, row: row)
+            if chosenLayouts[row] == nil, let first = firstLayouts[row], first.spec == spec { return first.layout }
+            let layout = ComparisonView.layout(for: spec, sizes: sizes, width: width, chosen: chosenLayouts[row])
+            if isDrawn, chosenLayouts[row] == nil { firstLayouts[row] = (spec, layout) }
+            return layout
+        }
+
+        /// Keep the reader's choice. Returns whether the row looks different for it.
+        func choose(_ layout: ComparisonLayout, row: String) -> Bool {
+            let shown = chosenLayouts[row] ?? firstLayouts[row]?.layout
+            chosenLayouts[row] = layout
+            return shown != layout
         }
 
         func toggleExpanded(_ index: Int, row: String) {

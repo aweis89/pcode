@@ -199,7 +199,20 @@ struct ChartSpec: Equatable {
     }
 }
 
-/// Two pictures of the same thing: `Before: /path/a.png` and `After: /path/b.png`.
+/// How a comparison shows its two pictures.
+enum ComparisonLayout: String, CaseIterable {
+    /// In one frame, with a line to drag between them.
+    case slider
+    case sideBySide = "side-by-side"
+
+    /// As written in the block; nil for a name that isn't one.
+    init?(written text: String) {
+        self.init(rawValue: text.lowercased().split { " -_".contains($0) }.joined(separator: "-"))
+    }
+}
+
+/// Two pictures of the same thing: `Before: /path/a.png` and `After: /path/b.png`, with
+/// `view: side-by-side` or `view: slider` above them when the writer knows which shows it best.
 struct ComparisonSpec: Equatable {
     struct Side: Equatable {
         let label: String
@@ -212,10 +225,22 @@ struct ComparisonSpec: Equatable {
     let before: Side
     let after: Side
 
+    /// The layout the writer asked for.
+    let layout: ComparisonLayout?
+
     init?(lines: [String]) {
-        guard lines.count == 2, let before = Self.side(lines[0]), let after = Self.side(lines[1]) else { return nil }
+        // Also one still arriving: "vi" must not turn pictures already drawn back into code.
+        let isView = { (line: String) in
+            let line = line.lowercased()
+            return Self.side(line) == nil && (line.hasPrefix("view:") || "view:".hasPrefix(line))
+        }
+        let sides = lines.filter { !isView($0) }, views = lines.filter(isView)
+        guard sides.count == 2, views.count <= 1,
+              let before = Self.side(sides[0]), let after = Self.side(sides[1]) else { return nil }
         self.before = before
         self.after = after
+        // A view this version doesn't know must not cost the reader the pictures.
+        layout = views.first.flatMap { ComparisonLayout(written: String($0.dropFirst("view:".count))) }
     }
 
     static func side(_ line: String) -> Side? {

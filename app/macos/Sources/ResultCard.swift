@@ -564,7 +564,8 @@ struct ResultCard: View {
             if changedFilesExpanded, !changes.files.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(changes.files) { file in
-                        HStack(spacing: 6) {
+                        let showsButtons = actions.openChanges != nil && filePeek.activeID == file.id
+                        ZStack(alignment: .trailing) {
                             Button {
                                 filePeek.close()
                                 actions.openChanges?(file.path)
@@ -589,16 +590,23 @@ struct ResultCard: View {
                                         }
                                     }
                                     .font(.system(size: 11).monospacedDigit())
+                                    // Its buttons take the counts' place, not room of their own.
+                                    .frame(minWidth: 42, alignment: .trailing)
+                                    .opacity(showsButtons ? 0 : 1)
                                 }
                                 .padding(.vertical, 3.5)
-                                .padding(.leading, 4)
+                                .padding(.horizontal, 4)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .disabled(actions.openChanges == nil)
-                            if actions.openChanges != nil { fileButtons(file) }
+                            .accessibilityActions {
+                                if actions.openChanges != nil, file.kind != .deleted, let openFile = actions.openFileLink {
+                                    Button("Open file in Inspector") { openFile(file.absolutePath ?? file.path, nil, nil) }
+                                }
+                            }
+                            if showsButtons { fileButtons(file).padding(.trailing, 2) }
                         }
-                        .padding(.trailing, 4)
                         .background(
                             RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
                                 .fill(Color.primary.opacity(filePeek.markedID == file.id ? 0.08 : 0)))
@@ -625,14 +633,11 @@ struct ResultCard: View {
             fileButton("Open diff in Inspector", systemImage: "sidebar.right", file: file) {
                 actions.openChanges?(file.path)
             }
-            // A deleted file keeps the room, so the counts stay in line.
-            let isGone = file.kind == .deleted || actions.openFileLink == nil
-            fileButton("Open file in Inspector", systemImage: "doc.text", file: file) {
-                actions.openFileLink?(file.absolutePath ?? file.path, nil, nil)
+            if file.kind != .deleted, let openFile = actions.openFileLink {
+                fileButton("Open file in Inspector", systemImage: "doc.text", file: file) {
+                    openFile(file.absolutePath ?? file.path, nil, nil)
+                }
             }
-            .opacity(isGone ? 0 : 1)
-            .disabled(isGone)
-            .accessibilityHidden(isGone)
         }
     }
 
@@ -646,7 +651,6 @@ struct ResultCard: View {
             Image(systemName: systemImage)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.secondary)
-                .opacity(filePeek.markedID == file.id ? 1 : 0.6)
                 .frame(width: 20, height: 18)
                 .contentShape(Rectangle())
         }

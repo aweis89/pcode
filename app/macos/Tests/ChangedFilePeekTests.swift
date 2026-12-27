@@ -134,12 +134,22 @@ struct ChangedFilePeekTests {
 
     @Test func showsBesideTheListWithoutTakingTheKeyboardAndGoesWithIt() throws {
         let screen = try #require(NSScreen.main).visibleFrame
+        let app = NSWindow(
+            contentRect: CGRect(x: screen.minX, y: screen.maxY - 700, width: 1300, height: 700),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        app.isReleasedWhenClosed = false
+        app.orderFront(nil)
         let list = FloatingPanel()
         let anchor = NSView()
         list.contentView = anchor
         list.setFrame(CGRect(x: screen.minX + 20, y: screen.maxY - 260, width: 488, height: 248), display: false)
+        app.addChildWindow(list, ordered: .above)
         list.orderFront(nil)
-        defer { list.orderOut(nil) }
+        defer {
+            app.removeChildWindow(list)
+            list.orderOut(nil)
+            app.orderOut(nil)
+        }
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let peek = ChangedFilePeek()
         peek.anchor = anchor
@@ -163,22 +173,26 @@ struct ChangedFilePeekTests {
         #expect(!panel.canBecomeKey)
         #expect(!first.intersects(list.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)))
 
-        // Another file's diff takes its place: same corner, no narrower.
+        // The next row has its buttons at once, though the diff is still the first one's.
+        peek.hoverChanged(true, file: Self.file("b"), theme: theme, diff: diffs)
+        #expect(peek.activeID == "b")
+        #expect(peek.markedID == "a")
+
+        // Another file's diff takes its place, from the same corner.
         rest(on: "b")
         let second = try #require(panel.shownFrame)
         #expect(peek.markedID == "b")
-        #expect(second.width >= first.width)
+        #expect(second.minX == first.minX)
         #expect(second.height > first.height)
         #expect(second.maxY == first.maxY)
 
-        // A long one takes the screen's full height, still clear of the list.
+        // A long one scrolls: it stays in the app's window, level with the list, with the
+        // conversation still showing under it.
         rest(on: "long")
         let long = try #require(panel.shownFrame)
-        // The list's own screen: another can be the main one.
-        let shownOn = try #require(list.screen).visibleFrame
-        #expect(long.height > shownOn.height - 2 * FloatingCard.screenMargin - 2)
-        #expect(shownOn.contains(long))
-        #expect(long.minX == second.minX)
+        #expect(app.frame.contains(long))
+        #expect(long.maxY == first.maxY)
+        #expect(long.height < app.frame.height * 0.65)
 
         // One without a diff doesn't leave another file's up.
         rest(on: "none")
@@ -198,6 +212,16 @@ struct ChangedFilePeekTests {
         peek.filesChanged([Self.file("b")])
         #expect(panel.shownFrame == nil)
         #expect(peek.markedID == nil)
+
+        rest(on: "b")
+        #expect(panel.shownFrame != nil)
+        // A window too small for a readable diff has none, rather than a strip of one.
+        let full = app.frame
+        app.setFrame(list.frame.insetBy(dx: -10, dy: -10), display: false)
+        list.setFrame(list.frame.offsetBy(dx: 1, dy: 0), display: false)
+        peek.tick(now: ProcessInfo.processInfo.systemUptime + 1)
+        #expect(panel.shownFrame == nil)
+        app.setFrame(full, display: false)
 
         rest(on: "b")
         #expect(panel.shownFrame != nil)

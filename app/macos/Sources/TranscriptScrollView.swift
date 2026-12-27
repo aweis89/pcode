@@ -298,10 +298,12 @@ final class WorkspacePreview: NSView {
 
     /// Two pictures large, zoomed and panned as one.
     static func showComparison(
-        _ spec: ComparisonSpec, sizes: [CGSize?], ask: ((ComposerQuote) -> Void)?, from source: NSView
+        _ spec: ComparisonSpec, sizes: [CGSize?], layout: ComparisonLayout,
+        choose: @escaping (ComparisonLayout) -> Void, ask: ((ComposerQuote) -> Void)?, from source: NSView
     ) -> Bool {
         guard let root = source.window?.contentView?.superview else { return false }
-        show(MediaViewer(comparison: spec, sizes: sizes, ask: ask), in: root)
+        let stage = ComparisonStage(spec, sizes: sizes, layout: layout, choose: choose)
+        show(MediaViewer(comparison: stage, ask: ask), in: root)
         return true
     }
 

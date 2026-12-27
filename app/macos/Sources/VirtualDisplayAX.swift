@@ -301,6 +301,13 @@ final class AXElement: GUIAXNode {
         return error != .invalidUIElement && error != .cannotComplete
     }
 
+    /// Electron and Chromium build their accessibility tree only when asked. Whether this app
+    /// needn't be asked again: one still starting doesn't answer yet.
+    func askForTree() -> Bool {
+        let reply = AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        return reply != .cannotComplete && reply != .apiDisabled
+    }
+
     @discardableResult
     func setFrame(_ frame: CGRect) -> Bool {
         var origin = frame.origin, size = frame.size
@@ -391,18 +398,23 @@ final class AXElement: GUIAXNode {
 
 /// Moves the sandboxed apps' windows: onto the virtual display, or back to a real one.
 enum GUIWindowMover {
-    /// Put every one of `windows` that isn't fully on `display` onto it.
+    /// Put every one of `windows` that isn't fully on `display` onto it. Returns those.
     /// Beside the ones at `taken`, where there is room: another session's window in front would
     /// be out of this one's sight, but in the way of its simulator.
-    static func gather(_ windows: [AXElement], onto display: CGRect, taken: [CGRect] = []) {
+    @discardableResult
+    static func gather(_ windows: [AXElement], onto display: CGRect, taken: [CGRect] = []) -> [AXElement] {
+        var moved: [AXElement] = []
         for (index, window) in windows.enumerated() {
             let frame = window.frame
             guard !frame.isNull else { continue }
             // Only one arriving: one too tall to fit is put back every second, and mustn't wander.
             let arriving = !VirtualDisplayGeometry.overlaps(frame, display)
             let target = VirtualDisplayGeometry.placement(for: frame, on: display, index: index, taken: arriving ? taken : [])
-            if target != frame { window.setFrame(target) }
+            guard target != frame else { continue }
+            window.setFrame(target)
+            moved.append(window)
         }
+        return moved
     }
 
     /// Bring every one of `windows` that touches `display` onto the main display.

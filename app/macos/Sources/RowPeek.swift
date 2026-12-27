@@ -134,10 +134,10 @@ final class RowPeekView: NSView {
     static let maxHeight: CGFloat = 320
     static let padX: CGFloat = 12
     static let padY: CGFloat = 9
-    /// An edit's card grows to its code: wide enough for about 100 columns, past which lines
-    /// wrap, and as tall as its lines while there is room, since a diff is what the reader
-    /// came to see.
-    static let maxDiffWidth: CGFloat = 880
+    /// An edit's card fits its code: wide enough for about 90 columns, past which lines wrap,
+    /// and as tall as its lines up to a share of the space it floats over, then it scrolls.
+    static let maxDiffWidth: CGFloat = 720
+    static func maxDiffHeight(in available: CGFloat) -> CGFloat { max(maxHeight, floor(available * 0.6)) }
     static let diffPadY: CGFloat = 5
     static let diffFontScale: CGFloat = 0.78
 
@@ -248,7 +248,6 @@ final class RowPeekView: NSView {
     func configure(
         diff: FileDiff,
         keepsScroll: Bool = false,
-        minWidth: CGFloat = RowPeekView.minWidth,
         maxWidth: CGFloat,
         maxHeight: CGFloat,
         typography: TypographySnapshot,
@@ -267,7 +266,7 @@ final class RowPeekView: NSView {
             NSAttributedString(string: line.text, attributes: [.font: diffTheme.codeFont]).size().width
         }.max() ?? 0
         let needed = ceil(diffTheme.unifiedGutterWidth + codeWidth + DiffLayoutSnapshot.wrapRightPadding) + 2 + 1
-        let width = max(1, min(maxWidth, Self.maxDiffWidth, max(Self.minWidth, minWidth, needed)))
+        let width = max(1, min(maxWidth, Self.maxDiffWidth, max(Self.minWidth, needed)))
         let content = DiffLayoutSnapshot.build(
             diffs: [diff], layout: .unified, collapsedFiles: [], expandedGaps: [:],
             focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,
@@ -861,9 +860,11 @@ extension TranscriptDocumentView {
         // The peek's text lines up with the row's text.
         let textX = anchorRect.minX - anchor.minX + ToolRowHeader.textX
         if let diff = RowPeekContent.fileDiff(for: item) {
+            let visibleHeight = enclosingScrollView.map { unobscuredVisibleRect(in: $0).height } ?? 0
             presentPeek(on: item, row: row, anchorRect: anchorRect, textX: textX) { peek, room in
                 peek.configure(
-                    diff: diff, maxWidth: room.width, maxHeight: room.height, typography: typography, theme: theme)
+                    diff: diff, maxWidth: room.width,
+                    maxHeight: min(room.height, RowPeekView.maxDiffHeight(in: visibleHeight)), typography: typography, theme: theme)
             }
         } else if let text = RowPeekContent.attributedText(for: item, typography: typography, theme: theme) {
             presentPeek(text, on: item, row: row, anchorRect: anchorRect, textX: textX)
