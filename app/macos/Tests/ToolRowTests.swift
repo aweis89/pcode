@@ -564,7 +564,8 @@ extension TranscriptTests {
         doc.jobTail = { id in
             #expect(id == "j3")
             asked += 1
-            return "50%"
+            // One missed answer doesn't end it.
+            return asked == 1 ? nil : HostControlRPC.JobTail(output: "50%", isRunning: true)
         }
         set("", jobID: "j3")
         showPeek(doc, "call-50")
@@ -575,6 +576,16 @@ extension TranscriptTests {
         let before = asked
         try await Task.sleep(for: .milliseconds(700))
         #expect(asked == before)
+
+        // The job's end does.
+        asked = 0
+        doc.jobTail = { _ in
+            asked += 1
+            return HostControlRPC.JobTail(output: "100%", isRunning: false)
+        }
+        showPeek(doc, "call-50")
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(shown().hasSuffix("100%") && asked == 1)
     }
 
     @Test @MainActor func liveGroupRowsWithoutACommandNeverPeek() {

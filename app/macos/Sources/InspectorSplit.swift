@@ -38,16 +38,23 @@ enum HostControlRPC {
         }
     }
 
+    struct JobTail: Sendable {
+        let output: String
+        let isRunning: Bool
+    }
+
     /// The latest output of a job, redrawn as a terminal would show it; nil when the host
     /// can't say (no such job, no host, or one from before `job_tail`).
-    static func jobTail(_ jobID: String, sessionID: String?, hostID: String?) async -> String? {
+    static func jobTail(_ jobID: String, sessionID: String?, hostID: String?) async -> JobTail? {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard let socketPath = SessionInfo.hostSocketPath(forSessionID: sessionID, hostID: hostID),
                       case .success(let value) = sendRequestWithReply(
-                        socketPath: socketPath, method: "query", args: ["job_tail", jobID])
+                        socketPath: socketPath, method: "query", args: ["job_tail", jobID]),
+                      let reply = value as? [String: Any], let output = reply["output"] as? String
                 else { return continuation.resume(returning: nil) }
-                continuation.resume(returning: (value as? [String: Any])?["output"] as? String)
+                continuation.resume(
+                    returning: JobTail(output: output, isRunning: reply["running"] as? Bool ?? false))
             }
         }
     }

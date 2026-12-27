@@ -553,3 +553,11 @@ def test_the_supervisor_helper_reads_values_from_its_environment(tmp_path):
     log.write_text(VALUE)
     session_secrets.scrub_log(log, ["API_KEY", "GONE"], {"API_KEY": VALUE})
     assert VALUE not in log.read_text()
+
+
+def test_a_value_a_running_job_is_still_printing_is_hidden(tmp_path):
+    hold()
+    log = tmp_path / "output.log"
+    log.write_text(f"token={VALUE[:-3]}")
+    job = SimpleNamespace(output_path=log, running=True)
+    assert registry().read_output(job) == ("token=[secret]", False)

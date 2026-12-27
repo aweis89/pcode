@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pcode import change_events, session_prs
-from pcode.session_secrets import STORE
+from pcode.session_secrets import STORE, StreamRedactor
 
 # Logs of finished jobs are kept so the model can re-read output it already
 # summarized, but not forever: each job owns a directory, and a long session
@@ -691,7 +691,12 @@ class JobRegistry:
         except OSError:
             return "", False
         truncated = size > len(data)
-        return STORE.redact(data.decode("utf-8", errors="replace"), cut=truncated), truncated
+        text = data.decode("utf-8", errors="replace")
+        if job.running and STORE.active:
+            # It may have been read halfway through printing a value.
+            redactor = StreamRedactor(STORE.redactor, cut=truncated)
+            return redactor.feed(text) + redactor.finish(), truncated
+        return STORE.redact(text, cut=truncated), truncated
 
     def stop(self, job: Job) -> bool:
         """Stop the job's whole process group. Returns whether it was running.

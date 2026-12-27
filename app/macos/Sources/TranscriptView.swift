@@ -338,7 +338,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// What hovering a link in an answer can show (`LinkPeek.swift`).
     var linkPeekSources = LinkPeekSources()
     /// A running background job's latest output, asked for while its peek is open.
-    var jobTail: @MainActor (String) async -> String? = { _ in nil }
+    var jobTail: @MainActor (String) async -> HostControlRPC.JobTail? = { _ in nil }
     /// The link the pointer rests on, or whose card is showing.
     var linkPeekTarget: LinkPeekTarget?
     var linkPeekTask: Task<Void, Never>?

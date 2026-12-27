@@ -83,6 +83,18 @@ def redrawn(text: str) -> str:
     return "\n".join(lines)
 
 
+def clipped(text: str, size: int) -> str:
+    """The end of `text` from its first line break or redraw, that character included.
+
+    Leading with it keeps the end apart from whatever it is joined to: a new
+    line after a line, and a new frame over an old one. One endless line has
+    neither inside it, so it is cut anywhere and led by a line break.
+    """
+    text = text[-size:]
+    start = re.search(r"[\r\n](?=.)", text, re.DOTALL)
+    return text[start.start() :] if start else "\n" + text
+
+
 def preview_text(text: str) -> str:
     """Command output as a terminal would show it, an unfinished last line included."""
     return command_text(redrawn(_HALF_ESCAPE.sub("", text))).rstrip()[-131072:]
@@ -114,6 +126,10 @@ def shown_result(content):
     if not isinstance(content, str) or not _REDRAWS.search(content):
         return content
     output, envelope = split_envelope(content) or (content, "")
+    # pcode's own notice is not output, so a redraw must not reach it.
+    notice = REDUCED_SHELL_OUTPUT + "\n"
+    if output.startswith(notice):
+        return notice + redrawn(output.removeprefix(notice)) + envelope
     return redrawn(output) + envelope
 
 
@@ -140,7 +156,7 @@ class ShellPreview:
                     output = redrawn(output[:last]) + output[last:]
             if len(output) > PREVIEW_CHARS:
                 # From a whole line, so the cut never leaves half an escape sequence.
-                output = re.split(r"[\r\n]", output[-PREVIEW_CHARS:], maxsplit=1)[-1]
+                output = clipped(output, PREVIEW_CHARS)[1:]
             self.output[call_id] = output
             text = preview_text(self.output[call_id])
         elif isinstance(event, CommandFinishedEvent):

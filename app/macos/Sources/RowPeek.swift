@@ -764,19 +764,26 @@ extension TranscriptDocumentView {
 
     /// How often an open card asks for its job's output.
     private static let jobTailInterval: Duration = .milliseconds(300)
+    /// Unanswered asks in a row before an open card stops asking.
+    private static let jobTailMisses = 3
 
     /// A background job's output isn't streamed to the transcript, so ask for it while its
-    /// card is open. A host that can't say leaves the card on what the row has.
+    /// card is open and it runs. A busy host may miss a turn; one that keeps not answering
+    /// (or is too old to) leaves the card on what it has.
     private func followJob(_ jobID: String, in id: String) {
         livePeekTask?.cancel()
         livePeekTask = Task { [weak self] in
-            while let ask = self?.jobTail, let output = await ask(jobID) {
+            var missed = 0
+            while missed < Self.jobTailMisses, let ask = self?.jobTail {
+                let tail = await ask(jobID)
                 guard !Task.isCancelled, let self, self.rowPeek.shownItemID == id, let live = self.livePeek
                 else { return }
-                if live.output != output {
-                    self.livePeek?.output = output
+                missed = tail == nil ? missed + 1 : 0
+                if let tail, live.output != tail.output {
+                    self.livePeek?.output = tail.output
                     self.showLivePeek(for: id, isUpdate: true)
                 }
+                if tail?.isRunning == false { return }
                 try? await Task.sleep(for: Self.jobTailInterval)
                 if Task.isCancelled { return }
             }

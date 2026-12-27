@@ -45,6 +45,7 @@ from pcode import change_events, own_worktrees, session_prs
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
 from pcode.review_bot import BotShell
 from pcode.session_secrets import STORE, StreamRedactor
+from pcode.shell import clipped
 from pcode.steering import holding_back_results, steering_pending
 
 # Long enough for a real build or test suite, short enough that the tool call
@@ -519,7 +520,10 @@ class _OutputStream:
     def _skip_to_tail(self) -> None:
         self.offset = max(self.offset, self._tail_offset(self.job))
         self._restart(cut=True)
-        self._pending = "\n"
+        with self.job.output_path.open("rb") as source:
+            source.seek(max(0, self.offset - 1))
+            # The next frame of a progress bar goes over the last one shown.
+            self._pending = "\r" if source.read(1) == b"\r" else "\n"
         self.truncated = True
 
     async def emit(self) -> bool:
@@ -541,7 +545,7 @@ class _OutputStream:
             self.matchable = (self.matchable + text)[-_MATCH_BUDGET_CHARS:]
             self._pending += text if self.redactor is None else self.redactor.feed(text)
             if len(self._pending) > _EVENT_BUDGET_BYTES:
-                self._pending = "\n" + self._pending[-_EVENT_BUDGET_BYTES:]
+                self._pending = clipped(self._pending, _EVENT_BUDGET_BYTES)
                 self.truncated = True
         busy = self.offset - self.start_offset > _EVENT_BUDGET_BYTES
         if not busy or time.monotonic() - self._emitted_at >= _BUSY_EMIT_SECONDS:

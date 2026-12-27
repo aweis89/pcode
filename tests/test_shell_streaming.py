@@ -119,6 +119,48 @@ def test_a_long_progress_bar_keeps_the_lines_above_it():
     assert shown.output == f"Resolving\n{'#' * 20} 1999/2000"
 
 
+def test_one_very_long_line_does_not_blank_the_preview():
+    from pydantic_ai_harness.shell import CommandOutputEvent, CommandStartedEvent
+
+    preview = ShellPreview()
+    preview.update(CommandStartedEvent(tool_call_id="c", command="cat", pid=1))
+    shown = preview.update(
+        CommandOutputEvent(tool_call_id="c", text="start\n" + "x" * 20_000 + "\n")
+    )
+    assert shown.output.endswith("xxx")
+
+
+def test_a_redraw_leaves_the_reduced_notice_alone():
+    from pcode.shell import REDUCED_SHELL_OUTPUT
+
+    result = f"{REDUCED_SHELL_OUTPUT}\na\n\x1b[5A\x1b[Jbar\n[j1 · exit 0 · 1.0s]"
+    assert shown_result(result) == f"{REDUCED_SHELL_OUTPUT}\nbar\n[j1 · exit 0 · 1.0s]"
+
+
+def test_a_bar_faster_than_the_preview_leaves_no_old_frames(tmp_path):
+    from types import SimpleNamespace
+
+    from pcode.shell_tools import _OutputStream
+
+    log = tmp_path / "out.log"
+    log.write_text("")
+    emitted: list[str] = []
+
+    async def emit(event):
+        emitted.append(event.text)
+
+    async def run():
+        stream = _OutputStream(SimpleNamespace(output_path=log), SimpleNamespace(emit=emit))
+        for start in range(0, 20_000, 4_000):
+            with log.open("a") as out:
+                out.write("".join(f"\r{step:05d} done" for step in range(start, start + 4_000)))
+            await stream.emit()
+        await stream.drain()
+
+    asyncio.run(run())
+    assert preview_text("".join(emitted)) == "19999 done"
+
+
 def test_finished_result_keeps_its_marker_below_a_redrawn_bar():
     marker = "[j1 · exit 0 · 1.0s]"
     assert shown_result(f" 1%\r99%\n{marker}") == f"99%\n{marker}"
