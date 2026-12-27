@@ -3466,7 +3466,9 @@ final class Workspace: ObservableObject {
     /// window (no window is key while the app is in the background), and that
     /// window is on screen (a locked screen or asleep display leaves it key).
     private func isViewed(_ pane: SessionPane) -> Bool {
-        pane.id == selected && (window?.isKeyWindow ?? false) && windowVisible()
+        // The fork tree has the keyboard while the user reads the sessions it opens.
+        let hasKeyboard = window?.isKeyWindow == true || MainActor.assumeIsolated { forkTree.isOpen }
+        return pane.id == selected && hasKeyboard && windowVisible()
             && spaceLayout.visible.contains(.sessions) && !isConductorSplitOverlay
     }
 

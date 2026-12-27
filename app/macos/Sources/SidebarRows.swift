@@ -517,7 +517,7 @@ struct SessionRow<Actions: View>: View {
     }
 
     /// A two-line row, with the project under the title and every control on that second line.
-    /// A fork under its parent takes one line in every view: the parent names the project.
+    /// A fork under its parent (in Projects) takes one line.
     private var isFlat: Bool {
         forkEntry?.isNested != true && (flatSection != nil || folderName != nil)
     }

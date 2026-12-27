@@ -233,7 +233,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        workspace.windowStoppedViewing()
+        // The tree says so itself if the window isn't key again once it closes.
+        if !workspace.forkTree.isOpen { workspace.windowStoppedViewing() }
         workspace.peek.windowDidResignKey()
         workspace.sidebar.windowDidResignKey()
     }

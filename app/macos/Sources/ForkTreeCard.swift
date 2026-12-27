@@ -76,7 +76,7 @@ final class ForkTreePresenter {
         controller.anchor = anchor
         controller.options = FloatingCardOptions(edge: .below, alignment: alignment, staysWhileWorking: true)
         controller.update(content: AnyView(ForkTreeCard(
-            workspace: workspace, resources: workspace.resources, sessionID: sessionID,
+            workspace: workspace, resources: workspace.resources, paneTitles: workspace.paneTitles, sessionID: sessionID,
             changed: { [weak self] in self?.family = $0 }, close: { [weak self] in self?.close() })))
     }
 
@@ -95,7 +95,10 @@ final class ForkTreePresenter {
     private func cleanUp() {
         anchor?.removeFromSuperview()
         anchor = nil
+        guard family != nil else { return }
         family = nil
+        // Closed because the user went to another window or app.
+        if workspace.window?.isKeyWindow != true { workspace.windowStoppedViewing() }
     }
 }
 
@@ -183,14 +186,16 @@ struct ForkTreeAnchor: NSViewRepresentable {
 /// The tree: every session of the family, whatever the sidebar shows. Opening one leaves it up.
 struct ForkTreeCard: View {
     @ObservedObject var workspace: Workspace
-    /// Activity and titles come from these.
+    /// Activity comes from these.
     @ObservedObject var resources: Workspace.Resources
+    @ObservedObject var paneTitles: PaneTitleSignal
     /// The one it was opened for.
     let sessionID: String
     let changed: (ForkFamily) -> Void
     let close: () -> Void
 
-    @State private var focused: Int?
+    /// By session, since a new fork moves the rows.
+    @State private var focused: String?
     @State private var pointer = CardPointer()
 
     static let width: CGFloat = 340
@@ -200,6 +205,7 @@ struct ForkTreeCard: View {
     var body: some View {
         let family = ForkFamilies(workspace.rowFacts).family(of: sessionID)
         let members = family?.members ?? []
+        let choices = members.filter { $0.presence != .deleted }
         let current = workspace.selectedPane?.sessionID
         VStack(alignment: .leading, spacing: 6) {
             CardHeader(icon: ForkTree.symbol, title: ForkTree.name) { EmptyView() }
@@ -207,30 +213,40 @@ struct ForkTreeCard: View {
             ScrollViewReader { scroll in
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
-                        ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
+                        ForEach(members) { member in
                             Row(
                                 workspace: workspace, member: member, isCurrent: member.id == current,
-                                highlighted: focused == index, open: { open(member) })
+                                highlighted: focused == member.id, open: { open(member) })
                                 .frame(height: Self.rowHeight)
                                 .id(member.id)
                                 .onContinuousHover { phase in
-                                    if case .active = phase, pointer.moved(to: NSEvent.mouseLocation) { focused = index }
+                                    if case .active = phase, pointer.moved(to: NSEvent.mouseLocation) { focused = member.id }
                                 }
                         }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: CGFloat(min(max(members.count, 1), Self.maxRows)) * Self.rowHeight)
-                .onChange(of: focused) { _, index in
-                    if let index, members.indices.contains(index) { scroll.scrollTo(members[index].id) }
+                .onChange(of: focused) { _, id in
+                    if let id { scroll.scrollTo(id) }
                 }
             }
         }
         .padding(FloatingCard.padding)
         .frame(width: Self.width)
         .cardMenuKeyboard(
-            count: members.count, focused: $focused, start: members.firstIndex { $0.id == current },
-            onAccept: { if members.indices.contains($0) { open(members[$0]) } })
+            count: choices.count,
+            focused: Binding(
+                get: { choices.firstIndex { $0.id == focused } },
+                set: { focused = $0.map { choices[$0].id } }),
+            start: choices.firstIndex { $0.id == current },
+            onAccept: { index in
+                if let info = workspace.rowFacts.savedForks.archived[choices[index].id] {
+                    workspace.restore(info: info)
+                } else {
+                    open(choices[index])
+                }
+            })
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ForkTree.name)
         .onAppear { pointer.reset(to: NSEvent.mouseLocation) }
@@ -246,8 +262,9 @@ struct ForkTreeCard: View {
 
     private func open(_ member: ForkFamily.Member) {
         guard member.canOpen else { return }
-        if NSEvent.modifierFlags.contains(.command), let info = resources.sessionHistory.historyByID[member.id] {
-            let row = workspace.panes.first { $0.sessionID == member.id }.map(SidebarRow.pane) ?? .recent(info)
+        let row = workspace.panes.first { $0.sessionID == member.id }.map(SidebarRow.pane)
+            ?? resources.sessionHistory.historyByID[member.id].map(SidebarRow.recent)
+        if NSEvent.modifierFlags.contains(.command), let row {
             workspace.openAlongside(row)
         } else {
             workspace.openForkRelative(member.id)
@@ -280,7 +297,7 @@ struct ForkTreeCard: View {
             }
             .padding(.trailing, 8)
             .background {
-                if highlighted, member.canOpen {
+                if highlighted, member.presence != .deleted {
                     RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
                         .fill(style?.palette.selection.color ?? Color.accentColor.opacity(0.2))
                 }

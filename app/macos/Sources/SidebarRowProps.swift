@@ -132,7 +132,7 @@ struct SidebarRowProps: Equatable {
         var flatSection: SidebarFlatSectionKind? = nil
         /// Short id drawn beside a title that can't tell the row apart (`SidebarTitleDetail`).
         var titleDetail: String? = nil
-        /// Fork relatives drawn elsewhere, in the lists that cross folders.
+        /// Set when the session has fork relatives, wherever they are.
         var forkMark: ForkMark? = nil
     }
 

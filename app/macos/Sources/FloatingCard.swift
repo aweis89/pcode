@@ -1256,8 +1256,6 @@ final class FloatingCardController: ObservableObject {
                     guard !MenuTracking.shared.isMenuOpen else { return }
                     guard let key = NSApp.keyWindow, key !== panel,
                           !self.isOwned(key), key.level != .popUpMenu else { return }
-                    // The session it just opened took the keyboard, not the user.
-                    if self.options.staysWhileWorking, key === panel.parent { return panel.makeKey() }
                     self.close(animated: true, notify: true)
                 }
             })
@@ -1367,7 +1365,7 @@ final class FloatingCardController: ObservableObject {
             if card.contains(event.locationInWindow) { return event }
             let screenPoint = panel.convertPoint(toScreen: event.locationInWindow)
             let parentWindow = panel.parent ?? anchor?.window
-            if let anchor, let anchorWindow = anchor.window {
+            if let anchor, let anchorWindow = anchor.window, !options.staysWhileWorking {
                 let anchorScreen = anchorWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
                 if anchorScreen.contains(screenPoint) {
                     if options.hover {
@@ -1388,7 +1386,8 @@ final class FloatingCardController: ObservableObject {
         }
         // A sheet or child window the card opened is part of it.
         if let window = event.window, isOwned(window) { return event }
-        if let anchor, event.window === anchor.window,
+        // What is under the anchor of a card that stays may have changed: the click is for that.
+        if let anchor, event.window === anchor.window, !options.staysWhileWorking,
            anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
         {
             if options.hover {
