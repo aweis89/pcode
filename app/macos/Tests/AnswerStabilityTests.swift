@@ -213,7 +213,7 @@ extension TranscriptTests {
         let target = PeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
                                      turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
         // Room for the drawer beside the conversation, and only enough to move partly aside.
-        for spare: CGFloat in [700, 300] {
+        for spare: CGFloat in [700, 250] {
             let width = TranscriptDocumentView.readingMeasures(for: typography).wide + spare
             let placement = PeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
                                                          canSplit: true, canCover: true, typography: typography)

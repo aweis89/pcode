@@ -161,25 +161,27 @@ struct AppCanvasTests {
             let written = typography.syncGhosttyOverrideFile(to: path, userConfig: user, systemIsDark: systemIsDark)
             return try String(contentsOfFile: #require(written), encoding: .utf8)
         }
-        let light = AppCanvas(palette: .violet, tone: .light).ghosttyTheme
-        let dark = AppCanvas(palette: .violet, tone: .dark).ghosttyTheme
+        let light = AppCanvas(palette: .violet, tone: .light).ghosttyTheme + "bold-color =\n"
+        let dark = AppCanvas(palette: .violet, tone: .dark).ghosttyTheme + "bold-color =\n"
 
         var text = try override("window-theme = light\n", systemIsDark: true)
         #expect(text.contains("window-theme = system\n"))
-        #expect(!typography.overrideFollowsSystem)
+        #expect(typography.overrideSystemIsDark == nil)
         #expect(!text.contains("background ="))
 
         // A colour in the user's config wins over any theme, so Pcode's have to come after it.
         text = try override("background = #fdf6e3\n", systemIsDark: true)
         #expect(text.hasSuffix(dark))
-        #expect(typography.overrideFollowsSystem)
+        // Reloading makes AppKit report the same side again: only a switch is stale.
+        #expect(!typography.overrideIsStale(systemIsDark: true))
+        #expect(typography.overrideIsStale(systemIsDark: false))
         text = try override("palette = 0=#fdf6e3\n", systemIsDark: false)
         #expect(text.hasSuffix(light))
 
         typography.canvasMode = .dark
         text = try override("background = #fdf6e3\n", systemIsDark: false)
         #expect(text.hasSuffix(dark))
-        #expect(!typography.overrideFollowsSystem)
+        #expect(!typography.overrideIsStale(systemIsDark: false))
 
         // Asking for Ghostty themes keeps the user's own colours.
         typography.usesGhosttyThemes = true

@@ -41,8 +41,7 @@ struct ScrollScenarioTests {
         init(width: CGFloat = 640, height: CGFloat = 420, holds: Bool = true) {
             let theme = TranscriptTheme.make(background: .white, foreground: .black)
             let typography = TypographySnapshot(
-                style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false, codeFamily: "Menlo",
-                proseWidth: 114)
+                style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false, codeFamily: "Menlo")
             scrollView = TranscriptScrollView(
                 typography: .shared, theme: theme, typographyTransform: { _ in typography })
             scrollView.frame = CGRect(x: 0, y: 0, width: width, height: height)

@@ -290,11 +290,13 @@ def _typed_part(text: str, count: int) -> str:
 
 
 async def run(host: str, thread: str) -> None:
+    from pcode.preferences import SETTINGS, load_preferences
     from pcode.ui import Activity, Transcript
 
     console = Console(force_terminal=True, highlight=False)
     # Reads the preferences and asks this terminal its background, as pcode does.
-    transcript = Transcript(console, activity=Activity())
+    theme = load_preferences().get("theme", SETTINGS["theme"].default)
+    transcript = Transcript(console, theme, activity=Activity())
     sys.stdout.write(HIDE_CURSOR)
     loop = asyncio.get_running_loop()
     tail = Tail(thread, console, transcript, loop)

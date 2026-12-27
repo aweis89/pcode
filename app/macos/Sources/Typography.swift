@@ -551,9 +551,15 @@ final class Typography: ObservableObject {
         didSet { defaults.set(usesGhosttyThemes, forKey: Keys.usesGhosttyThemes) }
     }
 
-    /// The override file, as last written, holds one side's colours while the window follows
-    /// macOS, so it has to be written again when macOS switches sides.
-    private(set) var overrideFollowsSystem = false
+    /// Set while the override file holds one side's colours and the window follows macOS:
+    /// whether that side is dark. The file has to be written again when macOS switches.
+    private(set) var overrideSystemIsDark: Bool?
+
+    /// Whether the override file has the wrong side's colours for macOS now. Its observers
+    /// also hear of appearances that didn't change, and reloading the config causes one.
+    func overrideIsStale(systemIsDark: Bool) -> Bool {
+        overrideSystemIsDark.map { $0 != systemIsDark } ?? false
+    }
 
     /// Pcode's canvases for light and dark windows, or nil when Ghostty themes are in use.
     var canvases: (light: AppCanvas, dark: AppCanvas)? {
@@ -861,7 +867,7 @@ final class Typography: ObservableObject {
         let url = URL(fileURLWithPath: targetPath)
         let dir = url.deletingLastPathComponent()
         let appearance = windowAppearance ?? (usesGhosttyThemes ? nil : .system)
-        overrideFollowsSystem = false
+        overrideSystemIsDark = nil
         // Colours in the user's Ghostty config win over a theme, but not over later lines.
         var colors = ""
         let choice: AppTheme.Pair
@@ -877,9 +883,10 @@ final class Typography: ObservableObject {
             }
             choice = AppTheme.Pair(light: write(canvases.light), dark: write(canvases.dark))
             if userConfig.setsColors {
-                overrideFollowsSystem = appearance == .system
-                let isDark = overrideFollowsSystem ? systemIsDark() : appearance == .dark
-                colors = (isDark ? canvases.dark : canvases.light).ghosttyTheme
+                if appearance == .system { overrideSystemIsDark = systemIsDark() }
+                let isDark = overrideSystemIsDark ?? (appearance == .dark)
+                // Pcode has no bold colour of its own; an empty value clears the user's.
+                colors = (isDark ? canvases.dark : canvases.light).ghosttyTheme + "bold-color =\n"
             }
         } else {
             choice = AppTheme.Pair(light: lightTheme, dark: darkTheme)

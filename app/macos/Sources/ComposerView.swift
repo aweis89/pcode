@@ -1351,7 +1351,10 @@ private struct WorktreeOffer: View {
     let verticalPadding: CGFloat
     @State private var checkoutIsBusy = false
 
-    private var isEligible: Bool { session.isOpenToWorktree && !pane.sessionContext.isWorktree }
+    /// Waits for the host to say where it runs: `worktree` may already have given it one.
+    private var isEligible: Bool {
+        session.isOpenToWorktree && !pane.sessionContext.isEmpty && !pane.sessionContext.isWorktree
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1369,9 +1372,7 @@ private struct WorktreeOffer: View {
             }
         }
         .task(id: isEligible) {
-            // With `worktree` on, the draft is getting one anyway.
-            guard isEligible, Preferences.load()["worktree"] as? String != "on" else { return }
-            while !Task.isCancelled {
+            while isEligible, !Task.isCancelled {
                 let isWorking = workspace.sessions(sharing: pane.workDirectory).isWorking
                 if isWorking != checkoutIsBusy { checkoutIsBusy = isWorking }
                 try? await Task.sleep(for: .seconds(3))

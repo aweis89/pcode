@@ -842,7 +842,8 @@ final class Workspace: ObservableObject {
         guard sharedOwner == nil else { return }
         appearanceObserver = NSApplication.shared.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
-                if Typography.shared.overrideFollowsSystem { self?.ghostty.reloadConfig() }
+                let isDark = NSApplication.shared.effectiveAppearance.isDark
+                if Typography.shared.overrideIsStale(systemIsDark: isDark) { self?.ghostty.reloadConfig() }
                 self?.syncColorScheme()
             }
         }

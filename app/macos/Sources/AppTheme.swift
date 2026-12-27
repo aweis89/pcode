@@ -161,10 +161,10 @@ enum AppTheme {
         }
     }
 
-    /// The Ghostty settings `AppCanvas.ghosttyTheme` has a value for.
+    /// The colours in a Ghostty config that Pcode's canvases replace.
     private static let colorKeys: Set<String> = [
         "background", "foreground", "palette", "cursor-color", "cursor-text",
-        "selection-background", "selection-foreground",
+        "selection-background", "selection-foreground", "bold-color",
     ]
 
     /// Apply settings in load order; an empty value resets the previous setting.
