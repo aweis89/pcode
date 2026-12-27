@@ -10,6 +10,7 @@ ceilings.
 from __future__ import annotations
 
 import asyncio
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -30,7 +31,9 @@ from pcode.ext import load_extensions
 # The three memory tools took them to ~6,000, eager for the same reason: a lesson that needs
 # a tool loaded first does not get saved. Its guidance is ~170 of the instructions.
 MAX_EAGER_TOOLS = 32
-MAX_INSTRUCTION_TOKENS = 2_550
+# macOS also lists the GUI Sandbox (~29). Linux leaves room for it, so text that only
+# macOS has no room for fails `ci` too, not just the slower `macos` workflow.
+MAX_INSTRUCTION_TOKENS = 2_550 if sys.platform == "darwin" else 2_520
 MAX_TOOL_SCHEMA_TOKENS = 6_100
 MAX_BASELINE_TOKENS = 8_550
 

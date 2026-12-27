@@ -175,13 +175,13 @@ private struct LineCounts: View {
     }
 }
 
-/// One file's diff. Long lines run off the side, to be scrolled to, or wrap if asked to.
+/// One file's diff. Long lines wrap, or run off the side to be scrolled to if asked to.
 struct FileDiffView: View {
     let session: String
     let file: Changes.File
 
     @Environment(Gateway.self) private var gateway
-    @AppStorage("wrapsDiffs") private var wraps = false
+    @AppStorage("wrapsDiffs") private var wraps = true
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 12.5
     @State private var lines: [DiffLine]?
     @State private var isCut = false
