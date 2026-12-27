@@ -79,7 +79,7 @@ struct CommandCatalogTests {
         // TERMINAL_COMMANDS in src/pcode/controller.py.
         let expected: Set<String> = [
             "/help", "/commands", "/config", "/bind", "/unbind", "/quit", "/exit", "/status", "/tools",
-            "/diffs", "/links", "/copy", "/paste-image", "/tree", "/agents", "/resume", "/todo", "/attach", "/switch",
+            "/diffs", "/links", "/copy", "/paste-image", "/tree", "/agents", "/resume", "/import", "/todo", "/attach", "/switch",
             "/fork", "/restart", "/stop", "/detach", "/show-activity", "/show-tasks", "/autohide-tasks",
             "/show-thinking", "/show-edits", "/show-commands", "/group-tools", "/prompt-style", "/theme", "/syntax",
             "/theme-preview", "/redraw",
@@ -90,6 +90,11 @@ struct CommandCatalogTests {
     }
 
     // MARK: Completion
+
+    @Test func openInClaudeRunsHereAndCatchingUpInTheSession() throws {
+        #expect(try catalog().handling(for: "/open-in-claude") == .native)
+        #expect(try catalog().handling(for: "/catch-up") == .session)
+    }
 
     @Test func namePrefixIncludesAliases() throws {
         let catalog = try catalog()

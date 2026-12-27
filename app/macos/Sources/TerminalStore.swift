@@ -183,7 +183,8 @@ final class TerminalStore: ObservableObject {
         fallbackProfileID: UUID? = nil,
         fallbackDirectory: String? = nil,
         fallbackProject: String? = nil,
-        focus: Bool = true
+        focus: Bool = true,
+        input: String? = nil
     ) -> TerminalTab? {
         let current = activeTab(in: spaceID)
         let resolved = Self.resolvedTabContext(
@@ -198,7 +199,8 @@ final class TerminalStore: ObservableObject {
             directory: resolved.directory,
             projectPath: resolved.projectPath,
             profileID: profileID,
-            fallbackProfileID: fallbackProfileID
+            fallbackProfileID: fallbackProfileID,
+            input: input
         ) else {
             return nil
         }
@@ -322,11 +324,14 @@ final class TerminalStore: ObservableObject {
         directory: String,
         projectPath: String?,
         profileID: UUID?,
-        fallbackProfileID: UUID?
+        fallbackProfileID: UUID?,
+        input: String?
     ) -> Ghostty.SurfaceView? {
         guard let ghostty, let app = ghostty.app else { return nil }
         var config = Ghostty.SurfaceConfiguration()
         config.workingDirectory = directory
+        // Typed into the shell once it starts, so the tab stays usable when it ends.
+        config.initialInput = input
         let profile: Profile = MainActor.assumeIsolated {
             if let profileID, let explicit = ProfileStore.shared.profile(id: profileID) {
                 return explicit
@@ -426,7 +431,8 @@ extension Workspace {
     func newTerminalTab(
         directory: String? = nil,
         projectPath: String? = nil,
-        reveal: Bool = false
+        reveal: Bool = false,
+        input: String? = nil
     ) -> TerminalTab? {
         let resolvedProject = projectPath ?? (directory == nil ? nil : terminalDefaultProjectPath)
         let tab = terminals.newTab(
@@ -436,7 +442,8 @@ extension Workspace {
             fallbackProfileID: terminalSpaceFallbackProfileID,
             fallbackDirectory: terminalDefaultDirectory,
             fallbackProject: terminalDefaultProjectPath,
-            focus: true
+            focus: true,
+            input: input
         )
         if reveal {
             if spaceLayout.visible.contains(.terminal) {

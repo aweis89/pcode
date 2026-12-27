@@ -128,7 +128,6 @@ struct RunningGridView: View {
     @ObservedObject private var list: SidebarStore
     let grid: RunningGrid
     let covered: Bool
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     init(workspace: Workspace, grid: RunningGrid, covered: Bool) {
         self.workspace = workspace
@@ -138,18 +137,13 @@ struct RunningGridView: View {
     }
 
     var body: some View {
-        VStack(spacing: ChromeStyle.panelChannelWidth) {
-            MessageEveryoneField(workspace: workspace) { workspace.selectedPane?.composer.focus() }
-                .pcodeInsetPanel(background: surfaceColors.background,
-                                 isDark: !NSColor(surfaceColors.background).isLightColor)
-            tiles
-        }
-        .background(RunningGridEscape(workspace: workspace))
-        // A place frees up when a finished tile is read or left, not only when a turn ends.
-        .onChange(of: workspace.gridRows.map(\.key)) { _, _ in workspace.updateRunningGrid() }
-        .onChange(of: workspace.replaceableTiles) { _, _ in workspace.updateRunningGrid() }
-        // Sessions can start while another surface covers this one.
-        .onAppear { DispatchQueue.main.async { workspace.updateRunningGrid() } }
+        tiles
+            .background(RunningGridEscape(workspace: workspace))
+            // A place frees up when a finished tile is read or left, not only when a turn ends.
+            .onChange(of: workspace.gridRows.map(\.key)) { _, _ in workspace.updateRunningGrid() }
+            .onChange(of: workspace.replaceableTiles) { _, _ in workspace.updateRunningGrid() }
+            // Sessions can start while another surface covers this one.
+            .onAppear { DispatchQueue.main.async { workspace.updateRunningGrid() } }
     }
 
     private var tiles: some View {

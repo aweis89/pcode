@@ -57,6 +57,9 @@ class SessionInfo(BaseModel):
     title_prompt: str | None = None
     # The session this one was copied from (`--fork`, `/fork`); /resume nests it there.
     forked_from: str | None = None
+    # The session in another tool this one was copied from, or was opened in, and how
+    # much of it is here (`pcode.outside.store.link`); /catch-up brings over the rest.
+    outside: dict[str, str | None] | None = None
     # The comparison this session belongs to: sessions with the same ID answer the same
     # prompts on different models, and none may change files (`sandbox.READ_ONLY`).
     comparison: str | None = None

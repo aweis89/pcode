@@ -318,7 +318,8 @@ Each session keeps one `agy` process (~150 MB), resumed on `--continue` and
 stopped after 10 idle minutes (`antigravity_idle_minutes`) or memory pressure
 (never while background work is running). Rewinding, branching in `/tree`, or
 switching from another provider replays the conversation as text into a fresh
-Antigravity session once. Interrupting a turn cancels it in Antigravity too.
+Antigravity session once. A long conversation is trimmed to fit, oldest tool
+output first, and pcode says so. Interrupting a turn cancels it in Antigravity too.
 
 ## Grok Build provider
 

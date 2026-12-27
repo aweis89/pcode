@@ -27,6 +27,7 @@ STEPS = {
     "/agents": "read_workers",
     "/tree": "choose_tree",
     "/resume": "choose_session",
+    "/import": "choose_outside_session",
     "/todo": "browse_todos",
     "/status": "show_session_info",
     "/tools": "inspect_tools",

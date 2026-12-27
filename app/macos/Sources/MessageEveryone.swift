@@ -69,7 +69,7 @@ extension Workspace {
         pane.id == selected && runningGrid?.contains(pane.id) == true
     }
 
-    /// Send the bar's draft to every session at work.
+    /// Send the popover's draft to every session at work.
     @MainActor func messageEveryone() {
         if messageEveryone(everyoneMessage.text) { everyoneMessage.draft = "" }
     }
@@ -124,6 +124,7 @@ extension ComposerSession {
         history.send(draft)
         noteDictationSent(draft)
         clearDraft()
+        if let outcome = MainActor.assumeIsolated({ workspace.everyoneMessage.outcome }) { showToast(outcome) }
     }
 
     /// The editor's ghost text while the running grid is open: its phrase, then how to reach
@@ -133,36 +134,29 @@ extension ComposerSession {
     }
 }
 
-/// The field and its Send button, across the top of the grid and in the sidebar's popover.
+/// The field and its Send button in the sidebar's popover, and how the last one went.
 struct MessageEveryoneField: View {
     let workspace: Workspace
     /// Publishes when a session anywhere starts or stops.
     @ObservedObject private var list: SidebarStore
     @ObservedObject private var message: EveryoneMessage
-    /// In the popover: takes the keyboard at once, and says how it went on the line below.
-    private let inPopover: Bool
     private let onEscape: () -> Void
     @FocusState private var focused: Bool
 
-    init(workspace: Workspace, inPopover: Bool = false, onEscape: @escaping () -> Void) {
+    init(workspace: Workspace, onEscape: @escaping () -> Void) {
         self.workspace = workspace
         list = workspace.sidebarList
         message = workspace.everyoneMessage
-        self.inPopover = inPopover
         self.onEscape = onEscape
     }
 
     var body: some View {
-        if inPopover {
-            VStack(alignment: .leading, spacing: 8) {
-                field
-                Text(message.outcome ?? "Goes to every project. Each session reads it at its next step, without stopping.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 2)
-            }
-        } else {
+        VStack(alignment: .leading, spacing: 8) {
             field
+            Text(message.outcome ?? "Goes to every project. Each session reads it at its next step, without stopping.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
         }
     }
 
@@ -189,9 +183,6 @@ struct MessageEveryoneField: View {
                     onEscape()
                     return .handled
                 }
-            if !inPopover, let outcome = message.outcome {
-                Text(outcome).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize()
-            }
             Button { workspace.messageEveryone() } label: { ComposerSendGlyph(filled: canSend) }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
@@ -208,7 +199,7 @@ struct MessageEveryoneField: View {
                 .strokeBorder(Color.accentColor.opacity(focused ? 0.55 : 0.2), lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        .onAppear { if inPopover { focused = true } }
+        .onAppear { focused = true }
     }
 }
 
@@ -231,7 +222,7 @@ struct MessageEveryoneButton: View {
         .help("Message all running sessions")
         .accessibilityLabel("Message all running sessions")
         .popover(isPresented: $showing, arrowEdge: .trailing) {
-            MessageEveryoneField(workspace: workspace, inPopover: true) { showing = false }
+            MessageEveryoneField(workspace: workspace) { showing = false }
                 .padding(10)
                 .frame(width: 460)
         }

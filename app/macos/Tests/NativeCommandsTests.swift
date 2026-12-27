@@ -35,7 +35,7 @@ struct NativeCommandsTests {
     /// Every name in `TERMINAL_COMMANDS` (`src/pcode/controller.py`).
     static let terminalCommands = [
         "/help", "/commands", "/config", "/bind", "/unbind", "/quit", "/exit", "/status", "/tools",
-        "/diffs", "/links", "/copy", "/paste-image", "/tree", "/agents", "/resume", "/todo", "/attach", "/switch",
+        "/diffs", "/links", "/copy", "/paste-image", "/tree", "/agents", "/resume", "/import", "/todo", "/attach", "/switch",
         "/fork", "/restart", "/stop", "/detach", "/show-activity", "/show-tasks", "/autohide-tasks",
         "/show-thinking", "/show-edits", "/show-commands", "/group-tools", "/prompt-style", "/theme", "/syntax",
         "/theme-preview", "/redraw",
@@ -92,6 +92,8 @@ struct NativeCommandsTests {
             ("/switch ab12cd34", .action(.switchSession("ab12cd34"))),
             ("/resume s-one", .action(.switchSession("s-one"))),
             ("/restart", .action(.restartHost)),
+            ("/import", .importSession),
+            ("/open-in-claude", .openInClaude),
             ("/config", .action(.settings)),
             ("/config set theme dark", .config(["set", "theme", "dark"])),
             ("/config set prompt 'a b'", .config(["set", "prompt", "a b"])),

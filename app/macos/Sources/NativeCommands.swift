@@ -28,6 +28,10 @@ enum NativeCommands {
         /// Another session's pane (`/switch`, `/resume`, `/attach`): by session or
         /// host id (or a prefix of one), or nil for the sidebar's session search.
         case switchSession(String?)
+        /// Show a session `/import` has just copied, by its ID.
+        case openImported(String)
+        /// A terminal tab in `directory` with `command` running in its shell.
+        case runInTerminal(command: String, directory: String)
         /// A new session in this pane's folder, sent `prompt` (`/new PROMPT`).
         case newSession(prompt: String)
         /// Fork this session into a new parallel session (`/fork [PROMPT]`).
@@ -57,6 +61,10 @@ enum NativeCommands {
         case help
         /// `/status`: the Session info sheet.
         case sessionInfo
+        /// `/import`: other coding tools' sessions, in a picker that copies one into pcode.
+        case importSession
+        /// `/open-in-claude`: this conversation in Claude Code, in a terminal tab.
+        case openInClaude
         /// `/links`: URLs from the conversation, in a picker that opens one.
         case links
         /// `/copy`: a response, or a code block from one, to copy.
@@ -171,6 +179,10 @@ enum NativeCommands {
             return .action(.tree)
         case "/agents":
             return argument.isEmpty ? .action(.agentOverview) : nil
+        case "/import":
+            return argument.isEmpty ? .importSession : .usage("Usage: /import")
+        case "/open-in-claude":
+            return argument.isEmpty ? .openInClaude : .usage("Usage: /open-in-claude")
         case "/switch", "/resume", "/attach":
             if argument == "-" {
                 return .unsupported("\(name) - isn't native yet: pick the previous session in the sidebar.")
@@ -289,6 +301,10 @@ enum NativeCommands {
             showHelp(context: context)
         case .sessionInfo:
             showSessionInfo(context: context)
+        case .importSession:
+            importSession(context: context)
+        case .openInClaude:
+            openInClaude(context: context)
         case .links:
             showLinks(context: context)
         case .copy:

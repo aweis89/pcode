@@ -97,6 +97,7 @@ struct MessageEveryoneTests {
         workspace.everyoneMessage.draft = "kept"
         panes[0].composer.sendDraftToEveryone(through: workspace)
         #expect(editor.string.isEmpty && panes[1].composer.outbox.count == 2 && workspace.everyoneMessage.draft == "kept")
+        #expect(panes[0].composer.toast == "Sent to 2")
         editor.string = "/compact"
         panes[0].composer.sendDraftToEveryone(through: workspace)
         #expect(editor.string == "/compact" && panes[1].composer.outbox.count == 2)

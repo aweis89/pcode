@@ -63,6 +63,7 @@ from pcode.message_queue import (
 from pcode.model_commands import ModelCommands
 from pcode.model_completions import ModelCompletions
 from pcode.notifications import UNATTENDED_SOURCES, message_sent
+from pcode.outside.session import OutsideSessions
 from pcode.preferences import (
     EFFORTS,
     SAVE_FLAG,
@@ -112,6 +113,7 @@ TERMINAL_COMMANDS = frozenset(
         "/paste-image",
         "/tree",
         "/resume",
+        "/import",
         "/todo",
         "/attach",
         "/switch",  # /attach's old name, kept as its alias
@@ -256,6 +258,7 @@ QUERIES = {
     "check_bridge": attrgetter("side_questions.check_bridge"),
     "keep_thread": attrgetter("side_questions.keep_thread"),
     "navigate_tree": attrgetter("navigate_tree"),
+    "open_in_claude": attrgetter("outside.open_in_claude"),
     "job_tail": attrgetter("job_tail"),
 }
 
@@ -265,7 +268,18 @@ QUERIES = {
 # /continue sent while only MCP servers are being changed, which waits for them).
 # /login is not among them: sent while working, it waits beside the turn.
 IDLE_COMMANDS = frozenset(
-    {"/continue", "/retry", "/new", "/delete", "/resume", "/logout", "/compact"}
+    {
+        "/continue",
+        "/retry",
+        "/new",
+        "/delete",
+        "/resume",
+        "/import",
+        "/catch-up",
+        "/open-in-claude",
+        "/logout",
+        "/compact",
+    }
 )
 
 CONTINUE_COMMANDS = frozenset({"/continue", "/retry"})
@@ -500,6 +514,8 @@ class SessionController:
     - `command_jobs` (`pcode.command_jobs.CommandJobs`): slow commands' work.
     - `names` (`pcode.session_names.SessionNames`): `/rename` and session titles.
     - `overview` (`pcode.session_overview.SessionOverview`): the rows of `/status`.
+    - `outside` (`pcode.outside.session.OutsideSessions`): the conversation shared with
+      another coding tool, `/open-in-claude` and `/catch-up`.
     """
 
     def __init__(self, view: SessionView, activity, runtime=None) -> None:
@@ -587,6 +603,8 @@ class SessionController:
         claude_notices.set_notifier(self.rate_limit_notice)
         claude_notices.set_model_notifier(self.model_swap_warning)
         self.overview = SessionOverview(self)
+        # The session in another tool this one is shared with, if any.
+        self.outside = OutsideSessions(self)
         # The session's title and /rename name, and the requests asking for them.
         self.names = SessionNames(self)
         # Whether the owner is shutting down, so a cancelled turn is not a Ctrl+C.
@@ -925,6 +943,18 @@ class SessionController:
                 "Pick the last turn up from its checkpoint, keeping finished tool calls",
                 self.continue_turn,
                 aliases=("/retry",),
+                group="Session",
+            ),
+            Command(
+                "/open-in-claude",
+                "Continue this conversation in Claude Code; /catch-up brings the result back",
+                self.outside.open_in_claude_command,
+                group="Session",
+            ),
+            Command(
+                "/catch-up",
+                "Add the turns made since in the tool this session is shared with",
+                self.outside.catch_up,
                 group="Session",
             ),
         )
@@ -2599,6 +2629,8 @@ class SessionController:
             # Refresh even while busy so the footer count stays current.
             if self.refresh_jobs() or changed:
                 self.view.redraw()
+            if not self.activity.busy and not self.activity.queued_prompts:
+                await self.outside.check()
             self._check_stalled_queue()
             await asyncio.sleep(1)
 
@@ -4357,7 +4389,7 @@ class SessionController:
     async def navigate_tree(self, identity: str | None, edit: bool = False) -> str:
         if self.activity.busy or self.activity.queued:
             raise ValueError("/tree is unavailable while working or messages are queued.")
-        with self._changing_branch():
+        with self.changing_branch():
             return await self._switch_branch(identity, edit=edit)
 
     async def edit_prompt(
@@ -4376,7 +4408,7 @@ class SessionController:
         await asyncio.shield(asyncio.create_task(self._edit_prompt(identity, text, mode, tag)))
 
     async def _edit_prompt(self, identity: str, text: str, mode: str, tag: object) -> None:
-        with self._changing_branch():
+        with self.changing_branch():
             # Before anything is stopped for an edit that cannot be made.
             if self.runtime.recovery_blocked:
                 raise ValueError(self.runtime.recovery_blocked)
@@ -4412,7 +4444,7 @@ class SessionController:
         self.refresh_busy()
         return message.mode if message is not None else None
 
-    def _changing_branch(self) -> Hold:
+    def changing_branch(self) -> Hold:
         """The hold a branch change needs, unless something else has the conversation."""
         if self.holds.held(HoldKind.BRANCH):
             raise ValueError("The conversation is already changing branch; try again in a moment.")
@@ -4422,12 +4454,16 @@ class SessionController:
 
     async def _switch_branch(self, identity: str | None, *, edit: bool) -> str:
         draft = await self.runtime.navigate(identity, edit=edit)
+        self.branch_changed()
+        self.view.flash("Switched branch. File changes are not undone.")
+        return draft
+
+    def branch_changed(self) -> None:
+        """Show the conversation again after its turns changed other than by a new one."""
         self._persist_session_context()
         self.activity.turn_outcome = ""
         self.auth_retry.clear()
         self.view.show_branch()
-        self.view.flash("Switched branch. File changes are not undone.")
-        return draft
 
     def command_failed(self, name: str, error: Exception) -> None:
         """Report a slash command that raised, with frames saved for diagnosis."""

@@ -8,7 +8,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | --- | --- |
 | **App** | `/help` (`/commands`), `/config`, `/bind`, `/unbind`, `/quit` (`/exit`) |
 | **Model** | `/model`, `/auto`, `/team`, `/chain`, `/effort`, `/persistent`, `/advisor`, `/login`, `/logout`, `/accounts`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
-| **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/secret`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
+| **Session** | `/new`, `/delete`, `/resume`, `/import`, `/open-in-claude`, `/catch-up`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/secret`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
 | **Extensions** | `/plan`, `/manager`, `/memory`, `/reflect`, `/browser`, `/allow-writes`, `/ponytail`, `/skill:NAME` |
@@ -64,6 +64,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/new [PROMPT]`: start a fresh saved session. With `PROMPT`, spawns a new [background session](sessions.md#background-sessions) working on it while this terminal stays put, even mid-turn.
 - `/delete`: permanently delete the current saved session and start fresh.
 - `/resume`: search and resume saved sessions in place.
+- `/import`: copy a Claude Code, Antigravity, Grok Build or Codex session into pcode. `/open-in-claude` continues this one in Claude Code, and `/catch-up` brings back what was added there. See [continuing a session from another tool](sessions.md#continuing-a-session-from-another-tool).
 - `/rename [NAME | -]`: name the current session (`-` clears it). Bare `/rename` asks the model to title it from the full conversation in the background, replacing the automatic [session title](sessions.md#session-titles).
 - `/attach [HOST | -]` (alias `/switch`): switch to another running [background session](sessions.md#background-sessions); `-` (or **Ctrl+^**) flips back to the previous one.
 - `/fork [PROMPT]`: copy this conversation into a background host and, in git, its own worktree. With `PROMPT`, the copy starts working in the background while this terminal stays here. Bare `/fork` switches to the copy; run **mid-turn**, the copy opens idle just before the active turn with that turn's prompt loaded in the editor so you can edit it, switch models, or send it again ([forking on purpose](sessions.md#forking-a-session-on-purpose)).
@@ -233,7 +234,7 @@ Searchable popups open with focus in the search box. Popup actions use your [sho
 | `/btw` | `r` reply · `y` copy · `o` link · `s` summarize · `t` merge into conversation · `k` stop |
 | `/tools` | `f` search · `x` failures only · `e` edits only · `t` tool filter · `y` copy command · `o` copy output |
 | `/diffs` | `f` search focused pane · `s` / `r` next / previous match · `v` next view · `n` note · `a` mark reviewed · `e` open in editor · `g` refresh |
-| `/resume` | `f` search · `r` prompts only · `g` all workspaces · `x` archive · `a` archived (`t` restore, `x` twice to delete) |
+| `/resume` | `f` search · `r` prompts only · `g` all workspaces · `x` archive · `o` other tools · `a` archived (`t` restore, `x` twice to delete) |
 | `/attach` | `n` new session · `x` stop (twice; Delete also works with empty search) |
 | `/jobs` | `w` watch in preview · `k` stop |
 | `/links` | `t` show/hide tool links |

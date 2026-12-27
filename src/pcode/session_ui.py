@@ -94,6 +94,10 @@ def fork_forest(records: list[SessionInfo]) -> list[tuple[SessionInfo, str]]:
     return nest_forks(newest, key=lambda info: info.id, parent=lambda info: info.forked_from)
 
 
+# What `SessionBrowser.run` returns, in place of an ID, to browse other tools' sessions.
+OTHER_TOOLS = "other-tools"
+
+
 class SessionBrowser:
     """Full-screen browser over saved sessions: list, per-turn detail, and search.
 
@@ -238,6 +242,10 @@ class SessionBrowser:
             self.pending_delete = None
             self.status = ""
             self.search(keep_selection=False)
+
+        @shortcuts.add("o", "Other tools")
+        def other_tools(event):
+            event.app.exit(result=OTHER_TOOLS)
 
         # Not `u`: Ctrl+U half-pages the list.
         @shortcuts.add("t", "Restore", filter=Condition(lambda: self.archived))

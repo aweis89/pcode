@@ -21,6 +21,9 @@ extension EnvironmentValues {
 /// the same before and after the host connects.
 struct EmptyPaneView: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var history: HistoryStore
+    /// What other coding tools left in a project new to pcode, "3 Codex sessions".
+    @State private var outside = ""
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
     let pane: SessionPane
@@ -45,6 +48,7 @@ struct EmptyPaneView: View {
         theme: TranscriptTheme
     ) {
         self.workspace = workspace
+        history = workspace.resources.sessionHistory
         self.pane = pane
         self.transcript = transcript
         self.theme = theme
@@ -64,9 +68,11 @@ struct EmptyPaneView: View {
     var body: some View {
         // Yield to the host error / reopen card if host startup failed.
         if !transcript.connectionState.showsAction {
+            let project = workspace.projectPath(for: pane)
+            let isKnown = history.hasSessions(in: project)
             let recents = BlankPane.recentSessions(
-                workspace.resources.sessionHistory.history,
-                project: workspace.projectPath(for: pane),
+                history.history,
+                project: project,
                 openIDs: workspace.openSessionIDs)
             // Too short for all of it: the recent list goes first, then the whole block.
             ViewThatFits(in: .vertical) {
@@ -77,6 +83,14 @@ struct EmptyPaneView: View {
                 Color.clear.frame(width: 0, height: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task(id: isKnown ? "" : project) {
+                outside = ""
+                guard !isKnown else { return }
+                let found = await withCheckedContinuation { done in
+                    OutsideSessions.offer(project: project) { done.resume(returning: $0) }
+                }
+                if !Task.isCancelled { outside = found }
+            }
         }
     }
 
@@ -100,6 +114,11 @@ struct EmptyPaneView: View {
             if pane.composer.state.model.isEmpty { ProviderSetupNotice() }
             if !recents.isEmpty {
                 recentList(recents)
+            } else if !outside.isEmpty {
+                row("Continue \(outside)…", age: nil) {
+                    HostRequests.runTerminalCommand("/import", session: pane.composer, client: nil)
+                }
+                .padding(.horizontal, -8)
             }
             Text(Self.keyHints)
                 .font(Font(typography.snapshot.proseNSFont(scale: 0.8)))
@@ -143,20 +162,24 @@ struct EmptyPaneView: View {
                 .padding(.bottom, 4)
                 .allowsHitTesting(false)
             ForEach(recents, id: \.id) { info in
-                EmptyPaneRecentRow(
-                    title: info.label,
-                    age: TimeFormat.relative(info.updatedDate),
-                    font: Font(typography.snapshot.proseNSFont(scale: 0.9)),
-                    ageFont: Font(typography.snapshot.proseNSFont(scale: 0.78)),
-                    titleColor: primary,
-                    ageColor: faint,
-                    hoverFill: Color(nsColor: theme.foreground).opacity(theme.isDark ? 0.07 : 0.06),
-                    // As the session's sidebar row does (`recentSessionRow`, `hostedSessionRow`).
-                    onOpen: { workspace.open(info) })
+                // Opens as the session's sidebar row does (`recentSessionRow`, `hostedSessionRow`).
+                row(info.label, age: TimeFormat.relative(info.updatedDate)) { workspace.open(info) }
             }
         }
         // Rows' text lines up with the rest; their hover fill reaches past it.
         .padding(.horizontal, -8)
+    }
+
+    private func row(_ title: String, age: String?, onOpen: @escaping () -> Void) -> some View {
+        EmptyPaneRecentRow(
+            title: title,
+            age: age,
+            font: Font(typography.snapshot.proseNSFont(scale: 0.9)),
+            ageFont: Font(typography.snapshot.proseNSFont(scale: 0.78)),
+            titleColor: primary,
+            ageColor: faint,
+            hoverFill: Color(nsColor: theme.foreground).opacity(theme.isDark ? 0.07 : 0.06),
+            onOpen: onOpen)
     }
 }
 

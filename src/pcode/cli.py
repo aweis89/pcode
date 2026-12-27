@@ -130,6 +130,11 @@ def main() -> None:
         from pcode.work import main as work_main
 
         sys.exit(work_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["import"]:
+        # Sessions from other coding tools; Pcode.app runs this too.
+        from pcode.outside.cli import main as import_main
+
+        sys.exit(import_main(sys.argv[2:]))
     if sys.argv[1:2] == ["env"]:
         # Remote environments: configure, manage, attach (`pcode.envs`).
         from pcode.envs.cli import main as env_main

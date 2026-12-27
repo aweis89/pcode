@@ -1372,6 +1372,12 @@ class PreviewApp:
                 group="Session",
             ),
             Command(
+                "/import",
+                "Continue a Claude Code, Antigravity, Grok Build or Codex session here",
+                self.import_session,
+                group="Session",
+            ),
+            Command(
                 "/todo",
                 "Add a backlog task, or browse the task board: start, open, edit, finish",
                 self.todo,
@@ -1421,6 +1427,9 @@ class PreviewApp:
 
     def select_session(self, argument: str) -> None:
         self.run_next(self.session_pickers.choose_session)
+
+    def import_session(self, argument: str) -> None:
+        self.run_next(self.session_pickers.choose_outside_session)
 
     def todo(self, argument: str) -> None:
         """`/todo TEXT` adds to Backlog immediately; bare `/todo` opens the task board picker."""
@@ -2039,7 +2048,8 @@ class PreviewApp:
                 else "Connecting to session"
             )
             self.activity.begin_startup(label)
-            run(self._connect_first_host(preserve_welcome=fresh_launch))
+            starting = self._connect_first_host(preserve_welcome=fresh_launch)
+            run(self.session_pickers.offer_after(starting) if fresh_launch else starting)
             return
         if self._startup_pending:
             self.activity.begin_startup("Resuming session" if self.resuming else "Starting pcode")
@@ -2047,7 +2057,8 @@ class PreviewApp:
             # Preview mode has no backend wait: run just the brief settle sweep.
             self.activity.finish_startup(ok=True)
         self.connection.run_controller(self.controller)
-        run(self._initialize())
+        starting = self._initialize()
+        run(self.session_pickers.offer_after(starting) if fresh_launch else starting)
 
     async def _connect_first_host(self, *, preserve_welcome: bool) -> None:
         try:
@@ -2490,22 +2501,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.delete_session or args.archive_session or args.unarchive_session:
-        from pcode.sessions import (
-            SessionError,
-            archive_session,
-            delete_session,
-            unarchive_session,
-        )
+        from pcode.session_admin import change_saved_session
 
-        try:
-            if args.delete_session:
-                delete_session(args.delete_session, args.session_dir)
-            elif args.archive_session:
-                archive_session(args.archive_session, args.session_dir)
-            else:
-                unarchive_session(args.unarchive_session, args.session_dir)
-        except SessionError as error:
-            sys.exit(f"pcode: {error}")
+        change_saved_session(args)
         return
     if args.completions:
         from pcode.completion import install_hint, render
