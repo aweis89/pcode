@@ -63,8 +63,17 @@ import json, sys
 text = sys.stdin.read()
 status = json.loads(text) if text.lstrip().startswith("{") else {}
 print(status["Self"]["DNSName"].rstrip(".") if status.get("BackendState") == "Running" else "")' || true)
-        [ -n "$host" ] || { echo "Could not ask Tailscale for this Mac's name. Start it, or set PCODE_MOBILE_URL=ws://NAME.ts.net:8790." >&2; exit 1; }
-        url="ws://$host:8790"
+        if [ -n "$host" ]; then
+            url="ws://$host:8790"
+        else
+            # Phone access remembers the address that last worked, and checks it.
+            url=$(pcode mobile status 2>/dev/null | python3 -I -c '
+import json, sys
+text = sys.stdin.read()
+reach = json.loads(text)["reach"] if text.lstrip().startswith("{") else {}
+print(reach["url"] if reach.get("ready") else "")' || true)
+        fi
+        [ -n "$url" ] || { echo "Could not find this Mac's Tailscale address. Start Tailscale and turn on Phone access (\`pcode mobile on\`), or set PCODE_MOBILE_URL=ws://NAME.ts.net:8790." >&2; exit 1; }
     fi
     xcodebuild -project PcodeMobile.xcodeproj -scheme PcodeMobile -quiet \
         -destination "platform=iOS,id=$phone" -derivedDataPath "$derived" \
