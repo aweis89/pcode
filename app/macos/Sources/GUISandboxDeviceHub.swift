@@ -176,14 +176,14 @@ struct DeviceHubWindow: Equatable {
     func with(opened: Bool) -> Self { .init(pid: pid, id: id, title: title, opened: opened) }
 
     /// Whether the window is still open. Asks the window server: the app may be too busy to say.
-    var exists: Bool {
+    nonisolated var exists: Bool {
         let ids = [UnsafeRawPointer(bitPattern: UInt(id))] as [UnsafeRawPointer?]
         let list = ids.withUnsafeBufferPointer { CFArrayCreate(nil, UnsafeMutablePointer(mutating: $0.baseAddress), 1, nil) }
         return (CGWindowListCreateDescriptionFromArray(list) as? [[String: Any]])?.isEmpty == false
     }
 
     /// The window, if it still shows the simulator it was opened for.
-    var window: AXElement? {
+    nonisolated var window: AXElement? {
         AXElement.application(pid).windows.first {
             $0.windowID == id && DeviceHub.isDeviceWindow($0.identifier) && $0.title == title
         }
@@ -191,7 +191,7 @@ struct DeviceHubWindow: Equatable {
 
     /// Whether it is closed, or has come to show something else. Not when the app is only slow
     /// to answer: a missing title says nothing.
-    var isLost: Bool {
+    nonisolated var isLost: Bool {
         guard exists else { return true }
         guard let window = AXElement.application(pid).windows.first(where: { $0.windowID == id }) else { return false }
         let (identifier, shown) = (window.identifier, window.title)

@@ -262,13 +262,29 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         // A number may be another process's by now.
         askedForTree.formIntersection(running)
         for pid in running.subtracting(askedForTree) where pid != deviceHub?.pid {
-            let reply = AXUIElementSetAttributeValue(
-                AXElement.application(pid).element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            // One still starting doesn't answer yet: ask again next time.
-            if reply != .cannotComplete, reply != .apiDisabled { askedForTree.insert(pid) }
+            if AXElement.application(pid).askForTree() { askedForTree.insert(pid) }
         }
     }
     private var askedForTree: Set<pid_t> = []
+
+    /// The every-second sweep is still waiting for an app's answer.
+    var isSweeping = false
+    private var backoff = GUISandboxBackoff()
+
+    /// What the next sweep does; `all` includes apps that haven't been answering.
+    func nextSweep(onto display: CGRect, taken: [CGRect], all: Bool) -> GUISandboxSweep {
+        let running = runningPIDs()
+        backoff.keep(only: running)
+        askedForTree.formIntersection(running)
+        let pids = running.filter { all || backoff.isDue($0) }
+        let unasked = Set(pids).subtracting(askedForTree).subtracting([deviceHub?.pid].compactMap { $0 })
+        return GUISandboxSweep(pids: pids, unasked: unasked, deviceHub: deviceHub, display: display, taken: taken)
+    }
+
+    func record(_ report: GUISandboxSweep.Report, of sweep: GUISandboxSweep) {
+        backoff.record(sweep.pids, stuck: report.stuck)
+        askedForTree.formUnion(report.asked)
+    }
 
     /// Its windows on screen, front to back.
     func onScreenWindows() -> [GUIWindow] { onScreenWindows(of: Set(runningPIDs())) }
@@ -285,11 +301,13 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         return GUICaptureScope(pids: pids, windows: Set(onScreenWindows(of: pids).map(\.id)))
     }
 
-    /// Drop apps whose process has exited. Returns whether any did.
+    /// Drop apps whose process has exited. Returns whether any did. Without `askingApps`, only
+    /// what the system knows counts, so no app can keep it waiting.
     @discardableResult
-    func pruneExited() -> Bool {
+    func pruneExited(askingApps: Bool = true) -> Bool {
         // Device Hub lives on without the simulator's window, but there is nothing left to use.
-        let dead = apps.map(\.pid).filter { !Self.isAlive($0) || $0 == deviceHub?.pid && deviceHub?.isLost == true }
+        let lost = deviceHub.map { askingApps ? $0.isLost : !$0.exists } ?? false
+        let dead = apps.map(\.pid).filter { !Self.isAlive($0) || lost && $0 == deviceHub?.pid }
         for pid in dead { forget(pid) }
         // A child (Electron under npm) can exit while its root lives on; never keep
         // sending to its number, which the system may hand to another process.
