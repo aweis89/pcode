@@ -23,7 +23,7 @@ struct ComposerStatus: Equatable {
     static let startupPhase = "Starting"
 
     /// Height of the native status strips above the composer and closed-session tray.
-    static let stripHeight: CGFloat = 22
+    static let stripHeight: CGFloat = 28
 
     func withPhase(_ phase: String) -> ComposerStatus {
         ComposerStatus(

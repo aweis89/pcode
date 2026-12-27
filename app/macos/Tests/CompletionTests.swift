@@ -127,7 +127,7 @@ struct CompletionTests {
             #expect(layout.size.width <= wideCard)
         }
 
-        // At default 15pt, a 320pt card still fits a useful inline description beside built-in commands.
+        // At 15pt, a 320pt card still fits a useful inline description beside built-in commands.
         let defaultFonts = Self.fonts(size: 15)
         let medium = ComposerCompletionLayer.layout(
             Self.builtInCommandRows, fonts: defaultFonts, maxWidth: 320, maxHeight: 400)

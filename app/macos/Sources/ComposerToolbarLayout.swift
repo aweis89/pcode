@@ -32,6 +32,7 @@ enum ComposerToolbarTier: Int, Comparable, CaseIterable {
 /// Which toolbar controls show inline, and how, for the width the composer card has.
 /// Pure so the tiers can be tested at fixed widths without laying out SwiftUI.
 struct ComposerToolbarLayout: Equatable {
+    static let labelSize = Typography.secondarySize
     /// How a secondary control appears.
     enum Presentation: Equatable {
         /// Icon and label.
@@ -144,18 +145,18 @@ struct ComposerToolbarLayout: Equatable {
         if display.isTeam {
             parts.append(12)
         }
-        if display.isAuto { parts.append(textWidth(ComposerModelPillDisplay.autoPrefix, size: 10.5)) }
+        if display.isAuto { parts.append(textWidth(ComposerModelPillDisplay.autoPrefix, size: labelSize)) }
         if showsProvider, let provider = display.provider {
             if showsLogo, ProviderLogo(provider: provider, model: logoModel ?? display.model) != nil {
                 parts.append(ComposerModelPillLabel.logoSize)
             }
-            parts.append(textWidth(ComposerCompaction.providerLabel(provider), size: 10.5))
+            parts.append(textWidth(ComposerCompaction.providerLabel(provider), size: labelSize))
             parts.append(1)
         }
-        let name = textWidth(display.model, size: 11)
+        let name = textWidth(display.model, size: labelSize)
         parts.append(truncated ? min(name, modelNameMinWidth) : name)
         if showsWorker, let worker = display.worker {
-            let workerWidth = textWidth(worker, size: 10.5, weight: .regular)
+            let workerWidth = textWidth(worker, size: labelSize, weight: .regular)
             parts.append(textWidth("→", size: 10, weight: .regular))
             parts.append(truncated ? min(workerWidth, workerMinWidth) : workerWidth)
         }
@@ -164,11 +165,11 @@ struct ComposerToolbarLayout: Equatable {
         return 16 + parts.reduce(0, +) + gaps
     }
 
-    /// An icon-and-label pill: `padding` each side, a ~11pt glyph, 3.5pt gap, 10.5pt label.
+    /// An icon-and-label pill: `padding` each side, a ~11pt glyph, 3.5pt gap, label.
     static func pillWidth(label: String?, padding: CGFloat, scale: CGFloat, weight: NSFont.Weight = .medium) -> CGFloat {
         let glyph: CGFloat = 11
         guard let label, !label.isEmpty else { return (2 * padding + glyph) * scale }
-        return (2 * padding + glyph + 3.5) * scale + textWidth(label, size: 10.5 * scale, weight: weight)
+        return (2 * padding + glyph + 3.5) * scale + textWidth(label, size: labelSize * scale, weight: weight)
     }
 
     /// Width the row needs with `layout`'s presentations; nil-safe for absent controls.
@@ -185,7 +186,7 @@ struct ComposerToolbarLayout: Equatable {
         }
         if let agents = SessionAgentsPillDisplay.make(activeCount: content.activeAgentCount) {
             // The wider of the two unscaled status glyphs, gap and horizontal insets.
-            items.append(14 + 3.5 + 2 * 7 + textWidth(agents.label, size: 10.5, monospacedDigits: true))
+            items.append(14 + 3.5 + 2 * 7 + textWidth(agents.label, size: labelSize, monospacedDigits: true))
         }
         if layout.badgeInline {
             switch content.badge {
@@ -197,7 +198,7 @@ struct ComposerToolbarLayout: Equatable {
         // The spacer between the leading and trailing groups.
         items.append(spacerMinLength)
         if !content.context.isEmpty, layout.contextInline {
-            items.append(8 * scale + textWidth(content.context, size: 10.5 * scale, monospacedDigits: true))
+            items.append(8 * scale + textWidth(content.context, size: labelSize * scale, monospacedDigits: true))
         }
         if let access = content.access, layout.access != .menu {
             items.append(pillWidth(label: layout.access == .full ? access : nil, padding: 8, scale: scale))
@@ -206,7 +207,7 @@ struct ComposerToolbarLayout: Equatable {
             items.append(pillWidth(label: layout.clear == .full ? "Clear" : nil, padding: 8, scale: scale))
         }
         if layout.sendModeInline, content.showsSendMode {
-            items.append(14 * scale + textWidth(content.sendMode, size: 10.5 * scale))
+            items.append(14 * scale + textWidth(content.sendMode, size: labelSize * scale))
         }
         if layout.showsOverflow { items.append(buttonSide * scale) }
         if content.showsMic { items.append(buttonSide * scale) }

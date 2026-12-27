@@ -226,7 +226,7 @@ struct AppearanceSettingsPane: View {
             && typography.windowAppearance == nil
             && typography.lightTheme == nil
             && typography.darkTheme == nil
-            && typography.palette == .violet
+            && typography.palette == .adaptive
             && !typography.matchesModel
             && typography.proseColor == .defaultValue
             && typography.darkCanvas == .dark

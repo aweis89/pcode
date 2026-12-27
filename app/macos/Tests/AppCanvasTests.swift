@@ -161,7 +161,7 @@ struct AppCanvasTests {
             let written = typography.syncGhosttyOverrideFile(to: path, userConfig: user, systemIsDark: systemIsDark)
             return try String(contentsOfFile: #require(written), encoding: .utf8)
         }
-        let light = AppCanvas(palette: .violet, tone: .light).ghosttyTheme + "bold-color =\n"
+        let light = AppCanvas(palette: .ember, tone: .light).ghosttyTheme + "bold-color =\n"
         let dark = AppCanvas(palette: .violet, tone: .dark).ghosttyTheme + "bold-color =\n"
 
         var text = try override("window-theme = light\n", systemIsDark: true)

@@ -270,7 +270,7 @@ struct SessionAgentsPillLabel: View {
             Image(systemName: display.icon)
                 .font(.system(size: 9.5, weight: .semibold))
             Text(density.showsLabels ? display.label : "\(display.activeCount)")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .font(.system(size: Typography.secondarySize, weight: .medium).monospacedDigit())
                 .lineLimit(1)
         }
         .foregroundStyle(tint.opacity(display.tone == .waiting ? 0.95 : 0.92))
