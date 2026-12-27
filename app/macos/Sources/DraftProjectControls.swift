@@ -66,6 +66,8 @@ struct DraftProjectControls: View {
         .lineLimit(1)
         .truncationMode(.middle)
         .onAppear { session.refreshRepository() }
+        // Nothing is looked up while the host is still starting.
+        .onChange(of: session.isUnusedDraft) { unused in if unused { session.refreshRepository() } }
         // The first commit may have been made in a terminal meanwhile.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             session.refreshRepository()
@@ -111,10 +113,7 @@ struct ProjectRepositoryMenu: View {
                 }
             }
         } label: {
-            ViewThatFits(in: .horizontal) {
-                DraftProjectControls.pillLabel(title, systemImage: "arrow.triangle.branch")
-                DraftProjectControls.pillLabel(nil, systemImage: "arrow.triangle.branch")
-            }
+            DraftProjectControls.pillLabel(title, systemImage: "arrow.triangle.branch").fixedSize()
         }
         .pcodeTitleBarLabelMenuStyle()
         .modifier(ComposerControl())

@@ -222,7 +222,17 @@ def can_branch(path: Path) -> bool:
     False outside git, and in a fresh `git init`, whose branch names no commit yet.
     """
     main = project_checkout(path)
-    return main is not None and head_commit(main) is not None
+    return main is not None and _has_start(main)
+
+
+def _has_start(main: Path) -> bool:
+    """Whether the mainline has a commit, here or as its remote was last fetched."""
+    if head_commit(main) is not None:
+        return True
+    try:
+        return tracking_ref(main, mainline_branch(main)) is not None
+    except WorktreeError, OSError:
+        return False
 
 
 def repo_scope(path: Path) -> Path:
@@ -373,7 +383,7 @@ def create(
         raise WorktreeError(f"{path} already exists")
     branch = branch or name
     exists = _git(main, "show-ref", "--quiet", "--verify", f"refs/heads/{branch}", check=False)
-    if exists.returncode and not base and head_commit(main) is None:
+    if exists.returncode and not base and not _has_start(main):
         raise WorktreeError(
             f"{main} has no commits yet, so a worktree has nothing to start from. "
             "Make a first commit, or work in the folder itself."

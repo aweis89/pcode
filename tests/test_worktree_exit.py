@@ -630,6 +630,16 @@ def test_a_repo_without_commits_is_worked_in_directly(tmp_path, capsys):
     assert not (fresh / ".worktrees").exists()
 
 
+def test_a_fetched_remote_is_enough_to_start_from(repo, tmp_path):
+    fresh = (tmp_path / "fetched").resolve()
+    fresh.mkdir()
+    git(fresh, "init", "-q", "-b", "main")
+    git(fresh, "remote", "add", "origin", str(repo))
+    git(fresh, "fetch", "-q")
+    assert worktree.can_branch(fresh)
+    assert (worktree.create(fresh, "pcode-abc").path / "README").exists()
+
+
 def test_owner_record_lives_outside_the_checkout(repo):
     created = worktree.create(repo, "pcode-abc")
     assert worktree.owners_of(created) == set()

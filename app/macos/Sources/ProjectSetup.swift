@@ -35,6 +35,13 @@ enum ProjectRepository: Equatable {
         guard inside.status == 0 else { return inside.status == 128 ? .notGit : .ready }
         guard ForkWorkspaceProbe.runGit(["rev-parse", "--verify", "--quiet", "HEAD"], in: directory).status != 0
         else { return .ready }
+        // Fetched but nothing checked out yet: a worktree starts from the remote's branch.
+        guard ForkWorkspaceProbe.runGit(["for-each-ref", "--count=1", "refs/remotes"], in: directory).stdout.isEmpty
+        else { return .ready }
+        // The commit belongs to the whole repository, so a subfolder can't offer it.
+        guard ForkWorkspaceProbe.runGit(["rev-parse", "--show-prefix"], in: directory).stdout
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return .noCommits(isEmpty: false) }
         // As `pcode.project_create` tells an empty project.
         let contents = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
         return .noCommits(isEmpty: Set(contents).isSubset(of: [".git", ".DS_Store", ".worktrees"]))
@@ -116,9 +123,10 @@ enum ProjectSetup {
     }
 
     /// The folder `query` names (a path, or a name under `parent`) when choosing it would
-    /// open or create a project the launcher doesn't list already.
+    /// open or create a project the launcher doesn't list already. One of `known` is
+    /// returned as it is, however its name was capitalized.
     static func candidate(
-        query: String, parent: String, listed: [DirectoryCandidate]
+        query: String, parent: String, listed: [DirectoryCandidate], known: [DirectoryCandidate] = []
     ) -> DirectoryCandidate? {
         let name: String
         let folder: String
@@ -131,13 +139,18 @@ enum ProjectSetup {
             (folder, name) = (parent, query.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains(":") else { return nil }
-        let path = Paths.normalize((folder as NSString).appendingPathComponent(name))
-        guard !listed.contains(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame }) else { return nil }
+        var path = Paths.normalize((folder as NSString).appendingPathComponent(name))
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
         guard !exists || isDirectory.boolValue else { return nil }
+        if exists, let names = try? FileManager.default.contentsOfDirectory(atPath: folder), !names.contains(name),
+           let onDisk = names.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            path = Paths.normalize((folder as NSString).appendingPathComponent(onDisk))
+        }
+        guard !listed.contains(where: { $0.path == path }) else { return nil }
+        if let match = known.first(where: { $0.path == path }) { return match }
         return DirectoryCandidate(
-            path: path, name: name, abbreviatedPath: Paths.abbreviate(path), openCount: 0, recentCount: 0,
+            path: path, name: (path as NSString).lastPathComponent, abbreviatedPath: Paths.abbreviate(path), openCount: 0, recentCount: 0,
             isCurrent: false, isPinned: false, isRawPath: true, isNew: !exists)
     }
 }

@@ -73,11 +73,18 @@ struct ProjectLauncher: View {
     /// After "New Project…": the field names a project instead of filtering them.
     @State private var isNaming = false
     @State private var isCreating = false
+    /// Whether the launcher is still up when a project finishes being created.
+    @State private var presence = Presence()
+
+    private final class Presence {
+        var isShowing = false
+    }
 
     private var filteredCandidates: [DirectoryCandidate] {
         let matches = isNaming ? [] : matchingCandidates
         guard !query.isEmpty,
-              let typed = ProjectSetup.candidate(query: query, parent: newProjectParent, listed: matches)
+              let typed = ProjectSetup.candidate(
+                  query: query, parent: newProjectParent, listed: matches, known: workspace.pickerCandidates)
         else { return matches }
         return matches + [typed]
     }
@@ -146,7 +153,7 @@ struct ProjectLauncher: View {
             switch mode {
             case .overlay:
                 launcherCard(items: items, activeIndex: activeIndex)
-                    .frame(width: 500)
+                    .frame(width: 540)
                     .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
                     .padding(.top, 72)
 
@@ -192,6 +199,7 @@ struct ProjectLauncher: View {
             }
         }
         .onAppear {
+            presence.isShowing = true
             refreshPathSuggestions(for: query)
             selectedIndex = 0
             DispatchQueue.main.async { searchFocused = true }
@@ -199,6 +207,7 @@ struct ProjectLauncher: View {
             keyMonitor.start()
         }
         .onDisappear {
+            presence.isShowing = false
             statusClearWork?.cancel()
             statusClearWork = nil
             keyMonitor.stop()
@@ -304,6 +313,7 @@ struct ProjectLauncher: View {
                         Image(systemName: "plus")
                         Text("New Project…")
                     }
+                    .fixedSize()
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.primary)
@@ -315,6 +325,7 @@ struct ProjectLauncher: View {
                         Image(systemName: "folder")
                         Text("Browse…")
                     }
+                    .fixedSize()
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.primary)
@@ -357,7 +368,15 @@ struct ProjectLauncher: View {
         guard !isCreating else { return }
         isCreating = true
         showStatus("Creating \(item.name)…", icon: "folder.badge.plus", seconds: nil)
-        ProjectSetup.run(item.path) { result in
+        ProjectSetup.run(item.path) { [workspace, presence] result in
+            guard presence.isShowing else {
+                // The user has moved on: list the project, but leave what they're looking at.
+                switch result {
+                case .success: workspace.addFolder(item.path)
+                case .failure(let error): workspace.selectedPane?.composer.showToast(error.message, seconds: 8)
+                }
+                return
+            }
             isCreating = false
             switch result {
             case .success:
@@ -455,6 +474,7 @@ struct ProjectLauncher: View {
     }
 
     private func selectCandidate(_ item: DirectoryCandidate) {
+        guard !isCreating else { return }
         guard !item.isNew else {
             return create(item) {
                 guard workspace.addFolder(item.path) else { return }

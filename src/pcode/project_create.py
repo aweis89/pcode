@@ -19,7 +19,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from pcode.worktree import WORKTREES_DIR, head_commit
+from pcode.worktree import WORKTREES_DIR, can_branch, head_commit
 
 DEFAULT_PROJECTS_DIR = "~/Projects"
 CLONE_TIMEOUT_SECONDS = 300.0
@@ -379,7 +379,9 @@ def _start_git(target: Path) -> str:
             raise ProjectError(f"git init failed: {(result.stderr or result.stdout).strip()}")
     if head_commit(target) is not None:
         return ""
-    if any(child.name not in _NOT_CONTENT for child in target.iterdir()):
+    # Staged files count even once deleted from disk: `git commit` would take them.
+    staged = _run(["git", "-C", str(target), "ls-files", "--cached"], timeout=30).stdout.strip()
+    if staged or any(child.name not in _NOT_CONTENT for child in target.iterdir()):
         return "Git is ready. New sessions can use worktrees once you commit the files here."
     reason = _first_commit(target)
     if not reason:
@@ -421,10 +423,29 @@ def init_project(path: str) -> ProjectResult:
         raise ProjectError(f"{target} exists and is not a directory.")
     already_existed = target.is_dir()
     target.mkdir(parents=True, exist_ok=True)
-    note = _start_git(target)
+    if repository := _enclosing_repository(target):
+        note = "" if can_branch(target) else f"{repository} has no commits yet; make one there."
+    else:
+        note = _start_git(target)
     return ProjectResult(
-        display, str(target), git_initialized=True, already_existed=already_existed, note=note
+        display,
+        str(target),
+        git_initialized=repository is None,
+        already_existed=already_existed,
+        note=note,
     )
+
+
+def _enclosing_repository(target: Path) -> Path | None:
+    """The repository `target` is a subfolder of, which a nested `git init` would split.
+
+    A home directory kept in git (dotfiles) doesn't own the projects under it.
+    """
+    result = _run(["git", "-C", str(target), "rev-parse", "--show-toplevel"], timeout=15)
+    if result.returncode != 0:
+        return None
+    top = Path(result.stdout.strip()).resolve()
+    return None if top in (target.resolve(), Path.home().resolve()) else top
 
 
 def main(arguments: list[str]) -> int:

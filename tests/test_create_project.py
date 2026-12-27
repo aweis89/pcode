@@ -122,6 +122,15 @@ def test_init_project_sets_up_git_without_committing_files(
     assert "once you commit" in project_create.init_project(str(files)).note
     assert (files / ".git").is_dir() and not worktree.can_branch(files)
 
+    git("add", "notes.txt", cwd=files)
+    (files / "notes.txt").unlink()
+    assert "once you commit" in project_create.init_project(str(files)).note
+    (files / "notes.txt").write_text("hi")
+
+    nested = project_create.init_project(str(new / "sub"))
+    assert not nested.git_initialized and not (new / "sub" / ".git").exists()
+    assert "no commits yet" in project_create.init_project(str(files / "sub")).note
+
     assert project_create.main([str(files / "notes.txt")]) == 1
     assert "not a directory" in capsys.readouterr().err
 

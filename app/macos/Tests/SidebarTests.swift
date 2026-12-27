@@ -277,6 +277,7 @@ struct SidebarTests {
         let known = try #require(ProjectSetup.candidate(query: "known", parent: root, listed: []))
         #expect(!known.isNew)
         #expect(ProjectSetup.candidate(query: "known", parent: root, listed: [known]) == nil)
+        #expect(ProjectSetup.candidate(query: "KNOWN", parent: root, listed: [], known: [known]) == known)
         for bad in ["", " ", ".hidden", "a/b", "git@host:x", root + "/missing/child"] {
             #expect(ProjectSetup.candidate(query: bad, parent: root, listed: []) == nil)
         }
