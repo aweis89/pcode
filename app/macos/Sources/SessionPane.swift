@@ -54,6 +54,7 @@ final class SessionPane: ObservableObject, Identifiable {
     /// The apps its agent has open there, for the sidebar row.
     @Published private(set) var guiSandboxUse: GUISandboxUse?
     private var guiSandboxUseObserver: AnyCancellable?
+    private var leavingApps: Task<Void, Never>?
 
     /// The hidden Chrome this session shares with its agent (`/browser`).
     @Published private(set) var liveBrowser: LiveBrowser?
@@ -95,6 +96,22 @@ final class SessionPane: ObservableObject, Identifiable {
         let state = inspectorState
         if state.isOpen, state.activeTab == .live, liveBrowser?.userDriving == true { return }
         introduce({ [weak state] in state?.isOpen == true && state?.activeTab == .gui }) { state.selectTab(.gui) }
+    }
+
+    /// Put the Apps tab away once the agent's last app is gone, so it doesn't hold its space
+    /// for nothing. It waits a moment, since the agent may be relaunching the app.
+    @MainActor
+    func appsChanged(anyOpen: Bool, grace: Duration = .seconds(2), isLaunching: @escaping () -> Bool) {
+        leavingApps?.cancel()
+        leavingApps = nil
+        guard !anyOpen else { return }
+        leavingApps = Task { [weak self] in
+            repeat {
+                try? await Task.sleep(for: grace)
+                if Task.isCancelled { return }
+            } while isLaunching()
+            self?.inspectorState.leaveApps()
+        }
     }
 
     /// Show the live browser, starting it when there is none.
@@ -752,9 +769,12 @@ final class SessionPane: ObservableObject, Identifiable {
                 sandbox.askInComposer(composer)
                 if self.guiSandboxUseObserver == nil {
                     self.guiSandboxUseObserver = GUISandbox.shared.use(by: self.guiSandboxKey)
-                        .sink { [weak self] use in
+                        .sink { [weak self, weak sandbox] use in
                             guard let self, self.guiSandboxUse != use else { return }
                             self.guiSandboxUse = use
+                            MainActor.assumeIsolated {
+                                self.appsChanged(anyOpen: use != nil) { [weak sandbox] in (sandbox?.pendingLaunches ?? 0) > 0 }
+                            }
                         }
                 }
                 let reply = await GUISandbox.shared.perform(action, params: params, session: sandbox)

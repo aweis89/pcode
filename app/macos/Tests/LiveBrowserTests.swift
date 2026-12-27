@@ -171,6 +171,59 @@ import Testing
         #expect(!inspector.isOpen)  // Put away while it ran.
     }
 
+    @Test func theAppsTabGoesBackToWhatItReplacedOnceTheAppsAreGone() {
+        let state = InspectorState(windowWidth: 1600)
+        state.close()
+        state.selectTab(.gui)
+        state.leaveApps()
+        #expect(!state.isOpen && state.activeTab == .files)
+        // It took over an open panel, which stays open.
+        state.selectTab(.activity)
+        state.selectTab(.gui)
+        state.selectTab(.gui)
+        state.leaveApps()
+        #expect(state.isOpen && state.activeTab == .activity)
+        // The user moved on, or put the panel away.
+        state.selectTab(.gui)
+        state.selectTab(.files)
+        state.leaveApps()
+        #expect(state.isOpen && state.activeTab == .files)
+        state.selectTab(.gui)
+        state.close()
+        state.leaveApps()
+        #expect(!state.isOpen && state.activeTab == .files)
+        // The browser it replaced ended meanwhile.
+        state.selectTab(.live)
+        state.selectTab(.gui)
+        state.leaveLive()
+        state.leaveApps()
+        #expect(!state.isOpen && state.activeTab == .files)
+    }
+
+    @Test func theAppsTabWaitsForARelaunchBeforeItCloses() async throws {
+        let composer = ComposerSession(
+            directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe0002", existingHostID: "cafe0002")
+        let pane = SessionPane(composer: composer, directory: "/tmp", projectPath: "/tmp", sessionID: "apps-gone")
+        var launching = false
+        let inspector = pane.inspectorState
+        let grace = Duration.milliseconds(20)
+        inspector.close()
+        inspector.selectTab(.gui)
+        // Back before the wait was over.
+        pane.appsChanged(anyOpen: false, grace: grace) { launching }
+        pane.appsChanged(anyOpen: true, grace: grace) { launching }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(inspector.isOpen && inspector.activeTab == .gui)
+        // Still launching when it was.
+        launching = true
+        pane.appsChanged(anyOpen: false, grace: grace) { launching }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(inspector.isOpen)
+        launching = false
+        for _ in 0..<200 where inspector.isOpen { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!inspector.isOpen && inspector.activeTab == .files)
+    }
+
     @Test func theBrowserChoiceIsKeptAsAPathAndSaysWhatItComesTo() {
         for choice in [BrowserChoice.automatic, .chrome, .edge, .other("/Applications/Brave Browser.app")] {
             #expect(BrowserChoice(path: choice.path) == choice)
