@@ -213,10 +213,12 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
     /// Settle into place as a prompt that arrived at `start` (`PromptArrivals`).
     func playArrival(startedAt start: CFTimeInterval, reduceMotion: Bool = Motion.appKitReduceMotion) {
-        // Grow from the side the bubble hugs. Scaling a full-width band reads as a wobble.
+        // Grow from the side the bubble hugs. Scaling a full-width row (a band, an event card)
+        // reads as a wobble.
         let anchor = CGPoint(x: lastStyle == .rightPill ? bounds.maxX : bounds.minX, y: bounds.maxY)
+        let hugsText = lastStyle == .rightPill || lastStyle == .leftWash
         layer?.playPromptArrival(
-            startedAt: start, anchor: anchor, scale: lastStyle == .band ? 1 : Motion.promptArrivalScale,
+            startedAt: start, anchor: anchor, scale: hugsText ? Motion.promptArrivalScale : 1,
             reduceMotion: reduceMotion)
     }
 

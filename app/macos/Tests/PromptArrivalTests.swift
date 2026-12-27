@@ -87,6 +87,20 @@ import Testing
         #expect(row.layer?.anchorPoint == .zero)
     }
 
+    @Test(arguments: [(PromptStyle.rightPill, true), (.leftWash, true), (.bar, false), (.band, false)])
+    func onlyABubbleGrows(style: PromptStyle, grows: Bool) throws {
+        let row = PromptRowView(frame: CGRect(x: 0, y: 0, width: 600, height: 80))
+        _ = row.configure(
+            attributedText: NSAttributedString(string: "Hello"), isSidePrompt: false, style: style,
+            width: 600, theme: .make(background: .black, foreground: .white), selectedRange: nil)
+        row.playArrival(startedAt: CACurrentMediaTime(), reduceMotion: false)
+        let group = try #require(row.layer?.animation(forKey: CALayer.promptArrivalKey) as? CAAnimationGroup)
+        let rise = try #require(group.animations?.last as? CABasicAnimation)
+        let start = try #require(rise.fromValue as? CATransform3D)
+        #expect((start.m11 < 1) == grows)
+        #expect(start.m42 >= Motion.promptArrivalRise)
+    }
+
     @Test func theActionsHoldStillWhenTheTurnStarts() {
         func copyButtonX(turnID: String) -> CGFloat {
             let row = PromptRowView()
