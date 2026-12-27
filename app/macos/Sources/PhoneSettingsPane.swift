@@ -23,7 +23,24 @@ struct PhoneAccess: Decodable, Equatable {
     var running = false
     var network = ""
     var reach = Reach()
+    /// How many phones are connected now, and when one last was (0 for never). Nil from a
+    /// pcode that doesn't say.
+    var phones: Int?
+    var phoneLastSeen: Double?
     var error = ""
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, running, network, reach, phones, error
+        case phoneLastSeen = "phone_last_seen"
+    }
+
+    func phonesDetail(now: Date = .now) -> String {
+        if let phones, phones > 0 { return phones == 1 ? "1 connected now" : "\(phones) connected now" }
+        guard let phoneLastSeen, phoneLastSeen > 0 else { return "None has connected yet" }
+        let seen = Date(timeIntervalSince1970: phoneLastSeen)
+        guard now.timeIntervalSince(seen) >= 60 else { return "Last seen just now" }
+        return "Last seen \(RelativeDateTimeFormatter().localizedString(for: seen, relativeTo: now))"
+    }
 }
 
 @MainActor
@@ -36,6 +53,9 @@ final class PhoneAccessStore: ObservableObject {
     @Published private(set) var failure: String?
     /// The code's text, while it is shown. It has the token in it.
     @Published private(set) var link: String?
+
+    /// Whether to hold the controls: not for a look at a state that is already on screen.
+    var isBusy: Bool { running != nil && !(running == "status" && access != nil) }
 
     /// False once the pane closed, so a late answer doesn't leave the code up.
     private var wantsCode = false
@@ -50,6 +70,18 @@ final class PhoneAccessStore: ObservableObject {
         guard running == nil else { return }
         guard let output = await perform("status") else { return }
         read(output)
+    }
+
+    /// Look again without being asked to. What the last action said went wrong stays: a
+    /// plain status doesn't know it.
+    func poll() async {
+        guard running == nil, let output = await perform("status"),
+              var now = Self.decode(PhoneAccess.self, from: output) else { return }
+        if let access, !access.reach.ready, !now.reach.ready,
+           (access.enabled, access.running) == (now.enabled, now.running) {
+            now.reach = access.reach
+        }
+        access = now
     }
 
     func setEnabled(_ on: Bool) async {
@@ -123,15 +155,16 @@ struct PhoneSettingsPane: View {
                 })) {
                     HStack(spacing: 6) {
                         Text("Phone access")
-                        if store.running != nil { ProgressView().controlSize(.mini) }
+                        if store.isBusy { ProgressView().controlSize(.mini) }
                     }
                 }
-                .disabled(store.access == nil || store.running != nil)
+                .disabled(store.access == nil || store.isBusy)
                 .settingsAnchor("phone.access")
                 if access.enabled || access.running {
                     check("Running on this Mac", isDone: access.running,
                           detail: access.running ? "Starts again when you log in." : "It isn't answering.")
                     check(access.network, isDone: access.reach.ready, detail: access.reach.detail)
+                    if access.running, let phones = access.phones { phonesRow(phones) }
                 }
                 if let failure = store.failure {
                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
@@ -145,7 +178,19 @@ struct PhoneSettingsPane: View {
             if access.enabled { resetSection }
         }
         .formStyle(.grouped)
-        .task { await store.refresh() }
+        .task {
+            // Phones come and go while it is open.
+            await store.refresh()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                // A closed Settings window is only hidden, and this goes on.
+                if SettingsController.shared.window?.isVisible == true {
+                    await store.poll()
+                } else {
+                    store.hideCode()
+                }
+            }
+        }
         // Back from the app that was to be turned on.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await store.refresh() }
@@ -173,7 +218,7 @@ struct PhoneSettingsPane: View {
             } else {
                 LabeledContent("Connect a phone") {
                     Button("Show QR Code") { Task { await store.showCode() } }
-                        .disabled(store.running != nil)
+                        .disabled(store.isBusy)
                 }
             }
         } header: {
@@ -188,7 +233,7 @@ struct PhoneSettingsPane: View {
     private var resetSection: some View {
         Section {
             LabeledContent("Disconnect every phone") {
-                Button("Reset Access…") { confirmsReset = true }.disabled(store.running != nil)
+                Button("Reset Access…") { confirmsReset = true }.disabled(store.isBusy)
             }
             .settingsAnchor("phone.reset")
             .confirmationDialog("Disconnect every phone?", isPresented: $confirmsReset) {
@@ -197,6 +242,19 @@ struct PhoneSettingsPane: View {
                 Text("Each one has to scan a new code to get back in.")
             }
         }
+    }
+
+    private func phonesRow(_ phones: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: phones > 0 ? "circle.fill" : "circle")
+                .foregroundStyle(phones > 0 ? .green : .secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Phones")
+                Text(access.phonesDetail()).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func check(_ title: String, isDone: Bool, detail: String) -> some View {
@@ -218,7 +276,7 @@ struct PhoneSettingsPane: View {
                 }
             }
         }
-        .disabled(store.running != nil)
+        .disabled(store.isBusy)
     }
 
     static func target(_ target: String) -> URL? {

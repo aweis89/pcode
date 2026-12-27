@@ -181,6 +181,36 @@ struct SidebarStoreTests {
         #expect(workspace.selected == pane.id)
     }
 
+    /// An opened reply stays in Unread once read, and is seen leaving for Read on the next selection.
+    @Test func leavingAReadReplyShowsItMovingToRead() throws {
+        let fixture = try Fixture(mode: .status)
+        defer { fixture.tearDown() }
+        let (workspace, list) = (fixture.workspace, fixture.list)
+        let readState = workspace.resources.readState
+        let (pane, other) = (fixture.panes[0], fixture.panes[1])
+        let id = try #require(pane.sessionID)
+        defer { readState.forgetUnread(id) }
+        workspace.selected = other.id
+        pane.unseen = true
+        readState.responseUnseen(id)
+        let move = SidebarReadMove()
+        move.sync(list.flatSections())
+
+        list.willSelect(pane)
+        workspace.selected = pane.id
+        pane.unseen = false
+        readState.forgetUnread(id)
+        move.sync(list.flatSections())
+        #expect(list.flatSections().first { $0.kind == .unread }?.entries.map(\.row.sessionID) == [id])
+        #expect(move.arrivals == 0)
+
+        list.willSelect(other)
+        workspace.selected = other.id
+        move.sync(list.flatSections())
+        #expect(move.key == Unread.key(sessionID: id, paneID: pane.id))
+        #expect(move.arrivals == 1)
+    }
+
     /// Long unused is done without a mark; a prompt brings it back before its turn starts.
     @Test func aPromptBringsAQuietSessionBackToToDo() throws {
         let fixture = try Fixture(mode: .todo)

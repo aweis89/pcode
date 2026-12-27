@@ -62,6 +62,12 @@ enum Motion {
     static let peekExpandDuration: TimeInterval = 0.16
     /// Sidebar status-group reorder base spring.
     static let listReorderDuration: TimeInterval = 0.17
+    /// A sidebar row dropping out of Unread toward Read, and the pulse of Read's count.
+    /// The drop is less than the gap between two rows' text, and the rows below wait for it to fade.
+    static let readMoveDuration: TimeInterval = 0.16
+    static let readMoveDrop: CGFloat = 12
+    static let readMoveGapDelay: TimeInterval = 0.09
+    static let countPulseDuration: TimeInterval = 0.40
     /// Transcript tool-group fold/collapse and chevron rotation.
     static let foldDuration: CFTimeInterval = 0.20
     static let chevronDuration: CFTimeInterval = 0.18

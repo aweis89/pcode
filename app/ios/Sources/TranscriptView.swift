@@ -16,6 +16,7 @@ struct TranscriptView: View {
     let session: String
 
     @Environment(Gateway.self) private var gateway
+    @Environment(ServerStore.self) private var store
     @State private var isPicking = false
     @State private var opened: Work?
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
@@ -128,6 +129,10 @@ struct TranscriptView: View {
                     .transition(.opacity)
             }
         }
+        .overlay(alignment: .top) {
+            // Over the text, not above it: the reader's place must not move.
+            if transcript?.isLoaded == true, !gateway.isTranscriptCurrent { staleNotice }
+        }
         .animation(.easeOut(duration: 0.15), value: isAtEnd)
         .safeAreaInset(edge: .bottom) {
             if let transcript, transcript.isLoaded {
@@ -137,8 +142,22 @@ struct TranscriptView: View {
                     isPicking: $isPicking, onSent: followToEnd)
             }
         }
-        .navigationTitle(gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(title).font(.headline).lineLimit(1)
+                    if let server = store.selected {
+                        HStack(spacing: 2) {
+                            MachineMark(state: gateway.state(of: server)).scaleEffect(0.8)
+                            Text(server.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
         .modelPicker(isPresented: $isPicking, choice: transcript?.choice ?? ModelChoice()) { new in
             // Only what differs: naming the model again would drop a team it came from.
             await gateway.tune(session, to: ModelChoice(
@@ -152,6 +171,30 @@ struct TranscriptView: View {
         }
         .onAppear { gateway.open(session) }
         .onDisappear { gateway.close(session) }
+    }
+
+    private var title: String {
+        gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session"
+    }
+
+    private var staleNotice: some View {
+        HStack(spacing: 6) {
+            if let server = store.selected {
+                let state = gateway.state(of: server)
+                Text(state == .connected ? "Updating" : state.title)
+                Text("·")
+                LastSeen(date: gateway.machines.lastSeen[server.id])
+                if case .failed = gateway.status {
+                    Button("Try Again") { gateway.retry() }.fontWeight(.semibold)
+                }
+            }
+        }
+        .font(.footnote)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 34)
+        .background(.regularMaterial, in: .capsule)
+        .overlay(Capsule().strokeBorder(Color(.separator), lineWidth: 0.5))
+        .padding(.top, 8)
     }
 
     /// Where to start reading: a finished answer's first line, else what is happening now.
