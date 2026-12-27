@@ -35,12 +35,20 @@ enum DoneAction: Equatable {
         }
     }
 
-    var symbol: String { finishes ? "checkmark.circle" : "arrow.uturn.backward" }
+    var symbol: String {
+        switch self {
+        case .markDone: return "checkmark.circle"
+        case .reopen: return "arrow.uturn.backward"
+        case .markRead: return SidebarRowLayout.markReadSymbol
+        }
+    }
 
-    /// The row button's: a box to tick, or a ticked one that shows what a click undoes.
+    /// The row button's: a box to tick, a ticked one that shows what a click undoes, or an
+    /// envelope that opens.
     func symbol(hovered: Bool) -> String {
         switch self {
-        case .markDone, .markRead: return hovered ? "checkmark.circle.fill" : "checkmark.circle"
+        case .markDone: return hovered ? "checkmark.circle.fill" : "checkmark.circle"
+        case .markRead: return hovered ? SidebarRowLayout.markReadSymbol : "envelope"
         case .reopen: return hovered ? "arrow.uturn.backward.circle" : "checkmark.circle.fill"
         }
     }

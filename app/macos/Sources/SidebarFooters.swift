@@ -158,7 +158,7 @@ struct SidebarSectionHeader<Icon: View>: View {
                 Text(count, format: .number).monospacedDigit()
                     .foregroundStyle(Color.secondary.opacity(0.7))
                 if unread > 0 {
-                    UnreadMark()
+                    UnreadDot(size: 6)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: collapsed ? "chevron.right" : "chevron.down")

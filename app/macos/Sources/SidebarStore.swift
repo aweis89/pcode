@@ -234,7 +234,7 @@ final class SidebarStore: ObservableObject {
     func rowButton(for row: SidebarRow) -> DoneAction? {
         guard groupMode == .status else { return doneAction(for: row) }
         let facts = rowFacts()
-        return SidebarRowLayout.showsUnreadMark(
+        return SidebarRowLayout.showsUnreadDot(
             activity: facts.statusResolution(for: row).activity, unread: facts.isUnread(row),
             runningCommands: facts.runningCommands(for: row)) ? .markRead : nil
     }

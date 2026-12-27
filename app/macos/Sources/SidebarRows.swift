@@ -408,7 +408,7 @@ struct HoverOverlayWidthKey: PreferenceKey {
 ///
 /// The leading slot is the row's one status mark: the running spinner, the waiting or
 /// failed dot, a `notify_user` kind's glyph, the pin of a pinned session (in the accent
-/// colour while unread), or the accent unread envelope (`SidebarRowLayout.showsUnreadMark`). An
+/// colour while unread), or the accent unread dot (`SidebarRowLayout.showsUnreadDot`). An
 /// unread row's title is full contrast; a read row is slightly dimmed. At rest the title
 /// reaches as far right as possible next to compact trailing metadata (age, and the pin
 /// while activity has the leading slot). On hover, action buttons overlay the trailing edge while the title smoothly fades
@@ -668,10 +668,10 @@ struct SessionRow<Actions: View>: View {
         let subtitleText = subtitle ?? ""
         let isNested = forkEntry?.isNested == true
         let pillLeadingX = isFlat ? 0 : SidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
-        let showsUnreadMark = SidebarRowLayout.showsUnreadMark(
+        let showsUnreadDot = SidebarRowLayout.showsUnreadDot(
             activity: activity, unread: unread, runningCommands: runningCommands)
         let isActive = (activity != nil && activity != .idle) || runningCommands > 0
-        let hasNestedStatus = isNested && (isDraft || showsUnreadMark || isActive || pinLeads)
+        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive || pinLeads)
         let hasOrphanForkBadge = !isFlat && !isNested && forkEntry?.isFork == true
         let showsPeekOutline = isPeeked && !isSelected
         let titleColor: Color = {
@@ -691,7 +691,7 @@ struct SessionRow<Actions: View>: View {
         let rowContent = HStack(spacing: isNested ? (hasNestedStatus ? 3.5 : 0) : SidebarLayout.rowStatusGap) {
             // Sticky rows can outlive their section's status. Always use the live resolution.
             if !isNested || hasNestedStatus {
-                statusMark(showsUnreadMark: showsUnreadMark, compact: isNested)
+                statusMark(showsUnreadDot: showsUnreadDot, compact: isNested)
             }
             ZStack(alignment: isFlat ? .bottomTrailing : .trailing) {
                 HStack(spacing: isNested ? 3.5 : 6) {
@@ -946,19 +946,21 @@ struct SessionRow<Actions: View>: View {
     /// The main control of To Do and Status: always shown, small enough for the metadata line, with a
     /// hit area that reaches past it.
     private func doneButton(_ doneAction: DoneAction, compact: Bool, action: @escaping () -> Void) -> some View {
-        let isGreenCheck = (doneAction == .reopen && !doneHovered) || (doneAction.finishes && doneHovered)
+        let isGreenCheck = (doneAction == .reopen && !doneHovered) || (doneAction == .markDone && doneHovered)
         let glyphColor: Color = {
             if doneAction == .reopen {
                 if doneHovered { return Color.primary.opacity(0.9) }
                 let restOpacity = colorScheme == .dark ? 0.78 : 0.85
                 return Color.pcodeSuccess.opacity(hovering ? 0.95 : restOpacity)
             }
-            if doneHovered { return Color.pcodeSuccess }
+            // Reading isn't finishing: green stays with Done.
+            if doneHovered { return doneAction == .markRead ? Color.accentColor : Color.pcodeSuccess }
             return Color.secondary.opacity(hovering ? 1 : 0.7)
         }()
         return Button(action: action) {
             Image(systemName: doneAction.symbol(hovered: doneHovered))
-                .font(.system(size: 14, weight: .regular))
+                // An envelope is wider than a check of the same size.
+                .font(.system(size: doneAction == .markRead ? 12.5 : 14, weight: .regular))
                 .symbolRenderingMode(isGreenCheck ? .hierarchical : .monochrome)
                 .foregroundStyle(glyphColor)
                 .frame(width: SidebarRowLayout.doneButtonWidth, height: SidebarRowLayout.metadataLineHeight)
@@ -984,7 +986,7 @@ struct SessionRow<Actions: View>: View {
     }
 
     /// The row's one status mark (see the type comment), in the fixed leading slot.
-    @ViewBuilder private func statusMark(showsUnreadMark: Bool, compact: Bool) -> some View {
+    @ViewBuilder private func statusMark(showsUnreadDot: Bool, compact: Bool) -> some View {
         let slot: CGFloat = compact ? 10 : SidebarLayout.rowStatusSlot
         Group {
             if isDraft {
@@ -997,8 +999,8 @@ struct SessionRow<Actions: View>: View {
                     .foregroundStyle(unread ? Color.accentColor : Color.primary.opacity(0.6))
                     .help(unread ? "Pinned, unread response" : "Pinned")
                     .accessibilityHidden(true)
-            } else if showsUnreadMark {
-                UnreadMark(size: compact ? 8 : 9.5)
+            } else if showsUnreadDot {
+                UnreadDot(size: compact ? 6 : 8)
                     .help("Unread response")
             } else if let attention, activity == .waiting, let onDismissAttention {
                 SidebarAttentionButton(attention: attention, compact: compact, action: onDismissAttention)

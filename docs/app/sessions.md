@@ -144,11 +144,11 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 
 1. **Pinned** sessions stay at the top, newest first, marked with a pin (in your accent color when there is an unread reply). A pinned session that needs you or is running moves to that group and keeps its pin.
 2. **Needs you** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. You can clear or restore a failure from its row menu.
-3. **Unread** replies carry a filled envelope, newest first, so a reply that just arrived is at the top. New drafts come above them.
+3. **Unread** replies carry a dot in your accent color, newest first, so a reply that just arrived is at the top. New drafts come above them.
 4. **Running** sits near the bottom, directly above **Read**, so runs starting and ending don't move the rows above. It shows active turns, longest-running first. Click the line above them to fold them away. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner. The spinner's center dot is solid while updates arrive and hollow once the turn has shown nothing new for a while (one to two minutes, depending on what it is doing). That is not an error: a long think or a silent build looks the same.
 5. **Read** is folded away at the bottom of the sidebar. While it is folded, it still shows the session you have open. Click it to see the 12 most recent sessions you have read, and choose **Show more** for older work. It has a link to your archived sessions too. Drag its top divider to resize it, or double-click to reset.
 
-Click the checkmark at the end of an unread row to **Mark as Read** without opening it, which moves it straight to **Read**. When you open a reply, its envelope clears as you read, but the row stays put until you switch sessions. Then it moves to **Read**. If the session you have open finishes a turn, it waits with the unread replies in the same way. A new reply brings it back.
+Click the envelope at the end of an unread row to **Mark as Read** without opening it, which moves it straight to **Read**. When you open a reply, its dot clears as you read, but the row stays put until you switch sessions. Then it moves to **Read**. If the session you have open finishes a turn, it waits with the unread replies in the same way. A new reply brings it back.
 
 Use the filter button (three shrinking lines) to show only the projects you tick. It turns into the project's initials, or a count for several. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Choose **All Projects** in the same menu to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
@@ -160,7 +160,7 @@ Use the filter button (three shrinking lines) to show only the projects you tick
 - Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).
 - Sessions also move to Done after 3 days without activity. Pinned, running and waiting sessions stay. Change the number of days in **Settings > General > Move to Done after**.
 - Two more ways are off by default, in the same settings. **Mark done when delivered** moves a session once Pcode verifies that its change was delivered (for example, its pull request merged), whether or not you have read the reply. It applies to changes delivered after you turn it on. **Mark done after reading** moves it when you read its unread reply and then switch to another session, unless it is pinned, holds a draft or needs you.
-- Otherwise reading never moves a session: an unread one can be in Done, where it keeps its envelope, and **Done** shows one while it holds any. The session you have open moves like any other, so its row always sits where its state belongs.
+- Otherwise reading never moves a session: an unread one can be in Done, where it keeps its dot, and **Done** shows one while it holds any. The session you have open moves like any other, so its row always sits where its state belongs.
 
 **Projects** keeps folders in the order you arrange them. Opening a conversation doesn't move its project. Drag a header to reorder it, or collapse it to see activity counts. **Hide Inactive Projects** temporarily hides quiet history without live sessions, pins, unread replies or requests for attention.
 

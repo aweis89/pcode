@@ -308,8 +308,8 @@ enum SidebarRowLayout {
     }
 
     /// The left status slot is the row's one status mark: a running, waiting or failed
-    /// turn shows its activity icon, otherwise an unread response shows the blue envelope.
-    static func showsUnreadMark(
+    /// turn shows its activity icon, otherwise an unread response shows the blue dot.
+    static func showsUnreadDot(
         activity: SessionPane.Activity?, unread: Bool, runningCommands: Int = 0
     ) -> Bool {
         unread && runningCommands == 0 && (activity == nil || activity == .idle)

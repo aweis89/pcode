@@ -1557,7 +1557,7 @@ struct SidebarTests {
         #expect(SidebarGrouping.sections(rows).map(\.ids) == [
             ["asks", "review"], ["commands", "turn"], ["idle"],
         ])
-        #expect(!SidebarRowLayout.showsUnreadMark(activity: .idle, unread: true, runningCommands: 1))
+        #expect(!SidebarRowLayout.showsUnreadDot(activity: .idle, unread: true, runningCommands: 1))
     }
 
     @Test func selectedUnreadKeepsQueueOrderUntilDeselectionInBothStatusViews() {
@@ -1716,13 +1716,13 @@ struct SidebarTests {
         #expect(!SidebarRowLayout.pinLeads(isPinned: true, activity: .idle, runningCommands: 1))
     }
 
-    @Test func unreadMarkYieldsTheStatusSlotToActivity() {
-        #expect(SidebarRowLayout.showsUnreadMark(activity: .idle, unread: true))
-        #expect(SidebarRowLayout.showsUnreadMark(activity: nil, unread: true))
-        #expect(!SidebarRowLayout.showsUnreadMark(activity: .idle, unread: false))
-        #expect(!SidebarRowLayout.showsUnreadMark(activity: .running, unread: true))
-        #expect(!SidebarRowLayout.showsUnreadMark(activity: .waiting, unread: true))
-        #expect(!SidebarRowLayout.showsUnreadMark(activity: .failed, unread: true))
+    @Test func unreadDotYieldsTheStatusSlotToActivity() {
+        #expect(SidebarRowLayout.showsUnreadDot(activity: .idle, unread: true))
+        #expect(SidebarRowLayout.showsUnreadDot(activity: nil, unread: true))
+        #expect(!SidebarRowLayout.showsUnreadDot(activity: .idle, unread: false))
+        #expect(!SidebarRowLayout.showsUnreadDot(activity: .running, unread: true))
+        #expect(!SidebarRowLayout.showsUnreadDot(activity: .waiting, unread: true))
+        #expect(!SidebarRowLayout.showsUnreadDot(activity: .failed, unread: true))
     }
 
     @Test func markReadHoverButtonShowsOnlyWhenUnreadWithAction() {
