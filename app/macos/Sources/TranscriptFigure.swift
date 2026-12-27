@@ -225,7 +225,11 @@ struct ComparisonSpec: Equatable {
     let layout: ComparisonLayout?
 
     init?(lines: [String]) {
-        let isView = { (line: String) in Self.side(line) == nil && line.lowercased().hasPrefix("view:") }
+        // Also one still arriving: "vi" must not turn pictures already drawn back into code.
+        let isView = { (line: String) in
+            let line = line.lowercased()
+            return Self.side(line) == nil && (line.hasPrefix("view:") || "view:".hasPrefix(line))
+        }
         let sides = lines.filter { !isView($0) }, views = lines.filter(isView)
         guard sides.count == 2, views.count <= 1,
               let before = Self.side(sides[0]), let after = Self.side(sides[1]) else { return nil }

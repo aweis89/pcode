@@ -43,12 +43,11 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     /// `sizes` are the comparison's pictures as first measured, so a file that changes later
     /// can't move what is below.
     static func height(
-        of figure: TranscriptFigure, sizes: [CGSize?], width: CGFloat, chosen: ComparisonLayout? = nil
+        of figure: TranscriptFigure, sizes: [CGSize?], width: CGFloat, layout: ComparisonLayout = .slider
     ) -> CGFloat {
         switch figure {
         case .chart: return ChartFigure.height
-        case .comparison(let spec):
-            let layout = ComparisonView.layout(for: spec, sizes: sizes, width: width, chosen: chosen)
+        case .comparison:
             return top(sizes) + ComparisonView.fitted(sizes, width: width, layout: layout).height
         }
     }
@@ -61,11 +60,11 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     /// Without `draws` (offscreen measuring) only the height is worked out.
     func configure(
         figure: TranscriptFigure, sourceLength: Int, sizes: [CGSize?], width: CGFloat, theme: TranscriptTheme,
-        draws: Bool, ask: ((ComposerQuote) -> Void)?, chosen: ComparisonLayout? = nil,
+        draws: Bool, ask: ((ComposerQuote) -> Void)?, layout: ComparisonLayout = .slider, isChosen: Bool = false,
         choose: @escaping (ComparisonLayout) -> Void = { _ in }
     ) -> CGFloat {
         selectableTextLength = sourceLength
-        let height = Self.height(of: figure, sizes: sizes, width: width, chosen: chosen)
+        let height = Self.height(of: figure, sizes: sizes, width: width, layout: layout)
         guard draws else { return height }
         let changed = shown.map { $0.figure != figure || $0.theme != theme } ?? true
         shown = (figure, theme)
@@ -96,7 +95,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             view.ask = ask
             view.choose = choose
             view.sizes = sizes
-            let layout = ComparisonView.layout(for: spec, sizes: sizes, width: width, chosen: chosen)
+            view.largeLayout = isChosen ? layout : spec.layout ?? layout
             if view.arrangement != layout { view.show(layout) }
             view.frame = CGRect(
                 origin: CGPoint(x: 0, y: Self.top(sizes)),
@@ -267,6 +266,8 @@ final class ComparisonView: NSView, TranscriptControl {
     let spec: ComparisonSpec
     var ask: ((ComposerQuote) -> Void)?
     var choose: (ComparisonLayout) -> Void = { _ in }
+    /// How it opens large, where there may be room for what the writer asked for.
+    var largeLayout = ComparisonLayout.slider
     var sizes: [CGSize?] = [nil, nil] { didSet { canvases.forEach { $0.sizes = sizes } } }
     private(set) var arrangement = ComparisonLayout.slider
     /// The slider, or the first picture of the pair; the other holds the second.
@@ -434,10 +435,17 @@ final class ComparisonView: NSView, TranscriptControl {
     }
 
     @discardableResult private func open() -> Bool {
-        WorkspacePreview.showComparison(spec, sizes: sizes, layout: arrangement, choose: choose, ask: ask, from: self)
+        WorkspacePreview.showComparison(spec, sizes: sizes, layout: Self.canChoose(sizes) ? largeLayout : .slider, choose: choose, ask: ask, from: self)
     }
 
     override func accessibilityPerformPress() -> Bool { open() }
+
+    /// What the row offers VoiceOver, which sees the row and not the views in it.
+    var namedActions: [(String, () -> Void)] {
+        let others = Self.canChoose(sizes) ? ComparisonLayout.allCases.filter { $0 != arrangement } : []
+        return [("Open large view", { [weak self] in self?.open() })]
+            + others.map { layout in ("Show \(layout.title)", { [weak self] in self?.choose(layout) }) }
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()

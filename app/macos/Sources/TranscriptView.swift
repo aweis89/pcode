@@ -1043,6 +1043,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     actions.append(action("Copy path for \(name)", copy(button.file.path)))
                 }
             }
+        case .codeBlock where item.figure != nil:
+            actions += (mountedViews[item.id] as? FigureRowView)?.comparison?.namedActions.map(action) ?? []
         case .tool(let call, _):
             if let inspect = toolInspectAction(itemID: item.id, call: call) {
                 let name = call.isDelegate
@@ -5327,7 +5329,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 draws: !attributedCache.isMeasuringOffscreen,
                 ask: onAskAbout,
-                chosen: imagePreviews.comparisonLayouts[item.id],
+                layout: imagePreviews.layout(
+                    of: figure, row: item.id, width: width, isDrawn: !attributedCache.isMeasuringOffscreen),
+                isChosen: imagePreviews.chosenLayouts[item.id] != nil,
                 choose: { [weak self] in self?.showComparison(as: $0, inRow: item.id) })
 
         case (let view as TableBlockView, .table(let table)):
@@ -5491,9 +5495,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Lay a comparison's pictures out the way the reader picked; only the rows below it move.
     func showComparison(as layout: ComparisonLayout, inRow id: String) {
-        guard imagePreviews.comparisonLayouts[id] != layout else { return }
-        unpinFromBottom()
-        imagePreviews.comparisonLayouts[id] = layout
+        guard imagePreviews.choose(layout, row: id), let index = itemIndexByID[id] else { return }
+        // From the large view, the row may have scrolled away under a live answer.
+        if layoutEngine.visibleRange(in: pcodeClipViewportRect).contains(index) { unpinFromBottom() }
         shrinkHolds.readerResized(id)
         appliedStates.removeValue(forKey: id)
         mountViews(in: pcodeClipViewportRect)

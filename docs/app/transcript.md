@@ -122,7 +122,7 @@ When a change is something you can see, ask for a comparison. It comes in one of
 - **Side by Side** shows both pictures whole, so a changed price or a new layout stands out at a glance.
 - **Slider** puts both in one frame. Drag across it to move the line between them, which suits wide screenshots and small shifts.
 
-The agent picks the view that suits the change, or else Pcode picks from the shape of the pictures. Side by side is skipped when it would make them too small to read. To switch, use the control above the pictures or right-click them. Your choice stays with that comparison until you close the session.
+The agent picks the view that suits the change, or else Pcode picks from the shape of the pictures. Side by side is skipped when it would make them too small to read. To switch, use the control above the pictures or right-click them. Your choice applies only to that comparison.
 
 Click a comparison for the large view, where both pictures zoom and scroll together. There, `←` and `→` flip between them in one frame, which makes a small shift easy to spot.
 

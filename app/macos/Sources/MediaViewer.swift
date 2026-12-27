@@ -761,6 +761,22 @@ final class ZoomView: NSScrollView {
         isFitted = true
     }
 
+    /// The magnification and the middle of what shows, when it isn't the whole picture.
+    var zoomedPlace: (magnification: CGFloat, center: CGPoint)? {
+        let shown = contentView.bounds
+        return isFitted ? nil : (magnification, CGPoint(x: shown.midX, y: shown.midY))
+    }
+
+    func show(_ place: (magnification: CGFloat, center: CGPoint)) {
+        magnification = place.magnification
+        isFitted = false
+        let size = contentView.bounds.size
+        contentView.scroll(to: contentView.constrainBoundsRect(CGRect(
+            x: place.center.x - size.width / 2, y: place.center.y - size.height / 2,
+            width: size.width, height: size.height)).origin)
+        reflectScrolledClipView(contentView)
+    }
+
     func zoom(by factor: CGFloat, at point: CGPoint? = nil) {
         let wanted = min(maxMagnification, max(min(fitting, 1), magnification * factor))
         let center = point ?? CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
@@ -878,6 +894,8 @@ final class ComparisonStage: NSView {
 
     private func arrange(_ layout: ComparisonLayout) {
         arrangement = layout
+        // Someone zoomed in on a detail is still looking at it.
+        let place = zooms.first?.zoomedPlace
         zooms.forEach { $0.removeFromSuperview() }
         let shown = layout == .slider ? [canvases[0]] : Array(canvases.dropFirst())
         zooms = shown.map { canvas in
@@ -889,6 +907,10 @@ final class ComparisonStage: NSView {
         }
         if zooms.count == 2 { zooms[0].pair(with: zooms[1]) }
         needsLayout = true
+        if let place {
+            layoutSubtreeIfNeeded()
+            zooms[0].show(place)
+        }
         onArrange()
     }
 
@@ -904,6 +926,8 @@ final class ComparisonStage: NSView {
 
     private func placeLabels() {
         let panes = zooms.map { convert($0.pictureBounds, from: $0.pictureView).intersection($0.frame) }
+        // Until both have been laid out.
+        guard !panes.contains(where: \.isNull) else { return }
         if panes.count == 2 {
             ComparisonView.place(labels, in: panes)
         } else if let pane = panes.first {

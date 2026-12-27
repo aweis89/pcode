@@ -93,6 +93,10 @@ import Testing
         #expect(unknown.layout == nil && unknown.after.path == "/b.png")
         #expect(comparison("view: slider\nview: slider\n" + sides) == nil)
         #expect(comparison("note: x\n" + sides) == nil)
+        // One still arriving leaves the pictures up.
+        for part in ["v", "view", "view:", "view: sl"] {
+            #expect(comparison(sides + "\n" + part) != nil)
+        }
         #expect(comparison("View: /a.png\nAfter: /b.png")?.before.label == "View")
     }
 
@@ -164,6 +168,40 @@ import Testing
         #expect(control.convert(control.bounds, to: doc) == place)
         let after = doc.layoutEngine.entries.map(\.height)
         #expect(after[0] < before[0] && after[1] == before[1])
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name) == ["Open large view", "Show Slider"])
+    }
+
+    @Test func pickingTheViewAlreadyShownKeepsFollowing() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let size = CGSize(width: 1200, height: 800)
+        let code = try "Before: \(picture(size, in: folder, named: "a.png").path)\nAfter: "
+            + picture(size, in: folder, named: "b.png").path
+        let (scroll, doc) = transcript([block("a-1", "compare", code)])
+        defer { withExtendedLifetime(scroll) {} }
+        #expect(doc.following.followsBottom)
+        doc.showComparison(as: .slider, inRow: "a-1")
+        #expect(doc.following.followsBottom)
+        doc.showComparison(as: .sideBySide, inRow: "a-1")
+        #expect(!doc.following.followsBottom)
+    }
+
+    @Test func resizingNeverSwapsTheView() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let size = CGSize(width: 1440, height: 900)
+        let code = try "view: side-by-side\nBefore: \(picture(size, in: folder, named: "a.png").path)\nAfter: "
+            + picture(size, in: folder, named: "b.png").path
+        let figure = try #require(figure("compare", code))
+        let previews = MarkdownImage.Previews()
+        func layout(_ width: CGFloat, isDrawn: Bool = true) -> ComparisonLayout {
+            previews.layout(of: figure, row: "a", width: width, isDrawn: isDrawn)
+        }
+        #expect(layout(400, isDrawn: false) == .slider)
+        #expect(layout(700) == .sideBySide)
+        #expect(layout(400) == .sideBySide && layout(400, isDrawn: false) == .sideBySide)
+        #expect(previews.choose(.slider, row: "a"))
+        #expect(layout(700) == .slider)
     }
 
     private func largeView(_ layout: ComparisonLayout) throws -> (ComparisonStage, MediaViewer, () -> [ComparisonLayout]) {
@@ -208,12 +246,19 @@ import Testing
         #expect(stage.arrangement == .slider && stage.labels.map(\.isHidden) == [false, true])
         #expect(viewer.handles(try arrow(124)))
         #expect(stage.labels.map(\.isHidden) == [true, false])
+        // A detail zoomed in on stays in view.
+        stage.zooms[0].zoom(by: 3)
+        let zoomed = stage.zooms[0].magnification
+        stage.pick(.sideBySide)
+        #expect(stage.zooms.count == 2 && abs(stage.zooms[1].magnification - zoomed) < 0.001)
+        #expect(viewer.handles(try arrow(123)))
+        #expect(abs(stage.zooms[0].magnification - zoomed) < 0.001)
         // Flipping is only a look; the control's choice is kept.
-        #expect(picked().isEmpty)
+        #expect(picked() == [.sideBySide])
         stage.pick(.sideBySide)
         viewer.layoutSubtreeIfNeeded()
         #expect(stage.zooms.count == 2 && stage.labels.map(\.isHidden) == [false, false])
-        #expect(picked() == [.sideBySide])
+        #expect(picked() == [.sideBySide, .sideBySide])
     }
 
     @Test func marksWhatIsWorthFinding() {
