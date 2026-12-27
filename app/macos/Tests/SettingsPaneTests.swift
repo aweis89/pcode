@@ -8,6 +8,7 @@ struct SettingsPaneTests {
         #expect(SettingsPane(tag: NotificationSettingsPane.tab) == .notifications)
         #expect(SettingsPane(tag: LSPSettingsPane.tab) == .languageServers)
         #expect(SettingsPane(tag: EditorSettingsPane.tab) == .editor)
+        #expect(SettingsPane(tag: MemorySettingsPane.tab) == .memory)
         #expect(SettingsPane(tag: "profiles") == .profiles)
         #expect(SettingsPane(tag: ProvidersSettingsPane.tab) == .providers)
     }

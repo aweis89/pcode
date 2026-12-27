@@ -575,7 +575,6 @@ struct WorkspaceView: View {
         .sheet(isPresented: $workspace.showingArchivedSessions) {
             ArchivedSessionsSheet(workspace: workspace)
         }
-        .sheet(isPresented: $workspace.showingMemory) { MemorySheet(workspace: workspace) }
     }
 
     private func detailPane(titlesInTitleBar: Bool) -> some View {

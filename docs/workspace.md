@@ -32,7 +32,7 @@ The agent is also given a paths-only list of `.claude`, `.agents`, `.codex`, and
 
 ## Memory shared between sessions (`/memory`)
 
-An agent that loses twenty minutes to a misleading error message knows better next time, but the next session doesn't. Memory passes the lesson on: agents save short notes about traps they hit, and later sessions start with a one-line list of the ones that apply to them, looking up the detail only when they need it.
+An agent that loses twenty minutes to a misleading error message knows better next time, but the next session doesn't. Memory passes the lesson on: agents save short notes about traps they hit, and later sessions start with the ones that apply to them. They get the full text while it fits in about 1,000 tokens; past that, the newest stay whole and the rest are listed by title, for the agent to look up when it needs one.
 
 Use [`AGENTS.md`](#repository-instructions-agentsmd-claudemd) for rules you want followed. Memory is what agents noticed, so sessions treat it as background that may be wrong.
 
@@ -51,9 +51,9 @@ A request never holds up the agent, which files it and carries on. In Pcode.app 
 /memory add TEXT        # save a project note yourself
 ```
 
-In the app, **Show Memory** in the command palette (⌘K) opens everything on this Mac, to search, edit or delete. Outside a session, `pcode memory` takes the same commands; it refuses them in a shell command an agent runs, so an agent can't approve its own request that way.
+In the app, **Settings > Memory** (or **Show Memory** in the ⌘K palette) lists everything on this Mac, to search, edit or delete, with **Undo** for the last change. If you use several profiles, each group says which ones read it. **Open Session** goes back to the conversation that saved an entry. Outside a session, `pcode memory` takes the same commands; it refuses them in a shell command an agent runs, so an agent can't approve its own request that way.
 
-Each [profile](app/settings.md#profiles-isolated-logins-secrets-and-mcp-per-folder) has two settings under **Settings > Profiles > Memory**:
+Each [profile](app/settings.md#profiles-isolated-logins-secrets-and-mcp-per-folder) has two settings under **Settings > Memory**:
 
 - **Global memory** is shared by all profiles unless you give one its own. That profile then neither sees nor adds to the shared one, which suits work you keep separate, such as a client's.
 - **When agents save** can be *Ask before global ones*, *Always ask* or *Save without asking*.

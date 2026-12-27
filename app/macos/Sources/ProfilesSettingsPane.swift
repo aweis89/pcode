@@ -27,7 +27,6 @@ struct ProfilesSettingsPane: View {
             foldersSection
             providersSection
             ProfileFallbacksSection(store: store, profile: selectedProfile)
-            ProfileMemorySection(store: store, profile: selectedProfile)
             ProfileMCPSection(store: store, profile: selectedProfile)
             ProfileEnvSection(store: store, profile: selectedProfile)
         }

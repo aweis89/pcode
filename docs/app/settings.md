@@ -116,6 +116,10 @@ Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the 
 
 **Settings > General** controls system and session defaults: whether new sessions start sandboxed (`sandbox`, still toggleable live per session in [the composer](composer.md)), **Move to Done after** (how long the [To Do view](sessions.md#sidebar-views) waits before a quiet session counts as done), **Mark done when delivered** and **Mark done after reading** (both off; more ways for a session to leave To Do), **Keep Awake** (**Off**, **While Working**, or **Always**, optionally **Only while plugged in**), **Model Access** (**Off**, **View Only**, or **Full Control** so agents can inspect or drive Pcode.app windows via `pcode app-ui` without macOS Screen Recording or Accessibility permissions; `GHOSTTY_DEBUG_SOCKET` takes precedence; see [Seeing Pcode.app](../tools.md#seeing-pcodeapp)), and dedicated [Conductor](conductor.md) defaults (`conductor_model`, `conductor_effort`, and `conductor_profile`).
 
+## Memory
+
+**Settings > Memory** lists [what agents saved for later sessions](../workspace.md#memory-shared-between-sessions-memory), each with **Edit…** and a delete button. It also sets, for each profile, when agents may save without asking and whether the profile keeps its own global memory.
+
 ## Browser
 
 **Settings > Browser** chooses the [browser](browser.md#choose-the-browser) you share with the agent.

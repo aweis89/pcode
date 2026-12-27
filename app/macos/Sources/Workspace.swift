@@ -161,7 +161,6 @@ final class Workspace: ObservableObject {
     }
     /// Whether the Archived Sessions sheet is up.
     @Published var showingArchivedSessions = false
-    @Published var showingMemory = false
     /// Live background hosts not currently open in a pane, published only when the detached subset changes.
     private(set) var detachedHostStatuses: [String: HostStatus] {
         get { resources.detachedHostStatuses }

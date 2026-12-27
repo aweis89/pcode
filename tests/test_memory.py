@@ -180,6 +180,24 @@ def test_index_is_bounded_and_neither_scope_starves(workspace):
     assert "older not shown" in text
 
 
+def test_index_holds_whole_lessons_until_they_outgrow_it(workspace):
+    session = memory.session_memory(workspace)
+    session.project.save("Short", "First line.\n\nSecond line.")
+    session.shared.save("Bare")
+    text = memory.render_index(session)
+    assert "] Short\n  First line.\n  Second line." in text
+    assert "…" not in text
+
+    # Titles all stay, and a body too big for what is left does not cost a smaller one its place.
+    for number in range(3):
+        session.project.save(f"Long {number}", "y" * 1900)
+    text = memory.render_index(session)
+    assert len(text) <= memory.INDEX_CHARS + 200
+    assert all(f"] Long {number}" in text for number in range(3))
+    assert text.count("y" * 1900) == 2 and text.count("…") == 1
+    assert "Second line." in text
+
+
 # Profiles
 
 
