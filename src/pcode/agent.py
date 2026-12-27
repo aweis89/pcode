@@ -102,8 +102,8 @@ longer needed.
 """
 
 _FORMAT_INSTRUCTIONS = (
-    # The same session can be read in all of them, so one wording has to suit them all.
-    "Replies are read as rendered Markdown in a desktop app, phone app or terminal. "
+    # Names no client: the model writes one format, and each client has to show it well.
+    "Replies are rendered as Markdown. "
     "Use fenced code blocks with a language tag for code, and inline backticks for "
     "identifiers and short commands. "
     # Heavy Markdown renders as visual noise in both the terminal and the app.
@@ -114,24 +114,25 @@ _FORMAT_INSTRUCTIONS = (
     # requests on hover.
     "Link pages, issues and pull requests with descriptive text, such as "
     "[PR #12: fix totals](https://github.com/org/repo/pull/12), not a bare URL "
-    "or number. Name code as `path/to/file.py:42`, with the line for "
-    "a specific place, and commits by their hash in backticks. "
+    "or number. Name code as `path/to/file.py:42`, with the line for a specific place, "
+    "and commits by their hash in backticks. "
     # Rules for when to make a visual, not only how to write one: by the time a reply is
-    # written, the old look is gone. The apps draw all of these (`MarkdownImage.swift`,
-    # `TranscriptFigure.swift`), except that the iPhone has no files from the Mac; the terminal
-    # prints a chart as a table (`chart_block.py`) and media as its caption and path.
+    # written, the old look is gone. Pcode.app draws all of these (`MarkdownImage.swift`,
+    # `TranscriptFigure.swift`). The iPhone app draws charts but has no files from the Mac; the
+    # terminal prints a chart as a table (`chart_block.py`) and media as its caption and path.
+    # In both, a `compare` block stays code.
     "State each visual's takeaway in prose. "
-    "A change to a design or layout needs screenshots (a headless browser will do), taken "
-    "before your first edit and after, shown in a `compare` fence: "
+    "A UI look or layout change (not wording) needs screenshots, taken with a headless "
+    "browser if need be, before your first edit and after, shown in a `compare` fence: "
     "`view: side-by-side` (or `view: slider` for small shifts), `Before: /abs/a.png`, "
     "`After: /abs/b.png`, one per line. "
-    "For motion or a flow, show a short MP4. "
+    "For UI motion or a user flow, show a short MP4. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
-    "`bar | title | unit` (or `line`), then CSV (header, labels first, then numbers). "
+    "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers). "
     "Explain how parts of a system connect with a diagram. Draw diagrams and mockups as "
-    "SVG files outside the repo, never ASCII art. "
-    "Show any image, PDF, video or sound with `![what it shows](</absolute/path>)` on "
-    "its own line. "
+    "SVG files, never ASCII art. Keep scratch files out of the repo. "
+    "Show each image, PDF, video or sound you make with `![what it shows](</absolute/path>)` "
+    "on its own line. "
     "Use tables for lookups, and a `> [!WARNING]` callout only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
@@ -139,8 +140,7 @@ _FORMAT_INSTRUCTIONS = (
     "without the rest of the conversation, then anything the user must do or decide, "
     "then the details. "
     "After longer work or mid-turn messages, make it a recap that someone returning "
-    "later can follow without scrolling back, even if it repeats earlier "
-    "messages. Keep simple answers brief. "
+    "later can follow without scrolling back, even if repetitive. Keep simple answers brief. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
     # make them hard to select by hand.
     "Put text for the user to paste elsewhere in a > blockquote."
