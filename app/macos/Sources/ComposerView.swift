@@ -813,7 +813,8 @@ struct NativeSessionPaneContent: View {
         let status = session.composerStatus
         if let draftProject {
             // Yield the checkout label before truncating the model name.
-            draftProject.pcodeIdealWidth(atMost: 420)
+            // Ahead of the row's spacer, which would otherwise take half the free room.
+            draftProject.pcodeIdealWidth(atMost: 330).layoutPriority(0.5)
             if modelControls != nil && (!session.state.model.isEmpty || !pane.modelName.isEmpty) {
                 Divider().frame(height: 14)
             }
