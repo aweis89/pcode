@@ -707,6 +707,39 @@ struct ComposerTests {
         #expect(session.worktreeChoice == .new)
     }
 
+    @Test @MainActor func draftOffersWorktreesOnlyOnceThereIsACommit() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(ProjectRepository.inspect(root.path) == .notGit)
+        _ = ForkWorkspaceProbe.runGit(["init", "-q"], in: root.path)
+        #expect(ProjectRepository.inspect(root.path) == .noCommits(isEmpty: true))
+        try "x".write(to: root.appendingPathComponent("a"), atomically: true, encoding: .utf8)
+        #expect(ProjectRepository.inspect(root.path) == .noCommits(isEmpty: false))
+        _ = ForkWorkspaceProbe.runGit(
+            ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"],
+            in: root.path)
+        #expect(ProjectRepository.inspect(root.path) == .ready)
+
+        let session = ComposerSession(directory: root.path, resumeSessionID: nil, launchHostID: "deadbeef")
+        defer { session.stop() }
+        session.worktreeChoice = .new
+        session.repositoryFound(.noCommits(isEmpty: true))
+        #expect(session.worktreeChoice == .automatic)
+        #expect(session.repository == .noCommits(isEmpty: true))
+    }
+
+    @Test @MainActor func failedHostShowsNoRunningTurn() {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil, launchHostID: "deadbeef")
+        defer { session.stop() }
+        #expect(session.submitPrompt("queued"))
+        #expect(session.isTurnRunning)
+        session.failForTesting("gone")
+        #expect(session.isBusy)
+        #expect(!session.isTurnRunning)
+    }
+
     /// Reopen after pcode removed the pane's session worktree: spawn from somewhere that exists.
     @Test func spawnDirectoryFallsBackWhenWorktreeIsGone() throws {
         let root = FileManager.default.temporaryDirectory

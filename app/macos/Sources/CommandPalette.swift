@@ -132,7 +132,7 @@ struct CommandPalette: Equatable {
                 case .toggleBoard, .quickAddTask: words += ["tasks", "kanban", "backlog"]
                 case .reviewChanges: words += ["merge", "pr", "pull request", "changes", "inbox", "in progress", "edits"]
                 case .findSession: words += ["history", "transcript", "find"]
-                case .openProject: words += ["folder", "directory", "workspace"]
+                case .openProject: words += ["folder", "directory", "workspace", "new", "create"]
                 case .conversationTree: words += ["tree", "branch", "rewind"]
                 case .toggleShell: words += ["terminal", "drawer"]
                 case .usage: words += ["limits", "quota", "rate"]

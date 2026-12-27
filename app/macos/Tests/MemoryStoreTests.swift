@@ -129,7 +129,11 @@ struct MemoryStoreTests {
         let newer = Data(#"{"id":"\#(id)","name":"Client","memory_saving":"telepathy"}"#.utf8)
         #expect(try JSONDecoder().decode(Profile.self, from: newer).memorySaving == .alwaysAsk)
         let plain = Data(#"{"id":"\#(id)","name":"Client"}"#.utf8)
-        #expect(try JSONDecoder().decode(Profile.self, from: plain).memorySaving == .askGlobal)
+        #expect(try JSONDecoder().decode(Profile.self, from: plain).memorySaving == .alwaysAsk)
+        // Not the default, so it has to be written down to survive.
+        profile.memorySaving = .askGlobal
+        let looser = try JSONEncoder().encode(profile)
+        #expect(try JSONDecoder().decode(Profile.self, from: looser).memorySaving == .askGlobal)
     }
 
     @Test func undoKnowsWhichChangeItTakesBack() {

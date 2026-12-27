@@ -6,6 +6,7 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     private static let cache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
         cache.countLimit = 60
+        cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
 
@@ -15,19 +16,25 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     var ask: ((ComposerQuote) -> Void)?
     private(set) var isMissing = false
     private var picture: NSImage?
+    private var naturalPixels: CGSize?
     private let missing = NSImageView()
     private var dragStart: NSPoint?
-    private var hasLoaded = false
+    private let fills: Bool
+    private var isLoading = false
+    /// The view size, in pixels, the picture was read for.
+    private var loadedPixels: CGSize = .zero
+    private var isHovered = false { didSet { if isHovered != oldValue { applyColors() } } }
 
-    init(file: URL, label: String? = nil, radius: CGFloat = 8) {
+    /// `fills` crops the picture to cover the view, for one too small to show all of it.
+    init(file: URL, label: String? = nil, radius: CGFloat = 8, fills: Bool = false) {
         self.file = file
+        self.fills = fills
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = radius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        layer?.borderWidth = 1
         missing.image = NSImage(systemSymbolName: "photo.badge.exclamationmark", accessibilityDescription: nil)
         missing.contentTintColor = .tertiaryLabelColor
         missing.isHidden = true
@@ -36,6 +43,8 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Enlarge \(label ?? file.lastPathComponent)")
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
         applyColors()
     }
 
@@ -44,62 +53,105 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     override var isFlipped: Bool { true }
 
     /// A file rewritten under the same name is a different picture.
-    private static func key(_ file: URL) -> NSString {
+    private static func key(_ file: URL, maxPixels: Int) -> NSString {
         let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
         let changed = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        return "\(file.path) \(changed)" as NSString
+        return "\(file.path) \(changed) \(maxPixels)" as NSString
     }
 
     /// Read only once it is on screen: rows are also laid out offscreen to measure them.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil, !hasLoaded else { return }
-        hasLoaded = true
-        load()
+        loadIfNeeded()
     }
 
-    private func load() {
-        Self.reader.async { [weak self, file] in
-            let key = Self.key(file)
-            let picture = Self.cache.object(forKey: key) ?? MarkdownImage.thumbnail(file, maxPixels: 640)
-            if let picture { Self.cache.setObject(picture, forKey: key) }
-            DispatchQueue.main.async { self?.show(picture) }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyColors()
+        loadIfNeeded()
+    }
+
+    /// Read at the pixels it is drawn with, so nothing is scaled up or resampled twice, and
+    /// again when it needs more of them.
+    private func loadIfNeeded() {
+        guard window != nil, !isLoading, !isMissing else { return }
+        let scale = DisplayScale.of(self)
+        let pixels = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        guard pixels.width > 0, pixels.height > 0,
+              pixels.width > loadedPixels.width || pixels.height > loadedPixels.height else { return }
+        isLoading = true
+        loadedPixels = pixels
+        Self.reader.async { [weak self, file, fills, size = bounds.size] in
+            let pixels = MarkdownImage.pixelSize(of: file)
+            let drawn = pixels.map { Self.drawnRect($0, in: size, fills: fills).size } ?? size
+            let maxPixels = max(1, Int((max(drawn.width, drawn.height) * scale).rounded(.up)))
+            let key = Self.key(file, maxPixels: maxPixels)
+            let picture = Self.cache.object(forKey: key) ?? MarkdownImage.thumbnail(file, maxPixels: maxPixels)
+            if let picture { Self.cache.setObject(picture, forKey: key, cost: picture.bytesPerRow * picture.height) }
+            DispatchQueue.main.async { self?.show(picture, pixels: pixels) }
         }
     }
 
-    private func show(_ picture: CGImage?) {
+    private func show(_ picture: CGImage?, pixels: CGSize?) {
+        isLoading = false
+        // Cleaned up since: what was read before still shows it, a little soft.
+        if picture == nil, self.picture != nil { return }
         isMissing = picture == nil
         missing.isHidden = picture != nil
         self.picture = picture.map { NSImage(cgImage: $0, size: .zero) }
+        naturalPixels = pixels ?? self.picture?.size
         needsDisplay = true
         if picture == nil { toolTip = "\(file.lastPathComponent) is no longer there" }
         applyColors()
+        loadIfNeeded()
     }
 
-    /// Fills the view, cropping what doesn't fit; the top matters more than the bottom. Drawn,
-    /// not set as the layer's contents, which come out upside down inside SwiftUI.
+    /// Drawn, not set as the layer's contents, which come out upside down inside SwiftUI.
     override func draw(_ dirtyRect: NSRect) {
-        guard let picture, picture.size.width > 0, picture.size.height > 0 else { return }
-        let scale = max(bounds.width / picture.size.width, bounds.height / picture.size.height)
-        let size = CGSize(width: picture.size.width * scale, height: picture.size.height * scale)
+        guard let picture, let naturalPixels else { return }
         NSGraphicsContext.current?.imageInterpolation = .high
         picture.draw(
-            in: CGRect(
-                x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 4, width: size.width,
-                height: size.height),
+            in: Self.drawnRect(naturalPixels, in: bounds.size, fills: fills),
             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         let changed = newSize != frame.size
         super.setFrameSize(newSize)
-        if changed { needsDisplay = true }
+        guard changed else { return }
+        needsDisplay = true
+        loadIfNeeded()
+    }
+
+    /// A picture's size in a thumbnail before it is made to fit. Two pixels to the point
+    /// whatever the file says, so it is sharp on a Retina screen and the same size on any other.
+    nonisolated static func fullSize(_ pixels: CGSize) -> CGSize {
+        CGSize(width: pixels.width / 2, height: pixels.height / 2)
+    }
+
+    /// Where a picture of `pixels` goes in a view of `size`: all of it, centred and never
+    /// enlarged. One too tall for the view fills its width and loses its bottom instead.
+    nonisolated static func drawnRect(_ pixels: CGSize, in size: CGSize, fills: Bool) -> CGRect {
+        guard pixels.width > 0, pixels.height > 0 else { return .zero }
+        let full = fullSize(pixels)
+        let across = size.width / full.width, down = size.height / full.height
+        let scale = fills ? max(across, down) : min(1, full.height > full.width ? across : min(across, down))
+        // The view was rounded to whole points, so its shape is a little off the picture's: no
+        // sliver of backing along an edge.
+        let isSameShape = abs(full.height * across - size.height) <= 1 || abs(full.width * down - size.width) <= 1
+        if isSameShape, max(across, down) <= 1.02 { return CGRect(origin: .zero, size: size) }
+        let drawn = CGSize(width: full.width * scale, height: full.height * scale)
+        let spare = size.height - drawn.height
+        return CGRect(
+            x: (size.width - drawn.width) / 2, y: spare >= 0 ? spare / 2 : fills ? spare / 4 : 0,
+            width: drawn.width, height: drawn.height)
     }
 
     private func applyColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
-            layer?.backgroundColor = NSColor.quaternarySystemFill.cgColor
+            layer?.borderWidth = 1 / DisplayScale.of(self)
+            layer?.borderColor = NSColor.labelColor.withAlphaComponent(isHovered && !isMissing ? 0.35 : 0.18).cgColor
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         }
     }
 
@@ -112,6 +164,9 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
         super.layout()
         missing.frame = CGRect(x: bounds.midX - 12, y: bounds.midY - 12, width: 24, height: 24)
     }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
 
     // MARK: Opening, dragging, menu
 
@@ -161,49 +216,97 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     ) -> NSDragOperation { .copy }
 }
 
-/// The pictures under a sent prompt's text. Their size never depends on the files, so a row has
-/// its height before any is read and keeps it when one is cleaned up.
+/// How big a thumbnail is: the shape of its picture, within limits.
+@MainActor enum ThumbnailSize {
+    static let largest = CGSize(width: 520, height: 240)
+    private static let smallest = CGSize(width: 56, height: 28)
+    /// A picture that can't be read.
+    private static let unknown = CGSize(width: 160, height: 100)
+    private struct Place: Hashable {
+        let file: URL
+        let owner: String
+    }
+    /// Kept for as long as the app runs, also for a file that couldn't be read: a row must not
+    /// change height because its picture was rewritten or cleaned up or its disk woke up. A
+    /// later row showing the same path measures it afresh.
+    private static var sizes: [Place: CGSize] = [:]
+
+    /// Each picture at full size, in points, as `owner` first showed it.
+    private static func full(_ files: [URL], in owner: String) -> [CGSize] {
+        let new = files.filter { sizes[Place(file: $0, owner: owner)] == nil }
+        if !new.isEmpty {
+            for (file, pixels) in zip(new, MarkdownImage.pixelSizes(new)) {
+                sizes[Place(file: file, owner: owner)] = pixels.map(ThumbnailView.fullSize) ?? unknown
+            }
+        }
+        return files.map { sizes[Place(file: $0, owner: owner)] ?? unknown }
+    }
+
+    /// Each picture at its own shape, as large as fits `most` without enlarging it.
+    static func fitting(_ files: [URL], of owner: String, in most: CGSize) -> [CGSize] {
+        full(files, in: owner).map { full in
+            let scale = min(1, most.width / full.width, most.height / full.height)
+            // A long page would be a sliver at its own shape; it is cut off at the bottom instead.
+            let narrowest = full.height > full.width ? min(full.width, most.height * 0.4) : 0
+            return CGSize(
+                width: max(1, min(most.width, max(smallest.width, narrowest, full.width * scale).rounded())),
+                height: max(smallest.height, full.height * scale).rounded())
+        }
+    }
+
+    /// One picture by itself.
+    static func alone(_ file: URL, of owner: String, width: CGFloat) -> CGSize {
+        fitting([file], of: owner, in: CGSize(width: min(width, largest.width), height: largest.height))[0]
+    }
+}
+
+/// The pictures under a sent prompt's text: each at its own shape, in rows.
 final class ThumbnailGrid: NSView {
     static let gap: CGFloat = 8
-    static let single = CGSize(width: 260, height: 160)
-    static let several = CGSize(width: 128, height: 96)
+    /// What to expect before the files are read.
+    static let estimatedHeight: CGFloat = 120
+    /// The largest of several.
+    private static let most = CGSize(width: 240, height: 96)
 
     private(set) var thumbnails: [ThumbnailView] = []
 
     override var isFlipped: Bool { true }
 
-    static func size(count: Int, width: CGFloat) -> CGSize {
-        guard count > 0 else { return .zero }
-        let tile = tile(count: count, width: width)
-        let columns = columns(count: count, tile: tile, width: width)
-        let rows = (count + columns - 1) / columns
-        return CGSize(
-            width: CGFloat(columns) * (tile.width + gap) - gap, height: CGFloat(rows) * (tile.height + gap) - gap)
+    static func size(_ files: [URL], row: String, width: CGFloat) -> CGSize {
+        frames(files, row: row, width: width).reduce(CGRect.zero) { $0.union($1) }.size
     }
 
-    private static func tile(count: Int, width: CGFloat) -> CGSize {
-        let tile = count == 1 ? single : several
-        return CGSize(width: min(tile.width, max(1, width)), height: tile.height)
+    private static func frames(_ files: [URL], row owner: String, width: CGFloat) -> [CGRect] {
+        if files.count == 1 { return [CGRect(origin: .zero, size: ThumbnailSize.alone(files[0], of: owner, width: width))] }
+        var frames: [CGRect] = []
+        var row: [CGRect] = []
+        /// Centre a finished row's tiles on each other and return where the next one starts.
+        func endRow() -> CGFloat {
+            let middle = row.map(\.midY).max() ?? 0
+            frames += row.map { $0.offsetBy(dx: 0, dy: (middle - $0.midY).rounded()) }
+            defer { row = [] }
+            return (row.map(\.maxY).max() ?? 0) + gap
+        }
+        let most = CGSize(width: min(width, most.width), height: most.height)
+        for size in ThumbnailSize.fitting(files, of: owner, in: most) {
+            var origin = row.last.map { CGPoint(x: $0.maxX + gap, y: $0.minY) } ?? .zero
+            if !row.isEmpty, origin.x + size.width > width { origin = CGPoint(x: 0, y: endRow()) }
+            row.append(CGRect(origin: origin, size: size))
+        }
+        _ = endRow()
+        return frames
     }
 
-    private static func columns(count: Int, tile: CGSize, width: CGFloat) -> Int {
-        max(1, min(count, Int((width + gap) / (tile.width + gap))))
-    }
-
-    func show(_ files: [URL], width: CGFloat, ask: ((ComposerQuote) -> Void)?) {
+    func show(_ files: [URL], row: String, width: CGFloat, ask: ((ComposerQuote) -> Void)?) {
         if thumbnails.map(\.file) != files {
             thumbnails.forEach { $0.removeFromSuperview() }
             thumbnails = files.enumerated().map { ThumbnailView(file: $1, label: "Image \($0 + 1)") }
             thumbnails.forEach(addSubview)
         }
-        let tile = Self.tile(count: files.count, width: width)
-        let columns = Self.columns(count: files.count, tile: tile, width: width)
-        for (index, view) in thumbnails.enumerated() {
+        for (view, frame) in zip(thumbnails, Self.frames(files, row: row, width: width)) {
             view.files = files
             view.ask = ask
-            view.frame = CGRect(
-                x: CGFloat(index % columns) * (tile.width + Self.gap),
-                y: CGFloat(index / columns) * (tile.height + Self.gap), width: tile.width, height: tile.height)
+            view.frame = frame
         }
     }
 }
@@ -240,7 +343,7 @@ final class RowPictures: NSView {
         if thumbnails.map(\.file.path) != paths {
             thumbnails.forEach { $0.removeFromSuperview() }
             thumbnails = paths.map {
-                ThumbnailView(file: URL(fileURLWithPath: $0), label: "what the agent saw", radius: 3)
+                ThumbnailView(file: URL(fileURLWithPath: $0), label: "what the agent saw", radius: 3, fills: true)
             }
             thumbnails.forEach(addSubview)
         }
@@ -274,7 +377,7 @@ final class RowPictures: NSView {
             card.addSubview(made)
             view = made
         }
-        let size = ThumbnailGrid.size(count: 1, width: width)
+        let size = ThumbnailSize.alone(file, of: "card", width: width)
         view?.frame = CGRect(origin: origin, size: size)
         return size.height + Self.bottomPad
     }

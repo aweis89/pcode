@@ -48,7 +48,7 @@ CREDENTIAL_ENV_VARS = (
 )
 
 # When agents may save a memory without asking (`pcode.memory`). The first is the default.
-MEMORY_SAVING = ("ask_global", "always_ask", "auto")
+MEMORY_SAVING = ("always_ask", "ask_global", "auto")
 
 AUTH_PROVIDERS = ("claude", "openai-codex", "antigravity")
 # Logins kept by a CLI for the whole machine: a profile can start one, not remove it.

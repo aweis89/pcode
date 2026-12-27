@@ -233,7 +233,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         promptPayload = ""
         turnActions = nil
         siblingActions = nil
-        imageGrid.show([], width: 0, ask: nil)
+        imageGrid.show([], row: "", width: 0, ask: nil)
         needsOpaqueActionBackdrop = false
         copyButton.cancelCopiedFlash()
         actionBarView.isHidden = true
@@ -354,6 +354,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
         promptText: String? = nil,
         images: [URL] = [],
+        rowID: String = "",
         showsImages: Bool = true,
         onAskAbout: ((ComposerQuote) -> Void)? = nil,
         turnActions: TurnRowActions? = nil,
@@ -379,14 +380,14 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         /// Place the pictures under the text; how much taller they make it.
         func placeImages(x: CGFloat, below y: CGFloat, width: CGFloat) -> CGFloat {
             guard !images.isEmpty else { return 0 }
-            let size = ThumbnailGrid.size(count: images.count, width: width)
+            let size = ThumbnailGrid.size(images, row: rowID, width: width)
             imageGrid.frame = CGRect(origin: CGPoint(x: x, y: y + ThumbnailGrid.gap), size: size)
             // Measuring offscreen needs the space, not the pictures.
-            if showsImages { imageGrid.show(images, width: width, ask: onAskAbout) }
+            if showsImages { imageGrid.show(images, row: rowID, width: width, ask: onAskAbout) }
             return ThumbnailGrid.gap + size.height
         }
         imageGrid.isHidden = images.isEmpty
-        if images.isEmpty { imageGrid.show([], width: 0, ask: nil) }
+        if images.isEmpty { imageGrid.show([], row: "", width: 0, ask: nil) }
 
         let promptHeight: CGFloat
         var surfaceRect: CGRect = .zero
@@ -408,7 +409,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange
-            let imagesWidth = ThumbnailGrid.size(count: images.count, width: maxTextWidth).width
+            let imagesWidth = ThumbnailGrid.size(images, row: rowID, width: maxTextWidth).width
             // Hug the text as laid out, not the measured width with its slack, so both sides
             // get the same padding. Indented blocks (fenced code) fill the width they were given.
             let hugWidth = indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX))
@@ -432,7 +433,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
-            let imagesWidth = ThumbnailGrid.size(count: images.count, width: maxTextWidth).width
+            let imagesWidth = ThumbnailGrid.size(images, row: rowID, width: maxTextWidth).width
             let pillWidth = min(width, max(textWidth, imagesWidth) + padX * 2)
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange

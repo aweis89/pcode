@@ -2990,7 +2990,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
             if worktree_req is None and pending_task_id:
                 from pcode import worktree as _wt
 
-                if _wt.main_checkout(workspace) is not None:
+                if _wt.can_branch(workspace):
                     worktree_req = True
             # A blank composer can replace its eager host while setup is running.
             # Defer SIGTERM until normal teardown can remove the claimed checkout.

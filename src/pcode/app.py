@@ -2600,9 +2600,10 @@ def _enter_worktree(
     name. Session worktrees are named `pcode-<name>` so `git worktree list`
     and `git branch` show which ones pcode made; unnamed ones use the session
     ID's prefix, so `pcode -c <prefix>` finds the session. Already inside a
-    linked worktree, or outside git, the workspace is left alone rather than
-    nested. `always` (a remote host) makes one regardless, and fails outside
-    git; `base` is the commit or branch it starts from, else the mainline.
+    linked worktree, the workspace is left alone rather than nested; so it is
+    when only the setting asks and there is no git, or no commit to start from.
+    `always` (a remote host) makes one regardless, and fails outside git;
+    `base` is the commit or branch it starts from, else the mainline.
     The worktree is claimed for `owner`, an existing session moving in, or
     else the new session ID returned, so only that session tidies it away.
     """
@@ -2619,6 +2620,12 @@ def _enter_worktree(
             f"--worktree needs a git repository; {workspace} is not in one."
         )
     if worktree.is_linked(workspace) and not always:
+        return workspace, None
+    if requested is None and not always and not worktree.can_branch(workspace):
+        print(
+            f"worktree: {workspace} has no commits yet, so this session works in the folder itself",
+            file=sys.stderr,
+        )
         return workspace, None
     identity = str(uuid4())
     name = requested if isinstance(requested, str) else identity[:8]
@@ -2937,11 +2944,7 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 args.prompt = claimed_task.prompt_text()
             if not args.model and claimed_task.model:
                 args.model = claimed_task.model
-            if (
-                worktree_arg is None
-                and not args.no_worktree
-                and _wt.main_checkout(workspace) is not None
-            ):
+            if worktree_arg is None and not args.no_worktree and _wt.can_branch(workspace):
                 worktree_arg = True
         from pcode.preferences import default_startup_model
 
@@ -3339,11 +3342,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 args.prompt = claimed_task.prompt_text()
             if not args.model:
                 args.model = claimed_task.model or default_startup_model(load_preferences())
-            if (
-                worktree_arg is None
-                and not args.no_worktree
-                and _wt.main_checkout(workspace) is not None
-            ):
+            if worktree_arg is None and not args.no_worktree and _wt.can_branch(workspace):
                 worktree_arg = True
         session_id = None
         try:

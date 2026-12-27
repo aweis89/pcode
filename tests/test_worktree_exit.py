@@ -615,6 +615,31 @@ def test_enter_worktree_claims_it_for_the_new_session(repo, tmp_path, monkeypatc
     assert worktree.owners_of(worktree.describe(path)) == {"existing"}
 
 
+def test_a_repo_without_commits_is_worked_in_directly(tmp_path, capsys):
+    from pcode.app import _enter_worktree
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    git(fresh, "init", "-q", "-b", "main")
+    save_preferences(worktree="on")
+    assert not worktree.can_branch(fresh)
+    assert _enter_worktree(fresh, None) == (fresh, None)
+    assert "no commits yet" in capsys.readouterr().err
+    with pytest.raises(worktree.WorktreeError, match="no commits yet"):
+        _enter_worktree(fresh, True)
+    assert not (fresh / ".worktrees").exists()
+
+
+def test_a_fetched_remote_is_enough_to_start_from(repo, tmp_path):
+    fresh = (tmp_path / "fetched").resolve()
+    fresh.mkdir()
+    git(fresh, "init", "-q", "-b", "main")
+    git(fresh, "remote", "add", "origin", str(repo))
+    git(fresh, "fetch", "-q")
+    assert worktree.can_branch(fresh)
+    assert (worktree.create(fresh, "pcode-abc").path / "README").exists()
+
+
 def test_owner_record_lives_outside_the_checkout(repo):
     created = worktree.create(repo, "pcode-abc")
     assert worktree.owners_of(created) == set()

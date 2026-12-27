@@ -237,29 +237,39 @@ enum MarkdownImage {
     /// start. The reads run off the main thread and share one capped wait, so a stuck volume
     /// costs a row one short pause.
     fileprivate static func measure(_ files: [URL]) -> [Preview] {
-        final class Answers: @unchecked Sendable {
-            private let lock = NSLock()
-            private var extents: [Int: Preview.Extent] = [:]
-            subscript(index: Int) -> Preview.Extent? {
-                get { lock.withLock { extents[index] } }
-                set { lock.withLock { extents[index] = newValue } }
-            }
+        zip(files, answers(for: files, extent)).map { file, extent in
+            // A card is the same size whatever is in the file, so being slow changes nothing.
+            let isCard = [.audio, .other].contains(Kind(file))
+            return Preview(file: file, extent: extent ?? (isCard ? .card : .unknown))
         }
-        let answers = Answers()
+    }
+
+    /// The pictures' sizes in pixels, read the same way; nil for one that can't be read in time.
+    static func pixelSizes(_ files: [URL]) -> [CGSize?] {
+        answers(for: files, pixelSize(of:)).map { $0 ?? nil }
+    }
+
+    private final class Answers<Answer>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Int: Answer] = [:]
+        subscript(index: Int) -> Answer? {
+            get { lock.withLock { values[index] } }
+            set { lock.withLock { values[index] = newValue } }
+        }
+    }
+
+    private static func answers<Answer>(for files: [URL], _ read: @escaping (URL) -> Answer) -> [Answer?] {
+        let answers = Answers<Answer>()
         let group = DispatchGroup()
         for (index, file) in files.enumerated() {
             DispatchQueue.global(qos: .userInteractive).async(group: group) {
-                answers[index] = extent(file)
+                answers[index] = read(file)
             }
         }
         // A video's size is inside its index, which takes AVFoundation longer to reach.
         let isSlow = files.contains { [.video, .audio, .pdf].contains(Kind($0)) }
         _ = group.wait(timeout: .now() + .milliseconds(isSlow ? 200 : 50))
-        return files.enumerated().map { index, file in
-            // A card is the same size whatever is in the file, so being slow changes nothing.
-            let isCard = [.audio, .other].contains(Kind(file))
-            return Preview(file: file, extent: answers[index] ?? (isCard ? .card : .unknown))
-        }
+        return files.indices.map { answers[$0] }
     }
 
     /// How a file is shown, by its extension; reading it can still find it is no such thing.
@@ -292,7 +302,7 @@ enum MarkdownImage {
 
     static func naturalSize(_ file: URL) -> CGSize? {
         switch Kind(file) {
-        case .image: return imageSize(file)
+        case .image: return imageSize(file).map { CGSize(width: $0.pixels.width / $0.scale, height: $0.pixels.height / $0.scale) }
         case .vector: return vector(file)?.size
         case .video: return videoSize(file)
         case .pdf: return document(file)?.page(at: 0).flatMap(pageSize)
@@ -300,7 +310,13 @@ enum MarkdownImage {
         }
     }
 
-    private static func imageSize(_ file: URL) -> CGSize? {
+    /// A picture's size in pixels, as displayed. A drawing has none, so what a Retina screen gives it.
+    static func pixelSize(of file: URL) -> CGSize? {
+        if Kind(file) == .image { return imageSize(file)?.pixels }
+        return naturalSize(file).map { CGSize(width: $0.width * 2, height: $0.height * 2) }
+    }
+
+    private static func imageSize(_ file: URL) -> (pixels: CGSize, scale: CGFloat)? {
         // Nearly every format has its size near the start; the rest need the whole file.
         for limit in [256 * 1024, Int.max] {
             guard let source = source(file, limit: limit) else { return nil }
@@ -309,9 +325,7 @@ enum MarkdownImage {
             // macOS marks Retina screenshots as 144 dpi: two pixels to the point.
             let scale: CGFloat = (properties?[kCGImagePropertyDPIWidth] as? Double).map { abs($0 - 144) < 1 } == true ? 2 : 1
             let isSideways = (5...8).contains(properties?[kCGImagePropertyOrientation] as? Int ?? 1)
-            return isSideways
-                ? CGSize(width: pixels.height / scale, height: pixels.width / scale)
-                : CGSize(width: pixels.width / scale, height: pixels.height / scale)
+            return (isSideways ? CGSize(width: pixels.height, height: pixels.width) : pixels, scale)
         }
         return nil
     }

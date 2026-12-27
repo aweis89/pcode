@@ -105,7 +105,12 @@ extension ComposerSession {
               !BlankPane.hasDraft(destination.editor.textView.string) else { return }
         // Carry the mode, never a branch or path from the old project. The setter
         // ignores overrides in linked checkouts and outside Git.
-        destination.worktreeChoice = worktreeChoice
+        // Nor a worktree where there is no commit to start one from: every start would fail.
+        if worktreeChoice == .new, case .noCommits = ProjectRepository.inspect(destination.directory) {
+            destination.worktreeChoice = .automatic
+        } else {
+            destination.worktreeChoice = worktreeChoice
+        }
         if destination.comparedModels.isEmpty {
             destination.comparedModels = comparedModels
             comparedModels = []

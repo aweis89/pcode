@@ -11,9 +11,9 @@ import Testing
         return folder
     }()
 
-    private func png(_ name: String) throws -> String {
+    private func png(_ name: String, width: Int = 40, height: Int = 30) throws -> String {
         let rep = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 30, bitsPerSample: 8, samplesPerPixel: 4,
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         let file = folder.appendingPathComponent(name)
         try #require(rep.representation(using: .png, properties: [:])).write(to: file)
@@ -148,19 +148,73 @@ import Testing
         let (before, row) = try height()
         #expect(row.imageGrid.thumbnails.map(\.file.path) == [one])
         #expect(row.textView.textContentStorage.attributedString?.string == "Why is Image 1 clipped?")
-        #expect(before > ThumbnailGrid.single.height)
+        let picture = try #require(row.imageGrid.thumbnails.first).frame
+        #expect(before > picture.height)
         try FileManager.default.removeItem(at: folder)
         #expect(try height().0 == before)
+    }
+
+    /// A wide strip was cropped to its middle and scaled up to fill a box of another shape.
+    @Test func aThumbnailHasTheShapeOfItsPicture() throws {
+        func size(_ width: Int, _ height: Int, in space: CGFloat = 600) throws -> CGSize {
+            let file = URL(fileURLWithPath: try png("\(width)x\(height).png", width: width, height: height))
+            return ThumbnailGrid.size([file], row: "p", width: space)
+        }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(try size(1520, 176) == CGSize(width: 520, height: 60))
+        #expect(try size(1520, 176, in: 300) == CGSize(width: 300, height: 35))
+        #expect(try size(2000, 1400) == CGSize(width: 343, height: 240))
+        #expect(try size(400, 300) == CGSize(width: 200, height: 150))
+        #expect(try size(400, 4000) == CGSize(width: 96, height: 240))
+        #expect(try size(20, 20) == CGSize(width: 56, height: 28))
+    }
+
+    @Test func aThumbnailShowsAllOfItsPictureAndNeverEnlargesIt() {
+        func rect(_ width: CGFloat, _ height: CGFloat, in size: CGSize, fills: Bool = false) -> CGRect {
+            ThumbnailView.drawnRect(CGSize(width: width, height: height), in: size, fills: fills)
+        }
+        #expect(rect(1520, 176, in: CGSize(width: 520, height: 60)) == CGRect(x: 0, y: 0, width: 520, height: 60))
+        #expect(rect(1600, 200, in: CGSize(width: 240, height: 96)) == CGRect(x: 0, y: 33, width: 240, height: 30))
+        #expect(rect(20, 20, in: CGSize(width: 56, height: 44)) == CGRect(x: 23, y: 17, width: 10, height: 10))
+        #expect(rect(400, 4000, in: CGSize(width: 96, height: 240)) == CGRect(x: 0, y: 0, width: 96, height: 960))
+        #expect(rect(360, 120, in: CGSize(width: 27, height: 18), fills: true).height == 18)
+    }
+
+    /// `/tmp/shot.png`, written again and again: a row keeps its height, and a new one fits the new picture.
+    @Test func aRewrittenPictureChangesOnlyLaterRows() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func size(_ row: String) -> CGSize {
+            ThumbnailGrid.size([folder.appendingPathComponent("shot.png")], row: row, width: 600)
+        }
+        _ = try png("shot.png", width: 1520, height: 176)
+        #expect(size("first") == CGSize(width: 520, height: 60))
+        _ = try png("shot.png", width: 2000, height: 1400)
+        #expect(size("first") == CGSize(width: 520, height: 60))
+        #expect(size("second") == CGSize(width: 343, height: 240))
+    }
+
+    @Test func severalPicturesWrapInRows() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = try (1...4).map { URL(fileURLWithPath: try png("wide\($0).png", width: 800, height: 400)) }
+        #expect(ThumbnailGrid.size(files, row: "p", width: 600) == CGSize(width: 592, height: 200))
+        #expect(ThumbnailGrid.size(files, row: "p", width: 100) == CGSize(width: 100, height: 224))
+        // A strip beside a taller picture is centred on it, with no box around it.
+        let strip = URL(fileURLWithPath: try png("strip.png", width: 1600, height: 200))
+        let grid = ThumbnailGrid()
+        grid.show([strip, files[0]], row: "p", width: 600, ask: nil)
+        #expect(grid.thumbnails.map(\.frame) == [
+            CGRect(x: 0, y: 33, width: 240, height: 30), CGRect(x: 248, y: 0, width: 192, height: 96),
+        ])
     }
 
     /// The debug snapshots mirror an AppKit view inside SwiftUI, so ask AppKit itself.
     @Test func aThumbnailIsTheRightWayUp() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let picture = NSImage(size: CGSize(width: 90, height: 60), flipped: true) { rect in
+        let picture = NSImage(size: CGSize(width: 360, height: 240), flipped: true) { rect in
             NSColor.blue.setFill()
             rect.fill()
             NSColor.red.setFill()
-            CGRect(x: 0, y: 0, width: 90, height: 30).fill()
+            CGRect(x: 0, y: 0, width: 360, height: 120).fill()
             return true
         }
         let file = folder.appendingPathComponent("flag.tiff")
