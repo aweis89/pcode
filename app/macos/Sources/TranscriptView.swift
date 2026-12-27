@@ -506,6 +506,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     let liveTurn = LiveTurn()
     /// The rows still typing out, and how fast and in what look they do.
     let reveals = TranscriptReveals()
+    /// Prompts that just arrived. They come in whole rather than typing out.
+    private(set) var promptArrivals = PromptArrivals()
     /// A running command's output is live too, and background jobs outlast their turn.
     private var followsLiveOutput: Bool { liveTurn.isStreaming || !runningToolIDs.isEmpty }
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
@@ -1528,6 +1530,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     ) -> Int {
         // A revealed change may be held back against the rows on screen: make them current.
         if reveal { flushPendingProjection() }
+        if item.kind == .prompt { promptArrivals.takeOver(item.id) }
         if let shownAt = deferSettleIfTooSoon(item, reveal: reveal) {
             return shownAt
         }
@@ -2718,6 +2721,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
     }
 
+    /// Take away a prompt's stand-in for the host's echo of it, which is upserted next and goes
+    /// on arriving from where the stand-in was.
+    func removeStandIn(id: String) {
+        promptArrivals.handOver(id)
+        removeItem(id: id)
+    }
+
     /// Remove an item by stable `id`, recycling its mounted view and updating layout.
     func removeItem(id: String) {
         if projectionBatchDepth == 0 {
@@ -3183,6 +3193,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // reveal later, when they scroll to it.
         guard followsLiveOutput || following.mode == .pinnedToBottom || isRevealRowInView(item.id)
         else { return }
+        // A prompt is one finished thing its reader already knows: wiping it in line by line
+        // looked painted on, and waiting behind the rows still typing out looked like lag.
+        if item.kind == .prompt {
+            if reveals.paceMode != .off { promptArrivals.begin(item.id, at: CACurrentMediaTime()) }
+            return
+        }
         if reveals.start(item, estimatedHeight: estimatedHeight, isOpen: isOpen, alreadyShown: alreadyShown) {
             ensureDisplayLinkRunning()
         }
@@ -4814,6 +4830,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             } else {
                 rowView.primaryTextView?.inkSweepFrontier = nil
                 rowView.setCurtainRevealProgress(nil)
+            }
+            if isFreshMount, let prompt = rowView as? PromptRowView,
+               let start = promptArrivals.start(of: item.id, at: CACurrentMediaTime()) {
+                prompt.playArrival(startedAt: start)
             }
         }
 

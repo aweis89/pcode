@@ -211,6 +211,15 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Settle into place as a prompt that arrived at `start` (`PromptArrivals`).
+    func playArrival(startedAt start: CFTimeInterval, reduceMotion: Bool = Motion.appKitReduceMotion) {
+        // Grow from the side the bubble hugs. Scaling a full-width band reads as a wobble.
+        let anchor = CGPoint(x: lastStyle == .rightPill ? bounds.maxX : bounds.minX, y: bounds.maxY)
+        layer?.playPromptArrival(
+            startedAt: start, anchor: anchor, scale: lastStyle == .band ? 1 : Motion.promptArrivalScale,
+            reduceMotion: reduceMotion)
+    }
+
     func setSelectedRange(_ range: NSRange?) {
         textView.selectedRange = range
     }
@@ -571,6 +580,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
         let orderedActionButtons = [editButton, copyButton, moreButton].filter { !$0.isHidden }
         let hasActionBar = !orderedActionButtons.isEmpty
+        // A prompt still waiting for its turn has no menu yet: leave its place, so the other
+        // buttons don't step aside when the turn starts.
+        let keepsMorePlace = !canMore && turnActions?.turnID.isEmpty == true
         actionBarView.isHidden = !hasActionBar
 
         func layoutActionButtons(insetY: CGFloat) -> (width: CGFloat, height: CGFloat) {
@@ -584,6 +596,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                     height: Self.actionButtonHeight)
                 x += Self.actionButtonWidth
             }
+            if keepsMorePlace { x += Self.actionButtonGap + Self.actionButtonWidth }
             return (x + Self.actionPillInsetX, Self.actionButtonHeight + insetY * 2)
         }
 

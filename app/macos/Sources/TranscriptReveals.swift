@@ -102,7 +102,7 @@ final class TranscriptReveals {
         case .rows:
             style = .curtain
         case .typed:
-            // Ghostty Smooth parity: ink-sweep for prose, curtain for media/code/tables/tools/diffs/prompts.
+            // Ghostty Smooth parity: ink-sweep for prose, curtain for media/code/tables/tools/diffs.
             style = row.kind == .prose && !isMedia ? .inkSweep : .curtain
         }
         queue.enqueue(

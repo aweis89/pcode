@@ -608,7 +608,7 @@ final class LiveTranscriptController: ObservableObject {
     private func consumeEcho(_ event: HostEvent) -> Bool {
         guard let echoed = Self.echoedPrompt(event),
               let index = Self.echoAnswers(echoed, localPrompts) else { return false }
-        documentView?.removeItem(id: localPrompts[index].id)
+        documentView?.removeStandIn(id: localPrompts[index].id)
         localPrompts.remove(at: index)
         return true
     }

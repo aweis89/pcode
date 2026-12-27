@@ -49,6 +49,11 @@ enum Motion {
     static let toastEnterDuration: TimeInterval = 0.18
     static let toastExitDuration: TimeInterval = 0.11
     static let promptQueueDuration: TimeInterval = 0.24
+    /// A sent prompt rising into the transcript. It is readable well before it stops moving.
+    static let promptArrivalDuration: CFTimeInterval = 0.28
+    static let promptArrivalFadeDuration: CFTimeInterval = 0.10
+    static let promptArrivalRise: CGFloat = 14
+    static let promptArrivalScale: CGFloat = 0.97
     /// Hover/pinned Peek card enter, normal fade-away, and expansion into active scrollback.
     static let peekEnterDuration: TimeInterval = 0.16
     static let peekExitDuration: TimeInterval = 0.10
