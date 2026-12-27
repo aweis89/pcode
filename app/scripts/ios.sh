@@ -57,11 +57,13 @@ print(*found)
     esac
     url=${PCODE_MOBILE_URL:-}
     if [ -z "$url" ]; then
+        # Its command line can refuse (it wants an administrator) while the VPN is up.
         host=$(tailscale status --json 2>/dev/null | python3 -I -c '
 import json, sys
-status = json.loads(sys.stdin.read() or "{}")
+text = sys.stdin.read()
+status = json.loads(text) if text.lstrip().startswith("{") else {}
 print(status["Self"]["DNSName"].rstrip(".") if status.get("BackendState") == "Running" else "")' || true)
-        [ -n "$host" ] || { echo "Tailscale is not running on this Mac." >&2; exit 1; }
+        [ -n "$host" ] || { echo "Could not ask Tailscale for this Mac's name. Start it, or set PCODE_MOBILE_URL=ws://NAME.ts.net:8790." >&2; exit 1; }
         url="ws://$host:8790"
     fi
     xcodebuild -project PcodeMobile.xcodeproj -scheme PcodeMobile -quiet \
