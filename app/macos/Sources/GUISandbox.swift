@@ -639,9 +639,12 @@ final class GUISandbox: ObservableObject {
             let open = session.windows()
             GUIWindowMover.gather(open, onto: bounds)
             windows = open.count
-            if windows > 0 { break }
+            if windows > 0, session.deviceHub?.isReady != false { break }
         }
-        let note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"
+        var note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"
+        if resolved.isSimulator, session.deviceHub?.isReady == false {
+            note += "; nothing on its screen can be read yet (it may still be starting), so look again in a few seconds"
+        }
         return [
             "ok": true, "pid": Int(launched.pid), "name": launched.name, "windows": windows,
             "message": "Launched \(launched.name) (pid \(launched.pid)); \(note).",

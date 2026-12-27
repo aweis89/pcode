@@ -165,9 +165,15 @@ replaced it. Measured with Xcode 27.3 on macOS 27.3:
   field instead), and setting `AXSelectedTextRange` reports success but does nothing.
 - **Keys go to the app's main window**, whichever that is. Setting `AXMain` changes it without
   activating the app. The phone ignores modifier flags; Shift has to be pressed as a key.
+- **The phone's elements appear only some time after the first request for them**, so a launch
+  waits for them.
 - **Web page contents aren't in the tree**, nor found by a hit test.
 - **Quitting it shuts down every booted simulator**, whoever booted it. The sandbox only closes
   the window it opened.
+
+`AXWindows` leaves out windows on a Space that isn't showing, so for any app opened while the user
+is in a full-screen one, `AXElement.windows` adds `AXMainWindow`, which still answers. Moving that
+window onto the virtual display brings it to a Space that shows.
 
 ## Actions
 

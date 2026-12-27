@@ -190,7 +190,14 @@ final class AXElement: GUIAXNode {
     }
 
     var children: [GUIAXNode] { elements(kAXChildrenAttribute) }
-    var windows: [AXElement] { elements(kAXWindowsAttribute) }
+    /// An app's windows. macOS leaves out those on a Space that isn't showing, such as the
+    /// desktop while the user is in a full-screen app; the main one, which a new window is,
+    /// can still be had.
+    var windows: [AXElement] {
+        let listed = elements(kAXWindowsAttribute)
+        guard let main = mainWindow, !listed.contains(where: { CFEqual($0.element, main.element) }) else { return listed }
+        return listed + [main]
+    }
     var focusedElement: AXElement? {
         guard let value = attribute(kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let element = value as! AXUIElement

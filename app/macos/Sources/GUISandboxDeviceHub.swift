@@ -224,6 +224,10 @@ struct DeviceHubWindow: Equatable {
         element.identifier.hasPrefix("com.apple.devicekit.actionbar.control.")
     }
 
+    /// Whether what is on the phone's screen can be read. Device Hub only starts to find out
+    /// when first asked.
+    var isReady: Bool { window.flatMap(Self.screen)?.children.isEmpty == false }
+
     /// What `gui_tree` walks, each with the part of the display it can be seen in: content
     /// scrolled off the phone's screen still has a place, over whatever is there.
     func treeRoots() -> [GUIAXTree.Root] {
