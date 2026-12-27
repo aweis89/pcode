@@ -280,6 +280,7 @@ private struct SidebarSessionList: View, Equatable {
     /// `RunningFooter.revealedRowKey`, forgotten when another session is selected.
     @State private var revealedRunningKey: String?
     @State private var heightCache = SidebarHeightCache()
+    @State private var readMove = SidebarReadMove()
 
     init(workspace: Workspace, folderDrag: SidebarFolderDragState, spaceEditor: Binding<SpaceDraft?>,
          workTarget: Binding<WorkTarget?>, onEditProjectSettings: @escaping (ProjectGroup) -> Void) {
@@ -324,6 +325,7 @@ private struct SidebarSessionList: View, Equatable {
         let sections = trayKind == nil ? [] : list.flatSections()
         let running = sections.filter { $0.kind == .running }
         let hasRunningTray = running.first.map { !$0.entries.isEmpty } == true
+        let _ = readMove.sync(sections)
         SidebarFooterLayout(
             footerCustomHeight: trayOpen && customHeight > 0 ? CGFloat(customHeight) : nil
         ) {
@@ -600,6 +602,7 @@ private struct SidebarSessionList: View, Equatable {
             kind: kind,
             count: (tray.first?.liveCount ?? 0) + older,
             unread: tray.reduce(0) { $0 + $1.entries.count { facts.isUnread($0.row) } },
+            arrivals: readMove.arrivals,
             hasRunningTray: hasRunningTray,
             revealSignal: list.revealSelectionSignal,
             collapsed: trayCollapsed(kind),
@@ -660,6 +663,7 @@ private struct SidebarSessionList: View, Equatable {
             allSections: allSections,
             now: now,
             pagesHistory: pagesHistory,
+            readMove: readMove,
             rowMenu: { rowMenu($0) }
         )
     }

@@ -42,6 +42,7 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
     let now: Date
     /// Off for a lone row of a folded tray.
     var pagesHistory = true
+    let readMove: SidebarReadMove
     @ViewBuilder var rowMenu: (SidebarRow) -> RowMenu
 
     @Namespace private var sessionMoves
@@ -91,6 +92,15 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
         Set(sections.first { $0.kind == kind }?.entries.map { $0.row.key } ?? [])
     }
 
+    /// Unread's last row takes its group with it, and SwiftUI then runs only the group's transition.
+    private func leaving(
+        _ section: SidebarRowList.FlatSection, _ entries: [SidebarRowList.FolderRow], fades: Bool
+    ) -> AnyTransition? {
+        guard section.kind == .unread else { return nil }
+        return AnyTransition(SidebarReadMoveTransition(
+            move: readMove, key: entries.count == 1 ? entries[0].row.key : nil, fadesOtherwise: fades))
+    }
+
     /// No spacing of its own: a fork's connector has to reach the row above.
     private func rows(
         _ entries: [SidebarRowList.FolderRow], in kind: SidebarFlatSectionKind,
@@ -125,7 +135,8 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                 .padding(.top, index == 0 || isNested ? 0
                     : endsFamilyAbove ? SidebarForkTree.familyBottomSpacing : 2)
                 .matchedGeometryEffect(id: entry.row.key, in: sessionMoves, properties: .position)
-                .transition(.identity)
+                .transition(kind == .unread
+                    ? AnyTransition(SidebarReadMoveTransition(move: readMove, key: entry.row.key)) : .identity)
             }
         }
     }
@@ -180,7 +191,7 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                     }
                     if !visible.isEmpty {
                         rows(visible, in: section.kind, families: families, selected: selected, titleDetails: titleDetails)
-                            .transition(.identity)
+                            .transition(leaving(section, visible, fades: false) ?? .identity)
                     }
                     if section.kind == .todo && visible.count < count {
                         let more = { todoLimit += HistoryStore.recentPageSize }
@@ -202,10 +213,14 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                 // VoiceOver hears which section a row is in: most have no header to read.
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(section.kind.title)
+                .transition(leaving(section, section.entries, fades: true) ?? .opacity)
             }
         }
         .padding(.top, 2)
-        .animation(reduceMotion ? nil : SidebarMotion.reorder, value: movingQueues)
+        .animation(
+            reduceMotion ? nil
+                : SidebarMotion.reorder.delay(readMove.key == nil ? 0 : Motion.scaled(Motion.readMoveGapDelay)),
+            value: movingQueues)
     }
 }
 
