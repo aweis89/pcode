@@ -10,18 +10,45 @@ import QuartzCore
 final class LiveMessage {
     let id: String
     private let settler = MarkdownSettler()
-    /// Rows handed out for settled blocks. The draft's row takes the next index, so settling
-    /// its block updates it in place.
+    /// Rows handed out for settled blocks. The draft's rows take the next indexes, so settling
+    /// its block updates them in place.
     private var settledCount = 0
     private var codeGroups = MessageRows.CodeGroups()
     private var draft: Draft?
     private var isDraftWaiting = false
+    /// Where the complete lines ended when an open fence was last looked at.
+    private var fenceSeenTo: Int?
     private let clock: () -> TimeInterval
 
-    /// What the row for the block still being written shows.
+    /// What the rows for the block still being written show.
     private struct Draft {
-        let markdown: String
+        enum Content {
+            case prose(String)
+            /// The code of each chunk. All but the last are full.
+            case code([String])
+        }
+
+        let content: Content
         let shownAt: TimeInterval
+
+        var markdown: String? {
+            if case .prose(let markdown) = content { return markdown }
+            return nil
+        }
+
+        var chunks: [String] {
+            if case .code(let chunks) = content { return chunks }
+            return []
+        }
+
+        var rowCount: Int { markdown == nil ? chunks.count : 1 }
+        /// How long to leave between updates for the work each one takes: laying out the row that
+        /// grows, and for code also parsing the whole block again.
+        var updateCost: TimeInterval {
+            let laidOut = (markdown ?? chunks.last ?? "").utf8.count
+            let parsed = chunks.reduce(0) { $0 + $1.utf8.count }
+            return max(Double(laidOut) / 40_000, Double(parsed) / 400_000)
+        }
     }
 
     init(id: String, clock: @escaping () -> TimeInterval = CACurrentMediaTime) {
@@ -37,8 +64,8 @@ final class LiveMessage {
     struct Settled {
         /// The gap a heading wants above it, for the row already there.
         var gapAbove: (rowID: String, spacing: CGFloat)?
-        /// The draft's row with its finished block.
-        var draftedRow: TranscriptItem?
+        /// The draft's rows with their finished block.
+        var draftedRows: [TranscriptItem] = []
         var newRows: [TranscriptItem] = []
         /// How many of `newRows`, from the first, the reader has already read in the draft.
         var shownCount = 0
@@ -49,7 +76,7 @@ final class LiveMessage {
     func settle(_ blocks: [MarkdownBlock]) -> Settled {
         var settled = Settled()
         settled.newRows.reserveCapacity(blocks.count)
-        let draftIndex = draft == nil ? nil : settledCount
+        let draftEnd = settledCount + (draft?.rowCount ?? 0)
         // A list with code inside settles as several rows: the words already read in the
         // draft move into them as they are rather than typing out again.
         settled.shownCount = max(0, MarkdownDraft.countShown(of: blocks, draft: draft?.markdown) - 1)
@@ -65,16 +92,17 @@ final class LiveMessage {
                 if let previous = settled.newRows.last {
                     settled.newRows[settled.newRows.count - 1] =
                         previous.withSpacingAfter(max(previous.spacingAfter, before))
-                } else if let drafted = settled.draftedRow {
-                    settled.draftedRow = drafted.withSpacingAfter(max(drafted.spacingAfter, before))
+                } else if let drafted = settled.draftedRows.last {
+                    settled.draftedRows[settled.draftedRows.count - 1] =
+                        drafted.withSpacingAfter(max(drafted.spacingAfter, before))
                 } else {
                     settled.gapAbove = (MessageRows.rowID(messageID: id, blockIndex: index - 1), before)
                 }
             }
             let row = MessageRows.row(
                 for: block, messageID: id, blockIndex: index, copyMarkdown: nil, codeGroups: &codeGroups)
-            if index == draftIndex {
-                settled.draftedRow = row
+            if index < draftEnd {
+                settled.draftedRows.append(row)
             } else {
                 settled.newRows.append(row)
             }
@@ -96,49 +124,84 @@ final class LiveMessage {
         case waiting(DraftTimer)
         case newRow(TranscriptItem)
         case grown(TranscriptItem)
+        /// Lines of an open code fence. One past `maxCodeLinesPerItem` goes on in another row.
+        case code(changed: [TranscriptItem], new: [TranscriptItem])
     }
 
-    /// Show what is certain of the block still being written, so a long paragraph or list
-    /// types out as the model writes it instead of appearing once it is finished.
-    func updateDraft(minimumInterval: TimeInterval) -> DraftUpdate {
-        guard !isDraftWaiting, !settler.isInsideFence else { return .unchanged }
+    /// Show what is certain of the block still being written, so a long paragraph, list or code
+    /// block appears as the model writes it instead of once it is finished.
+    func updateDraft(minimumInterval: TimeInterval, includesProse: Bool = true) -> DraftUpdate {
+        guard !isDraftWaiting else { return .unchanged }
         // Each update lays the whole row out again: space them further apart as it grows. A new
         // row never waits: callers place rows below the answer as soon as its text is fed.
-        let shownBytes = draft?.markdown.utf8.count ?? 0
         if let draft, minimumInterval > 0 {
-            let interval = max(minimumInterval, Double(shownBytes) / 40_000)
+            // Code comes a line at a time, and highlighting it takes a moment between updates.
+            let shortest = draft.chunks.isEmpty ? minimumInterval : minimumInterval * 2
+            let interval = max(shortest, draft.updateCost)
             let wait = draft.shownAt + interval - clock()
             if wait > 0 {
                 isDraftWaiting = true
                 return .waiting(DraftTimer(blockIndex: settledCount, messageID: id, delay: wait))
             }
         }
+        if settler.isInsideFence {
+            guard fenceSeenTo != settler.completeLineEnd else { return .unchanged }
+            fenceSeenTo = settler.completeLineEnd
+        }
+        let tail = settler.unsettledTail
+        if let chunks = MarkdownDraft.codeChunks(of: tail) { return updateCodeDraft(chunks) }
+        guard includesProse, !settler.isInsideFence else { return .unchanged }
         // Never take back text already on screen.
-        guard let markdown = MarkdownDraft.stablePrefix(of: settler.unsettledTail),
-              markdown.utf8.count > shownBytes
+        guard draft?.chunks.isEmpty ?? true,
+              let markdown = MarkdownDraft.stablePrefix(of: tail),
+              markdown.utf8.count > draft?.markdown?.utf8.count ?? 0
         else { return .unchanged }
         let isNew = draft == nil
-        draft = Draft(markdown: markdown, shownAt: clock())
+        draft = Draft(content: .prose(markdown), shownAt: clock())
         let row = MessageRows.row(
             for: .prose(markdown: markdown, referenceDefinitions: ""),
             messageID: id, blockIndex: settledCount, copyMarkdown: nil, codeGroups: &codeGroups)
         return isNew ? .newRow(row) : .grown(row)
     }
 
-    /// The row showing the block still being written, if any of it shows yet.
+    private func updateCodeDraft(_ blocks: [MarkdownBlock]) -> DraftUpdate {
+        let shown = draft?.chunks ?? []
+        let chunks = blocks.compactMap { block -> String? in
+            if case .codeBlock(_, let code, _, _, _, _) = block { return code }
+            return nil
+        }
+        guard draft?.markdown == nil, chunks.count >= shown.count, chunks != shown else { return .unchanged }
+        // Settling numbers the groups for good.
+        var groups = codeGroups
+        let rows = blocks.enumerated().map { offset, block in
+            MessageRows.row(
+                for: block, messageID: id, blockIndex: settledCount + offset, copyMarkdown: nil, codeGroups: &groups)
+        }
+        draft = Draft(content: .code(chunks), shownAt: clock())
+        // Full chunks aren't laid out again: until the block settles, their Copy button gives
+        // the code there was when they filled up.
+        let changed = shown.indices.filter {
+            shown[$0] != chunks[$0] || ($0 == shown.count - 1 && chunks.count > shown.count)
+        }
+        return .code(changed: changed.map { rows[$0] }, new: Array(rows[shown.count...]))
+    }
+
+    var isDraftingCode: Bool { draft?.chunks.isEmpty == false }
+
+    /// The row the block still being written grows in, if any of it shows yet.
     var draftRowID: String? {
-        draft == nil ? nil : MessageRows.rowID(messageID: id, blockIndex: settledCount)
+        draft.map { MessageRows.rowID(messageID: id, blockIndex: settledCount + $0.rowCount - 1) }
     }
 
     /// Text has stopped arriving: the draft's row with its last word, which `updateDraft` holds
     /// back in case more of it is coming. Nil if that adds nothing. Never starts a row: callers
     /// place rows below the answer only when they feed it text.
     func pausedDraft() -> TranscriptItem? {
-        guard let shown = draft, !settler.isInsideFence,
+        guard let shown = draft?.markdown, !settler.isInsideFence,
               let markdown = MarkdownDraft.pausedPrefix(of: settler.unsettledTail),
-              markdown.utf8.count > shown.markdown.utf8.count
+              markdown.utf8.count > shown.utf8.count
         else { return nil }
-        draft = Draft(markdown: markdown, shownAt: clock())
+        draft = Draft(content: .prose(markdown), shownAt: clock())
         return MessageRows.row(
             for: .prose(markdown: markdown, referenceDefinitions: ""),
             messageID: id, blockIndex: settledCount, copyMarkdown: nil, codeGroups: &codeGroups)
@@ -174,9 +237,9 @@ final class LiveMessage {
     /// narration before tool calls stays uncluttered.
     func finalRows() -> Final? {
         // A draft no block claimed is one row too many.
-        if draft != nil {
-            draft = nil
-            settledCount += 1
+        if let draft {
+            settledCount += draft.rowCount
+            self.draft = nil
         }
         let markdown = settler.fullMarkdown
         guard !markdown.isEmpty else { return nil }

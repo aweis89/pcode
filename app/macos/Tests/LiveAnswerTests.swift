@@ -107,27 +107,27 @@ struct LiveAnswerTests {
         #expect(live.doc.items.map(\.spacingAfter) == whole.doc.items.map(\.spacingAfter))
     }
 
-    @Test @MainActor func anOpenFenceShowsNothingUntilItCloses() {
+    @Test @MainActor func anOpenFenceShowsItsLinesInTheRowItSettlesIn() {
         let fixture = Fixture()
         let doc = fixture.doc
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "m")
         doc.appendStreamingDelta("```swift\nlet a = 1\n")
         doc.appendStreamingDelta("\nlet b = 2\n")
-        #expect(doc.items.map(\.kind) == [.prompt])
+        #expect(doc.items.map(\.kind) == [.prompt, .codeBlock])
         doc.appendStreamingDelta("```\n\nThen ")
         #expect(doc.items.map(\.kind) == [.prompt, .codeBlock, .prose])
         #expect(doc.items.dropFirst().map(\.id) == ["m-b0", "m-b1"])
         fixture.expectConsistentRows()
     }
 
-    @Test @MainActor func aFenceStillOpenAtTheEndBecomesARow() {
+    @Test @MainActor func aFenceStillOpenAtTheEndKeepsItsRow() {
         let fixture = Fixture()
         let doc = fixture.doc
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "m")
         doc.appendStreamingDelta("Look:\n\n```swift\nlet a = 1\n")
-        #expect(doc.items.map(\.kind) == [.prompt, .prose])
+        #expect(doc.items.map(\.kind) == [.prompt, .prose, .codeBlock])
         doc.finishStreamingTurn(status: .cancelled)
         #expect(doc.items.map(\.kind) == [.prompt, .prose, .codeBlock, .status])
         fixture.expectConsistentRows()

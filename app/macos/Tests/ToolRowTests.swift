@@ -496,7 +496,9 @@ extension TranscriptTests {
 
     @Test @MainActor func aLongEditPeekScrollsWithoutTakingKeyFocus() throws {
         let (peek, size) = try diffPeek((1...200).map { "let v\($0) = \($0)" })
-        #expect(size.height <= RowPeekView.maxDiffHeight)
+        // All the room there is, but no more than its lines need.
+        #expect(size.height <= 900 && size.height > 880)
+        #expect(try diffPeek((1...40).map { "let v\($0) = \($0)" }).1.height < 880)
         #expect(peek.isScrollable)
         let diffView = try #require(peek.diffScrollView)
         #expect(diffView.contentView.bounds.minY == 0)

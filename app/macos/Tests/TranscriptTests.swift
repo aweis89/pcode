@@ -6413,7 +6413,7 @@ struct TranscriptTests {
         markdown: String,
         kind: TranscriptItem.Kind,
         revealedBottom: (any TranscriptRowHosting, TranscriptDocumentView) -> CGFloat?
-    ) -> (overshoot: CGFloat, samples: Int, heldFrames: Int, finished: Bool) {
+    ) -> (overshoot: CGFloat, samples: Int, finished: Bool) {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 400)
@@ -6435,15 +6435,11 @@ struct TranscriptTests {
 
         var overshoot = -CGFloat.infinity
         var samples = 0
-        var heldFrames = 0
-        var lastProgress: CGFloat = -1
         for _ in 0..<3000 where doc.reveals.pendingCount > 0 {
             doc.stepDisplayLinkForTesting(dt: 1.0 / 120.0)
             guard let idx = doc.items.firstIndex(where: { $0.kind == kind }),
-                  let progress = doc.reveals.progress(of: doc.items[idx].id)
+                  doc.reveals.progress(of: doc.items[idx].id) != nil
             else { continue }
-            if progress > 0, progress == lastProgress { heldFrames += 1 }
-            lastProgress = progress
             let clip = scrollView.contentView
             let fold = doc.convert(clip.bounds, from: clip).maxY - scrollView.contentInsets.bottom
             let rowTop = doc.layoutEngine.entries[idx].yOffset
@@ -6454,10 +6450,10 @@ struct TranscriptTests {
             overshoot = max(overshoot, bottom - fold)
             samples += 1
         }
-        return (overshoot, samples, heldFrames, doc.reveals.pendingCount == 0)
+        return (overshoot, samples, doc.reveals.pendingCount == 0)
     }
 
-    /// A tall paragraph's ink sweep outruns the scroll glide; it must wait at the fold rather
+    /// A tall paragraph's ink sweep can outrun the scroll glide; it must wait at the fold rather
     /// than uncover lines under the composer dock that then glide up already drawn.
     @Test @MainActor func inkSweepNeverRevealsLinesBelowTheFold() {
         let sentence = "The sweep must wait for the glide to bring each line of a tall paragraph into view. "
@@ -6480,7 +6476,8 @@ struct TranscriptTests {
         #expect(result.samples > 20)
         #expect(result.overshoot <= 0.5, "ink sweep revealed a line reaching \(result.overshoot)pt below the fold")
         #expect(result.overshoot > -40, "the sweep should keep up with the fold, not lag behind it")
-        #expect(result.heldFrames > 0, "expected the sweep to outrun the glide and wait at the fold")
+        // The glide usually gets there first, to leave the sweep time within its lag limit;
+        // `revealQueueHoldsHeadAtProgressCap` covers waiting at the fold.
         #expect(result.finished)
     }
 
@@ -6495,7 +6492,7 @@ struct TranscriptTests {
             guard let mask = row.layer?.mask as? CAGradientLayer,
                   let lead = mask.locations?.last?.doubleValue
             else { return nil }
-            return row.frame.minY + CGFloat(lead) * row.bounds.height
+            return row.frame.minY + min(row.bounds.height, CGFloat(lead) * mask.frame.height)
         }
         // No held-frame check here: the curtain's cap moves with the glide every frame.
         #expect(result.samples > 20)

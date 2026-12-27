@@ -135,9 +135,9 @@ final class RowPeekView: NSView {
     static let padX: CGFloat = 12
     static let padY: CGFloat = 9
     /// An edit's card grows to its code: wide enough for about 100 columns, past which lines
-    /// wrap, and taller than a text card, since a diff is what the reader came to see.
+    /// wrap, and as tall as its lines while there is room, since a diff is what the reader
+    /// came to see.
     static let maxDiffWidth: CGFloat = 880
-    static let maxDiffHeight: CGFloat = 480
     static let diffPadY: CGFloat = 5
     static let diffFontScale: CGFloat = 0.78
 
@@ -279,7 +279,7 @@ final class RowPeekView: NSView {
             codeFont: diffTheme.codeFont,
             // The row beside the card names the file, and the gutter has the line numbers.
             showsFileHeaders: false, showsFirstHunkHeader: false)
-        let room = max(1, min(Self.maxDiffHeight, maxHeight) - Self.diffPadY * 2)
+        let room = max(1, maxHeight - Self.diffPadY * 2)
         let visibleHeight = min(ceil(content.totalHeight), floor(room))
         isScrollable = content.totalHeight > visibleHeight + 0.5
 

@@ -82,8 +82,9 @@ final class TranscriptReveals {
 
     /// Queue a row the reader is there to see arrive. False when rows appear at once.
     ///
-    /// `isOpen` is for a row whose text is still being written. `alreadyShown` is the length
-    /// of its text the reader has seen, which doesn't fade in again.
+    /// `isOpen` is for a row whose text is still being written. `alreadyShown` is how much of
+    /// it the reader has seen (the length of its lines, or a curtain's height), which doesn't
+    /// fade in again.
     func start(
         _ row: TranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, alreadyShown: CGFloat? = nil
     ) -> Bool {
@@ -112,7 +113,7 @@ final class TranscriptReveals {
                 : max(20, estimatedHeight),
             featherMargin: look.settleWidth,
             isOpen: isOpen,
-            progress: alreadyShown.map { $0 + look.settleWidth } ?? 0,
+            progress: alreadyShown.map { style == .inkSweep ? $0 + look.settleWidth : $0 } ?? 0,
             pace: isMedia ? Self.mediaPace : 1)
         return true
     }

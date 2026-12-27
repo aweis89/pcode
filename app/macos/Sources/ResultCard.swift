@@ -564,37 +564,41 @@ struct ResultCard: View {
             if changedFilesExpanded, !changes.files.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(changes.files) { file in
-                        Button {
-                            filePeek.close()
-                            actions.openChanges?(file.path)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(file.kind.badge)
-                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(fileKindColor(file.kind))
-                                    .frame(width: 14, alignment: .center)
-                                Text(file.path)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 6)
-                                HStack(spacing: 4) {
-                                    if file.added > 0 {
-                                        Text(verbatim: "+\(file.added)").foregroundStyle(Color.green.opacity(0.9))
+                        HStack(spacing: 6) {
+                            Button {
+                                filePeek.close()
+                                actions.openChanges?(file.path)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(file.kind.badge)
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(fileKindColor(file.kind))
+                                        .frame(width: 14, alignment: .center)
+                                    Text(file.path)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 6)
+                                    HStack(spacing: 4) {
+                                        if file.added > 0 {
+                                            Text(verbatim: "+\(file.added)").foregroundStyle(Color.green.opacity(0.9))
+                                        }
+                                        if file.removed > 0 {
+                                            Text(verbatim: "−\(file.removed)").foregroundStyle(Color.red.opacity(0.9))
+                                        }
                                     }
-                                    if file.removed > 0 {
-                                        Text(verbatim: "−\(file.removed)").foregroundStyle(Color.red.opacity(0.9))
-                                    }
+                                    .font(.system(size: 11).monospacedDigit())
                                 }
-                                .font(.system(size: 11).monospacedDigit())
+                                .padding(.vertical, 3.5)
+                                .padding(.leading, 4)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.vertical, 3.5)
-                            .padding(.horizontal, 4)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .disabled(actions.openChanges == nil)
+                            if actions.openChanges != nil { fileButtons(file) }
                         }
-                        .buttonStyle(.plain)
-                        .disabled(actions.openChanges == nil)
+                        .padding(.trailing, 4)
                         .background(
                             RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
                                 .fill(Color.primary.opacity(filePeek.markedID == file.id ? 0.08 : 0)))
@@ -613,6 +617,42 @@ struct ResultCard: View {
                 .task(id: actions.fileDiffSource) { await actions.loadFileDiffs?() }
             }
         }
+    }
+
+    /// Where a file can be seen in the side panel, as on the transcript's edit rows.
+    private func fileButtons(_ file: SessionResults.ChangedFile) -> some View {
+        HStack(spacing: 2) {
+            fileButton("Open diff in Inspector", systemImage: "sidebar.right", file: file) {
+                actions.openChanges?(file.path)
+            }
+            // A deleted file keeps the room, so the counts stay in line.
+            let isGone = file.kind == .deleted || actions.openFileLink == nil
+            fileButton("Open file in Inspector", systemImage: "doc.text", file: file) {
+                actions.openFileLink?(file.absolutePath ?? file.path, nil, nil)
+            }
+            .opacity(isGone ? 0 : 1)
+            .disabled(isGone)
+            .accessibilityHidden(isGone)
+        }
+    }
+
+    private func fileButton(
+        _ label: String, systemImage: String, file: SessionResults.ChangedFile, action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            filePeek.close()
+            action()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .opacity(filePeek.markedID == file.id ? 1 : 0.6)
+                .frame(width: 20, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel("\(label), \(file.path)")
     }
 
     private func branchLabel(_ text: String) -> some View {
