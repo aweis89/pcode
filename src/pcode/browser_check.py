@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 STEP_SECONDS = 30
+LOGINS_SECONDS = 120  # These start several browsers, which take their time on a busy Mac.
 SETTLE_SECONDS = 5  # For a picture of the page as it was asked for.
 # Settings gives up on a quick check after 60 s, which must have cleaned up before then.
 QUICK_SECONDS = 40
@@ -259,10 +260,10 @@ async def check(app: str, *, quick: bool = False, report: Report = lambda *_: No
     """Try `app`, reporting each step's name and problem; the first problem, or ""."""
     first = ""
 
-    async def step(name: str, work: Awaitable[object]) -> bool:
+    async def step(name: str, work: Awaitable[object], seconds: float = STEP_SECONDS) -> bool:
         nonlocal first
         try:
-            async with asyncio.timeout(STEP_SECONDS):
+            async with asyncio.timeout(seconds):
                 await work
             problem = ""
         except TimeoutError:
@@ -290,8 +291,10 @@ async def check(app: str, *, quick: bool = False, report: Report = lambda *_: No
             finally:
                 await session.__aexit__(None, None, None)
             if not quick:
-                await step("Keeps saved logins", _keeps_logins(app, workspace))
-                await step("Saves one site's login", _keeps_one_site(app, workspace))
+                await step("Keeps saved logins", _keeps_logins(app, workspace), LOGINS_SECONDS)
+                await step(
+                    "Saves one site's login", _keeps_one_site(app, workspace), LOGINS_SECONDS
+                )
     return first
 
 
