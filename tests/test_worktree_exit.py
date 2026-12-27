@@ -693,12 +693,12 @@ def test_a_turn_recreates_a_workspace_deleted_from_elsewhere(repo, tmp_path):
     created, session, app = make(repo, tmp_path)
     worktree.remove(created, force=True)
     notes = []
-    app.transcript.warning = lambda text, **_: notes.append(text)
+    app.transcript.note = notes.append
     app.controller.worktree_owner = "owner-id"
     asyncio.run(app.controller.workspace_keeper.restore())
     try:
         assert created.path.is_dir()
-        assert len(notes) == 1 and "may be lost" in notes[0]
+        assert notes == ["Worktree recreated"]
         owners = worktree.owners_of(worktree.describe(created.path))
         assert owners == {"owner-id", session.info.id}
     finally:

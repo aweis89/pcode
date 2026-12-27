@@ -147,10 +147,9 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         If you have independent work to do while it runs, pass
         `background=True` and you get a job handle immediately instead.
 
-        Either way the command runs the same way and outlives this call. When a
-        wait ends before the command does -- it exceeded `timeout`, or the user
-        sent a follow-up -- you get a job handle rather than a result, and the
-        command keeps running.
+        The command outlives this call either way. When a wait ends before the
+        command does -- it exceeded `timeout`, or the user sent a follow-up --
+        you get a job handle rather than a result, and it keeps running.
 
         You are told when a job finishes: its exit status reaches you
         automatically before your next model request. Don't `sleep` in a
@@ -170,16 +169,13 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             timeout: Seconds to wait before handing back a job handle (max 270).
             purpose: Why you are running this, at most 8 words, present tense
                 (e.g. "running the end-to-end suite"). Give it for background
-                or long-running commands, which are shown away from this
-                call; leave it empty for quick ones.
-            resource: Shared project resource to acquire before executing. If busy,
-                returns a queued job handle. A simple Pcode make app
-                uses app-build automatically (app tests queue by themselves); specify a resource
-                explicitly for compound commands.
-            secrets: Names from `request_secret`, or of variables withheld from commands,
-                to set as environment variables.
-            cwd: Directory to run in, relative to the workspace (the default). Prefer it
-                to `cd` for another project: its direnv variables are loaded, not this one's.
+                or long-running commands; leave it empty for quick ones.
+            resource: Shared project resource to hold while it runs. If busy, returns a
+                queued job handle. A simple Pcode make app uses app-build automatically
+                (app tests queue by themselves); name it for compound commands.
+            secrets: Names from `request_secret`, or of withheld variables, to set.
+            cwd: Directory to run in (default: the workspace). For another project use it,
+                not `cd`: it loads that project's direnv.
         """
         self._check_command(command)
         wait = self._wait_seconds(timeout)

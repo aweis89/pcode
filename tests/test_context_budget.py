@@ -10,6 +10,7 @@ ceilings.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
@@ -104,7 +105,12 @@ def test_standard_session_starting_context_stays_within_budget(tmp_path, monkeyp
     workspace = _isolate_env(monkeypatch, tmp_path)
     params, wire_tools = _capture_standard_session(workspace)
 
-    irows = instruction_rows(params.instruction_parts or [])
+    # The instructions name the workspace, and a temp path's length (long on macOS) isn't pcode's.
+    parts = [
+        replace(part, content=part.content.replace(str(workspace.resolve()), "/workspace"))
+        for part in params.instruction_parts or []
+    ]
+    irows = instruction_rows(parts)
     trows = tool_rows(params)
     instruction_total = sum(row.tokens for row in irows)
     tool_total = sum(row.tokens for row in trows)

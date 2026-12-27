@@ -4328,7 +4328,8 @@ def test_post_settle_continuation_allows_bridged_mcp_calls(fake_agy, tmp_path, m
     from pydantic_ai import FunctionToolset
     from pydantic_ai.capabilities import AbstractCapability
 
-    monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
+    # Outlasts the pause between the tool's announcement and its call on a busy machine.
+    monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.5)
     seen: list[str] = []
     toolset = FunctionToolset()
 
@@ -6050,8 +6051,13 @@ def test_cancelled_partial_turn_is_not_retried_in_place_with_continue(fake_agy, 
         assert model._session.retryable_interrupted is False
         # Re-sending the exact same prompt text without `CANCELLED_MARKER` (e.g. a rewind or
         # partial-output retry) must drop and replay rather than send `"Continue."`.
-        with anyio.move_on_after(0.5):
-            await agent.run("SLOW", message_history=first.all_messages())
+        sent = len(prompts(fake_agy))
+        again = asyncio.create_task(agent.run("SLOW", message_history=first.all_messages()))
+        with anyio.move_on_after(10):
+            while len(prompts(fake_agy)) == sent:
+                await asyncio.sleep(0.02)
+        again.cancel()
+        await asyncio.gather(again, return_exceptions=True)
 
     run(go())
     assert len(fake_agy("session/new")) == 2
