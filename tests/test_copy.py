@@ -44,6 +44,17 @@ def test_snippets_pull_top_level_quotes_and_code_without_markers():
     assert snippets("  \n") == []
 
 
+def test_a_callout_copies_without_the_line_that_names_it():
+    assert snippets("> [!WARNING]\n> Back up\n> first.\n")[1:] == [
+        Snippet("quote", "Back up first.")
+    ]
+    assert snippets("> [!note]\n>\n> Text.\n")[1:] == [Snippet("quote", "Text.")]
+    # Not a callout: text on the marker's line, a marker further in, or nothing under it.
+    for quote in ("[!NOTE] inline", "Text.\n\n[!NOTE]\nmore", "[!NOTE]"):
+        source = "\n".join(f"> {line}" for line in quote.split("\n"))
+        assert "[!NOTE]" in snippets(source)[1].text
+
+
 def test_a_quote_opening_a_list_item_copies_without_the_list_marker():
     assert snippets("2. > quoted in list\n   > and more\n")[1:] == [
         Snippet("quote", "quoted in list and more")

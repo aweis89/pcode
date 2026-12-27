@@ -15,6 +15,7 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
     /// Blockquote bars for a card split out of a quote, drawn left of the card (outside its
     /// bounds) at the column edge, like `TextLayoutFragment`'s prose quote bars.
     private var quoteBarLayers: [CALayer] = []
+    private var quoteBarCalloutColor: NSColor?
 
     private var copyCode: String = ""
     private var highlightGeneration: UInt64 = 0
@@ -93,8 +94,12 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
     /// Show `depth` quote bars at `level * quoteStep` from the column edge, which is
     /// `columnOffset` points left of this card. They run `extendAbove`/`extendBelow` past the
     /// card so they meet the bars of neighbouring prose rows across the row gaps.
-    func setQuoteBars(depth: Int, columnOffset: CGFloat, extendAbove: CGFloat, extendBelow: CGFloat) {
+    /// `calloutColor` is the outermost bar's, when the quote is a callout.
+    func setQuoteBars(
+        depth: Int, calloutColor: NSColor? = nil, columnOffset: CGFloat, extendAbove: CGFloat, extendBelow: CGFloat
+    ) {
         guard let layer else { return }
+        quoteBarCalloutColor = calloutColor
         while quoteBarLayers.count > depth {
             quoteBarLayers.removeLast().removeFromSuperlayer()
         }
@@ -124,9 +129,8 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
     private func applyQuoteBarColor() {
         guard !quoteBarLayers.isEmpty else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let color = NSColor.labelColor.withAlphaComponent(0.20).cgColor
-            for bar in quoteBarLayers {
-                bar.backgroundColor = color
+            for (level, bar) in quoteBarLayers.enumerated() {
+                bar.backgroundColor = MarkdownCallout.barColor(quoteBarCalloutColor, level: level).cgColor
             }
         }
     }
@@ -378,6 +382,8 @@ struct TableMetrics: Equatable {
     let wordWidths: [CGFloat]
     /// The narrowest a wrapping column may get (about 18 characters of cell text).
     let readableWidth: CGFloat
+    /// Room kept clear beside the table, for the button that charts it.
+    var trailingReserve: CGFloat = 0
 
     var columnCount: Int { wordWidths.count }
     private var gaps: CGFloat { Self.columnGap * CGFloat(max(0, columnCount - 1)) }
@@ -399,12 +405,13 @@ struct TableMetrics: Equatable {
 
     /// Whether the table can be `width` wide without any column dropping below its minimum.
     func fits(in width: CGFloat) -> Bool {
-        minimumWidths.reduce(0, +) + gaps <= width
+        minimumWidths.reduce(0, +) + gaps <= width - trailingReserve
     }
 
     /// Text width of each column in a row `width` wide (whole points).
     func columnWidths(fitting width: CGFloat) -> [CGFloat] {
         guard columnCount > 0 else { return [] }
+        let width = width - trailingReserve
         let available = max(0, width - gaps)
         let content = contentWidths
         let contentTotal = content.reduce(0, +)
@@ -843,6 +850,14 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     let scrollView = HorizontalBlockScrollView()
     private let gridView = TableGridView()
     private let pinnedHeader = PinnedTableHeader()
+    /// Opens the table as a chart; there only when its numbers make one (`ChartSpec(table:)`).
+    let chartButton = BlockActionButton(
+        title: "", symbol: "chart.bar.fill", accessibilityTitle: TableBlockView.chartActionTitle, symbolPointSize: 11)
+    private var chart: ChartSpec?
+    static let chartActionTitle = "View as Chart"
+    private static let chartButtonSize = CGSize(width: 24, height: 20)
+    private static let chartButtonGap: CGFloat = 8
+    private static var chartReserve: CGFloat { chartButtonGap + chartButtonSize.width }
     private var plainLength: Int = 0
     private var lastTheme: TranscriptTheme?
 
@@ -855,6 +870,11 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         wantsLayer = true
         scrollView.documentView = gridView
         addSubview(scrollView)
+        chartButton.isHidden = true
+        chartButton.toolTip = Self.chartActionTitle
+        chartButton.target = self
+        chartButton.action = #selector(showChart)
+        addSubview(chartButton)
         pinnedHeader.wantsLayer = true
         pinnedHeader.layer?.masksToBounds = true
         pinnedHeader.grid = gridView
@@ -868,6 +888,28 @@ final class TableBlockView: NSView, TranscriptRowHosting {
             object: scrollView.contentView)
     }
 
+    @objc private func showChart() {
+        guard let chart, let lastTheme else { return }
+        WorkspacePreview.showChart(chart, theme: lastTheme, from: scrollView.transcriptDocumentView ?? self)
+    }
+
+    func setHovered(_ hovered: Bool) {
+        chartButton.alphaValue = hovered ? 1 : AnswerActionsRowView.idleButtonAlpha
+    }
+
+    /// Beside the header's end, following it down while it is pinned.
+    private func layoutChartButton() {
+        guard chart != nil, let headerHeight = gridView.rowHeights.first else { return }
+        let size = Self.chartButtonSize
+        let padding = TableGridView.rowPadding(row: 0, count: gridView.rowHeights.count)
+        let textMidY = padding.top + (headerHeight - padding.top - padding.bottom) / 2
+        let top = pinnedHeader.isHidden ? 0 : pinnedHeader.frame.minY
+        chartButton.frame = CGRect(
+            x: min(gridView.frame.width, scrollView.frame.width) + Self.chartButtonGap,
+            y: top + max(0, (textMidY - size.height / 2).rounded()),
+            width: size.width, height: size.height)
+    }
+
     @objc private func gridScrolled() {
         pinnedHeader.scrollX = scrollView.contentView.bounds.minX
     }
@@ -875,13 +917,14 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     /// The header stays at `visibleTop` (this view's coordinates) once its own row is above
     /// it, until only the last row is left to scroll past.
     func pinHeader(toVisibleTop visibleTop: CGFloat) {
+        defer { layoutChartButton() }
         let heights = gridView.rowHeights
         guard gridView.hasHeader, visibleTop > 0, heights.count > 2 else {
             pinnedHeader.isHidden = true
             return
         }
         let lowest = heights.dropLast().reduce(0, +) - heights[0]
-        pinnedHeader.frame = CGRect(x: 0, y: min(visibleTop, lowest), width: bounds.width, height: heights[0])
+        pinnedHeader.frame = CGRect(x: 0, y: min(visibleTop, lowest), width: scrollView.frame.width, height: heights[0])
         pinnedHeader.isHidden = visibleTop >= gridView.frame.height
     }
 
@@ -937,6 +980,8 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         layer?.removeAllAnimations()
         scrollView.resetScrollOrigin()
         pinnedHeader.isHidden = true
+        chart = nil
+        chartButton.isHidden = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -967,7 +1012,8 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         let allRows = Self.cellRows(
             table, colCount: colCount, typography: typography, theme: theme,
             measureWidths: cachedMetrics == nil)
-        let metrics = cachedMetrics ?? Self.metrics(allRows, colCount: colCount, typography: typography)
+        let metrics = cachedMetrics
+            ?? Self.metrics(allRows, table: table, colCount: colCount, typography: typography)
         let colWidths = metrics.columnWidths(fitting: width - TableGridView.leadingInset)
 
         var rowHeights: [CGFloat] = []
@@ -998,7 +1044,10 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         applyLayerColors()
         gridView.needsDisplay = true
         pinnedHeader.needsDisplay = true
-        scrollView.frame = CGRect(x: 0, y: 0, width: width, height: totalH)
+        scrollView.frame = CGRect(x: 0, y: 0, width: max(1, width - metrics.trailingReserve), height: totalH)
+        chart = metrics.trailingReserve > 0 ? ChartSpec(table: table) : nil
+        chartButton.isHidden = chart == nil
+        layoutChartButton()
         return totalH
     }
 
@@ -1031,7 +1080,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         guard colCount > 0 else { return nil }
         let rows = cellRows(
             table, colCount: colCount, typography: typography, theme: theme, measureWidths: true)
-        return metrics(rows, colCount: colCount, typography: typography)
+        return metrics(rows, table: table, colCount: colCount, typography: typography)
     }
 
     /// Row width a table asks of the transcript column: 0 (the prose measure) when it fits
@@ -1088,6 +1137,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
 
     private static func metrics(
         _ rows: [[TableGridView.CellLayout]],
+        table: MarkdownTable,
         colCount: Int,
         typography: TypographySnapshot
     ) -> TableMetrics {
@@ -1095,7 +1145,9 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         let cellWidths = rows.map { $0.map(\.width) }
         let sample = "the loader reads a" as NSString
         let readable = ceil(sample.size(withAttributes: [.font: typography.proseNSFont(scale: bodyScale)]).width)
-        return TableMetrics(cellWidths: cellWidths, wordWidths: wordWidths, readableWidth: readable)
+        return TableMetrics(
+            cellWidths: cellWidths, wordWidths: wordWidths, readableWidth: readable,
+            trailingReserve: ChartSpec(table: table) == nil ? 0 : chartReserve)
     }
 
     private func applyLayerColors() {
@@ -1105,6 +1157,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
             gridView.rowRuleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.13 : 0.14)
             layer?.backgroundColor = theme.background.cgColor
             pinnedHeader.layer?.backgroundColor = theme.background.cgColor
+            chartButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
         }
     }
 

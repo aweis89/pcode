@@ -45,6 +45,50 @@ import Testing
         #expect(ChartSpec(table: table(["Name", "Role"], [["a", "web"], ["b", "api"]])) == nil)
     }
 
+    @Test func aTableOfNumbersShowsAChartButtonBesideItself() throws {
+        func table(_ value: String) -> MarkdownTable? {
+            let rows = (1...30).map { "| build \($0) | \(value) |" }.joined(separator: "\n")
+            guard case .table(let table)? = TranscriptMarkdown.parseBlocks("| Build | Time |\n|---|---|\n\(rows)").first
+            else { return nil }
+            return table
+        }
+        let numbers = TranscriptItem(id: "numbers", payload: .table(try #require(table("12 s"))))
+        let words = TranscriptItem(id: "words", payload: .table(try #require(table("slow"))))
+        let (scroll, doc) = transcript([numbers, words])
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let view = try #require(doc.mountedViews["numbers"] as? TableBlockView)
+        #expect(!view.chartButton.isHidden)
+        // Clear of the grid, inside the row, and what a click there reaches.
+        #expect(view.chartButton.frame.minX >= view.scrollView.documentView!.frame.maxX)
+        #expect(view.chartButton.frame.maxX <= view.bounds.width)
+        let middle = CGPoint(x: view.chartButton.frame.midX, y: view.chartButton.frame.midY)
+        #expect(doc.hitTest(doc.convert(doc.convert(middle, from: view), to: doc.superview)) === view.chartButton)
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains(TableBlockView.chartActionTitle))
+        #expect(!doc.rowAccessibilityActions(at: 1).map(\.name).contains(TableBlockView.chartActionTitle))
+        // It follows a pinned header down.
+        let top = view.chartButton.frame.minY
+        view.pinHeader(toVisibleTop: 100)
+        #expect(view.chartButton.frame.minY == top + 100)
+
+        // A table that fills its row still leaves the button room.
+        let wide = "| Build | Time |\n|---|---|\n| \(String(repeating: "long words ", count: 30)) | 1 s |\n| b | 2 s |"
+        guard case .table(let full)? = TranscriptMarkdown.parseBlocks(wide).first else { throw CancellationError() }
+        let filled = TableBlockView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
+        _ = filled.configure(
+            table: full, width: 600, metrics: nil, typography: Typography.shared.snapshot,
+            theme: .make(background: .black, foreground: .white), documentView: nil, selectedRange: nil)
+        #expect(!filled.chartButton.isHidden && filled.chartButton.frame.maxX <= 600)
+        #expect(filled.chartButton.frame.minX >= filled.scrollView.frame.maxX)
+
+        // Reused for words, it is gone.
+        guard case .table(let plain) = words.payload else { throw CancellationError() }
+        _ = filled.configure(
+            table: plain, width: 600, metrics: nil, typography: Typography.shared.snapshot,
+            theme: .make(background: .black, foreground: .white), documentView: nil, selectedRange: nil)
+        #expect(filled.chartButton.isHidden && filled.scrollView.frame.width == 600)
+    }
+
     private func transcript(_ blocks: [TranscriptItem]) -> (TranscriptScrollView, TranscriptDocumentView) {
         let scroll = TranscriptScrollView(typography: .shared, theme: .make(background: .black, foreground: .white))
         scroll.frame = CGRect(x: 0, y: 0, width: 720, height: 900)

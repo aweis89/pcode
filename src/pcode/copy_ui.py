@@ -34,6 +34,9 @@ from pcode.popup_ui import (
 from pcode.prefix_keys import PrefixKeys
 
 _QUOTE_MARKER = re.compile(r"^[ \t]*> ?")
+# The first line of a GitHub alert (`> [!NOTE]`), which names the callout and isn't its text.
+# The app's `MarkdownCallout` drops it too.
+_CALLOUT_MARKER = re.compile(r"\A[ \t]*\[!(?:note|tip|important|warning|caution)\][ \t]*\n+", re.IGNORECASE)
 _ROW_WIDTH = 80
 # Tables as the transcript renders them (`pcode.markdown`), so a table's rows
 # are never mistaken for a paragraph's soft-wrapped lines.
@@ -163,7 +166,7 @@ def snippets(markdown: str) -> list[Snippet]:
                 quoted = lines[start:end]
                 if (marker := quoted[0].find(">")) > 0:
                     quoted[0] = quoted[0][marker:]
-                if text := _unwrap(_unquote(quoted)):
+                if text := _unwrap(_CALLOUT_MARKER.sub("", _unquote(quoted), count=1)):
                     found.append(Snippet("quote", text, lines=(start, end)))
             depth += 1
         elif token.type == "blockquote_close":

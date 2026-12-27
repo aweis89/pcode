@@ -329,7 +329,7 @@ enum MessageRows {
             return TranscriptItem(
                 id: itemID,
                 payload: .table(table),
-                spacingAfter: 10)
+                spacingAfter: TranscriptMarkdown.rowSpacingAfter(block))
         }
     }
 

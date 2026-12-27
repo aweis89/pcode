@@ -257,7 +257,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
             menu.addItem(makeItem("Copy Table as Markdown", #selector(copyTextFromMenu(_:)), table.markdown))
             menu.addItem(makeItem("Copy Table as CSV", #selector(copyTextFromMenu(_:)), table.csv))
             if let chart = ChartSpec(table: table), let document = textResponder as? TranscriptDocumentView {
-                menu.addItem(BlockMenuItem("View as Chart") { [weak document] in
+                menu.addItem(BlockMenuItem(TableBlockView.chartActionTitle) { [weak document] in
                     guard let document else { return }
                     WorkspacePreview.showChart(chart, theme: document.theme, from: document)
                 })

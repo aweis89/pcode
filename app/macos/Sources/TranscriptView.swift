@@ -159,6 +159,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             + ProseRowView.textInsetX
         view.setQuoteBars(
             depth: quoteDepth,
+            calloutColor: items[index].codeBlockMarkdownIndent?.callout?.color(in: theme),
             columnOffset: frame.minX - columnEdge,
             extendAbove: gapAbove,
             extendBelow: gapBelow)
@@ -979,6 +980,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     }
                     actions.append(action("Copy path for \(name)", copy(button.file.path)))
                 }
+            }
+        case .table(let table):
+            if let chart = ChartSpec(table: table) {
+                actions.append(action(TableBlockView.chartActionTitle) { [weak self] in
+                    guard let self else { return }
+                    WorkspacePreview.showChart(chart, theme: theme, from: self)
+                })
             }
         case .codeBlock where item.figure != nil:
             actions += (mountedViews[item.id] as? FigureRowView)?.comparison?.namedActions.map(action) ?? []

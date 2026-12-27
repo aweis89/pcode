@@ -475,7 +475,7 @@ struct TranscriptItem: Identifiable, Equatable {
                             result.append(TranscriptItem(
                                 id: "\(messageID)-\(subIdx)",
                                 payload: .table(table),
-                                spacingAfter: 10))
+                                spacingAfter: TranscriptMarkdown.rowSpacingAfter(mdBlock)))
                         }
                     }
 

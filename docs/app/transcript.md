@@ -40,6 +40,8 @@ Visible answer text on screen never jumps upward because a row above it changed 
 
 Prose and code render directly through native macOS text layout: **Sans + Mono** by default (Avenir for prose and bundled JetBrains Mono for code and tool rows, or all-**Mono**), with tabular digits, right-aligned numeric table columns, syntax-highlighted code blocks with copy buttons, and horizontal scrolling for wide tables and code blocks. File paths the agent mentions (such as `src/orders.py:42`) resolve against your workspace on hover and open directly to that line in the [Files tab](files.md).
 
+GitHub-style callouts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and `[!CAUTION]`) show their name in place of the marker, with a bar in a matching color, so a warning stands out from an ordinary quote. **Copy** beside one takes only its text.
+
 Completed Markdown blocks settle before they appear, so streamed replies never flash raw `**bold**` markers or re-wrap mid-word. You can pick **Rows** (default), **Typed**, or **Off** in **Settings > Transcript > Streaming**, optionally layering **Blur and rise** or **Accent tint** edge effects and previewing them live in **Window > Text Reveal Playground**. Scrolling up pauses auto-follow so new output never yanks you back down.
 
 When you open an unread session after the turn finishes, the transcript shows the start of the latest answer. Click the up chevron to return to your previous position, or to where the unread part starts if that position is no longer known.
@@ -130,7 +132,7 @@ Click a comparison for the large view, where both pictures zoom and scroll toget
 
 Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
 
-You can also right-click a table of numbers and choose **View as Chart**.
+A table of numbers has a small chart button beside its header. Click it, or right-click the table and choose **View as Chart**, to see the same numbers drawn.
 
 Charts and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
 

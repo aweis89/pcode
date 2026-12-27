@@ -44,6 +44,8 @@ struct MarkdownIndent: Equatable {
     var listMaxIndices: [Int?] = []
     /// Enclosing blockquotes.
     var quoteDepth = 0
+    /// The callout the outermost quote is, if it is one.
+    var callout: MarkdownCallout?
     /// For a slice of a split ordered list (its items, or one item's leading prose): the whole
     /// original list's largest number, so every slice uses the same marker column. Both are
     /// rounded up to the widest number of the same digit count (see `NestedCodeSplitter`).
@@ -693,7 +695,8 @@ enum TranscriptMarkdown {
         let startLine = range.lowerBound.line - 1
         let endLine = range.upperBound.line - 1
         guard startLine >= 0, endLine >= startLine, endLine < lines.count else { return nil }
-        let unquoted = unquoteLines(Array(lines[startLine...endLine]), stripLeadingPrefixBeforeQuote: true)
+        let unquoted = MarkdownCallout.droppingMarker(
+            from: unquoteLines(Array(lines[startLine...endLine]), stripLeadingPrefixBeforeQuote: true))
         guard !unquoted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let unwrapped = unwrapMarkdown(unquoted)
         return unwrapped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : unwrapped
@@ -1036,6 +1039,7 @@ private struct NestedCodeSplitter {
             }
             let startIdx = blocks.count
             var inner = indent
+            if inner.quoteDepth == 0 { inner.callout = MarkdownCallout(blockQuote) }
             inner.quoteDepth += 1
             inner.slicedListMaxIndex = nil
             walk(Array(blockQuote.children), strips: strips + [.quote], indent: inner)
@@ -1314,6 +1318,9 @@ private struct ProseAttributedRenderer: MarkupWalker {
     private var italicDepth = 0
     private var strikethroughDepth = 0
     private var blockquoteDepth = 0
+    /// The callout being rendered, and whether its first paragraph is still to come.
+    private var callout: MarkdownCallout?
+    private var awaitsCalloutTitle = false
     private var linkDepth = 0
     private var activeLinkURL: URL?
     /// A `PathLink` marker for the text being appended: clickable, but drawn as plain
@@ -1383,6 +1390,8 @@ private struct ProseAttributedRenderer: MarkupWalker {
     /// fenced code), so paragraph indents, bullet glyphs and quote bars match the unsplit list.
     mutating func enterContainers(_ indent: MarkdownIndent) {
         blockquoteDepth += indent.quoteDepth
+        callout = indent.callout
+        awaitsCalloutTitle = callout != nil
         for maxIndex in indent.listMaxIndices {
             listStack.append(ListState(
                 ordered: false,
@@ -1413,7 +1422,8 @@ private struct ProseAttributedRenderer: MarkupWalker {
         if inHeading && headingLevel >= 5 {
             return theme.secondaryForeground
         }
-        if blockquoteDepth > 0 {
+        // A callout is the answer speaking, not someone quoted, so its own text keeps the ink.
+        if blockquoteDepth > (callout == nil ? 0 : 1) {
             return inHeading || boldDepth > 0 ? theme.prose : theme.secondaryForeground
         }
         return inHeading || boldDepth > 0 ? theme.strong : theme.prose
@@ -1476,7 +1486,24 @@ private struct ProseAttributedRenderer: MarkupWalker {
         result.addAttribute(.paragraphStyle, value: style, range: range)
         if blockquoteDepth > 0 {
             result.addAttribute(.pcodeBlockquoteDepth, value: blockquoteDepth, range: range)
+            if let callout {
+                result.addAttribute(.pcodeCalloutColor, value: callout.color(in: theme), range: range)
+            }
         }
+    }
+
+    private mutating func appendCalloutTitle(_ callout: MarkdownCallout) {
+        let start = result.length
+        let scale = currentScale * 0.92
+        result.append(NSAttributedString(
+            string: callout.title + "\n",
+            attributes: [
+                .font: typography.proseNSFont(scale: scale, weight: typography.weight.nsEmphasisWeight),
+                .foregroundColor: callout.color(in: theme),
+            ]))
+        applyBlockAttributes(
+            to: NSRange(location: start, length: result.length - start),
+            style: paragraphStyle(scale: scale, spacingAfter: 2))
     }
 
     /// Leading offset that right-aligns an ordered marker `prefix` in the current list's
@@ -1554,10 +1581,19 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     mutating func visitParagraph(_ paragraph: Paragraph) {
         ensureNewlineBeforeBlock()
+        var children = Array(paragraph.children)
+        if awaitsCalloutTitle, let callout {
+            awaitsCalloutTitle = false
+            if let marker = MarkdownCallout.marker(of: paragraph) {
+                appendCalloutTitle(callout)
+                children.removeFirst(marker.length)
+                guard !children.isEmpty else { return }
+            }
+        }
         let start = result.length
         let hasPrefix = consumePendingListPrefixIfPresent()
 
-        descendInto(paragraph)
+        for child in children { visit(child) }
         result.append(NSAttributedString(string: "\n"))
         let range = NSRange(location: start, length: result.length - start)
         let spacingAfter: CGFloat = listStack.isEmpty
@@ -1571,9 +1607,15 @@ private struct ProseAttributedRenderer: MarkupWalker {
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) {
         // Flush any outer list marker before entering a nested blockquote so it stays outside the quote bar.
         flushPendingListPrefixAsStandaloneLine()
+        let isOutermost = blockquoteDepth == 0
+        if isOutermost {
+            callout = MarkdownCallout(blockQuote)
+            awaitsCalloutTitle = callout != nil
+        }
         blockquoteDepth += 1
         descendInto(blockQuote)
         blockquoteDepth -= 1
+        if isOutermost { callout = nil }
     }
 
     mutating func visitUnorderedList(_ unorderedList: UnorderedList) {
@@ -2048,9 +2090,14 @@ extension TranscriptMarkdown {
     // default font size: rows are flattened without typography and a font change doesn't
     // re-flatten, so the gaps stay put while the text inside each row scales.
 
-    /// Row `spacingAfter` for a prose block: a heading's `after`, else the paragraph gap
+    /// More than the space between two rows, so the paragraph after a table never reads as
+    /// one more of them (nothing else closes a table off).
+    static let tableSpacingAfter: CGFloat = 18
+
+    /// Row `spacingAfter` for a table or a prose block: a heading's `after`, else the paragraph gap
     /// (8pt for a list/quote slice split around nested code, which stays list-tight).
     static func rowSpacingAfter(_ block: MarkdownBlock) -> CGFloat {
+        if case .table = block { return tableSpacingAfter }
         if case .prose(_, _, let indent, _) = block, indent != .none { return 8 }
         let size = CGFloat(Typography.defaultSize)
         if let level = topLevelHeadingLevel(block) {
