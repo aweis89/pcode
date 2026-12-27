@@ -386,8 +386,7 @@ final class ScrollFollowing {
 
     // MARK: Gliding
 
-    /// Sooner than `RevealQueue.lagLimit`: a row can only be revealed once it is in view.
-    private var glide = SmoothScrollGlide(lagLimit: 0.7)
+    private var glide = SmoothScrollGlide(lagLimit: RevealQueue.scrollLagLimit)
     private var showsGlide = false
     /// Times arriving text, which the glide paces itself by.
     var clock: () -> TimeInterval = CACurrentMediaTime

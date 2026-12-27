@@ -1,6 +1,6 @@
 ask: y=0 h=420 c=85 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 | turn:t1
 answer in one go: y=0 h=1013 c=1013 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 m-b4@301+46 m-b5@359+46 m-b6@417+46 | c433 glide+ h433 c491 h491 c549 h549 c607 h607 c665 h665 c723 h723 c781 h781 c839 h839 c897 h897 c955 h955 c1013 h1013
-frames 30: y=57 h=1013 c=1013 slack=0 up unread turn=t1/t1 | m-b0@12+46 m-b1@70+46 m-b2@128+46 m-b3@186+46 m-b4@244+46 m-b5@302+46 m-b6@360+46 m-b7@418+46 | y1.5...y57(9 #8fd77c) glide- pill+
+frames 30: y=57 h=1013 c=1013 slack=0 up unread link turn=t1/t1 | m-b0@12+46 m-b1@70+46 m-b2@128+46 m-b3@186+46 m-b4@244+46 m-b5@302+46 m-b6@360+46 m-b7@418+46 | y1.5...y57(9 #8fd77c) glide- pill+
 works on: y=57 h=1045 c=1045 slack=0 pinned resuming link turn=t1/t1 | m-b0@12+46 m-b1@70+46 m-b2@128+46 m-b3@186+46 m-b4@244+46 m-b5@302+46 m-b6@360+46 m-b7@418+46 | c1045 h1045 pill- glide+
 frames 30: y=190.5 h=1045 c=1045 slack=0 pinned resuming link turn=t1/t1 | m-b2@-5.5+46 m-b3@52.5+46 m-b4@110.5+46 m-b5@168.5+46 m-b6@226.5+46 m-b7@284.5+46 m-b8@342.5+46 m-b9@400.5+46 | y58...y190.5(30 #2f8d37)
 ran: y=190.5 h=1045 c=1045 slack=0 pinned resuming link turn=t1/t1 | m-b2@-5.5+46 m-b3@52.5+46 m-b4@110.5+46 m-b5@168.5+46 m-b6@226.5+46 m-b7@284.5+46 m-b8@342.5+46 m-b9@400.5+46 | 

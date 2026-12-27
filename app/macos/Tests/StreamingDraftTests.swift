@@ -483,6 +483,56 @@ import Testing
         #expect((queue.entries.first?.progress ?? 1_000) < 40)
     }
 
+    /// Rows queued below the fold don't rush the one in view.
+    @Test func rowsOutOfSightDoNotHurryTheOneInView() {
+        var queue = RevealQueue()
+        for index in 0...10 { queue.enqueue(itemID: "\(index)", style: .curtain, targetExtent: 200) }
+        for _ in 0..<10 { _ = queue.step(dt: 1.0 / 120, isVisible: { $0 == "0" }) }
+        // The whole backlog still sets the usual pace, up to its top speed.
+        #expect((queue.entries.first?.progress ?? 200) <= 1_400.0 * 10 / 120 + 0.5)
+    }
+
+    /// A row that waited below the fold past the limit is still seen arriving.
+    @Test func rowsComingIntoViewLateDoNotFlashIn() {
+        var queue = RevealQueue()
+        for id in ["tall", "next"] { queue.enqueue(itemID: id, style: .curtain, targetExtent: 200) }
+        for _ in 0..<240 {
+            _ = queue.step(dt: 1.0 / 120, isVisible: { $0 == "tall" }, maxProgress: { _ in 10 })
+        }
+        var frames = 0
+        while !queue.isEmpty, frames < 1_200 {
+            _ = queue.step(dt: 1.0 / 120, isVisible: { _ in true })
+            frames += 1
+        }
+        #expect(frames > 18)
+    }
+
+    /// The last words of a paragraph get as long as any others, however late the ones before.
+    @Test func closingWithMoreTextStartsItsOwnClock() {
+        var queue = RevealQueue()
+        queue.enqueue(itemID: "p", style: .inkSweep, targetExtent: 1_000, isOpen: true)
+        for _ in 0..<108 { _ = queue.step(dt: 1.0 / 120, isVisible: { _ in true }, maxProgress: { _ in 500 }) }
+        queue.close(itemID: "p")
+        queue.updateExtent(for: "p", targetExtent: 8_000)
+        for _ in 0..<18 { _ = queue.step(dt: 1.0 / 120, isVisible: { _ in true }) }
+        #expect((queue.entries.first?.progress ?? 8_000) < 4_000)
+    }
+
+    /// Chunks that arrive as the block settles line up with the ones already on screen.
+    @Test @MainActor func aLongCardKeepsOneLeftEdge() throws {
+        let (view, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        view.frame.size.width = 820
+        view.layoutSubtreeIfNeeded()
+        let line = "let value = \"" + String(repeating: "wide ", count: 24) + "\"\n"
+        doc.appendStreamingDelta("```swift\n" + line)
+        doc.appendStreamingDelta(String(repeating: line, count: 250) + "```\n\n")
+        let rows = doc.items.filter { $0.kind == .codeBlock }
+        #expect(rows.count == 2)
+        let column = doc.columnMetrics(forAvailableWidth: 820)
+        #expect(Set(rows.map { doc.rowHorizontalSpan(for: $0, column: column, availableWidth: 820).x }).count == 1)
+    }
+
     @Test func glideKeepsWithinItsLagLimit() {
         var glide = SmoothScrollGlide(lagLimit: 0.7)
         var added: [CGFloat] = []

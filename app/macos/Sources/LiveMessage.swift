@@ -16,6 +16,8 @@ final class LiveMessage {
     private var codeGroups = MessageRows.CodeGroups()
     private var draft: Draft?
     private var isDraftWaiting = false
+    /// Where the complete lines ended when an open fence was last looked at.
+    private var fenceSeenTo: Int?
     private let clock: () -> TimeInterval
 
     /// What the rows for the block still being written show.
@@ -40,8 +42,13 @@ final class LiveMessage {
         }
 
         var rowCount: Int { markdown == nil ? chunks.count : 1 }
-        /// How much of it is laid out again as it grows.
-        var growingBytes: Int { (markdown ?? chunks.last ?? "").utf8.count }
+        /// How long to leave between updates for the work each one takes: laying out the row that
+        /// grows, and for code also parsing the whole block again.
+        var updateCost: TimeInterval {
+            let laidOut = (markdown ?? chunks.last ?? "").utf8.count
+            let parsed = chunks.reduce(0) { $0 + $1.utf8.count }
+            return max(Double(laidOut) / 40_000, Double(parsed) / 400_000)
+        }
     }
 
     init(id: String, clock: @escaping () -> TimeInterval = CACurrentMediaTime) {
@@ -130,12 +137,16 @@ final class LiveMessage {
         if let draft, minimumInterval > 0 {
             // Code comes a line at a time, and highlighting it takes a moment between updates.
             let shortest = draft.chunks.isEmpty ? minimumInterval : minimumInterval * 2
-            let interval = max(shortest, Double(draft.growingBytes) / 40_000)
+            let interval = max(shortest, draft.updateCost)
             let wait = draft.shownAt + interval - clock()
             if wait > 0 {
                 isDraftWaiting = true
                 return .waiting(DraftTimer(blockIndex: settledCount, messageID: id, delay: wait))
             }
+        }
+        if settler.isInsideFence {
+            guard fenceSeenTo != settler.completeLineEnd else { return .unchanged }
+            fenceSeenTo = settler.completeLineEnd
         }
         let tail = settler.unsettledTail
         if let chunks = MarkdownDraft.codeChunks(of: tail) { return updateCodeDraft(chunks) }
@@ -174,6 +185,8 @@ final class LiveMessage {
         }
         return .code(changed: changed.map { rows[$0] }, new: Array(rows[shown.count...]))
     }
+
+    var isDraftingCode: Bool { draft?.chunks.isEmpty == false }
 
     /// The row the block still being written grows in, if any of it shows yet.
     var draftRowID: String? {

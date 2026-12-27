@@ -204,6 +204,19 @@ struct LiveTurnTests {
         #expect(finished.rows[1].codeBlockGroupID == new[0].codeBlockGroupID)
     }
 
+    /// Tokens that don't finish a line change nothing, and cost nothing.
+    @Test func anUnfinishedLineOfCodeIsNoUpdate() {
+        let message = Self.message()
+        _ = message.append("```\nlet a = 1\n")
+        _ = message.updateDraft(minimumInterval: 0)
+        #expect(message.isDraftingCode)
+        _ = message.append("let b")
+        guard case .unchanged = message.updateDraft(minimumInterval: 0) else {
+            Issue.record("expected to wait for the whole line")
+            return
+        }
+    }
+
     @Test(arguments: ["```chart\nbar | Speed\n", "~~~\n", "```a`b```\ntext\n", "| a |\n|---|\n| 1 |\n"])
     func whatIsNoCodeYetIsNotDraftedAsCode(source: String) {
         let message = Self.message()

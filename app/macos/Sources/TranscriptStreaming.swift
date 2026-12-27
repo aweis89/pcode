@@ -35,7 +35,8 @@ final class MarkdownSettler {
     private var nextProbe = 0
     private var probeOnBlank = false
     private var openFence: String?
-    private var completeLineEnd = 0
+    /// Where the last complete line ends, in bytes.
+    private(set) var completeLineEnd = 0
     private(set) var streamingParseBytes = 0
 
     /// Whether the open block is a top-level code fence.
@@ -176,6 +177,10 @@ struct RevealQueue {
         /// How far the row's content reached at each time it grew, oldest first, for what isn't
         /// revealed yet.
         fileprivate var arrivals: [Arrival] = []
+        /// When the row first came into view.
+        fileprivate var seenAt: TimeInterval?
+        /// Closed, but not measured since: its last text is still to be counted.
+        fileprivate var isClosing = false
 
         fileprivate struct Arrival: Equatable {
             var extent: CGFloat
@@ -199,13 +204,14 @@ struct RevealQueue {
             // The soft edge is a share of the height: keep it where it is on screen, or lines
             // already shown would fade again as the row grows.
             if style == .curtain, progress > 0 { progress = min(targetExtent, lead / leadFactor) }
-            if isOpen, let last = arrivals.last, targetExtent > last.extent + 0.5, now > last.at {
+            if isOpen || isClosing, let last = arrivals.last, targetExtent > last.extent + 0.5, now > last.at {
                 arrivals.append(Arrival(extent: targetExtent, at: now))
             } else if arrivals.isEmpty {
                 arrivals.append(Arrival(extent: targetExtent, at: now))
             } else {
                 arrivals[arrivals.count - 1].extent = targetExtent
             }
+            isClosing = false
         }
 
         /// Everything there is to show of a row still being written is shown.
@@ -232,9 +238,10 @@ struct RevealQueue {
 
     /// How far behind the newest word the edge of an open entry trails.
     static let openCatchUpSeconds: CGFloat = 0.25
-    /// The longest text on screen stays hidden after it arrives. Longer than the scroll's own
-    /// `SmoothScrollGlide.lagLimit`, which has to bring it on screen first.
+    /// The longest text stays hidden after it arrives, while the reader follows it.
     static let lagLimit: TimeInterval = 1.0
+    /// How much of that the scroll may take to bring it on screen.
+    static let scrollLagLimit: TimeInterval = 0.7
 
     private(set) var entries: [Entry] = []
     /// Time spent revealing. It stands still while nothing on screen is left to reveal, so rows
@@ -279,6 +286,7 @@ struct RevealQueue {
     mutating func close(itemID: String) {
         guard let idx = entries.firstIndex(where: { $0.itemID == itemID && $0.isOpen }) else { return }
         entries[idx].isOpen = false
+        entries[idx].isClosing = true
         entries[idx].speed = 0
     }
 
@@ -348,7 +356,7 @@ struct RevealQueue {
         // Down to 0.05x so the reveal playground can slow the sweep enough to study effects.
         let mult = max(0.05, speedMultiplier)
         now += TimeInterval(clampedDt)
-        let boost = lagBoost(dt: clampedDt, mult: mult)
+        let boost = lagBoost(dt: clampedDt, mult: mult, isVisible: isVisible, maxProgress: maxProgress)
         var updates: [StepUpdate] = []
         var remainingDt = clampedDt
 
@@ -438,24 +446,33 @@ struct RevealQueue {
         return max(entry.speed, min(maxSpeed, max(minSpeed, backlog / max(0.1, catchUp))))
     }
 
-    /// How many times faster than its usual pace the queue must go for everything in it to show
-    /// within `lagLimit` of arriving.
-    private mutating func lagBoost(dt: CGFloat, mult: CGFloat) -> CGFloat {
+    /// How many times faster than its usual pace the queue must go for everything on screen to
+    /// show within `lagLimit` of arriving. What is out of sight is in no hurry, and leaves time
+    /// to be seen arriving once it does come into view.
+    private mutating func lagBoost(
+        dt: CGFloat, mult: CGFloat, isVisible: (String) -> Bool, maxProgress: (Entry) -> CGFloat?
+    ) -> CGFloat {
         let limit = Self.lagLimit / TimeInterval(mult)
+        let scrollLimit = Self.scrollLagLimit / TimeInterval(mult)
         var boost: CGFloat = 1
         // How long the rows before this one take at their usual pace.
         var wait: CGFloat = 0
         for index in entries.indices {
+            guard isVisible(entries[index].itemID) else { break }
+            let seenAt = entries[index].seenAt ?? now
+            entries[index].seenAt = seenAt
             var entry = entries[index]
             let shown = entry.isWaitingForText ? entry.targetExtent : entry.progress
             entry.arrivals.removeAll { $0.extent <= shown }
             entries[index].arrivals = entry.arrivals
             let speed = pacedSpeed(of: entry, mult: mult)
+            let cap = maxProgress(entry) ?? .infinity
             for arrival in entry.arrivals {
-                let extent = arrival == entry.arrivals.last ? entry.span : arrival.extent
-                let left = max(dt, CGFloat(limit - (now - arrival.at)))
+                let extent = min(cap, arrival == entry.arrivals.last ? entry.span : arrival.extent)
+                let left = max(dt, CGFloat(limit - (now - max(arrival.at, seenAt - scrollLimit))))
                 boost = max(boost, (wait + max(0, extent - entry.progress) / speed) / left)
             }
+            if cap < entry.span { break }
             wait += max(0, entry.span - entry.progress) / speed
         }
         return boost
