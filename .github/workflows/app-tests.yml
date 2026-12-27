@@ -1,0 +1,95 @@
+name: app-tests
+
+# Pcode.app's and the iPhone app's Swift tests, on GitHub's Macs.
+#
+# - On master, after a change under app/. This also keeps the caches warm: a
+#   branch's run can read master's caches, but not another branch's.
+# - On request, for uncommitted work: `make app-test`, `app-build` and `ios-test`
+#   push a snapshot and start this workflow on it, so the build doesn't load the
+#   machine asking (scripts/remote_mac.py).
+on:
+  push:
+    branches: [master, "remote-mac/proto-**"]
+    paths: ["app/**", "tests/data/**", ".github/workflows/app-tests.yml"]
+  pull_request:
+    paths: ["app/**", "tests/data/**", ".github/workflows/app-tests.yml"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to run
+        type: choice
+        options: [app-test, app-build, ios-test]
+        default: app-test
+      only:
+        description: One app test suite, or Suite/test() (app-test)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# As in macos.yml: master's current run finishes, and then the newest commit's runs.
+# Requested runs are each on a branch of their own.
+concurrency:
+  group: app-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # What pcode is developed with. The image's default is older.
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  app:
+    if: github.event_name != 'workflow_dispatch' || inputs.target != 'ios-test'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      # Its version is part of GhosttyKit's key, so always, not only to build it.
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: actions/cache@v5
+        id: kit
+        with:
+          path: tmp/ghosttykit
+          key: ghosttykit-${{ hashFiles('app/ghostty.lock', 'app/ghostty/patches/*.patch', 'app/scripts/ghosttykit.sh') }}
+      - name: Get what building GhosttyKit needs
+        if: steps.kit.outputs.cache-hit != 'true'
+        run: |
+          # Xcode ships the Metal compiler apart, and the renderer's shaders need it.
+          xcodebuild -downloadComponent MetalToolchain
+          brew list gettext >/dev/null 2>&1 || brew install gettext
+      - uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/pcode/swift-packages
+          key: swift-packages-${{ hashFiles('app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      - name: Name today's warm build
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      # The build slot: a copy of the sources that keeps its files' dates, and their
+      # DerivedData, so Xcode recompiles only what changed since (app/scripts/build.sh).
+      - uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/pcode/build-slots
+          key: app-slot-27.3-${{ steps.day.outputs.day }}
+          restore-keys: app-slot-27.3-
+      - name: Build
+        if: inputs.target == 'app-build'
+        run: app/scripts/build.sh --no-install
+      - name: Test
+        if: inputs.target != 'app-build'
+        env:
+          ONLY: ${{ inputs.only }}
+        run: app/scripts/build.sh --test -- ${ONLY:+"-only-testing:PcodeTests/$ONLY"}
+      - run: du -sh ~/Library/Caches/pcode/* ~/Library/Caches/pcode/build-slots/*/*; df -h /
+        if: always()
+
+  ios:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'ios-test'
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: app/scripts/ios.sh test
