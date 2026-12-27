@@ -90,14 +90,18 @@ GHOSTTY_URL := https://github.com/ghostty-org/ghostty.git
 # since tmp/ is shared by every worktree.
 GHOSTTY_PATCHES ?= tmp/ghostty-patches-$(notdir $(CURDIR))
 
+# Compiles on one of GitHub's Macs when one is free, else here. PCODE_BUILD_ON=local or
+# github picks one. Not `app`, `ios-run` or `ios-device`, whose build is used on this Mac.
+REMOTE_MAC := /usr/bin/python3 app/scripts/remote_mac.py
+
 app: ## Build Pcode.app (Release) and install it as builds/current (main checkout only); DEV=1 installs ~/Applications/Pcode Dev.app instead (any checkout)
 	app/scripts/build.sh $(if $(filter 1,$(DEV)),--dev)
 
 app-build: ## Build Pcode.app without installing it (any checkout; fast incremental Debug)
-	app/scripts/build.sh --no-install
+	@$(REMOTE_MAC) app-build -- app/scripts/build.sh --no-install
 
 app-test: ## Run Pcode.app's Swift unit tests (any checkout; optional ONLY=FooTests)
-	@app/scripts/build.sh --test -- $(addprefix -only-testing:PcodeTests/,$(ONLY))
+	@$(REMOTE_MAC) app-test $(ONLY) -- app/scripts/build.sh --test -- $(addprefix -only-testing:PcodeTests/,$(ONLY))
 
 ios-run: ## Build the iPhone app and open it in the simulator, connected to a running `pcode mobile`
 	@app/scripts/ios.sh run
@@ -106,7 +110,7 @@ ios-device: ## Build the iPhone app, install it on a connected iPhone and open i
 	@app/scripts/ios.sh device
 
 ios-test: ## Run the iPhone app's unit tests in the simulator
-	@app/scripts/ios.sh test
+	@$(REMOTE_MAC) ios-test -- app/scripts/ios.sh test
 
 browser-check: ## Check the shared browser on the one you use (APP=/Applications/Other.app for another)
 	@uv run --no-sync pcode browser-check $(if $(APP),"$(APP)")
