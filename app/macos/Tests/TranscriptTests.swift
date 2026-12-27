@@ -1047,7 +1047,7 @@ struct TranscriptTests {
         ]
         let items = TranscriptItem.flatten(turns: turns)
         let prose = items.filter { if case .prose = $0.payload { return true } else { return false } }
-        #expect(prose.map(\.spacingAfter).prefix(3) == [12, 21, 6])
+        #expect(prose.map(\.spacingAfter).prefix(3) == [12, 23, 7])
     }
 
     @Test func inlineCodePillHugsGlyphsInsideItsLine() {

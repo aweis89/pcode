@@ -175,7 +175,7 @@ struct NativeActivityStrip: View {
                 let summary = WorkerActivity.label(workers, lead: session.state.model)
                 let palette = AgentModelPresentation.parse(first.identity.model)?.palette
                 Text(summary)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium))
                     .foregroundStyle(palette?.tint(isDark: stripColorScheme == .dark) ?? Color.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -186,7 +186,7 @@ struct NativeActivityStrip: View {
 
             if !status.cacheNote.isEmpty {
                 Text(status.cacheNote)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium))
                     .foregroundStyle(.pcodeAttention.opacity(0.9))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -200,7 +200,7 @@ struct NativeActivityStrip: View {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium).monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -309,7 +309,7 @@ private struct ActivityStripDetailView: View {
                 Image(systemName: "questionmark.bubble.fill")
                     .font(.system(size: 9.5))
                 Text(density.showsLabels ? text : "\(waitingWorkers.count)")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: ComposerToolbarLayout.labelSize, weight: .semibold))
                     .lineLimit(1)
                     .accessibilityLabel(text)
             }
@@ -340,7 +340,7 @@ private struct ActivityStripDetailView: View {
             let summary = WorkerActivity.label(workerActivity, lead: leadModel)
             let palette = AgentModelPresentation.parse(first.identity.model)?.palette
             Text(summary)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium))
                 .foregroundStyle(palette?.tint(isDark: isDark) ?? Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -387,7 +387,7 @@ struct JobsStripPill: View {
                         .font(.system(size: 9.5, weight: .medium))
                 }
                 Text(density.showsLabels ? label : "\(isError ? failedCount : runningCount)")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium).monospacedDigit())
                     .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -424,7 +424,7 @@ struct ThinkingToggle: View {
                     .font(.system(size: 9.5, weight: .semibold))
                 if density.showsLabels {
                     Text("Thinking")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium))
                         .lineLimit(1)
                 }
             }
@@ -461,10 +461,10 @@ struct StripStopButton: View {
                     .font(.system(size: 7.5, weight: .bold))
                 if density < .minimal {
                     Text("Stop")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: ComposerToolbarLayout.labelSize, weight: .semibold))
                     if let startedAt {
                         LiveClockLabel(
-                            startedAt: startedAt, fontSize: 10.5, weight: .medium,
+                            startedAt: startedAt, fontSize: ComposerToolbarLayout.labelSize, weight: .medium,
                             color: (palette ?? .current).color(.error).withAlphaComponent(0.78)
                         ) { ComposerStatus.liveClock($0) }
                     }
@@ -472,7 +472,7 @@ struct StripStopButton: View {
             }
             .foregroundStyle(Color.pcodeError)
             .padding(.horizontal, 7)
-            .frame(height: 17)
+            .frame(height: 20)
             .background(Capsule(style: .continuous).fill(Color.pcodeError.opacity(scheme == .dark ? 0.20 : 0.13)))
             .overlay(Capsule(style: .continuous).strokeBorder(Color.pcodeError.opacity(0.45), lineWidth: 1))
             .contentShape(Capsule())
@@ -556,7 +556,7 @@ struct MCPStripPill: View {
         HStack(spacing: 5) {
             indicatorDot
             Text(density.showsLabels ? mcp.pillLabel : "MCP")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium).monospacedDigit())
                 .foregroundStyle(textColor)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)

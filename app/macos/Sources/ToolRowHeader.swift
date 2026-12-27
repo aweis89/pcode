@@ -46,7 +46,7 @@ enum ToolRowHeader {
     ]
     /// Gap between the text and the trailing metadata or duration.
     static let durationGap: CGFloat = 8
-    static let durationHeight: CGFloat = 15
+    static let durationHeight: CGFloat = 16
     /// Gap between a row's trailing metadata (job id, line count, a sub-agent's model) and
     /// its clock.
     static let metaGap: CGFloat = 10

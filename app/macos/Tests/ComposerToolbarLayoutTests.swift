@@ -96,11 +96,11 @@ struct ComposerToolbarLayoutTests {
     }
 
     @Test func narrowSplitWidthsPickCompactTiers() {
-        let tiers = [340, 400, 500].map { pane in
+        let tiers = [340, 400, 500, 550].map { pane in
             Layout.make(width: Self.toolbarWidth(paneWidth: pane), content: Self.content(model: Self.single)).tier
         }
         // With two workers the status pill takes the last of the room at 340pt.
-        #expect(tiers == [.minimal, .narrow, .compact])
+        #expect(tiers == [.minimal, .narrow, .narrow, .compact])
         // The provider's logo goes at `narrow`, so it never costs effort or access their place.
         #expect(Layout.preset(.compact).showsLogo && !Layout.preset(.narrow).showsLogo)
         var idle = Self.content(model: Self.single)

@@ -17,7 +17,7 @@ struct ComposerUnknownCommandBadge: View {
             Image(systemName: "questionmark.circle")
                 .font(.system(size: 9.5, weight: .semibold))
             Text(excluded ? "Not available here" : "Unknown command")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: ComposerToolbarLayout.labelSize, weight: .semibold))
                 .lineLimit(1)
         }
         .foregroundStyle(Color.red.opacity(0.95))
@@ -77,7 +77,7 @@ struct ContextUsageIndicator: View {
                         }
                     }
                     .frame(height: barHeight)
-                    .offset(y: barHeight + 2 * scale)
+                    .offset(y: barHeight + scale)
                 }
             }
             .opacity(dormant ? 0.85 : 1)
@@ -130,7 +130,7 @@ struct ComposerModelPillLabel: View {
 
     /// What `effort` adds to the pill above the editor, on top of a cap meant for the model's name.
     static func effortWidth(_ effort: String?) -> CGFloat {
-        effort.map { 5 + ComposerToolbarLayout.textWidth("· \($0)", size: 12) } ?? 0
+        effort.map { 5 + ComposerToolbarLayout.textWidth("· \($0)", size: ComposerToolbarLayout.labelSize) } ?? 0
     }
 
     var body: some View {

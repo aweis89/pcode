@@ -1055,7 +1055,7 @@ struct SessionRow<Actions: View>: View {
         }
         if let ageText, !ageText.isEmpty {
             Text(ageText)
-                .font(compact ? .system(size: 10) : .caption)
+                .font(.system(size: compact ? 10 : Typography.secondarySize))
                 .monospacedDigit()
                 .foregroundStyle(Color.secondary.opacity(compact ? 0.8 : 0.9))
                 .lineLimit(1)
@@ -1233,7 +1233,7 @@ struct SidebarQuietForksRow: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 7.5, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: Typography.secondarySize, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -1271,7 +1271,7 @@ struct SidebarQuietForksRow: View {
 /// a finished turn still waiting on a command is an hourglass,
 /// waiting on user input uses the attention colour, failed/incomplete is a red cross, and idle draws nothing.
 /// Waiting on a `notify_user` flag draws that kind's glyph in its colour instead of the
-/// amber dot (question, blocked, incomplete), since a dot this small can't carry three
+/// attention dot (question, blocked, incomplete), since a dot this small can't carry three
 /// colours apart and red already means a failed turn.
 /// It shares the row's leading slot with the unread dot and takes precedence: a busy or
 /// failed row with an unread response shows its activity, and only its full-contrast
