@@ -207,7 +207,8 @@ enum MarkdownBlock: Equatable {
 
     /// While `isStreaming`, what can't be told yet (a table's header, a fence's language, half
     /// a row) waits, instead of showing as something else first.
-    static func parse(_ markdown: String, isStreaming: Bool = false) -> [MarkdownBlock] {
+    /// Within a quote (`isQuoted`), another quote is never a callout, as on the Mac.
+    static func parse(_ markdown: String, isStreaming: Bool = false, isQuoted: Bool = false) -> [MarkdownBlock] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var text: [String] = []
@@ -289,7 +290,11 @@ enum MarkdownBlock: Equatable {
                     quoted.append(unquoted(next))
                     index += 1
                 }
-                if let quote = quote(quoted, isStreaming: isStreaming && index == lines.count) { blocks.append(quote) }
+                // Its last line may have ended with nothing after it yet.
+                let endsLine = index == lines.count - 1 && lines[index].isEmpty
+                if endsLine { quoted.append("") }
+                let isGrowing = isStreaming && (index == lines.count || endsLine)
+                if let quote = quote(quoted, isStreaming: isGrowing, isQuoted: isQuoted) { blocks.append(quote) }
             } else if trimmed.contains("|"), index < lines.count, isDelimiter(lines[index]) {
                 flush()
                 let alignments = cells(lines[index]).map(alignment)
@@ -326,17 +331,18 @@ enum MarkdownBlock: Equatable {
         return String(rest.first == " " ? rest.dropFirst() : rest)
     }
 
-    /// The quote that `lines` make, or nil while they may still turn out to name a callout.
-    private static func quote(_ lines: [String], isStreaming: Bool) -> MarkdownBlock? {
+    /// The quote that `lines` make, or nil while there is nothing in it to show, or it may yet name a callout.
+    private static func quote(_ lines: [String], isStreaming: Bool, isQuoted: Bool) -> MarkdownBlock? {
         let hasMore = lines.dropFirst().contains { !$0.allSatisfy(\.isWhitespace) }
-        if isStreaming, !hasMore {
+        if isStreaming, !hasMore, !isQuoted {
             let start = lines[0].trimmingCharacters(in: .whitespaces).lowercased()
             if MarkdownCallout.allCases.contains(where: { "[!\($0.rawValue)]".hasPrefix(start) }) { return nil }
         }
         // As on GitHub, a marker with nothing under it stays text; so does one indented as code.
-        let callout = hasMore && !lines[0].hasPrefix("    ") ? MarkdownCallout(line: lines[0]) : nil
+        let callout = hasMore && !isQuoted && !lines[0].hasPrefix("    ") ? MarkdownCallout(line: lines[0]) : nil
         let body = callout == nil ? lines : Array(lines.dropFirst())
-        return .quote(callout, parse(body.joined(separator: "\n"), isStreaming: isStreaming))
+        let blocks = parse(body.joined(separator: "\n"), isStreaming: isStreaming, isQuoted: true)
+        return isStreaming && blocks.isEmpty ? nil : .quote(callout, blocks)
     }
 
     /// The `|---|:-:|` line under a table's header.

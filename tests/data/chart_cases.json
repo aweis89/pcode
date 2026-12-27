@@ -382,6 +382,42 @@
         ]
       ],
       "chart": null
+    },
+    {
+      "name": "no money beside millions",
+      "headers": [
+        "Plan",
+        "Revenue"
+      ],
+      "rows": [
+        [
+          "a",
+          "$0"
+        ],
+        [
+          "b",
+          "$1.2M"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "$M",
+        "axis": "Plan",
+        "labels": [
+          "a",
+          "b"
+        ],
+        "series": [
+          {
+            "name": "Revenue",
+            "values": [
+              0,
+              1.2
+            ]
+          }
+        ]
+      }
     }
   ]
 }

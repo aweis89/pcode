@@ -117,10 +117,16 @@ struct ModelsTests {
             #expect(MarkdownBlock.parse("> " + text) == [.quote(nil, [.text(text)])])
         }
         // Its marker never shows on the way in.
-        for start in [">", "> [", "> [!warn", "> [!WARNING]", "> [!WARNING]\n>"] {
+        for start in [">", "> [", "> [!warn", "> [!WARNING]", "> [!WARNING]\n", "> [!WARNING]\n>", ">\n", "> | a | b |\n"] {
             #expect(MarkdownBlock.parse("So:\n" + start, isStreaming: true) == [.text("So:")])
         }
         #expect(MarkdownBlock.parse("> [!TIP]\n> Try", isStreaming: true) == [.quote(.tip, [.text("Try")])])
+        let table = MarkdownBlock.Table(headers: ["a", "b"], alignments: [.natural, .natural], rows: [["1", "2"]])
+        #expect(MarkdownBlock.parse("> | a | b |\n> |---|---|\n> | 1 | 2 |\n", isStreaming: true) == [.quote(nil, [.table(table)])])
+        // Only the outermost quote can be one.
+        #expect(MarkdownBlock.parse("> [!NOTE]\n> x\n>\n> > [!TIP]\n> > inner") == [
+            .quote(.note, [.text("x"), .quote(nil, [.text("[!TIP]\ninner")])]),
+        ])
         #expect(MarkdownBlock.parse("> [a", isStreaming: true) == [.quote(nil, [.text("[a")])])
     }
 

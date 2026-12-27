@@ -104,10 +104,14 @@ struct ChartSpec: Equatable, Sendable {
         for column in 1..<headers.count {
             let read = rows.map { row in column < row.count ? Self.measure(row[column]) : nil }
             let cells = read.compactMap { $0 }
+            var units = Set(cells.map(\.unit))
+            // `$0` is on every scale of money.
+            if units.contains(where: { $0.hasPrefix("$") && $0 != "$" }),
+               cells.allSatisfy({ $0.unit != "$" || $0.value == 0 }) { units.remove("$") }
             // Columns in other units, or of words, have no place on the same axis.
-            guard !cells.isEmpty, cells.count * 4 >= read.count * 3, Set(cells.map(\.unit)).count == 1,
-                  unit == nil || unit == cells[0].unit else { continue }
-            unit = cells[0].unit
+            guard !cells.isEmpty, cells.count * 4 >= read.count * 3, units.count == 1,
+                  unit == nil || unit == units.first else { continue }
+            unit = units.first
             series.append(Series(name: headers[column], values: read.map { $0?.value }))
         }
         guard (1...Self.maxSeries).contains(series.count), Set(series.map(\.name)).count == series.count else { return nil }
