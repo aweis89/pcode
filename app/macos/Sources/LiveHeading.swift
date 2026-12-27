@@ -98,6 +98,7 @@ final class LiveHeadingModel: ObservableObject {
 
     struct Style: Equatable {
         var font: NSFont
+        var clockSize: CGFloat { min(font.pointSize, Typography.secondarySize) }
         var phase: NSColor
         var clock: NSColor
         var summary: NSColor
@@ -225,7 +226,7 @@ struct LiveHeadingView: View {
                 phase: phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
                 isLight: !model.style.isDark, phaseStabilized: true)
             if let startedAt = session.turnStartedAt {
-                LiveClockLabel(startedAt: startedAt, color: model.style.clock) { ComposerStatus.liveClock($0) }
+                LiveClockLabel(startedAt: startedAt, fontSize: model.style.clockSize, color: model.style.clock) { ComposerStatus.liveClock($0) }
                     .transition(.opacity)
             }
         }
@@ -293,11 +294,11 @@ struct LiveHeadingView: View {
             .padding(.trailing, row.summary.isEmpty ? -200 : 0)
             if let quietSince = session.quietSince {
                 // Silence says more than how long the phase has lasted, so it takes its place.
-                LiveClockLabel(startedAt: quietSince) { "  No updates for \(ComposerStatus.liveClock($0))" }
+                LiveClockLabel(startedAt: quietSince, fontSize: model.style.clockSize) { "  No updates for \(ComposerStatus.liveClock($0))" }
             } else if !row.hasRunningCall, session.state.promptKind == "user",
                       let startedAt = Self.phaseClockStart(phase: session.phaseStartedAt, turn: session.turnStartedAt) {
                 // Work pcode started itself has one phase, its name, for the whole turn.
-                LiveClockLabel(startedAt: startedAt) { ComposerStatus.phaseClock($0).map { "  \($0)" } }
+                LiveClockLabel(startedAt: startedAt, fontSize: model.style.clockSize) { ComposerStatus.phaseClock($0).map { "  \($0)" } }
             }
         }
     }
@@ -389,7 +390,7 @@ final class TextFlow {
 /// A clock in the live heading or the Stop button, ticking without redrawing what is around it.
 struct LiveClockLabel: View {
     let startedAt: Date
-    var fontSize: CGFloat = 11
+    var fontSize: CGFloat = Typography.secondarySize
     var weight: NSFont.Weight = .regular
     var color: NSColor = .secondaryLabelColor
     let text: (TimeInterval) -> String?

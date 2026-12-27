@@ -46,7 +46,7 @@ enum ToolRowHeader {
     ]
     /// Gap between the text and the trailing metadata or duration.
     static let durationGap: CGFloat = 8
-    static let durationHeight: CGFloat = 15
+    static let durationHeight: CGFloat = 16
     /// Gap between a row's trailing metadata (job id, line count, a sub-agent's model) and
     /// its clock.
     static let metaGap: CGFloat = 10
@@ -60,13 +60,13 @@ enum ToolRowHeader {
     static let trailingInset: CGFloat = 4
 
     static var durationFont: NSFont {
-        NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        NSFont.monospacedDigitSystemFont(ofSize: Typography.secondarySize, weight: .regular)
     }
 
     static let literalScale: CGFloat = 0.80
     /// Scale of the line height every collapsible row's header clamps to, whichever fonts
     /// it mixes, and of `labelFont`: a step under prose.
-    static let lineScale: CGFloat = 0.84
+    static let lineScale: CGFloat = Typography.secondarySize / CGFloat(Typography.defaultSize)
 
     /// Descriptive words: tool names, counts, purposes, a sub-agent's task.
     static func labelFont(_ typography: TypographySnapshot, weight: NSFont.Weight? = nil) -> NSFont {

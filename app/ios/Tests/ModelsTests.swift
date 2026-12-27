@@ -47,12 +47,103 @@ struct ModelsTests {
     }
 
     @Test func markdownSplitsIntoBlocks() {
-        let markdown = "# Title\nOne\ntwo\n\n```swift\nlet a = 1\n\n# not a heading\n```\nAfter"
+        let markdown = "# Title\nOne\ntwo\n\n```swift\nlet a = 1\n\n# not a heading\n```\nAfter\n\n---\n> said\n> so"
         #expect(MarkdownBlock.parse(markdown) == [
-            .heading("Title"), .text("One\ntwo"),
-            .code("let a = 1\n\n# not a heading"), .text("After"),
+            .heading(1, "Title"), .text("One\ntwo"),
+            .code("swift", "let a = 1\n\n# not a heading"), .text("After"), .rule, .quote("said\nso"),
         ])
-        #expect(MarkdownBlock.parse("```\nstill typing") == [.code("still typing")])
+        #expect(MarkdownBlock.parse("```a``` is inline\r\n- x\r\n- y") == [
+            .text("```a``` is inline"),
+            .list([.init(depth: 0, marker: "•", text: "x"), .init(depth: 0, marker: "•", text: "y")]),
+        ])
+        #expect(MarkdownBlock.parse("```\nstill typing") == [.code("", "still typing")])
+    }
+
+    @Test func listsKeepTheirLevelsAndWrappedLines() {
+        let markdown = "Intro:\n- one\n  goes on\n- [x] two\n   1. inner\n   2. next\n\n- three\n\nAfter **it**"
+        #expect(MarkdownBlock.parse(markdown) == [
+            .text("Intro:"),
+            .list([
+                .init(depth: 0, marker: "•", text: "one goes on"),
+                .init(depth: 0, marker: "☑", text: "two"),
+                .init(depth: 1, marker: "1.", text: "inner"),
+                .init(depth: 1, marker: "2.", text: "next"),
+                .init(depth: 0, marker: "•", text: "three"),
+            ]),
+            .text("After **it**"),
+        ])
+        // Bold at the start of a line is not a list.
+        #expect(MarkdownBlock.parse("**Bold** text") == [.text("**Bold** text")])
+    }
+
+    @Test func tablesAreReadWithPipesInCode() {
+        let markdown = "| a | b |\n|---|:-:|\n| `x|y` | 1 \\| 2 |\n| only |\nEnd"
+        #expect(MarkdownBlock.parse(markdown) == [
+            .table(["a", "b"], [["`x|y`", "1 | 2"], ["only"]]), .text("End"),
+        ])
+        // Its second line has not come in yet.
+        #expect(MarkdownBlock.parse("| a | b |") == [.text("| a | b |")])
+    }
+
+    private func row(_ id: String, _ kind: String, state: String? = nil, final: Bool? = nil) -> Row {
+        Row(id: id, kind: kind, text: id, state: state, label: kind == "tool" ? id : nil, final: final)
+    }
+
+    @Test func aFinishedTurnIsItsPromptOneLineAndItsAnswer() throws {
+        var answer = row("done", "answer", final: true)
+        answer.seconds = 65
+        let items = TranscriptItem.items([
+            row("ask", "prompt"), row("a", "tool", state: "done"), row("so far", "answer", final: false),
+            row("b", "tool", state: "failed"), answer, row("late", "tool", state: "done"), row("next", "prompt"),
+        ], isWorking: false)
+        #expect(items.map(\.id) == ["ask", "work after ask", "done", "next"])
+        guard case .work(let work) = items[1] else { throw CancellationError() }
+        #expect(work.steps.map(\.id) == ["a", "so far", "b", "late"])
+        #expect(work.title == "Worked 1m 5s" && work.summary == "3 actions, 1 failed")
+    }
+
+    @Test func aRunningTurnSaysWhatItDoesAndThenShowsTheAnswerComingIn() throws {
+        func work(_ rows: [Row]) -> Work? {
+            TranscriptItem.items(rows, isWorking: true).lazy.compactMap {
+                if case .work(let work) = $0 { work } else { nil }
+            }.first
+        }
+        var rows = [row("ask", "prompt")]
+        #expect(work(rows)?.title == "Thinking")
+        #expect(TranscriptItem.items(rows, isWorking: true, isWaiting: true).map(\.id) == ["ask"])
+        rows += [row("a", "tool", state: "done"), row("so far", "answer", final: false)]
+        // Until a step follows it, it may be the answer.
+        #expect(TranscriptItem.items(rows, isWorking: true).map(\.id) == ["ask", "work after ask", "so far"])
+        #expect(work(rows)?.title == "Answering" && work(rows)?.progress == nil)
+        rows.append(row("b", "tool", state: "running"))
+        #expect(TranscriptItem.items(rows, isWorking: true).map(\.id) == ["ask", "work after ask"])
+        #expect(work(rows)?.title == "b" && work(rows)?.progress == "so far")
+    }
+
+    @Test func aReplyDuringATurnAndALaterTurnKeepTheirPlaces() {
+        let items = TranscriptItem.items([
+            row("ask", "prompt"), row("a", "tool"), row("what?", "prompt"), row("reply", "answer", final: true),
+            row("b", "tool"), row("done", "answer", final: true), row("c", "tool"), row("woke", "answer", final: true),
+        ], isWorking: false)
+        #expect(items.map(\.id) == [
+            "ask", "work after ask", "what?", "reply", "work after reply", "done", "work after done", "woke",
+        ])
+        // A passing note doesn't fold the answer that is coming in.
+        let live = TranscriptItem.items([
+            row("ask", "prompt"), row("text", "answer", final: false), row("note", "note", state: "done"),
+        ], isWorking: true)
+        #expect(live.map(\.id) == ["ask", "text", "note"])
+    }
+
+    @Test func failuresAndLoneNotesAreNotFoldedAway() {
+        let items = TranscriptItem.items([
+            row("ask", "prompt"), row("note", "note", state: "done"), row("ask 2", "prompt"),
+            row("a", "tool", state: "stopped"), row("broke", "note", state: "failed"),
+        ], isWorking: false)
+        #expect(items.map(\.id) == ["ask", "note", "ask 2", "work after ask 2", "broke"])
+        // An older pcode doesn't say which answer is final, so all are shown.
+        let old = TranscriptItem.items([row("x", "answer"), row("y", "answer")], isWorking: false)
+        #expect(old.map(\.id) == ["x", "y"])
     }
 
     @Test func aServerNeedsAWebSocketAddressAndAToken() {
@@ -100,10 +191,10 @@ struct ModelsTests {
     }
 
     @Test func aScannedCodeIsAComputer() throws {
-        let link = "pcode://connect?name=Aaron%27s+Mac&url=ws%3A%2F%2Fa.example.ts.net%3A8790&token=a-_b"
+        let link = "pcode://connect?name=Aaron%27s%20Mac%2B&url=ws%3A%2F%2Fa.example.ts.net%3A8790&token=a-_b"
         let url = try #require(URL(string: link))
         let server = try #require(Server(link: url))
-        #expect(server.name == "Aaron's Mac" && server.token == "a-_b")
+        #expect(server.name == "Aaron's Mac+" && server.token == "a-_b")
         #expect(server.url.absoluteString == "ws://a.example.ts.net:8790")
         for bad in ["pcode://other?url=ws%3A%2F%2Fa&token=t", "pcode://connect?url=http%3A%2F%2Fa&token=t"] {
             let url = try #require(URL(string: bad))

@@ -153,7 +153,7 @@ struct ContinueFailedOffer: View {
                 .transition(.opacity)
             } else if let count {
                 pill(border: Color.pcodeError.opacity(0.45)) {
-                    Circle().fill(Color.pcodeError).frame(width: 7, height: 7).accessibilityHidden(true)
+                    SidebarFailureMark().accessibilityHidden(true)
                     Text("\(count) sessions failed").fixedSize()
                     Button("Continue All") { workspace.continueAllFailed() }
                         .buttonStyle(.borderedProminent)

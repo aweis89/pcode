@@ -6,7 +6,6 @@ struct SessionListView: View {
     @State private var path: [String] = []
     @State private var search = ""
     @State private var isStarting = false
-    @State private var isAdding = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -64,7 +63,9 @@ struct SessionListView: View {
                     path = [session]
                 }
             }
-            .sheet(isPresented: $isAdding) { ConnectView { isAdding = false } }
+            .sheet(isPresented: Binding { store.isAdding } set: { store.isAdding = $0 }) {
+                ConnectView { store.isAdding = false }
+            }
         }
         #if DEBUG
         // Opens a session with no tap, for screenshots from `simctl`.
@@ -92,7 +93,7 @@ struct SessionListView: View {
             }) {
                 ForEach(store.servers) { Text($0.name).tag(Optional($0.id)) }
             }
-            Button("Add a Computer", systemImage: "plus") { isAdding = true }
+            Button("Add a Computer", systemImage: "plus") { store.isAdding = true }
             if let server = store.selected {
                 Button("Remove \(server.name)", systemImage: "trash", role: .destructive) {
                     store.remove(server)

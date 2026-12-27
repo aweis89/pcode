@@ -736,7 +736,7 @@ private struct FolderHeader<FolderMenu: View>: View {
                 }
                 if counts.failed > 0 {
                     HStack(spacing: 3) {
-                        Circle().fill(Color.pcodeError).frame(width: 6, height: 6)
+                        SidebarFailureMark(compact: true)
                         collapsedCount(counts.failed)
                     }
                     .help("\(counts.failed) failed or incomplete")

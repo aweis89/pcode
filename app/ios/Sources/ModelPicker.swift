@@ -41,9 +41,8 @@ enum ModelName {
     }
 }
 
-/// The button that shows the model and effort, and opens their picker. The picker is its
-/// screen's sheet (`modelPicker`): one on a button in a row that changes as a turn ends
-/// may never show, and leaves the button dead.
+/// The button that shows the model and effort, and opens their picker: its screen's own
+/// sheet (`modelPicker`), as the button's row changes when a turn ends.
 struct ModelPill: View {
     /// What to call it as a form's row, which then opens the picker wherever it is tapped.
     var title: String?

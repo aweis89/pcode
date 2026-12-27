@@ -8,8 +8,11 @@ same two functions and being named in `current`.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import urllib.error
@@ -19,6 +22,8 @@ from pathlib import Path
 from typing import Protocol
 
 REFUSAL = "Wrong or missing token."
+# A request with this header gets proof that whoever answers knows the token.
+CHALLENGE = "X-Pcode-Challenge"
 
 
 @dataclass(frozen=True)
@@ -47,18 +52,27 @@ class Network(Protocol):
     def connect(self, port: int) -> Reach: ...
 
 
+def proof(token: str, challenge: str) -> str:
+    message = f"pcode mobile {challenge}".encode()
+    return hmac.new(token.encode(), message, hashlib.sha256).hexdigest()
+
+
 def answers(url: str, timeout: float = 3.0) -> bool:
-    """Whether `pcode mobile` is behind `url`: it refuses whoever has no token in its own words."""
+    """Whether this Mac's `pcode mobile` is behind `url`, with the token phones use now."""
+    from pcode.mobile import load_token
+
+    challenge = secrets.token_hex(16)
     http = "http" + url.removeprefix("ws")
     # Not through a proxy the environment names: this is where the phone goes directly.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        opener.open(http, timeout=timeout).close()
+        request = urllib.request.Request(http, headers={CHALLENGE: challenge})
+        opener.open(request, timeout=timeout).close()
     except urllib.error.HTTPError as error:
         with error:
-            return error.code == 401 and error.read(200).decode(errors="replace").startswith(
-                REFUSAL
-            )
+            given = error.read(200).decode(errors="replace").strip()
+            wanted = f"{REFUSAL} {proof(load_token(), challenge)}"
+            return error.code == 401 and hmac.compare_digest(given.encode(), wanted.encode())
     except OSError, ValueError:
         pass
     return False
@@ -80,14 +94,16 @@ class Tailscale:
                 [self._command() or "tailscale", *arguments],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=20,
+                stderr=subprocess.PIPE,
+                timeout=8,
                 text=True,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             return 1, type(error).__name__
-        return result.returncode, result.stdout.strip()
+        # Its warnings go to stderr, beside an answer that is fine.
+        parts = [result.stdout] if result.returncode == 0 else [result.stdout, result.stderr]
+        return result.returncode, "\n".join(parts).strip()
 
     def check(self, port: int) -> Reach:
         # Its command line can refuse (it wants an administrator) while all of it works,

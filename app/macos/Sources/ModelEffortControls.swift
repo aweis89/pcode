@@ -97,7 +97,7 @@ struct EffortPillLabel: View {
                     .font(.system(size: 9, weight: .semibold)).opacity(0.5)
             }
         }
-        .font(.system(size: 12, weight: .medium))
+        .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium))
         .foregroundStyle(.secondary)
         .padding(.horizontal, showsName ? 8 : 5).padding(.vertical, 3.5)
         .contentShape(Capsule())

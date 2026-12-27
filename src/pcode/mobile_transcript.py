@@ -1,0 +1,251 @@
+"""A session's conversation as the iPhone app shows it, for `pcode mobile`."""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime
+
+# What a tool did, before what it did it to.
+_VERBS = {
+    "read_file": "Read", "write_file": "Wrote", "edit_file": "Edited", "shell": "Ran",
+    "grep": "Searched for", "list_files": "Listed files in", "web_search": "Searched the web for",
+    "get_page": "Read", "delegate_task": "Started a worker:", "wait_for_job": "Waited for",
+}  # fmt: skip
+_PLAN = {"write_plan", "read_plan", "add_task", "remove_task", "update_task_statuses"}
+
+
+def tool_label(name: str, detail: str, purpose: str = "") -> str:
+    """A tool call in words: its stated purpose, else like "Read weather.py"."""
+    if purpose:
+        return purpose[0].upper() + purpose[1:]
+    if name in _PLAN:
+        return "Updated the plan"
+    detail = " ".join(detail.split())[:200]
+    if detail and name in _VERBS:
+        return f"{_VERBS[name]} {detail}"
+    words = name.replace("_", " ").strip().capitalize() or "Used a tool"
+    return f"{words}: {detail}" if detail else words
+
+
+def _timestamp(value: str | None) -> float | None:
+    try:
+        return datetime.fromisoformat(value or "").timestamp()
+    except ValueError:
+        return None
+
+
+class Transcript:
+    """A session's conversation as rows: `prompt`, `answer`, `tool` or `note`.
+
+    An answer is `final` once its turn ends with it, and then has the `seconds` the turn
+    took. So is a reply to what the user said meanwhile. Any other is progress, which the
+    phone folds away with the tools. A tool's
+    `label` says what it does in words. A prompt's `omitted` counts the steps of its turn
+    that were left out.
+
+    Takes journal records and live view calls alike. `take_changed` returns the
+    rows touched since it was last called.
+    """
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+        self._changed: dict[str, dict] = {}
+        self._tools: dict[str, dict] = {}
+        self._streaming: dict | None = None
+        self._next = 0
+        # When the running turn began, and its newest answer.
+        self._turn: float | None = None
+        self._answer: dict | None = None
+        self._is_running = False
+        # The user said something during it that no text has followed yet.
+        self._was_told = False
+        # When what is being applied happened.
+        self._now: float | None = None
+
+    def take_changed(self) -> list[dict]:
+        changed, self._changed = list(self._changed.values()), {}
+        return changed
+
+    def _add(self, kind: str, text: str, **fields) -> dict:
+        row = {"id": f"r{self._next}", "kind": kind, "text": text, **fields}
+        self._next += 1
+        self.rows.append(row)
+        self._changed[row["id"]] = row
+        return row
+
+    def _add_answer(self, text: str, state: str, phase: str = "") -> dict:
+        if phase == "to_user":
+            # `message_user`: meant to be read now, and not how the turn ends.
+            return self._add("answer", text, state=state, final=True)
+        # With no turn running (a side question merged in), nothing would settle it.
+        final = self._was_told or not self._is_running
+        self._was_told = False
+        self._answer = self._add("answer", text, state=state, final=final)
+        return self._answer
+
+    def _update(self, row: dict, **fields) -> None:
+        row.update(fields)
+        self._changed[row["id"]] = row
+
+    def _end_text(self) -> None:
+        if self._streaming is not None:
+            self._update(self._streaming, state="done")
+            self._streaming = None
+
+    def load(self, records: list[dict]) -> None:
+        """Start over from journal `records`. Row ids keep counting, so none is reused."""
+        self.rows, self._changed, self._tools = [], {}, {}
+        self._streaming = self._turn = self._answer = None
+        self._is_running = self._was_told = False
+        for record in records:
+            self.record(record)
+
+    def trim(self, limit: int) -> bool:
+        """Leave at most `limit` rows; True when whole messages went, not only steps.
+
+        The oldest steps go first, so a turn with hundreds of them does not push out
+        what was said. A forgotten row no longer changes, so a late job never sends a
+        row the app was not given, which it would take for a new one.
+        """
+        excess = len(self.rows) - limit
+        if excess <= 0:
+            return False
+        kept, prompt = [], None
+        for row in self.rows:
+            if row["kind"] == "prompt":
+                prompt = row
+            step = row["kind"] == "tool" or (
+                row["kind"] == "answer" and not row["final"] and row is not self._answer
+            )
+            if excess > 0 and step:
+                excess -= 1
+                if prompt is not None:
+                    prompt["omitted"] = prompt.get("omitted", 0) + 1
+            else:
+                kept.append(row)
+        self.rows = kept[-limit:]
+        left = {row["id"] for row in self.rows}
+        self._tools = {call: row for call, row in self._tools.items() if row["id"] in left}
+        return len(kept) > limit
+
+    def caught_up(self) -> None:
+        """What was applied until now happened earlier, so nobody knows when its turn began."""
+        self._turn = None
+
+    def record(self, record: dict) -> None:
+        # The host sends the selected branch only, so a side question here was merged.
+        kind = record.get("kind")
+        self._now = _timestamp(record.get("time"))
+        if kind == "turn_started":
+            self._turn_started(record.get("prompt", ""), record)
+        elif kind == "steering":
+            self._prompt(record.get("prompt", ""), record)
+        elif kind in ("turn_completed", "turn_cancelled"):
+            self._turn_ended(kind.removeprefix("turn_"))
+        elif kind == "turn_failed":
+            error = record.get("error")
+            if isinstance(error, dict):
+                error = error.get("provider_message") or error.get("message") or error.get("type")
+            self._turn_ended("failed", error or "The turn failed.")
+        else:
+            self._event(kind, record)
+
+    def call(self, method: str, args: list, kwargs: dict) -> bool:
+        """Apply a live view call; True when it replaced the whole conversation."""
+        first = args[0] if args else None
+        self._now = time.time()
+        if method == "history":
+            self.load(first or [])
+            return True
+        if method == "conversation_reset":
+            self.load([])
+            return True
+        if method == "turn_event" and isinstance(first, dict) and "$event" in first:
+            self._event(first["$event"]["kind"], first["$event"]["fields"])
+        elif method == "turn_started":
+            self._turn_started(first or "", kwargs)
+        elif method == "user":
+            self._prompt(first or "", kwargs)
+        elif method == "cancelled":
+            self._turn_ended("cancelled")
+        elif method == "after_turn":
+            self._turn_ended(first or "completed")
+        elif method in ("note", "retained_note", "warning", "error") and first:
+            # Text still streaming carries on above it: its `Message` has the whole answer.
+            state = {"error": "failed", "warning": "warning"}.get(method, "done")
+            self._add("note", first, state=state)
+        elif method == "shell_result":
+            state = "failed" if kwargs.get("failed") else "done"
+            label = tool_label("shell", first or "")
+            self._add("tool", first or "", title="shell", label=label, state=state)
+        return False
+
+    def _turn_started(self, prompt: str, fields: dict) -> None:
+        self._end_text()
+        self._settle()  # One that was cut off never said it ended.
+        self._turn = self._now
+        self._is_running = True
+        if not (fields.get("continuation") or fields.get("continue_kind") or fields.get("request")):
+            self._prompt(prompt, fields)
+        self._was_told = False
+
+    def _prompt(self, text: str, fields: dict) -> None:
+        from pcode.app_control import HANDBACK_SOURCE
+        from pcode.job_notices import WAKE_SOURCE
+
+        # Those two are pcode talking to the model, not something the user said.
+        if text and fields.get("source") not in (WAKE_SOURCE, HANDBACK_SOURCE):
+            self._add("prompt", text)
+            self._was_told = self._is_running
+
+    def _settle(self, seconds: float | None = None) -> None:
+        """The turn is over, so its newest answer is the one to read."""
+        if self._answer is not None:
+            self._update(self._answer, final=True, seconds=seconds)
+        self._turn = self._answer = None
+        self._is_running = self._was_told = False
+
+    def _turn_ended(self, outcome: str, error: str = "") -> None:
+        self._end_text()
+        self._settle(self._now - self._turn if self._turn and self._now else None)
+        for row in self._tools.values():
+            if row["state"] == "running":
+                self._update(row, state="stopped")
+        if outcome in ("cancelled", "interrupted"):
+            # A cancelled turn is reported twice: `cancelled`, then `after_turn`.
+            if not (self.rows and self.rows[-1].get("ending")):
+                self._add("note", "Stopped", state="stopped", ending=True)
+        elif error:
+            self._add("note", error, state="failed")
+
+    def _event(self, kind: str | None, fields: dict) -> None:
+        if kind == "TextDelta":
+            if self._streaming is None:
+                self._streaming = self._add_answer("", "running", fields.get("phase", ""))
+            self._update(self._streaming, text=self._streaming["text"] + fields.get("text", ""))
+        elif kind == "Message":
+            # The whole text its deltas streamed.
+            row, self._streaming = self._streaming, None
+            text = fields.get("markdown", "")
+            if row is not None:
+                self._update(row, text=text, state="done")
+            elif text.strip():
+                self._add_answer(text, "done", fields.get("phase", ""))
+        elif kind == "ToolStarted" and not fields.get("parent_call_id"):
+            self._end_text()
+            self._was_told = False
+            purpose = fields.get("purpose") or ""
+            text = purpose or fields.get("detail") or fields.get("command") or ""
+            call_id = fields.get("call_id", "")
+            self._tools[call_id] = self._add(
+                "tool",
+                text,
+                title=fields.get("name", ""),
+                label=tool_label(fields.get("name", ""), text, purpose),
+                state="running",
+            )
+        elif kind in ("ToolSummary", "JobFinished"):
+            if (row := self._tools.get(fields.get("call_id", ""))) is not None:
+                self._update(row, state="failed" if fields.get("failed") else "done")
+        elif kind == "RunWarning":
+            self._add("note", fields.get("text", ""), state="warning")

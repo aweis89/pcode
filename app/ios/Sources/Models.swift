@@ -61,6 +61,14 @@ struct Row: Decodable, Identifiable, Equatable {
     let text: String
     var title: String?
     var state: String?
+    /// A tool call in words.
+    var label: String?
+    /// Whether an answer is its turn's last. Nil from a pcode that doesn't say.
+    var final: Bool?
+    /// How long the turn a final answer ends took.
+    var seconds: Double?
+    /// Steps of a prompt's turn that the Mac left out.
+    var omitted: Int?
 }
 
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.

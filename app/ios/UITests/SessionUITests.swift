@@ -72,6 +72,9 @@ final class SessionUITests: XCTestCase {
         pickHaiku()
         attach("new session")
         app.buttons["Start"].tap()
+        // Its screen first: the list behind the sheet has sessions named after this reply.
+        XCTAssertTrue(field.waitForExistence(timeout: 120))
+        XCTAssertTrue(app.buttons["Start"].waitForNonExistence(timeout: 10))
         let reply = NSPredicate(format: "label MATCHES %@", "Started from a phone\\.?")
         XCTAssertTrue(app.staticTexts.matching(reply).firstMatch.waitForExistence(timeout: 120))
         openPicker()
@@ -109,11 +112,30 @@ final class SessionUITests: XCTestCase {
         let stop = app.buttons["Stop"]
         XCTAssertTrue(stop.waitForNonExistence(timeout: 30))
 
-        send("Write a 900 word story about a lighthouse. Use no tools.")
+        send("Write a 2500 word story about a lighthouse. Use no tools.")
         XCTAssertTrue(stop.waitForExistence(timeout: 60))
         // Long enough for some of the story to arrive first.
         Thread.sleep(forTimeInterval: 6)
-        stop.tap()
+        // It follows the text until the reader scrolls away, and again when asked to.
+        let latest = app.buttons["Latest"]
+        XCTAssertFalse(latest.exists)
+        app.swipeDown()
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        attach("scrolled away")
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(latest.exists)
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
+        attach("streaming")
+        // A tap on the status bar goes to the top, and stays there.
+        if stop.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.02)).tap()
+            XCTAssertTrue(latest.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertTrue(latest.exists)
+            latest.tap()
+        }
+        if stop.exists { stop.tap() }
         XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 30))
         XCTAssertTrue(stop.waitForNonExistence(timeout: 30))
 
@@ -129,12 +151,9 @@ final class SessionUITests: XCTestCase {
 
     private var row: XCUIElement { app.buttons.matching(identifier: "session").firstMatch }
 
-    /// Open the model picker. A tap just as a reply ends, which a test can hit, may be lost.
     private func openPicker() {
-        let search = app.searchFields["Model or provider"]
-        app.buttons["model"].tap()
-        if !search.waitForExistence(timeout: 5) { app.buttons["model"].tap() }
-        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        app.buttons["model"].firstMatch.tap()
+        XCTAssertTrue(app.searchFields["Model or provider"].waitForExistence(timeout: 10))
     }
 
     private func pickHaiku() {

@@ -1007,7 +1007,7 @@ struct BtwStripPill: View {
                     ? label : Self.compactLabel(running: running, ready: ready, threadCount: threadCount)
                 if !text.isEmpty {
                     Text(text)
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(foreground)
                         .lineLimit(1)
                 }

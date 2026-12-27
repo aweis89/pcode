@@ -184,7 +184,7 @@ struct TaskStripSummary: View {
                     .accessibilityHidden(true)
             }
             Text((density.hasOverflow ? "" : "Plan ") + PlanProgress.countLabel(items))
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium).monospacedDigit())
                 .foregroundStyle(isOpen || hovered ? .primary : .secondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)

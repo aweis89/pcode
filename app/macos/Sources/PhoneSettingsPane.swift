@@ -37,13 +37,17 @@ final class PhoneAccessStore: ObservableObject {
     /// The code's text, while it is shown. It has the token in it.
     @Published private(set) var link: String?
 
+    /// False once the pane closed, so a late answer doesn't leave the code up.
+    private var wantsCode = false
+
     private let run: @Sendable ([String]) -> CLIOutput
 
-    init(run: @escaping @Sendable ([String]) -> CLIOutput = { ProfileStore.runPcodeCLI($0, stdin: nil) }) {
+    init(run: @escaping @Sendable ([String]) -> CLIOutput = { ProfileStore.runPcodeCLI($0, stdin: nil, timeout: 120) }) {
         self.run = run
     }
 
     func refresh() async {
+        guard running == nil else { return }
         guard let output = await perform("status") else { return }
         read(output)
     }
@@ -62,25 +66,35 @@ final class PhoneAccessStore: ObservableObject {
 
     func showCode() async {
         struct Reply: Decodable { let link: String?; let error: String? }
-        guard let output = await perform("link") else { return }
+        wantsCode = true
+        guard let output = await perform("link"), wantsCode else { return }
         let reply = Self.decode(Reply.self, from: output)
         link = reply?.link.flatMap { $0.isEmpty ? nil : $0 }
         failure = link == nil ? reply?.error ?? output.errorMessage ?? "pcode did not answer." : nil
     }
 
-    func hideCode() { link = nil }
+    func hideCode() {
+        wantsCode = false
+        link = nil
+    }
 
     private func read(_ output: CLIOutput) {
         guard let access = Self.decode(PhoneAccess.self, from: output) else {
-            failure = output.errorMessage ?? "pcode did not answer."
+            struct Problem: Decodable { let error: String }
+            failure = Self.decode(Problem.self, from: output)?.error ?? output.errorMessage
+                ?? "pcode did not answer."
             return
         }
         self.access = access
         failure = access.error.isEmpty ? nil : access.error
     }
 
+    /// Run `action` once the one before is done: a click is never dropped.
     private func perform(_ action: String) async -> CLIOutput? {
-        guard running == nil else { return nil }
+        while running != nil {
+            try? await Task.sleep(for: .milliseconds(100))
+            if Task.isCancelled { return nil }
+        }
         running = action
         defer { running = nil }
         let run = run

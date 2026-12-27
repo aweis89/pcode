@@ -77,8 +77,9 @@ from pcode.host_protocol import (
     socket_path,
 )
 from pcode.host_protocol import _alive as alive
-from pcode.mobile_network import REFUSAL
+from pcode.mobile_network import CHALLENGE, REFUSAL, proof
 from pcode.mobile_sessions import Found, SessionIndex
+from pcode.mobile_transcript import Transcript
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +90,8 @@ SESSION_POLL_SECONDS = 2.0
 FOLLOW_SECONDS = 1.0
 # Streamed text is merged for this long, so a fast reply is a few frames a second.
 FLUSH_SECONDS = 0.1
-# The newest rows a phone gets on opening a session.
-ROW_LIMIT = 200
+# The rows a phone gets on opening a session. Older turns lose their steps first.
+ROW_LIMIT = 400
 PROJECT_LIMIT = 40
 SCRATCH = Path("/tmp")
 # How long a session stays up after a phone last opened, messaged or started it.
@@ -98,6 +99,8 @@ KEEP_SECONDS = 3600.0
 KEEP_CHECK_SECONDS = 30.0
 # How often the background service looks for a newer pcode.
 UPDATE_SECONDS = 60.0
+# How soon phones are cut off once the token is reset.
+TOKEN_SECONDS = 1.0
 # Making a worktree and running its setup script can take minutes.
 START_SECONDS = 300.0
 # Switching to a model builds its agent, which can mean a first import of its SDK.
@@ -412,154 +415,6 @@ class _Keeper:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-class Transcript:
-    """A session's conversation as rows: `prompt`, `answer`, `tool` or `note`.
-
-    Takes journal records and live view calls alike. `take_changed` returns the
-    rows touched since it was last called.
-    """
-
-    def __init__(self) -> None:
-        self.rows: list[dict] = []
-        self._changed: dict[str, dict] = {}
-        self._tools: dict[str, dict] = {}
-        self._streaming: dict | None = None
-        self._next = 0
-
-    def take_changed(self) -> list[dict]:
-        changed, self._changed = list(self._changed.values()), {}
-        return changed
-
-    def _add(self, kind: str, text: str, **fields) -> dict:
-        row = {"id": f"r{self._next}", "kind": kind, "text": text, **fields}
-        self._next += 1
-        self.rows.append(row)
-        self._changed[row["id"]] = row
-        return row
-
-    def _update(self, row: dict, **fields) -> None:
-        row.update(fields)
-        self._changed[row["id"]] = row
-
-    def _end_text(self) -> None:
-        if self._streaming is not None:
-            self._update(self._streaming, state="done")
-            self._streaming = None
-
-    def load(self, records: list[dict]) -> None:
-        """Start over from journal `records`. Row ids keep counting, so none is reused."""
-        self.rows, self._changed, self._tools = [], {}, {}
-        self._streaming = None
-        for record in records:
-            self.record(record)
-
-    def trim(self, limit: int) -> bool:
-        """Forget all but the newest `limit` rows; True when there were more.
-
-        A forgotten row no longer changes, so a late job never sends a row the app
-        was not given, which it would take for a new one.
-        """
-        dropped = {row["id"] for row in self.rows[:-limit]}
-        self.rows = self.rows[-limit:]
-        self._tools = {call: row for call, row in self._tools.items() if row["id"] not in dropped}
-        return bool(dropped)
-
-    def record(self, record: dict) -> None:
-        # The host sends the selected branch only, so a side question here was merged.
-        kind = record.get("kind")
-        if kind == "turn_started":
-            self._turn_started(record.get("prompt", ""), record)
-        elif kind == "steering":
-            self._prompt(record.get("prompt", ""), record)
-        elif kind in ("turn_completed", "turn_cancelled"):
-            self._turn_ended(kind.removeprefix("turn_"))
-        elif kind == "turn_failed":
-            error = record.get("error")
-            if isinstance(error, dict):
-                error = error.get("provider_message") or error.get("message") or error.get("type")
-            self._turn_ended("failed", error or "The turn failed.")
-        else:
-            self._event(kind, record)
-
-    def call(self, method: str, args: list, kwargs: dict) -> bool:
-        """Apply a live view call; True when it replaced the whole conversation."""
-        first = args[0] if args else None
-        if method == "history":
-            self.load(first or [])
-            return True
-        if method == "conversation_reset":
-            self.load([])
-            return True
-        if method == "turn_event" and isinstance(first, dict) and "$event" in first:
-            self._event(first["$event"]["kind"], first["$event"]["fields"])
-        elif method == "turn_started":
-            self._turn_started(first or "", kwargs)
-        elif method == "user":
-            self._prompt(first or "", kwargs)
-        elif method == "cancelled":
-            self._turn_ended("cancelled")
-        elif method == "after_turn":
-            self._turn_ended(first or "completed")
-        elif method in ("note", "retained_note", "warning", "error") and first:
-            # Text still streaming carries on above it: its `Message` has the whole answer.
-            self._add("note", first, state="failed" if method == "error" else "done")
-        elif method == "shell_result":
-            state = "failed" if kwargs.get("failed") else "done"
-            self._add("tool", first or "", title="shell", state=state)
-        return False
-
-    def _turn_started(self, prompt: str, fields: dict) -> None:
-        self._end_text()
-        if not (fields.get("continuation") or fields.get("continue_kind") or fields.get("request")):
-            self._prompt(prompt, fields)
-
-    def _prompt(self, text: str, fields: dict) -> None:
-        from pcode.app_control import HANDBACK_SOURCE
-        from pcode.job_notices import WAKE_SOURCE
-
-        # Those two are pcode talking to the model, not something the user said.
-        if text and fields.get("source") not in (WAKE_SOURCE, HANDBACK_SOURCE):
-            self._add("prompt", text)
-
-    def _turn_ended(self, outcome: str, error: str = "") -> None:
-        self._end_text()
-        for row in self._tools.values():
-            if row["state"] == "running":
-                self._update(row, state="stopped")
-        if outcome in ("cancelled", "interrupted"):
-            # A cancelled turn is reported twice: `cancelled`, then `after_turn`.
-            if not (self.rows and self.rows[-1].get("ending")):
-                self._add("note", "Stopped", state="stopped", ending=True)
-        elif error:
-            self._add("note", error, state="failed")
-
-    def _event(self, kind: str | None, fields: dict) -> None:
-        if kind == "TextDelta":
-            if self._streaming is None:
-                self._streaming = self._add("answer", "", state="running")
-            self._update(self._streaming, text=self._streaming["text"] + fields.get("text", ""))
-        elif kind == "Message":
-            # The whole text its deltas streamed.
-            row, self._streaming = self._streaming, None
-            text = fields.get("markdown", "")
-            if row is not None:
-                self._update(row, text=text, state="done")
-            elif text.strip():
-                self._add("answer", text, state="done")
-        elif kind == "ToolStarted" and not fields.get("parent_call_id"):
-            self._end_text()
-            text = fields.get("purpose") or fields.get("detail") or fields.get("command") or ""
-            call_id = fields.get("call_id", "")
-            self._tools[call_id] = self._add(
-                "tool", text, title=fields.get("name", ""), state="running"
-            )
-        elif kind in ("ToolSummary", "JobFinished"):
-            if (row := self._tools.get(fields.get("call_id", ""))) is not None:
-                self._update(row, state="failed" if fields.get("failed") else "done")
-        elif kind == "RunWarning":
-            self._add("note", fields.get("text", ""), state="done")
-
-
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
@@ -791,6 +646,7 @@ class _Connection:
             transcript.load(welcome["history"])
             for method, args, kwargs in welcome["calls"]:
                 transcript.call(method, args, kwargs)
+            transcript.caught_up()
             await self._send_transcript(identity, transcript)
             working, queued = (
                 welcome.get("busy", welcome["state"] == "working"),
@@ -850,17 +706,23 @@ class _Connection:
 
 
 @contextlib.asynccontextmanager
-async def listen(token: str, port: int = DEFAULT_PORT, keeper: _Keeper | None = None):
-    """The server, as an async context manager."""
+async def listen(
+    token: str | Callable[[], str], port: int = DEFAULT_PORT, keeper: _Keeper | None = None
+):
+    """The server, as an async context manager. A `token` that can change is a function."""
     from websockets.asyncio.server import serve
 
-    expected = f"Bearer {token}".encode()
+    def current() -> str:
+        return token if isinstance(token, str) else token()
 
     def authorize(connection, request):
+        now = current()
         given = request.headers.get_all("Authorization")
-        if len(given) != 1 or not hmac.compare_digest(given[0].encode(), expected):
-            return connection.respond(HTTPStatus.UNAUTHORIZED, f"{REFUSAL}\n")
-        return None
+        if len(given) == 1 and hmac.compare_digest(given[0].encode(), f"Bearer {now}".encode()):
+            return None
+        challenge = request.headers.get(CHALLENGE, "")
+        answer = f"{REFUSAL} {proof(now, challenge)}" if challenge else REFUSAL
+        return connection.respond(HTTPStatus.UNAUTHORIZED, f"{answer}\n")
 
     keeper, index = keeper or _Keeper(), SessionIndex()
 
@@ -872,9 +734,27 @@ async def listen(token: str, port: int = DEFAULT_PORT, keeper: _Keeper | None = 
     options = {"process_request": authorize, "origins": [None]}
     try:
         async with serve(handle, "127.0.0.1", port, **options) as server:
-            yield server
+            watching = asyncio.create_task(_drop_old_phones(server, current))
+            try:
+                yield server
+            finally:
+                watching.cancel()
     finally:
         await keeper.close()
+
+
+async def _drop_old_phones(server, token: Callable[[], str]) -> None:
+    """Close every connection once the token changes: it was reset to cut them off."""
+    known = token()
+    while True:
+        await asyncio.sleep(TOKEN_SECONDS)
+        try:
+            now = token()
+        except OSError, ValueError:
+            continue
+        if now != known:
+            known = now
+            await asyncio.gather(*(phone.close() for phone in server.connections))
 
 
 def computer_name() -> str:
@@ -891,15 +771,18 @@ def computer_name() -> str:
 
 async def _serve(port: int, service: bool = False) -> None:
     keeper = _Keeper()
-    async with listen(load_token(), port, keeper) as server:
+    load_token()
+    async with listen(load_token, port, keeper) as server:
         print(f"Serving pcode sessions on ws://127.0.0.1:{port}")
         print(f"The app's token is in {token_path()}", flush=True)
         if not service:
             await server.serve_forever()
         # launchd starts it again, on the pcode that is installed now.
-        started_on = await asyncio.to_thread(code_fingerprint)
-        while started_on == await asyncio.to_thread(code_fingerprint) or keeper.busy:
+        started_on = now = await asyncio.to_thread(code_fingerprint)
+        while started_on == now or keeper.busy:
             await asyncio.sleep(UPDATE_SECONDS)
+            with contextlib.suppress(OSError):  # A file replaced as it was read.
+                now = await asyncio.to_thread(code_fingerprint)
         print("pcode was updated; restarting", flush=True)
 
 

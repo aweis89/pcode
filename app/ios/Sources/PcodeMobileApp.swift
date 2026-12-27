@@ -19,16 +19,25 @@ struct PcodeMobileApp: App {
                     ConnectView()
                 }
             }
-            .onOpenURL { offered = Server(link: $0) }
+            .onOpenURL { link in
+                // The sheet that says to scan a code would hide the question.
+                store.isAdding = false
+                Task {
+                    try? await Task.sleep(for: .seconds(0.6))
+                    offered = Server(link: link)
+                }
+            }
             .alert(
-                "Connect to \(offered?.name ?? "")?",
+                "Connect to \(offered?.url.host() ?? "")?",
                 isPresented: Binding { offered != nil } set: { if !$0 { offered = nil } },
                 presenting: offered
             ) { server in
                 Button("Connect") { saveFailed = !store.add(server) }
                 Button("Cancel", role: .cancel) {}
             } message: { server in
-                Text("At \(server.url.host() ?? ""). Only connect to a computer of your own.")
+                Text(store.servers.contains { $0.url == server.url }
+                    ? "This replaces its saved token. Only do this for a computer of your own."
+                    : "It calls itself \(server.name). Only connect to a computer of your own.")
             }
             .alert("Couldn't save the token in the keychain", isPresented: $saveFailed) {}
             .environment(gateway)

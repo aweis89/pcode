@@ -1,0 +1,124 @@
+import Foundation
+
+/// What a turn did between the message that started it and its answer: tool calls, and
+/// what was said along the way. One line in the conversation, however long it was.
+struct Work: Identifiable, Equatable {
+    let id: String
+    var steps: [Row]
+    /// Steps the Mac left out.
+    var omitted = 0
+    var isRunning = false
+    /// The answer has begun, below.
+    var isAnswering = false
+    var seconds: Double?
+
+    private var tools: [Row] { steps.filter { $0.kind == "tool" } }
+
+    /// What it is doing now, or did.
+    var title: String {
+        if isRunning {
+            if let tool = tools.last(where: { $0.state == "running" }) { return tool.name }
+            return isAnswering ? "Answering" : "Thinking"
+        }
+        if let seconds, seconds >= 1 { return "Worked \(Self.duration(seconds))" }
+        return "Worked"
+    }
+
+    /// "7 actions, 1 failed". Empty when there were none.
+    var summary: String {
+        let count = tools.count + omitted
+        guard count > 0 else { return "" }
+        let failed = isRunning ? 0 : tools.filter { $0.state == "failed" }.count
+        return "\(count) action\(count == 1 ? "" : "s")" + (failed > 0 ? ", \(failed) failed" : "")
+    }
+
+    /// The newest thing said while it still works.
+    var progress: String? {
+        isRunning && !isAnswering ? steps.last { $0.kind == "answer" }?.text : nil
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        let total = Int(seconds.rounded())
+        if total < 60 { return "\(total)s" }
+        if total < 3600 { return "\(total / 60)m \(total % 60)s" }
+        return "\(total / 3600)h \(total % 3600 / 60)m"
+    }
+}
+
+extension Row {
+    /// A tool call in words, also from a pcode that sends none.
+    var name: String {
+        label ?? [title, text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
+/// One thing in the conversation as it is shown.
+enum TranscriptItem: Identifiable, Equatable {
+    case prompt(Row)
+    case work(Work)
+    case answer(Row)
+    case note(Row)
+
+    var id: String {
+        switch self {
+        case .prompt(let row), .answer(let row), .note(let row): row.id
+        case .work(let work): work.id
+        }
+    }
+
+    /// The rows with each turn's work folded together. `isWaiting` when a message is still
+    /// to be taken: what is thought about it comes after it, so nothing is shown yet.
+    static func items(_ rows: [Row], isWorking: Bool, isWaiting: Bool = false) -> [TranscriptItem] {
+        var items: [TranscriptItem] = []
+        var steps: [Row] = []
+        var omitted = 0
+
+        func fold(
+            seconds: Double? = nil, isRunning: Bool = false, isAnswering: Bool = false, joins: Bool = false
+        ) {
+            defer { steps = []; omitted = 0 }
+            // Notes alone are not work: there is nothing to fold them behind.
+            if omitted == 0, !isRunning, steps.allSatisfy({ $0.kind == "note" }) {
+                items += steps.map { .note($0) }
+                return
+            }
+            // Steps after the answer they belong to join the ones before it.
+            if joins, !isRunning, case .answer(let answer) = items.last,
+               answer.final == true, items.count > 1, case .work(var work) = items[items.count - 2] {
+                work.steps += steps
+                items[items.count - 2] = .work(work)
+                return
+            }
+            // Named by what comes before it, so it stays itself as steps come in.
+            items.append(.work(Work(
+                id: "work after \(items.last?.id ?? "")", steps: steps, omitted: omitted,
+                isRunning: isRunning, isAnswering: isAnswering, seconds: seconds)))
+        }
+
+        // A passing note after it doesn't end an answer still coming in.
+        let last = rows.lastIndex { !($0.kind == "note" && $0.state == "done") }
+        for (index, row) in rows.enumerated() {
+            switch row.kind {
+            case "prompt":
+                fold(joins: true)
+                items.append(.prompt(row))
+                omitted = row.omitted ?? 0
+            case "answer" where row.final != false:
+                fold(seconds: row.seconds)
+                items.append(.answer(row))
+            case "answer" where index == last:
+                // It may yet turn out to be progress, but it reads as the answer until then.
+                fold(isRunning: isWorking && !steps.isEmpty, isAnswering: true)
+                items.append(.answer(row))
+                return items + rows[(index + 1)...].map { .note($0) }
+            case "note" where ["failed", "stopped", "warning"].contains(row.state):
+                fold(joins: true)
+                items.append(.note(row))
+            default:
+                steps.append(row)
+            }
+        }
+        fold(isRunning: isWorking && !(isWaiting && steps.isEmpty), joins: true)
+        return items
+    }
+}

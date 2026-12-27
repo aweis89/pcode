@@ -73,6 +73,15 @@ relay that needs more than the bearer token also needs a change to the link and 
   `note` rows, not pcode's events. Host protocol versions must match exactly, and
   a phone's app will often be older than the Mac's pcode. Unknown message types
   and fields are ignored; only a changed `VERSION` refuses to connect.
+- **A turn is its message, one line of work, and its answer** (`TranscriptItem`). The
+  Mac says which answer is a turn's `final` one; tool calls and what was said between
+  them fold into the line, which opens a sheet. Never inline: a turn can have hundreds
+  of steps, and opening them would lose the reader's place. Only failures, warnings and
+  Stopped are shown unfolded.
+- **Answers have no bubble,** which would squeeze code and tables. A table that doesn't
+  fit on one line per row is shown as records.
+- **It scrolls along only from the end.** A finished answer opens at its first line.
+  When rows must go (`Transcript.trim`), old steps go before anything that was said.
 - **It observes, it does not attach.** An attached terminal marks the session
   seen, and approvals go to the terminal attached last, falling back only when
   that connection drops. A suspended phone would hold one up.
@@ -110,4 +119,4 @@ relay that needs more than the bearer token also needs a change to the link and 
 3. Push notifications (needs a paid developer account).
 4. A stop that does nothing once the turn is over: tapped just too late, it now
    cancels a side question running beside it, as Ctrl+C does.
-5. Earlier history, tables, diffs.
+5. Earlier history, diffs.
