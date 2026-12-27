@@ -106,7 +106,7 @@ pcode config project unset worktree
 pcode config project reset              # Drop the overlay
 ```
 
-To stop a cloned repo from running code or picking credentials on your behalf, `project_extensions`, `trusted_projects`, `folder_trust`, `extension_dirs`, `extensions_off`, `extensions_on`, and all `email_*` keys are **user-only** and ignored in project files. `model` and `subagent_models` are allowed in project files, using only providers you are already signed in to (when a repo sets `subagent_models`, edit it with `pcode config project`).
+To stop a cloned repo from running code or picking credentials on your behalf, `project_extensions`, `trusted_projects`, `folder_trust`, `extension_dirs`, `extensions_off`, `extensions_on`, `direnv`, `inherited_secrets`, `mask_env`, `unmask_env`, and all `email_*` keys are **user-only** and ignored in project files. `model` and `subagent_models` are allowed in project files, using only providers you are already signed in to (when a repo sets `subagent_models`, edit it with `pcode config project`).
 
 ## Trusting a repository's own code
 
@@ -252,6 +252,10 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `task_board` | `off` | `on`, `off` (Pcode.app: add the Board extension, with the sidebar Backlog and `/todo`; also in Settings > Extensions) |
 | `worktree` | `off` | `on`, `off` (start new git sessions in `.worktrees/` worktrees) |
 | `sandbox` | `off` | `on`, `off` (start new sessions sandboxed; `--sandbox`/`--no-sandbox` override once, `/sandbox on|off` toggles live) |
+| `direnv` | `on` | `on`, `off` (load each folder's allowed `.envrc` for [agent commands](guide/shell.md#direnv)). User-only |
+| `inherited_secrets` | `mask` | `mask`, `withhold` (hide [inherited keys](guide/sharing-secrets.md#keys-already-in-your-environment) in output, or also keep them from commands that don't ask). User-only |
+| `mask_env` | empty | `,`-separated variables always treated as secret. User-only |
+| `unmask_env` | empty | `,`-separated variables never treated as secret. User-only |
 | `worktree_exit` | `ask` | `ask`, `merge`, `keep` (handling of unmerged commits when leaving a session worktree) |
 | `worker_isolation` | `off` | `on`, `off` (give built-in workers their own worktrees; also requires effective `worktree=on`) |
 

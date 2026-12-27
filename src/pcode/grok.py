@@ -222,9 +222,9 @@ class GrokBackend(AcpBackend):
         return [COMMAND, "--no-auto-update", "agent", "--no-leader", "--always-approve", "stdio"]
 
     def env(self) -> dict[str, str]:
-        from pcode.profile_secrets import denied_names
+        from pcode.profile_secrets import denied_names, withheld_names
 
-        hidden = SCRUBBED_ENV.union(denied_names())
+        hidden = SCRUBBED_ENV.union(denied_names(), withheld_names())
         env = {name: value for name, value in os.environ.items() if name not in hidden}
         # pcode has no form to show, so the tool could only fail: ask in text.
         env["GROK_ASK_USER_QUESTION"] = "0"

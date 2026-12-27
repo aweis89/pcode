@@ -9,8 +9,10 @@ usable in one of two ways, which the user sees before typing it:
   command ever holds the value.
 
 `redact` swaps every value (and its common encodings) for `[secret:NAME]`. That
-stops a value from being printed by accident. It can't stop a command that was
-given a secret from transforming it on purpose or sending it somewhere.
+stops a value from being printed by accident. Values pcode merely inherited
+(`pcode.inherited_secrets`) are hidden the same way, but can't be asked for here.
+It can't stop a command that was given a secret from transforming it on purpose or
+sending it somewhere.
 
 The job supervisor imports this module too, so keep its imports to the standard library.
 """
@@ -38,6 +40,15 @@ _MIN_FRAGMENT = 4
 # Texts of at least this length are remembered as clean, this many at a time.
 _REMEMBER = 200
 _REMEMBERED = 4_096
+# direnv's record of what it changed: compressed, so the values inside match no pattern.
+# Matched by name, since every nested `direnv exec` makes a new one. The gap allows for
+# `NAME=x`, `NAME x` (fish), JSON, and JSON inside a string.
+_DIFF_NAME = "DIRENV_DIFF"
+_DIFF_GAP = r"[\\\"'\s:=$]"
+# Its values are zlib data in base64, which always starts like this.
+_DIFF_VALUE = re.compile(rf"({_DIFF_NAME}{_DIFF_GAP}{{1,8}})(eJ[\w-]{{14,}}=*)", re.ASCII)
+_DIFF_TAIL = re.compile(rf"{_DIFF_NAME}{_DIFF_GAP}{{0,8}}[\w-]*=*\Z", re.ASCII)
+_DIFF_VALUE_BYTES = re.compile(_DIFF_VALUE.pattern.encode())
 _PADDED = re.compile(r"\[secret((?::[A-Za-z_][A-Za-z0-9_]*)?)\*+\]")
 
 
@@ -121,12 +132,14 @@ class Redactor:
         # Longest first, so a value containing another is replaced whole.
         self.patterns = sorted(self.names, key=len, reverse=True)
         self._regex = re.compile("|".join(map(re.escape, self.patterns)) or r"(?!)")
+        # Longest pattern in a log, for `scrub_file` to look back over.
+        self._reach = max(map(len, self.patterns), default=0) * 4
         # Long texts already found clean: the same history is checked on every request.
         self._clean: set[str] = set()
 
     def redact(self, text: str, *, cut: bool = False) -> str:
         """`text` without the values; `cut` when its start was cut off, perhaps mid-value."""
-        if not self.patterns or text in self._clean:
+        if text in self._clean:
             return text
         found = self._redact(text, cut)
         if not cut and found == text and len(text) >= _REMEMBER:
@@ -138,7 +151,11 @@ class Redactor:
     def _redact(self, text: str, cut: bool) -> str:
         if cut and (size := self._leading_fragment(text)):
             text = "[secret]" + text[size:]
-        text = self._regex.sub(lambda match: f"[secret:{self.names[match[0]]}]", text)
+        # Nearly all text has none, and looking for each is far quicker than the regex.
+        if any(pattern in text for pattern in self.patterns):
+            text = self._regex.sub(lambda match: f"[secret:{self.names[match[0]]}]", text)
+        if _DIFF_NAME in text:
+            text = _DIFF_VALUE.sub(rf"\1[secret:{_DIFF_NAME}]", text)
         return _PADDED.sub(r"[secret\1]", text) if "[secret" in text else text
 
     def _leading_fragment(self, text: str) -> int:
@@ -160,7 +177,7 @@ class Redactor:
 
     def split(self, text: str) -> int:
         """Where `text` can be cut so that no value, whole or begun, crosses the cut."""
-        cut = len(text) - self.trailing_fragment(text)
+        cut = min(len(text) - self.trailing_fragment(text), diff_start(text))
         for match in self._regex.finditer(text):
             if match.start() < cut < match.end():
                 return match.start()
@@ -168,8 +185,11 @@ class Redactor:
 
     def mask(self, data: bytes) -> bytes:
         """`data` with the values overwritten, every other byte where it was."""
-        return self._bytes_regex.sub(
+        data = self._bytes_regex.sub(
             lambda match: _mask(self._byte_names[match[0]], len(match[0])), data
+        )
+        return _DIFF_VALUE_BYTES.sub(
+            lambda match: match[1] + _mask(_DIFF_NAME, len(match[2])), data
         )
 
     @cached_property
@@ -181,20 +201,39 @@ class Redactor:
         ordered = sorted(self._byte_names, key=len, reverse=True)
         return re.compile(b"|".join(map(re.escape, ordered)) or rb"(?!)")
 
-    def scrub_file(self, path: Path) -> None:
-        """Overwrite the values in a file, keeping every byte offset.
+    def scrub_file(self, path: Path, start: int = 0) -> int:
+        """Overwrite the values in a file, keeping every byte offset. Returns its size.
 
         A reader may be partway through the file and a background process may
         still be appending to it, so nothing moves and nothing is truncated.
+        `start` skips what an earlier call, which returned it, already cleaned.
         """
-        if not self.patterns:
-            return
         with path.open("r+b") as file:
-            if not file.seek(0, 2):
-                return
+            size = file.seek(0, 2)
+            if size <= start:
+                return size
             with mmap.mmap(file.fileno(), 0) as data:
-                for start, end in [match.span() for match in self._bytes_regex.finditer(data)]:
-                    data[start:end] = self.mask(data[start:end])
+                # Back to where a value cut off by the last call's end could begin.
+                start = max(0, start - self._reach)
+                if (found := data.find(_DIFF_NAME.encode(), max(0, start - MAX_LENGTH))) >= 0:
+                    for match in list(_DIFF_VALUE_BYTES.finditer(data, found)):
+                        data[match.start(2) : match.end(2)] = _mask(_DIFF_NAME, len(match[2]))
+                if any(data.find(pattern, start) >= 0 for pattern in self._byte_names):
+                    for match in list(self._bytes_regex.finditer(data, start)):
+                        data[match.start() : match.end()] = _mask(
+                            self._byte_names[match[0]], len(match[0])
+                        )
+            return size
+
+
+def diff_start(text: str) -> int:
+    """Where an unfinished `DIRENV_DIFF` at the end of `text` begins; its length if none."""
+    if match := _DIFF_TAIL.search(text):
+        return match.start()
+    for size in range(len(_DIFF_NAME) - 1, 0, -1):
+        if text.endswith(_DIFF_NAME[:size]):
+            return len(text) - size
+    return len(text)
 
 
 def _mask(name: str, length: int) -> bytes:
@@ -235,6 +274,8 @@ class SecretStore:
         # Every value ever shared: a replaced or forgotten one may still turn up in output.
         self._seen: dict[tuple[str, str], None] = {}
         self._redactor = Redactor(())
+        # Whether it was told what this process inherited.
+        self._observing = False
 
     def get(self, name: str) -> Secret | None:
         return self._secrets.get(name)
@@ -248,6 +289,15 @@ class SecretStore:
             self._seen[secret.name, secret.value] = None
             self._redactor = Redactor(self._seen)
 
+    def observe(self, values: Iterable[tuple[str, str]]) -> None:
+        """Hide values nobody shared: commands and requests can't ask for these here."""
+        self._observing = True
+        new = {pair: None for pair in values if pair not in self._seen}
+        # One value under two names keeps its first label.
+        if new:
+            self._seen.update(new)
+            self._redactor = Redactor(self._seen)
+
     def forget(self, name: str) -> bool:
         return self._secrets.pop(name, None) is not None
 
@@ -257,7 +307,7 @@ class SecretStore:
     @property
     def active(self) -> bool:
         """Whether there is anything to redact."""
-        return bool(self._seen)
+        return self._observing or bool(self._seen)
 
     @property
     def redactor(self) -> Redactor:
@@ -294,6 +344,16 @@ def scrub_log(path: Path, names: Iterable[str], env: Mapping[str, str]) -> Calla
 
     Returns what does it again, for processes that outlive the command.
     """
-    redactor = Redactor([(name, env[name]) for name in names if env.get(name)])
-    redactor.scrub_file(path)
-    return lambda: redactor.scrub_file(path)
+    from pcode.inherited_secrets import secret_part
+
+    values = [(name, env[name]) for name in names if env.get(name)]
+    # A URL's password is printed without the URL too.
+    values += [(name, part) for name, value in values if (part := secret_part(name, value))]
+    redactor = Redactor((name, v) for name, v in values if len(v.strip()) >= MIN_LENGTH)
+    done = redactor.scrub_file(path)
+
+    def again() -> None:
+        nonlocal done
+        done = redactor.scrub_file(path, done)
+
+    return again

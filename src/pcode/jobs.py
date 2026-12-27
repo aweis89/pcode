@@ -140,7 +140,7 @@ class Job:
     pulls: Path | None = None
     # The session directory to save worktrees to, for a command that could change the session's.
     worktrees: Path | None = None
-    # Names of the shared secrets it was given (`pcode.session_secrets`), never values.
+    # Names of the secrets in its environment, shared or inherited, never values.
     secrets: tuple[str, ...] = ()
 
     @property
@@ -278,7 +278,8 @@ class JobRegistry:
     ) -> Job:
         """Launch a detached job, or bind its lifetime to this process for operations.
 
-        `secrets` joins this command's environment only, and its log is scrubbed of them.
+        `secrets` joins this command's environment only. Its log is scrubbed of them, and
+        of the inherited variables that look like secrets.
         """
         if owner_pid is not None and owner_pid != os.getpid():
             raise ValueError("Job owner must be the launching process")
@@ -294,6 +295,12 @@ class JobRegistry:
                 env["PATH"] = path + os.pathsep + "/usr/sbin"
         if secrets:
             env = {**(os.environ if env is None else env), **secrets}
+        # Lazy: see `pcode.inherited_secrets`. A command prints what it inherits as
+        # easily as what it was given, so its log is cleaned of both.
+        from pcode import inherited_secrets
+
+        inherited = inherited_secrets.find(os.environ if env is None else env)
+        hidden = sorted({*(secrets or ()), *inherited})
         self._counter += 1
         home = self._directory()
         if home is None:
@@ -325,13 +332,13 @@ class JobRegistry:
                             "prefix": prefix,
                             "state": str(_state_home().absolute()),
                             "profile": os.environ.get("PCODE_PROFILE_ID", ""),
-                            "secrets": sorted(secrets or ()),
+                            "secrets": hidden,
                         }
                     )
                 )
             else:
-                if secrets:
-                    argv.append(json.dumps({"secrets": sorted(secrets)}))
+                if hidden:
+                    argv.append(json.dumps({"secrets": hidden}))
                 argv = [*prefix, *argv]
             submitted = time.time()
             process = subprocess.Popen(
@@ -361,7 +368,7 @@ class JobRegistry:
             purpose=purpose,
             session=self.session,
             pulls=pulls,
-            secrets=tuple(sorted(secrets or ())),
+            secrets=tuple(hidden),
         )
         self.jobs[job.id] = job
         self._save()

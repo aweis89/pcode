@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydantic_ai import CapabilityEvent
+from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import BinaryContent, BinaryImage
 from pydantic_ai_harness.file_system import FileSystemToolset
 
@@ -31,6 +32,7 @@ from pcode import change_events
 from pcode.edits import MAX_SOURCE, completed_change
 from pcode.images import unsendable
 from pcode.runtime import EditCompleted
+from pcode.session_secrets import STORE
 from pcode.tool_output_limits import inline_result_limit
 from pcode.workspace_filesystem import WorkspaceFileSystem
 
@@ -107,6 +109,8 @@ class FileChangeEvent(CapabilityEvent, namespace="pcode_files", name="change"):
 class _Snapshot:
     """What `_request` saw of one write or edit, for the event sent after it."""
 
+    # The text about to be written: a file's whole content, or an edit's replacements.
+    new: str = ""
     display_path: str = ""
     real_path: str = ""
     before: str | None = None
@@ -177,6 +181,7 @@ class DisplayFileSystemToolset(FileSystemToolset):
         snapshot = _snapshot.get()
         if ctx is not None and snapshot is not None:
             await self._take(snapshot, scope, resolved)
+            refuse_placeholders(snapshot.new, snapshot.before or "")
         return await super()._request(scope, ctx, change, path=path, resolved=resolved)
 
     async def _take(self, snapshot: _Snapshot, scope, resolved: str) -> None:
@@ -208,9 +213,9 @@ class DisplayFileSystemToolset(FileSystemToolset):
             except UnicodeDecodeError:
                 snapshot.omitted = "Binary or non-UTF-8 content"
 
-    async def _recorded(self, ctx, operation, after) -> str:
+    async def _recorded(self, ctx, operation, after, new: str) -> str:
         """Run `operation`, then report the change it made, if it made one."""
-        snapshot = _Snapshot()
+        snapshot = _Snapshot(new=new)
         token = _snapshot.set(snapshot)
         try:
             result = await operation()
@@ -247,6 +252,7 @@ class DisplayFileSystemToolset(FileSystemToolset):
                 scope, ctx, path, content, expected_hash=expected_hash
             ),
             lambda before: content,
+            content,
         )
 
     async def _edit_file(self, scope, ctx, path, replacements, *, expected_hash=None):
@@ -256,7 +262,23 @@ class DisplayFileSystemToolset(FileSystemToolset):
                 scope, ctx, path, replacements, expected_hash=expected_hash
             ),
             lambda before: apply_replacements(before, replacements, path),
+            "\n".join(replacement.new_text for replacement in replacements),
         )
+
+
+def refuse_placeholders(new: str, before: str) -> None:
+    """Stop a write that would put a hidden value's label where the value belongs.
+
+    The model read `[secret:NAME]` in place of the value, so writing back what it
+    read would destroy the key. A file that already has the label may keep it.
+    """
+    for name in sorted({*STORE.redactor.names.values()}):
+        if (label := f"[secret:{name}]") in new and label not in before:
+            raise ModelRetry(
+                f"{label} stands for a value hidden from you, so writing it would replace the "
+                "real one. Use edit_file on the lines around it, or refer to the variable "
+                f"({name}) instead."
+            )
 
 
 def viewable(result: list):

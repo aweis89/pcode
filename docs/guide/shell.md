@@ -51,6 +51,31 @@ The same pattern works for anything slow:
   runs in the background while the agent writes.
 - "Deploy to staging and tell me when the health check passes."
 
+## direnv
+
+If [direnv](https://direnv.net) is installed, each command gets the variables of
+the folder it runs in. A worktree with its own `.envrc` uses that one, and when
+the agent runs a command in another project, that project's variables replace
+this one's. Nobody has to remember `direnv exec`.
+
+- **You still approve every `.envrc`.** pcode never runs `direnv allow`. If one is
+  blocked, the command runs without it and the agent tells you what to allow.
+- **Changes are picked up** before the next command. Until you allow an edited
+  `.envrc`, commands keep the variables from before.
+- **With the [sandbox](../tools.md#write-policy-and-shell-sandbox-opt-in) on, pcode
+  may ask before reloading.** direnv's approval covers the `.envrc` but not the
+  files it loads, and direnv runs outside the sandbox. pcode asks when the agent
+  could have edited one of those files.
+- **Keys it exports are hidden** from the model; see
+  [keys already in your environment](sharing-secrets.md#keys-already-in-your-environment).
+
+A plain `cd` inside a command doesn't switch, so the agent has to say which folder
+a command runs in. A command's own `direnv exec` into another folder doesn't unload
+this folder's variables.
+
+pcode's own settings, such as provider keys, come from the folder it started in.
+Turn all this off with `pcode config set direnv off`.
+
 ## Staying in control
 
 - Typing a follow-up while the agent waits on a command ends the wait, not the
