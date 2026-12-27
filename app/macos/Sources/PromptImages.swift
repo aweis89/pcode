@@ -185,18 +185,20 @@ private struct Thumbnail: NSViewRepresentable {
 struct ComposerImageStrip: View {
     @ObservedObject var session: ComposerSession
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    private static let side: CGFloat = 60
+    private static let height: CGFloat = 60
+    private static let maxWidth: CGFloat = 160
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
+            let shown = shown
             HStack(spacing: 8) {
-                ForEach(shown, id: \.file) { tile($0) }
+                ForEach(shown, id: \.file) { tile($0, among: shown.map(\.file)) }
             }
             // Room for the × that overlaps a corner.
             .padding(.top, 6)
             .padding(.trailing, 6)
         }
-        .frame(height: Self.side + 6)
+        .frame(height: Self.height + 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -205,11 +207,13 @@ struct ComposerImageStrip: View {
         return session.draftImages.filter { seen.insert($0.number).inserted }
     }
 
-    private func tile(_ reference: PromptImages.Reference) -> some View {
+    private func tile(_ reference: PromptImages.Reference, among files: [URL]) -> some View {
         Thumbnail(
-            file: reference.file, files: shown.map(\.file), label: reference.label,
+            file: reference.file, files: files, label: reference.label,
             ask: { session.addQuote($0) })
-            .frame(width: Self.side * 1.35, height: Self.side)
+            .frame(
+                width: ThumbnailSize.fitting([reference.file], in: CGSize(width: Self.maxWidth, height: Self.height))[0].width,
+                height: Self.height)
             .overlay(alignment: .bottomLeading) {
                 Text("\(reference.number)")
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
@@ -227,6 +231,8 @@ struct ComposerImageStrip: View {
                         .foregroundStyle(surfaceColors.background)
                         .frame(width: 16, height: 16)
                         .background(Circle().fill(surfaceColors.foreground.opacity(0.75)))
+                        // Cut out of the picture, so it stands clear of whatever is there.
+                        .background(Circle().fill(surfaceColors.background).padding(-1.5))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
