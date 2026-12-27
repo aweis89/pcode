@@ -29,7 +29,7 @@ final class SessionUITests: XCTestCase {
         app.textFields["Token"].tap()
         app.textFields["Token"].typeText(token)
         app.buttons["Connect"].tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
 
         // A second computer, which is not there, then back to the first.
@@ -69,22 +69,38 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         message.tap()
         message.typeText("Reply with exactly: Started from a phone")
+        pickHaiku()
         attach("new session")
         app.buttons["Start"].tap()
         let reply = NSPredicate(format: "label MATCHES %@", "Started from a phone\\.?")
         XCTAssertTrue(app.staticTexts.matching(reply).firstMatch.waitForExistence(timeout: 120))
+        openPicker()
+        attach("model picker")
+        pick("claude:claude-sonnet-5-6")
+        let sonnet = NSPredicate(format: "label CONTAINS 'sonnet'")
+        wait(for: [expectation(
+            for: sonnet, evaluatedWith: app.buttons["model"])], timeout: 60)
+        openPicker()
+        app.buttons["Low"].tap()
+        app.buttons["Done"].tap()
+        wait(for: [expectation(
+            for: NSPredicate(format: "label CONTAINS 'Low'"), evaluatedWith: app.buttons["model"])],
+             timeout: 30)
+        attach("composer")
+        openPicker()
+        pick("claude:claude-haiku-5-5")
         // Longer than a session with no terminal lasts by itself.
         app.navigationBars.buttons.firstMatch.tap()
         Thread.sleep(forTimeInterval: 25)
-        XCTAssertTrue(app.cells.firstMatch.exists)
+        XCTAssertTrue(row.exists)
         attach("sessions")
     }
 
     func testSendAMessageThenStopALongReply() {
         app.launchEnvironment = ["PCODE_MOBILE_URL": url, "PCODE_MOBILE_TOKEN": token]
         app.launch()
-        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 20))
-        app.cells.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
 
         send("Reply with exactly: Hello from the Mac")
         // The prompt has these words too, so look for the reply alone.
@@ -105,10 +121,36 @@ final class SessionUITests: XCTestCase {
         field.tap()
         field.typeText("Not sent yet")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 10))
-        app.cells.firstMatch.tap()
+        XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
+        row.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         XCTAssertEqual(field.value as? String, "Not sent yet")
+    }
+
+    private var row: XCUIElement { app.buttons.matching(identifier: "session").firstMatch }
+
+    /// Open the model picker. A tap just as a reply ends, which a test can hit, may be lost.
+    private func openPicker() {
+        let search = app.searchFields["Model or provider"]
+        app.buttons["model"].tap()
+        if !search.waitForExistence(timeout: 5) { app.buttons["model"].tap() }
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+    }
+
+    private func pickHaiku() {
+        openPicker()
+        pick("claude:claude-haiku-5-5")
+    }
+
+    /// Find a model in the open picker by searching, and take it, which closes the picker.
+    private func pick(_ model: String) {
+        let search = app.searchFields["Model or provider"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        search.tap()
+        search.typeText(String(model.split(separator: ":")[1]))
+        XCTAssertTrue(app.buttons[model].waitForExistence(timeout: 10))
+        app.buttons[model].tap()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 60))
     }
 
     /// The message box. One that grows is a text view to accessibility on some versions.

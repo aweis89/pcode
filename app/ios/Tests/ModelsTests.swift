@@ -63,6 +63,54 @@ struct ModelsTests {
             == "a.example.ts.net")
     }
 
+    @Test func aSessionSaysWhatItRunsOn() throws {
+        var transcript = Transcript(session: "s")
+        transcript.apply(try decode("""
+            {"type": "model", "session": "s", "model": "claude:claude-opus-5-6",
+             "choice": "team:pair", "effort": "high"}
+            """))
+        #expect(transcript.choice == ModelChoice(model: "team:pair", effort: "high"))
+        #expect(try decode("""
+            {"type": "models", "efforts": ["low", "default"],
+             "models": [{"id": "auto", "detail": "Now x", "effort": true}]}
+            """) == .models([Model(id: "auto", detail: "Now x", effort: true)],
+                            efforts: ["low", "default"]))
+    }
+
+    @Test func aSessionIsKnownByItsIDAndItsHosts() throws {
+        guard case .sessions(let sessions) = try decode("""
+            {"type": "sessions", "sessions": [
+             {"id": "s1", "host": "aaaa1111", "title": "t", "project": "p", "model": "m",
+              "state": "idle", "group": "read", "mark": "2:complete", "unseen": false, "updated": 1},
+             {"id": "s2", "title": "t", "project": "p", "model": "m",
+              "state": "idle", "unseen": true, "updated": 1}]}
+            """) else { throw CancellationError() }
+        #expect(sessions[0].isNamed("s1") && sessions[0].isNamed("aaaa1111"))
+        #expect(!sessions[0].isNamed("s2"))
+        // An older pcode says neither.
+        #expect(sessions[1].group == nil && sessions[1].mark == nil)
+    }
+
+    @Test func modelNamesAreShortened() {
+        #expect(ModelName.short("claude:claude-opus-5-6") == "opus-5-6")
+        #expect(ModelName.short("grok:claude-haiku-5-5") == "haiku-5-5")
+        #expect(ModelName.short("team:pair") == "pair")
+        #expect(ModelName.provider("openai-codex:gpt-6-luna") == "openai-codex")
+        #expect(ModelName.provider("auto") == "")
+    }
+
+    @Test func aScannedCodeIsAComputer() throws {
+        let link = "pcode://connect?name=Aaron%27s+Mac&url=ws%3A%2F%2Fa.example.ts.net%3A8790&token=a-_b"
+        let url = try #require(URL(string: link))
+        let server = try #require(Server(link: url))
+        #expect(server.name == "Aaron's Mac" && server.token == "a-_b")
+        #expect(server.url.absoluteString == "ws://a.example.ts.net:8790")
+        for bad in ["pcode://other?url=ws%3A%2F%2Fa&token=t", "pcode://connect?url=http%3A%2F%2Fa&token=t"] {
+            let url = try #require(URL(string: bad))
+            #expect(Server(link: url) == nil)
+        }
+    }
+
     @Test func aStartedSessionsAnswerHasItsID() throws {
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "session": "s"}"#)
             == .done(tag: "t", error: "", session: "s"))

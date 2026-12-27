@@ -13,11 +13,19 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from pcode import mobile
+from pcode.host_protocol import HostEntry, remember_stopped
 from pcode.mobile import Transcript
 from pcode.queue_holds import HoldKind
 from pcode.remote import request_host
 from pcode.rpc import encode
 from pcode.runtime import Message, TextDelta, ToolStarted, ToolSummary
+from pcode.sessions import SavedSession, now, write_info
+
+
+@pytest.fixture(autouse=True)
+def session_dir(tmp_path, monkeypatch):
+    """No test lists the sessions of whoever runs it."""
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
 
 
 def event(value) -> tuple:
@@ -233,7 +241,7 @@ def test_a_stuck_session_holds_up_only_its_own_requests(monkeypatch):
             return ""
 
         monkeypatch.setattr(mobile._Connection, "_act", act)
-        phone = mobile._Connection(Socket(), mobile._Keeper())
+        phone = mobile._Connection(Socket(), mobile._Keeper(), mobile.SessionIndex())
         first = asyncio.create_task(phone._answer({"tag": "stuck"}, None))
         second = asyncio.create_task(phone._answer({"tag": "after"}, first))
         await phone._answer({"tag": "other"}, None)
@@ -322,13 +330,13 @@ def test_a_phone_starts_a_session_which_stays_up_with_no_terminal(tmp_path, host
     async def run():
         host = None
 
-        async def spawn(asked: str) -> dict:
+        async def spawn(folder, option, asked) -> dict:
             nonlocal host
-            assert asked == project
+            assert (str(folder), option, asked) == (project, "--workspace", project)
             host = await start_host("aaaa1111", tmp_path, Script())
             return {"id": "aaaa1111", "pid": os.getpid(), "log": ""}
 
-        monkeypatch.setattr(mobile, "_spawn_session", spawn)
+        monkeypatch.setattr(mobile, "_spawn_host", spawn)
         monkeypatch.setattr(mobile, "list_projects", lambda: [{"path": project, "name": "p"}])
         try:
             async with mobile.listen("secret", 0) as server:
@@ -371,12 +379,12 @@ def test_an_untrusted_project_is_not_started(tmp_path, monkeypatch):
                 return b"login noise\n" + json.dumps(reply).encode() + b"\n", None
 
         async def execute(*args, **options):
-            assert options["cwd"] == str(tmp_path)
+            assert options["cwd"] == tmp_path
             return Process()
 
         monkeypatch.setattr(mobile.asyncio, "create_subprocess_exec", execute)
         with pytest.raises(mobile.StartError, match=expected):
-            asyncio.run(mobile._spawn_session(str(tmp_path)))
+            asyncio.run(mobile._spawn_host(tmp_path))
 
 
 def test_a_session_is_kept_until_an_hour_after_its_last_turn(tmp_path, host_dir, monkeypatch):
@@ -399,3 +407,223 @@ def test_a_session_is_kept_until_an_hour_after_its_last_turn(tmp_path, host_dir,
             await stop_host(host)
 
     asyncio.run(run())
+
+
+def test_a_phone_sees_and_changes_the_model(tmp_path, host_dir, monkeypatch):
+    models = [{"id": "function:other", "detail": "", "effort": False}]
+    monkeypatch.setattr(mobile, "list_models", lambda: models)
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        switched = []
+
+        async def switch(model, *, save=False):
+            if model == "function:broken":
+                raise ValueError("no such model")
+            switched.append((model, save))
+            host.controller.session_model.start_on(model)
+            host.push_state()
+
+        monkeypatch.setattr(host.controller.session_model, "switch", switch)
+        try:
+            async with mobile.listen("secret", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                headers = {"Authorization": "Bearer secret"}
+                async with connect(url, additional_headers=headers) as socket:
+                    listed = await receive(socket, "models")
+                    assert listed["models"] == models and "high" in listed["efforts"]
+                    await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
+                    now = await receive(socket, "model")
+                    assert (now["choice"], now["effort"]) == ("function:script", "")
+
+                    async def tune(**change) -> str:
+                        message = {"type": "tune", "session": "aaaa1111", "tag": "t", **change}
+                        await socket.send(json.dumps(message))
+                        return (await receive(socket, "done"))["error"]
+
+                    await socket.send(
+                        json.dumps({"type": "tune", "session": "aaaa1111", "tag": "t",
+                                    "model": "function:other"})
+                    )  # fmt: skip
+                    assert (await receive(socket, "model"))["model"] == "function:other"
+                    assert (await receive(socket, "done"))["error"] == ""
+                    assert "stays on function:other" in await tune(model="function:broken")
+                    assert "not a model" in await tune(model="x --save")
+                    assert "not a model" in await tune(effort="high; rm")
+                    # This model takes none.
+                    assert "Could not set the effort" in await tune(effort="high")
+                    assert switched == [("function:other", False)]
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_a_team_or_auto_is_the_choice_and_not_only_its_model():
+    state = {"model": "claude:m", "effort": "high"}
+    assert mobile.model_message(state) == {
+        "model": "claude:m", "choice": "claude:m", "effort": "high",
+    }  # fmt: skip
+    assert mobile.model_message({**state, "auto": {"model": "m"}})["choice"] == "auto"
+    assert mobile.model_message({**state, "team": {"name": "a"}})["choice"] == "team:a"
+    assert mobile.model_message({**state, "effort": "n/a"})["effort"] == ""
+
+
+def saved_session(tmp_path, **changes) -> SavedSession:
+    saved = SavedSession.create("claude:m", tmp_path, tmp_path / "sessions")
+    for name, value in changes.items():
+        setattr(saved.info, name, value)
+    saved.close()
+    saved.directory.mkdir(exist_ok=True)  # One with nothing in it goes as it closes.
+    write_info(saved.directory, saved.info)
+    return saved
+
+
+def test_sessions_are_listed_in_the_groups_of_the_status_view(tmp_path, host_dir):
+    recent, old = now(), "2020-01-01T00:00:00+00:00"
+    saved = {
+        name: saved_session(tmp_path, title=name, turns=2, **changes)
+        for name, changes in {
+            "read": {"status": "complete", "updated": recent},
+            "failed": {"status": "failed", "updated": recent},
+            "cut off": {"status": "running", "updated": recent},
+            "failed long ago": {"status": "failed", "updated": old},
+            "archived": {"status": "complete", "updated": recent, "archived_at": recent},
+            "finished alone": {"status": "complete", "updated": recent},
+            "asked": {"status": "complete", "updated": recent},
+        }.items()
+    }
+    saved_session(tmp_path)  # Nothing was ever sent in it.
+    alone = saved["finished alone"].info.id
+    remember_stopped(HostEntry("cccc3333", 1, "m", str(tmp_path), session_id=alone, unseen=True))
+    (saved["asked"].directory / "attention.json").write_text(
+        json.dumps({"session_id": saved["asked"].info.id, "kind": "question", "message": "?"})
+    )
+    index = mobile.SessionIndex()
+    rows = {row["title"]: row for row in index.rows()}
+    assert {title: (row["group"], row["state"]) for title, row in rows.items()} == {
+        "read": ("read", "idle"),
+        "failed": ("needs", "failed"),
+        "cut off": ("needs", "failed"),
+        "failed long ago": ("read", "failed"),
+        "finished alone": ("unread", "idle"),
+        "asked": ("needs", "waiting"),
+    }
+    assert rows["read"]["mark"] == "2:complete" and rows["read"]["host"] == ""
+    # A changed one is read again.
+    saved["read"].info.turns = 3
+    write_info(saved["read"].directory, saved["read"].info)
+    assert {row["title"]: row for row in index.rows()}["read"]["mark"] == "3:complete"
+    assert index.find("../../etc").info is None
+
+
+def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host_dir, monkeypatch):
+    async def run():
+        first = await start_host("bbbb2222", tmp_path, Script())
+        await request_host(first.entry, "send", "hi", "steering")
+        await until(lambda: first.entry.turns == 1 and first.idle())
+        identity, host = first.entry.session_id, None
+        await stop_host(first)
+        first.controller.runtime.session.close()
+
+        async def spawn(folder, *options) -> dict:
+            nonlocal host
+            assert options == ("--continue", identity) and folder == tmp_path and host is None
+            await asyncio.sleep(0.2)
+            again = SavedSession.open(identity, tmp_path / "sessions", tmp_path)
+            host = await start_host("aaaa1111", tmp_path, Script(), again)
+            return {"id": "aaaa1111", "pid": os.getpid(), "log": ""}
+
+        monkeypatch.setattr(mobile, "_spawn_host", spawn)
+        try:
+            async with mobile.listen("secret", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                headers = {"Authorization": "Bearer secret"}
+                async with connect(url, additional_headers=headers) as socket:
+                    [row] = (await receive(socket, "sessions"))["sessions"]
+                    assert (row["id"], row["host"], row["state"]) == (identity, "", "idle")
+                    await socket.send(json.dumps({"type": "open", "session": identity}))
+                    rows = (await receive(socket, "transcript"))["rows"]
+                    assert rows[0]["text"] == "hi" and len(rows) > 1
+                    assert (await receive(socket, "model"))["choice"] == "function:script"
+                    # Only looking at it starts nothing.
+                    assert host is None
+                    message = {"type": "send", "session": identity, "tag": "t", "text": "hang on"}
+                    await socket.send(json.dumps(message))
+                    started = answered = False
+                    async with asyncio.timeout(10):
+                        while not (started and answered):
+                            seen = json.loads(await socket.recv())
+                            assert seen.get("error", "") == ""
+                            assert seen.get("session", identity) == identity
+                            started = started or seen.get("working", False)
+                            answered = answered or seen["type"] == "done"
+                    await request_host(host.entry, "cancel")
+                    # `/new` on the Mac: the phone goes on showing the session it opened.
+                    await until(lambda: not host.busy_with())
+                    monkeypatch.setattr(host, "push_state", lambda: None)
+                    host.update(session_id="another")
+                    assert (await receive(socket, "transcript"))["rows"][0]["text"] == "hi"
+        finally:
+            if host is not None:
+                await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_a_message_to_a_stopped_session_is_sent_once_though_the_phone_goes_away(
+    tmp_path, host_dir, monkeypatch
+):
+    saved = saved_session(tmp_path, title="old", turns=1, status="complete")
+    resumed, sent = [], []
+
+    async def resume(found):
+        resumed.append(found.info.id)
+        await asyncio.sleep(0.3)
+        return HostEntry("aaaa1111", os.getpid(), "m", str(tmp_path), session_id=found.info.id)
+
+    async def request(entry, method, *args, **options):
+        return {}
+
+    async def send(entry, text):
+        sent.append(text)
+
+    monkeypatch.setattr(mobile, "resume_session", resume)
+    monkeypatch.setattr("pcode.remote.request_host", request)
+    monkeypatch.setattr("pcode.gateway.send_nowait", send)
+
+    async def run():
+        async with mobile.listen("secret", 0) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            headers = {"Authorization": "Bearer secret"}
+            for text in ("one", "two"):
+                async with connect(url, additional_headers=headers) as socket:
+                    message = {"type": "send", "session": saved.info.id, "tag": "t", "text": text}
+                    await socket.send(json.dumps(message))
+                    await receive(socket, "models")
+            await until(lambda: sorted(sent) == ["one", "two"])
+        assert resumed == [saved.info.id]
+
+    monkeypatch.setattr(mobile, "list_models", lambda: [])
+    asyncio.run(run())
+
+
+def test_a_copy_of_a_session_opened_elsewhere_is_not_written_to(tmp_path, host_dir, monkeypatch):
+    saved = saved_session(tmp_path, title="old", turns=1, status="complete")
+    stopped = []
+
+    async def spawn(folder, *options):
+        return {}
+
+    async def started(spawned):
+        return HostEntry("aaaa1111", 1, "m", str(tmp_path), session_id="a-copy"), ""
+
+    async def stop(entry):
+        stopped.append(entry.id)
+
+    monkeypatch.setattr(mobile, "_spawn_host", spawn)
+    monkeypatch.setattr(mobile, "_started", started)
+    monkeypatch.setattr("pcode.remote.stop_entry", stop)
+    with pytest.raises(mobile.StartError, match="just opened"):
+        asyncio.run(mobile.resume_session(mobile.Found(info=saved.info)))
+    assert stopped == ["aaaa1111"]

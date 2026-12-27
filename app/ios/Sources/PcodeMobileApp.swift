@@ -4,6 +4,9 @@ import SwiftUI
 struct PcodeMobileApp: App {
     @State private var gateway = Gateway()
     @State private var store = ServerStore.launched()
+    /// One a scanned code asks to add, until the user agrees: any app or page can open a link.
+    @State private var offered: Server?
+    @State private var saveFailed = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -16,6 +19,18 @@ struct PcodeMobileApp: App {
                     ConnectView()
                 }
             }
+            .onOpenURL { offered = Server(link: $0) }
+            .alert(
+                "Connect to \(offered?.name ?? "")?",
+                isPresented: Binding { offered != nil } set: { if !$0 { offered = nil } },
+                presenting: offered
+            ) { server in
+                Button("Connect") { saveFailed = !store.add(server) }
+                Button("Cancel", role: .cancel) {}
+            } message: { server in
+                Text("At \(server.url.host() ?? ""). Only connect to a computer of your own.")
+            }
+            .alert("Couldn't save the token in the keychain", isPresented: $saveFailed) {}
             .environment(gateway)
             .environment(store)
             .onChange(of: store.selected, initial: true) {
@@ -62,7 +77,10 @@ struct ConnectView: View {
                         .textInputAutocapitalization(.never)
                 } footer: {
                     Text("""
-                        Run `pcode mobile` on the computer. It says where the token is. The address \
+                        The easy way: on your Mac, open Pcode's Settings, then Phone, and point \
+                        this phone's camera at the code there.
+
+                        By hand: run `pcode mobile` on the computer. It says where the token is. The address \
                         is the computer's name in Tailscale, like `ws://my-mac.example.ts.net:8790`.
                         """)
                 }

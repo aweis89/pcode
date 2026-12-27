@@ -26,6 +26,20 @@ struct Server: Equatable, Identifiable {
     }
 }
 
+extension Server {
+    /// What Pcode.app's QR code holds: `pcode://connect?name=…&url=…&token=…`.
+    init?(link: URL) {
+        guard link.scheme == "pcode", link.host() == "connect",
+              let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems
+        else { return nil }
+        // `+` is a space in what pcode writes, which URLComponents leaves alone.
+        func value(_ name: String) -> String {
+            items.first { $0.name == name }?.value?.replacingOccurrences(of: "+", with: " ") ?? ""
+        }
+        self.init(name: value("name"), address: value("url"), token: value("token"))
+    }
+}
+
 /// The computers this phone knows, and the one it is connected to. Names and addresses
 /// are preferences; tokens are in the keychain.
 @MainActor @Observable

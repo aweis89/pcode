@@ -1,6 +1,6 @@
 import Foundation
 
-/// A running session, as `pcode mobile` lists it (`src/pcode/mobile.py`).
+/// A session, as `pcode mobile` lists it (`src/pcode/mobile_sessions.py`).
 struct Session: Decodable, Identifiable, Hashable {
     let id: String
     let title: String
@@ -9,10 +9,31 @@ struct Session: Decodable, Identifiable, Hashable {
     let state: String
     let unseen: Bool
     let updated: Double
+    /// Its running host, the name it was opened by if it was new then. Empty when stopped.
+    var host: String?
+    /// `needs`, `unread`, `running` or `read`. Nil from a pcode that lists running ones only.
+    var group: String?
+    /// Changes with each turn, so it says which one this phone has seen.
+    var mark: String?
 
+    func isNamed(_ name: String) -> Bool { id == name || host == name }
     /// The model without its provider: `claude:claude-opus` is `claude-opus`.
     var shortModel: String { model.split(separator: ":").last.map(String.init) ?? model }
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
+}
+
+/// A section of the session list, in the order they are shown: what the Mac's Status view has.
+enum SessionGroup: CaseIterable {
+    case needs, unread, running, read
+
+    var title: String {
+        switch self {
+        case .needs: "Needs You"
+        case .unread: "Unread"
+        case .running: "Running"
+        case .read: "Read"
+        }
+    }
 }
 
 /// A folder on the Mac where a session can start.
@@ -21,6 +42,15 @@ struct Project: Decodable, Identifiable, Hashable {
     let name: String
 
     var id: String { path }
+}
+
+/// What a session can run on: a model, `auto` or `team:NAME`.
+struct Model: Decodable, Identifiable, Hashable {
+    let id: String
+    /// What Auto or a team stands for.
+    let detail: String
+    /// Whether it takes an effort.
+    let effort: Bool
 }
 
 /// One row of a conversation. A row sent again with the same `id` replaces the first.
@@ -38,6 +68,8 @@ enum ServerMessage: Decodable, Equatable {
     case hello(version: Int)
     case sessions([Session])
     case projects([Project])
+    case models([Model], efforts: [String])
+    case model(session: String, choice: ModelChoice)
     case transcript(session: String, rows: [Row], truncated: Bool)
     case rows(session: String, rows: [Row])
     case status(session: String, working: Bool, queued: [String])
@@ -49,6 +81,7 @@ enum ServerMessage: Decodable, Equatable {
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
+        case models, efforts, choice, effort
     }
 
     init(from decoder: Decoder) throws {
@@ -60,6 +93,16 @@ enum ServerMessage: Decodable, Equatable {
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
         case "projects":
             self = .projects(try values.decode([Project].self, forKey: .projects))
+        case "models":
+            self = .models(
+                try values.decode([Model].self, forKey: .models),
+                efforts: try values.decode([String].self, forKey: .efforts))
+        case "model":
+            self = .model(
+                session: try values.decode(String.self, forKey: .session),
+                choice: ModelChoice(
+                    model: try values.decode(String.self, forKey: .choice),
+                    effort: try values.decode(String.self, forKey: .effort)))
         case "transcript":
             self = .transcript(
                 session: try values.decode(String.self, forKey: .session),
@@ -98,6 +141,8 @@ struct Transcript: Equatable {
     private(set) var isWorking = false
     /// Messages sent but not yet seen by the model.
     private(set) var queued: [String] = []
+    /// Nil until the Mac says, and with a pcode too old to.
+    private(set) var choice: ModelChoice?
     /// Why it stopped updating, once it has.
     private(set) var ended: String?
 
@@ -122,6 +167,8 @@ struct Transcript: Equatable {
         case .status(session, let working, let queued):
             isWorking = working
             self.queued = queued
+        case .model(session, let choice):
+            self.choice = choice
         case .ended(session, let message):
             ended = message
             isWorking = false

@@ -6,18 +6,21 @@ struct Composer: View {
     let isWorking: Bool
     /// Nothing can be sent any more, but what was typed stays to be copied.
     let hasEnded: Bool
+    /// What it runs on, once known.
+    let choice: ModelChoice?
+    @Binding var isPicking: Bool
 
     @Environment(Gateway.self) private var gateway
     @State private var isSending = false
 
     private var problem: String? {
-        get { gateway.problems[session] }
-        nonmutating set { gateway.problems[session] = newValue }
+        get { gateway.problems[gateway.key(session)] }
+        nonmutating set { gateway.problems[gateway.key(session)] = newValue }
     }
 
     private var draft: String {
-        get { gateway.drafts[session] ?? "" }
-        nonmutating set { gateway.drafts[session] = newValue }
+        get { gateway.drafts[gateway.key(session)] ?? "" }
+        nonmutating set { gateway.drafts[gateway.key(session)] = newValue }
     }
 
     private var isEmpty: Bool {
@@ -31,25 +34,37 @@ struct Composer: View {
                     .font(.footnote)
                     .foregroundStyle(.red)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: Binding { draft } set: { draft = $0 }, axis: .vertical)
+            VStack(alignment: .leading, spacing: 10) {
+                TextField(
+                    isWorking ? "Add to this turn" : "Message",
+                    text: Binding { draft } set: { draft = $0 }, axis: .vertical)
                     .font(.body)
-                    .lineLimit(1...6)
+                    .lineLimit(1...8)
                     .accessibilityIdentifier("message")
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 20))
-                if isWorking {
-                    Button("Stop", systemImage: "stop.circle.fill") {
-                        Task { problem = await gateway.stop(session) }
+                HStack(spacing: 10) {
+                    if let choice, !hasEnded {
+                        ModelPill(choice: choice, isPicking: $isPicking)
                     }
-                    .tint(.red)
+                    Spacer(minLength: 0)
+                    // On the buttons alone: the pill's sheet would inherit the font too.
+                    Group {
+                        if isWorking {
+                            Button("Stop", systemImage: "stop.circle.fill") {
+                                Task { problem = await gateway.stop(session) }
+                            }
+                            .tint(.red)
+                        }
+                        Button("Send", systemImage: "arrow.up.circle.fill", action: send)
+                            .disabled(isEmpty || isSending || hasEnded)
+                    }
+                    .labelStyle(.iconOnly)
+                    .font(.title)
                 }
-                Button("Send", systemImage: "arrow.up.circle.fill", action: send)
-                    .disabled(isEmpty || isSending || hasEnded)
             }
-            .labelStyle(.iconOnly)
-            .font(.title)
+            .padding(.leading, 14)
+            .padding([.trailing, .bottom], 8)
+            .padding(.top, 12)
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 22))
         }
         .padding(.horizontal)
         .padding(.vertical, 8)

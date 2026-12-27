@@ -4,6 +4,7 @@ struct SessionListView: View {
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
     @State private var path: [String] = []
+    @State private var search = ""
     @State private var isStarting = false
     @State private var isAdding = false
 
@@ -15,19 +16,29 @@ struct SessionListView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                Section(store.selected?.name ?? "") {
-                    ForEach(gateway.sessions) { session in
-                        NavigationLink(value: session.id) { SessionRow(session: session) }
+                ForEach(SessionGroup.allCases, id: \.self) { group in
+                    let sessions = sessions(in: group)
+                    if !sessions.isEmpty {
+                        Section(group.title) {
+                            ForEach(sessions) { session in
+                                NavigationLink(value: session.id) {
+                                    SessionRow(session: session, group: group)
+                                }
+                                .accessibilityIdentifier("session")
+                            }
+                        }
                     }
                 }
-                .textCase(nil)
             }
+            .searchable(
+                text: $search, placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: "Title or project")
             .overlay {
                 if gateway.sessions.isEmpty {
                     switch gateway.status {
                     case .connected:
                         ContentUnavailableView(
-                            "No sessions running", systemImage: "terminal",
+                            "No sessions yet", systemImage: "terminal",
                             description: Text(gateway.projects.isEmpty
                                 ? "Start one in pcode on your Mac." : "Start one with the pencil above."))
                     case .connecting, .disconnected:
@@ -37,7 +48,8 @@ struct SessionListView: View {
                     }
                 }
             }
-            .navigationTitle("Sessions")
+            // Which computer, once there is more than one it could be.
+            .navigationTitle(store.servers.count > 1 ? store.selected?.name ?? "" : "Sessions")
             .navigationDestination(for: String.self) { TranscriptView(session: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { computers }
@@ -64,6 +76,14 @@ struct SessionListView: View {
         #endif
     }
 
+    private func sessions(in group: SessionGroup) -> [Session] {
+        gateway.sessions.filter { session in
+            gateway.group(of: session) == group
+                && (search.isEmpty || session.title.localizedCaseInsensitiveContains(search)
+                    || session.project.localizedCaseInsensitiveContains(search))
+        }
+    }
+
     /// The computers this phone knows, to switch between.
     private var computers: some View {
         Menu {
@@ -88,10 +108,11 @@ struct SessionListView: View {
 
 private struct SessionRow: View {
     let session: Session
+    let group: SessionGroup
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            StateDot(state: session.state, unseen: session.unseen)
+            StateMark(group: group, hasFailed: session.state == "failed")
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.title).lineLimit(2)
                 HStack(spacing: 4) {
@@ -111,32 +132,39 @@ private struct SessionRow: View {
     }
 }
 
-private struct StateDot: View {
-    let state: String
-    let unseen: Bool
+private struct StateMark: View {
+    let group: SessionGroup
+    let hasFailed: Bool
 
     var body: some View {
-        Image(systemName: state == "waiting" ? "exclamationmark.circle.fill" : "circle.fill")
-            .font(.system(size: state == "waiting" ? 13 : 9))
+        Image(systemName: symbol)
+            .font(.system(size: group == .needs ? 13 : 9))
             .foregroundStyle(color)
-            .symbolEffect(.pulse, isActive: state == "working")
+            .symbolEffect(.pulse, isActive: group == .running)
             .frame(width: 14)
             .accessibilityLabel(label)
     }
 
+    private var symbol: String {
+        guard group == .needs else { return "circle.fill" }
+        return hasFailed ? "xmark.circle.fill" : "exclamationmark.circle.fill"
+    }
+
     private var color: Color {
-        switch state {
-        case "waiting": .orange
-        case "working", "starting": .green
-        default: unseen ? .blue : Color(.systemGray4)
+        switch group {
+        case .needs: hasFailed ? .red : .orange
+        case .unread: .blue
+        case .running: .green
+        case .read: .clear
         }
     }
 
     private var label: String {
-        switch state {
-        case "waiting": "Waiting for you"
-        case "working", "starting": "Working"
-        default: unseen ? "Finished, not read" : "Idle"
+        switch group {
+        case .needs: hasFailed ? "Failed" : "Waiting for you"
+        case .unread: "Finished, not read"
+        case .running: "Working"
+        case .read: "Read"
         }
     }
 }

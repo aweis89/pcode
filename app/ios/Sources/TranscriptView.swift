@@ -4,6 +4,7 @@ struct TranscriptView: View {
     let session: String
 
     @Environment(Gateway.self) private var gateway
+    @State private var isPicking = false
 
     private var transcript: Transcript? {
         gateway.transcript?.session == session ? gateway.transcript : nil
@@ -52,11 +53,17 @@ struct TranscriptView: View {
             if let transcript, transcript.isLoaded {
                 Composer(
                     session: session, isWorking: transcript.isWorking,
-                    hasEnded: transcript.ended != nil)
+                    hasEnded: transcript.ended != nil, choice: transcript.choice,
+                    isPicking: $isPicking)
             }
         }
-        .navigationTitle(gateway.sessions.first { $0.id == session }?.title ?? "Session")
+        .navigationTitle(gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
+        .modelPicker(isPresented: $isPicking, choice: transcript?.choice ?? ModelChoice()) { new in
+            // Only what differs: naming the model again would drop a team it came from.
+            await gateway.tune(session, to: ModelChoice(
+                model: new.model == transcript?.choice?.model ? "" : new.model, effort: new.effort))
+        }
         .onAppear { gateway.open(session) }
         .onDisappear { gateway.close(session) }
     }

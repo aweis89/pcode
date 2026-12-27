@@ -124,6 +124,14 @@ Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the 
 
 **Settings > Browser** chooses the [browser](browser.md#choose-the-browser) you share with the agent.
 
+## Phone
+
+**Settings > Phone** lets the Pcode iPhone app follow your sessions, message them and start new ones. Turn on **Phone access** and it keeps working in the background, also after you restart your Mac. A short checklist says what is missing, such as Tailscale being off.
+
+Click **Show QR Code** and point your iPhone's camera at it to connect. Whoever has a connected phone can run commands on your Mac, so keep the code to yourself. If you lose a phone, **Reset Access** disconnects all of them until they scan a new code.
+
+The iPhone app isn't in the App Store yet; for now you [build it from source](https://github.com/aweis89/pcode/blob/master/dev/ios.md).
+
 ## Language Servers
 
 **Settings > Language Servers** configures the six built-in language servers (**Python**, **TypeScript/JavaScript**, **Go**, **Rust**, **Swift**, and **C/C++/Objective-C**) powering `⌘`-click go to definition and symbol completions in the [Files](files.md) editor.

@@ -305,6 +305,15 @@ enum SettingsSearch {
                 Entry(.profiles, "profiles.env", "Environment & secrets", in: "Environment & Secrets",
                       ["environment variables", "env", "api key", "token", "secret", "credentials"]),
             ]
+        case .phone:
+            return [
+                Entry(.phone, "phone.access", "Phone access", in: nil,
+                      ["iphone", "mobile", "remote", "tailscale", "background"]),
+                Entry(.phone, "phone.connect", "Connect a phone", in: "Connect",
+                      ["qr code", "pair", "scan", "iphone", "token"]),
+                Entry(.phone, "phone.reset", "Disconnect every phone", in: nil,
+                      ["reset", "revoke", "token", "lost phone"]),
+            ]
         case .memory:
             return [
                 Entry(.memory, "memory.saving", "When agents save", in: "Saving",
@@ -390,6 +399,7 @@ extension SettingsPane {
         case .browser: ["chrome", "edge", "chromium", "web", "live browser"]
         case .extensions: ["plugins", "add-ons", "pages", "sidebar"]
         case .notifications: ["alerts", "banners", "sounds", "badge"]
+        case .phone: ["iphone", "mobile", "ios", "remote", "tailscale", "qr code"]
         case .languageServers: ["lsp", "completions", "go to definition"]
         }
     }

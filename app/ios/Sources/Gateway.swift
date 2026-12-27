@@ -24,11 +24,17 @@ final class Gateway {
     private(set) var sessions: [Session] = []
     /// Where a session can start. Empty for a pcode too old to start one from here.
     private(set) var projects: [Project] = []
+    /// What sessions can run on, and at which efforts.
+    private(set) var models: [Model] = []
+    private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
     /// Why the last message or stop failed, by session.
     var problems: [String: String] = [:]
+
+    /// The turn last seen on this phone (`Session.mark`), by session.
+    private var seen = UserDefaults.standard.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
 
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
@@ -62,12 +68,40 @@ final class Gateway {
         disconnect()
         sessions = []
         projects = []
+        models = []
         transcript = nil
     }
 
     func open(_ session: String) {
         if transcript?.session != session { transcript = Transcript(session: session) }
+        markRead(session)
         send(["type": "open", "session": session])
+    }
+
+    /// Which section `session` is in, given what was read here.
+    func group(of session: Session) -> SessionGroup {
+        let isSeen = session.mark != nil && seen[session.id] == session.mark
+        switch session.group {
+        case "needs": return session.state == "failed" && isSeen ? .read : .needs
+        case "running": return .running
+        case "unread": return isSeen ? .read : .unread
+        case "read": return .read
+        default:
+            if session.state == "waiting" { return .needs }
+            if session.state == "working" || session.state == "starting" { return .running }
+            return session.unseen ? .unread : .read
+        }
+    }
+
+    /// What `drafts` and `problems` know the session named `name` by.
+    func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
+
+    private func markRead(_ name: String) {
+        guard let session = sessions.first(where: { $0.isNamed(name) }), let mark = session.mark,
+              seen[session.id] != mark else { return }
+        seen[session.id] = mark
+        if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
+        UserDefaults.standard.set(seen, forKey: "seenTurns")
     }
 
     func close(_ session: String) {
@@ -87,9 +121,20 @@ final class Gateway {
         await request(["type": "stop", "session": session]).error
     }
 
+    /// Change what `session` runs on, from its next request. Empty parts stay as they
+    /// are. Nil once done, else why not.
+    func tune(_ session: String, to choice: ModelChoice) async -> String? {
+        await request([
+            "type": "tune", "session": session, "model": choice.model, "effort": choice.effort,
+        ]).error
+    }
+
     /// Start a session in `project` with its first message.
-    func start(_ text: String, in project: String) async -> Reply {
-        await request(["type": "start", "project": project, "text": text])
+    func start(_ text: String, in project: String, on choice: ModelChoice) async -> Reply {
+        await request([
+            "type": "start", "project": project, "text": text,
+            "model": choice.model, "effort": choice.effort,
+        ])
     }
 
     private func request(_ message: [String: String]) async -> Reply {
@@ -151,8 +196,20 @@ final class Gateway {
             if let session = transcript?.session { open(session) }
         case .sessions(let sessions):
             self.sessions = sessions
+            // One opened as it started went by its host, and now has an ID of its own.
+            for session in sessions {
+                guard let host = session.host, host != session.id else { continue }
+                if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
+                if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
+            }
+            // Read as it arrives, while it is on screen.
+            if let open = transcript?.session { markRead(open) }
         case .projects(let projects):
             self.projects = projects
+        case .models(let models, let efforts):
+            // Weakest first, after the model's own.
+            self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
+            self.models = models
         case .done(let tag, let error, let session):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
