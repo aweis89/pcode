@@ -288,11 +288,7 @@ def test_a_failed_import_leaves_no_session(claude, project, tmp_path, monkeypatc
 
 
 class Runtime:
-    """What `OutsideSessions` uses of `AgentRuntime`, with its real way of adding turns."""
-
-    from pcode.live import AgentRuntime
-
-    add_outside_turns = AgentRuntime.add_outside_turns
+    """What `OutsideSessions` uses of `AgentRuntime`."""
 
     def __init__(self, session):
         self.session, self.turns, self.recovery_blocked = session, session.info.turns, None

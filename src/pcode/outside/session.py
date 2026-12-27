@@ -22,10 +22,11 @@ from pcode.outside.readers import (
     newer_turns,
     session_file,
 )
-from pcode.outside.store import link
+from pcode.outside.store import link, write_turns
 
 if TYPE_CHECKING:
     from pcode.controller import SessionController
+    from pcode.outside.turns import Turn
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ class OutsideSessions:
         if self.controller.activity.busy or self.controller.activity.queued_prompts:
             raise ValueError(f"{name} is unavailable while working. Cancel or wait, then retry.")
 
-    async def _newer(self) -> list:
+    async def _newer(self) -> list[Turn]:
         shared = self.link
         assert shared is not None
         return await newer_turns(
@@ -116,9 +117,7 @@ class OutsideSessions:
             if not turns:
                 controller.view.flash(f"Nothing new in {label}.")
                 return
-            last, branched = await controller.runtime.add_outside_turns(
-                turns, label=label, after=shared["node"]
-            )
+            last, branched = await self._add(turns, label, shared["node"])
             saved = self.saved
             saved.info.outside = link(
                 shared["tool"], shared["id"], turns[-1].key, last, imported=shared["imported"]
@@ -132,6 +131,24 @@ class OutsideSessions:
             )
         else:
             controller.view.note(f"Added {turn_count(len(turns))} from {label}.")
+
+    async def _add(self, turns: list[Turn], label: str, after: str | None) -> tuple[str, bool]:
+        """Add turns after our turn `after`; the last one's ID.
+
+        If the conversation has moved on since, they become a branch and it stays
+        where it was, which the second value says.
+        """
+        runtime = self.controller.runtime
+        if runtime.recovery_blocked:
+            raise ValueError(runtime.recovery_blocked)
+        session, tip = runtime.session, runtime.tree.active
+        history = await session.history_at(after)
+        last = await write_turns(session, turns, label=label, parent=after, history=history)
+        runtime.turns += len(turns)
+        session.info.turns = runtime.turns
+        branched = tip != after
+        await runtime.navigate(tip if branched else last)
+        return last, branched
 
     async def open_in_claude(self) -> dict[str, str]:
         """Fork this conversation for Claude Code: the command that opens it, and where."""

@@ -211,6 +211,12 @@ class SessionPickers:
                 )
         await self.actions.open_saved_session(identity, self.actions.active_session_id())
 
+    async def offer_after(self, starting: Awaitable[None]) -> None:
+        """Start a new session, then offer other tools' sessions if the project is new here."""
+        await starting
+        if self.controller.model and self.controller.startup_error is None:
+            await self.offer_outside_sessions()
+
     async def offer_outside_sessions(self) -> None:
         """In a project new to pcode, say that other tools have sessions to continue."""
         from pcode.outside.store import offer_for_new_project

@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import warnings
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
@@ -87,7 +87,6 @@ from pcode.openai_region import DEFAULT_HOST as OPENAI_DEFAULT_HOST
 from pcode.openai_region import follow as follow_region
 from pcode.openai_region import track
 from pcode.openai_region import wrong_host as wrong_openai_host
-from pcode.outside.turns import Turn
 from pcode.plan_preview import StreamingPlanPreview
 from pcode.planning import SizedPlanItem
 from pcode.preferences import SETTINGS, load_preferences, parse_token_count
@@ -659,27 +658,6 @@ class AgentRuntime:
         if ag_model is not None:
             ag_model.sync_history(history)
         return draft
-
-    async def add_outside_turns(
-        self, turns: Sequence[Turn], *, label: str, after: str | None
-    ) -> tuple[str, bool]:
-        """Add turns made in another tool after our turn `after`; the last one's ID.
-
-        If the conversation has moved on since, they become a branch and it stays
-        where it was, which the second value says.
-        """
-        from pcode.outside.store import write_turns
-
-        if self.recovery_blocked:
-            raise SessionError(self.recovery_blocked)
-        session, tip = self.session, self.tree.active
-        history = await session.history_at(after)
-        last = await write_turns(session, turns, label=label, parent=after, history=history)
-        self.turns += len(turns)
-        session.info.turns = self.turns
-        branched = tip != after
-        await self.navigate(tip if branched else last)
-        return last, branched
 
     def aside_context(self) -> list[ModelMessage]:
         """The newest context a side question can be asked against.

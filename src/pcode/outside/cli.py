@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from pcode.outside.readers import LABELS
-from pcode.outside.store import Listed, find, import_session
+from pcode.outside.store import Listed, find, import_session, offer_for_new_project
 
 
 def describe(item: Listed) -> dict:
@@ -56,6 +56,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("-C", dest="workspace", type=Path, default=Path.cwd(), metavar="DIR")
     parser.add_argument("-m", "--model", default="", help="model to continue with")
     parser.add_argument("--json", action="store_true", help="one JSON object, for scripts")
+    # Pcode.app's offer in a project new to pcode (`offer_for_new_project`).
+    parser.add_argument("--offer", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--session-dir", type=Path, help=argparse.SUPPRESS)
     return parser
 
@@ -71,6 +73,10 @@ def main(argv: list[str]) -> int:
                 print(json.dumps({"id": identity}))
             else:
                 print(f"Imported. Continue with: pcode --continue {identity}")
+            return 0
+        if args.offer:
+            found = asyncio.run(offer_for_new_project(workspace, args.session_dir))
+            print(json.dumps({"offer": found}))
             return 0
         listing = asyncio.run(find(workspace, args.session_dir, args.tool))
     except (ValueError, OSError) as error:

@@ -422,6 +422,9 @@ struct CommandCatalog: Equatable, Sendable {
             "/switch", "Search sessions by title or content, or open an ID",
             aliases: ["/resume", "/attach"], freeArguments: true, group: "Session", handling: .native),
         SlashCommand(
+            "/import", "Continue a Claude Code, Antigravity, Grok or Codex chat",
+            group: "Session", handling: .native),
+        SlashCommand(
             "/todo", "Add a backlog task, or browse and start project tasks",
             freeArguments: true, group: "Session", handling: .native),
         SlashCommand(

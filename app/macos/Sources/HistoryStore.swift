@@ -153,12 +153,12 @@ final class HistoryStore: ObservableObject {
     }
 
     /// The saved sessions have been read at least once.
-    private(set) var hasLoaded = false
+    @Published private(set) var hasLoaded = false
 
     /// Take a load's index, assigning only what changed. `publish` re-slices it, once
     /// the caller has reconciled what else the load affects.
     func accept(_ load: Load) {
-        hasLoaded = true
+        if !hasLoaded { hasLoaded = true }
         if load.listed != allHistory { allHistory = load.listed }
         if load.archived != archivedHistory { archivedHistory = load.archived }
         hostedAtLastLoad = load.hosted

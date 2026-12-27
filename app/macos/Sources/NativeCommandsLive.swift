@@ -177,6 +177,12 @@ extension NativeCommands {
                 return
             }
             MainActor.assumeIsolated { workspace.beginSessionSearch() }
+        case .openImported(let id):
+            workspace?.openImportedSession(id)
+        case .runInTerminal(let command, let directory):
+            workspace?.newTerminalTab(
+                directory: directory, projectPath: pane.flatMap { workspace?.projectPath(for: $0) },
+                reveal: true, input: command + "\n")
         case .newSession(let prompt):
             guard let workspace else { return }
             if session.isConductor || workspace.conductorPane?.composer === session {
