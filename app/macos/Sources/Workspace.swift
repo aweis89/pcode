@@ -1487,6 +1487,11 @@ final class Workspace: ObservableObject {
             done, sessionID: id, needsAction: reviewItems[id]?.snapshot.status.needsAction == true)
     }
 
+    /// To Do's Mark All Done. A session that started running or asked something since is left alone.
+    func markAllDone(_ rows: [SidebarRow]) {
+        for row in rows where sidebarList.marksDoneWithAll(row) { setDone(true, row: row) }
+    }
+
     func effectiveSidebarWidth(in totalWidth: CGFloat) -> CGFloat {
         SidebarLayout.clampedWidth(sidebarWidth, totalWidth: totalWidth)
     }

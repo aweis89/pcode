@@ -80,6 +80,13 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
         }
     }
 
+    /// Whether the section after `kind` starts with a line that has buttons, not a bare divider.
+    private func nextHasEdge(after kind: SidebarFlatSectionKind, finishable: [SidebarRow]) -> Bool {
+        guard let index = sections.firstIndex(where: { $0.kind == kind }),
+              let next = sections.dropFirst(index + 1).first else { return false }
+        return fold(next.kind) != nil || (next.kind == .todo && !finishable.isEmpty)
+    }
+
     private func rowKeys(in kind: SidebarFlatSectionKind) -> Set<String> {
         Set(sections.first { $0.kind == kind }?.entries.map { $0.row.key } ?? [])
     }
@@ -132,6 +139,7 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
         let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo)]
         let titleDetails = SidebarTitleDetail.details(
             sections.flatMap { $0.entries }, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
+        let finishable = sections.first { $0.kind == .todo }?.entries.map(\.row).filter(list.marksDoneWithAll) ?? []
         VStack(alignment: .leading, spacing: 6) {
             ForEach(sections, id: \.kind) { section in
                 let olderCount = section.kind.pagesHistory ? list.olderCount : 0
@@ -151,11 +159,18 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                         selected: { $0.row.key == selectedKey }
                     )
                 // A line is enough: each row's icon already says why it is there.
-                if fold == nil, section.kind != sections.first?.kind {
+                if section.kind == .todo, !finishable.isEmpty {
+                    MarkAllDoneEdge(workspace: workspace, rows: finishable)
+                } else if fold == nil, section.kind != sections.first?.kind {
                     Divider().padding(.horizontal, 8)
                 }
                 VStack(alignment: .leading, spacing: fold == nil ? 2 : 0) {
-                    if let fold { edge(section, collapsed: fold) }
+                    if let fold {
+                        edge(section, collapsed: fold)
+                            // Folded groups stack like rows, close to the next group's line. A plain
+                            // divider has no height of its own to keep it clear.
+                            .padding(.bottom, visible.isEmpty && nextHasEdge(after: section.kind, finishable: finishable) ? -6 : 0)
+                    }
                     if section.kind == .todo && section.entries.isEmpty {
                         Text("Nothing to do")
                             .font(.system(size: 12))
@@ -237,5 +252,62 @@ struct CrossFolderRowsView<RowMenu: View>: View {
                 .equatable()
             }
         }
+    }
+}
+
+/// The line above To Do's list, ending in a button that marks its sessions done. It sits over
+/// the rows' own Done buttons.
+private struct MarkAllDoneEdge: View {
+    let workspace: Workspace
+    let rows: [SidebarRow]
+    @State private var hovering = false
+    /// What the dialog asked about: rows that arrive while it is open weren't agreed to.
+    @State private var asking: [SidebarRow] = []
+    @State private var showing = false
+
+    private static func sessions(_ count: Int) -> String { count == 1 ? "1 session" : "\(count) sessions" }
+
+    private var message: String {
+        let facts = workspace.rowFacts
+        let unread = asking.count(where: facts.isUnread)
+        let read = unread == 0 ? "" : ", and \(unread) unread \(unread == 1 ? "reply is" : "replies are") marked as read"
+        return "They move to Done\(read). Pinned sessions and any waiting on you stay where they are."
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+            Button {
+                asking = rows
+                showing = true
+            } label: {
+                // A list of checks: one circle would look like another row's Done button.
+                Image(systemName: "checklist")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(hovering ? Color.pcodeSuccess : Color.secondary.opacity(0.7))
+                    .frame(width: SidebarRowLayout.doneButtonWidth, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .onHover { hovering = $0 }
+            .help("Mark all done")
+            .accessibilityLabel("Mark all done")
+            .confirmationDialog(
+                "Mark \(Self.sessions(asking.count)) done?",
+                isPresented: $showing
+            ) {
+                Button("Mark All Done") { workspace.markAllDone(asking) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(message)
+            }
+        }
+        .padding(.leading, 8)
+        // The glyph lines up with the rows' buttons.
+        .padding(.trailing, 8 - SidebarRowLayout.doneButtonOutset)
+        .frame(height: 22)
     }
 }

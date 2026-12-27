@@ -203,6 +203,29 @@ struct SidebarStoreTests {
         #expect(section() == .todo)
     }
 
+    @Test func markAllDoneLeavesPinnedAndWaitingSessions() throws {
+        let fixture = try Fixture(mode: .todo)
+        defer { fixture.tearDown() }
+        let workspace = fixture.workspace, history = workspace.resources.sessionHistory
+        let attention = workspace.resources.attention
+        let ids = (0..<3).map { "all-done-\($0)-\(UUID().uuidString.lowercased())" }
+        defer {
+            history.forgetDone(Set(ids))
+            if history.isStarred(ids[1]) { workspace.toggleStar(ids[1]) }
+            attention.dismiss(ids[2])
+        }
+        let infos = try ids.map { try SessionSearchTests.info($0, name: "One", workspace: fixture.one) }
+        history.allHistory.append(contentsOf: infos)
+        let rows = infos.map(SidebarRow.recent)
+        for id in ids { history.setDone(false, sessionID: id) }
+        workspace.toggleStar(ids[1])
+        attention.receive(SessionAttention(id: "flag", sessionID: ids[2], kind: "incomplete", message: "Unfinished"))
+        #expect(rows.map(fixture.list.marksDoneWithAll) == [true, false, false])
+        workspace.markAllDone(rows)
+        #expect(rows.map(fixture.list.doneAction) == [.reopen, .markDone, .markDone])
+        #expect(attention.event(for: ids[2]) != nil)
+    }
+
     /// Unread is a state of its own: neither getting a reply read nor marking it unread moves
     /// a session between To Do and Done.
     @Test func readingNeverMovesASession() throws {

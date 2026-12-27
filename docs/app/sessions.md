@@ -140,7 +140,7 @@ With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the
 
 Open the **⋯** menu above the session list to switch views or add a project. Pcode remembers your choice.
 
-**Status** sorts the Space's sessions by what they need from you, with nothing to check off. Thin lines separate the groups, and each row's icon says which one it is in. Click the line above **Pinned**, **Unread** or **Running** to fold that group away. The line then names the group and counts its sessions. If the session you have open is in there, its row stays in view. Empty groups disappear. It is the default view.
+**Status** sorts the Space's sessions by what they need from you, with nothing to check off. Thin lines separate the groups, and each row's icon says which one it is in. Click the line above **Pinned**, **Unread** or **Running** to fold that group away. A row with the group's name and count takes its place. If the session you have open is in there, its row stays in view. Empty groups disappear. It is the default view.
 
 1. **Pinned** sessions stay at the top, newest first, marked with a pin (in your accent color when there is an unread reply). A pinned session that needs you or is running moves to that group and keeps its pin.
 2. **Needs you** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. You can clear or restore a failure from its row menu.
@@ -157,6 +157,7 @@ Use the filter button (three shrinking lines) to show only the projects you tick
 - Below the pins, the list starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
 - Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens up to half the sidebar by default, and you can drag its top divider to resize it or double-click to reset. Marking a session done also marks it read, dismisses its question and hides its work warning. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
+- Click the checklist at the end of the line above the list to **Mark All Done**. It asks first, and leaves pinned sessions and anything waiting on you where they are.
 - Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).
 - Sessions also move to Done after 3 days without activity. Pinned, running and waiting sessions stay. Change the number of days in **Settings > General > Move to Done after**.
 - Two more ways are off by default, in the same settings. **Mark done when delivered** moves a session once Pcode verifies that its change was delivered (for example, its pull request merged), whether or not you have read the reply. It applies to changes delivered after you turn it on. **Mark done after reading** moves it when you read its unread reply and then switch to another session, unless it is pinned, holds a draft or needs you.

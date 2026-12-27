@@ -152,9 +152,11 @@ struct SidebarSectionHeader<Icon: View>: View {
     var body: some View {
         Button { collapsed.toggle() } label: {
             HStack(spacing: 6) {
-                icon(hovering)
-                Text(title)
-                    .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+                HStack(spacing: SidebarLayout.rowStatusGap) {
+                    icon(hovering).frame(width: SidebarLayout.rowStatusSlot)
+                    Text(title)
+                        .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+                }
                 Text(count, format: .number).monospacedDigit()
                     .foregroundStyle(Color.secondary.opacity(0.7))
                 if unread > 0 {
@@ -167,7 +169,9 @@ struct SidebarSectionHeader<Icon: View>: View {
                     .frame(width: Self.arrowWidth)
             }
             .font(.system(size: 12, weight: .medium))
-            .padding(.horizontal, 14)
+            // The icon and title sit in the columns of a session row's.
+            .padding(.leading, 11)
+            .padding(.trailing, 14)
             .frame(height: height)
             .contentShape(Rectangle())
         }
@@ -208,7 +212,8 @@ private struct SidebarOverflowLine: ViewModifier {
 }
 
 /// The top edge of a group of sessions: a line with the group's actions and fold arrow at its
-/// end. The rows' icons say what they are, so it only names them while they are folded away.
+/// end. The rows' icons say what they are, so it only names them while they are folded away:
+/// then it is a plain row like the Read tray's, its icon and name in the columns of a session's.
 struct SidebarSectionEdge<Icon: View, Controls: View>: View {
     let kind: SidebarFlatSectionKind
     let count: Int
@@ -222,8 +227,7 @@ struct SidebarSectionEdge<Icon: View, Controls: View>: View {
     @ViewBuilder var controls: () -> Controls
     @State private var hovering = false
 
-    private var name: String { kind.title.lowercased() }
-    private var help: String { "\(collapsed ? "Show" : "Hide") \(name) sessions" }
+    private var help: String { "\(collapsed ? "Show" : "Hide") \(kind.title.lowercased()) sessions" }
 
     var body: some View {
         // The margins belong to the buttons, so the whole line but its actions folds.
@@ -231,19 +235,25 @@ struct SidebarSectionEdge<Icon: View, Controls: View>: View {
             Button { collapsed.toggle() } label: {
                 HStack(spacing: 6) {
                     if collapsed {
-                        icon().frame(width: 11, height: 11)
-                        Text("\(count) \(name)")
-                            .font(.system(size: 12, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
-                            .fixedSize()
+                        HStack(spacing: SidebarLayout.rowStatusGap) {
+                            icon().frame(width: SidebarLayout.rowStatusSlot, height: SidebarLayout.rowStatusSlot)
+                            Text(kind.title)
+                                .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+                        }
+                        Text(count, format: .number).monospacedDigit()
+                            .foregroundStyle(Color.secondary.opacity(0.7))
                         if unread > 0 { UnreadDot(size: 6) }
+                        Spacer(minLength: 0)
+                    } else {
+                        Rectangle()
+                            .fill(Color(nsColor: .separatorColor))
+                            .frame(height: 1)
                     }
-                    Rectangle()
-                        .fill(Color(nsColor: .separatorColor))
-                        .frame(height: 1)
                 }
-                .padding(.leading, leadingInset)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                // A session row's icon starts a little left of the lines.
+                .padding(.leading, collapsed ? leadingInset - 3 : leadingInset)
                 .padding(.trailing, 8)
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())

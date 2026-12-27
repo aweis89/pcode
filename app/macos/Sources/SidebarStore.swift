@@ -230,6 +230,15 @@ final class SidebarStore: ObservableObject {
         return facts.isDone(row, activity: activity, isPinned: history.isStarred(id)) ? .reopen : .markDone
     }
 
+    /// Whether Mark All Done takes `row`. It leaves what waits on the user (a question, failure
+    /// or review): marking those done answers them, which has to be a choice about each one.
+    func marksDoneWithAll(_ row: SidebarRow) -> Bool {
+        guard doneAction(for: row) == .markDone, row.sessionID.map(history.isStarred) == false else { return false }
+        let facts = rowFacts()
+        return facts.activity(for: row) == .idle && facts.runningCommands(for: row) == 0
+            && facts.workStatus(for: row)?.needsAction != true
+    }
+
     /// The button a row in a flat list always shows: what puts the session away in this view.
     func rowButton(for row: SidebarRow) -> DoneAction? {
         guard groupMode == .status else { return doneAction(for: row) }
