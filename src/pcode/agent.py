@@ -128,8 +128,10 @@ _FORMAT_INSTRUCTIONS = (
     "Use a visual when it clarifies a relationship, and state the takeaway in prose. "
     "For numeric trends or comparisons, use a `chart` fence: `bar | title | unit` "
     "(or `line`) first, then CSV (header, labels in column 1, numbers in the rest). "
-    "For paired screenshots, use a `compare` fence (`Before: /abs/a.png` and "
-    "`After: /abs/b.png`). Use SVG for small diagrams, tables for lookups. "
+    "For paired screenshots, use a `compare` fence: `view: side-by-side` for changed "
+    "values or a redesign, or `view: slider` for alignment and small shifts, then "
+    "`Before: /abs/a.png` and `After: /abs/b.png`, one per line. "
+    "Use SVG for small diagrams, tables for lookups. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
     "Open the final reply with the outcome in a sentence or two that make sense "

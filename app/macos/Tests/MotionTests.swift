@@ -26,6 +26,8 @@ struct MotionTests {
 
         #expect(Motion.panel(reduceMotion: false) != nil)
         #expect(Motion.panel(reduceMotion: true) == nil)
+        #expect(Motion.sidebar(reduceMotion: false) != nil)
+        #expect(Motion.sidebar(reduceMotion: true) == nil)
 
         #expect(Motion.popoverResize(reduceMotion: false) != nil)
         #expect(Motion.popoverResize(reduceMotion: true) == nil)

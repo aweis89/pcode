@@ -269,8 +269,8 @@ final class GUISandbox: ObservableObject {
 
     /// Whichever path notices the last exit must give up the display. If a status
     /// request prunes it first, the next sweep won't see a change and stops its timer.
-    private func pruneExited(_ session: GUISandboxSession) {
-        if session.pruneExited(), session.apps.isEmpty {
+    private func pruneExited(_ session: GUISandboxSession, askingApps: Bool = true) {
+        if session.pruneExited(askingApps: askingApps), session.apps.isEmpty {
             releaseIfUnused(session)
             updateSweep()
         }
@@ -284,15 +284,54 @@ final class GUISandbox: ObservableObject {
         sessions.values.filter { $0 !== session && !$0.apps.isEmpty }.flatMap { $0.onScreenWindows().map(\.frame) }
     }
 
-    private func sweepOnce() {
+    func sweepOnce() {
         for session in sessions.values where !session.apps.isEmpty {
-            pruneExited(session)
-            guard !session.apps.isEmpty, !session.takenOver, let bounds = display.bounds, Self.controlsAnyApp else { continue }
-            session.askForTrees()
-            GUIWindowMover.gather(session.windows(), onto: bounds, taken: othersWindows(than: session))
-            session.recorder?.follow(session.captureScope(), windows: session.onScreenWindows().map(\.frame))
+            pruneExited(session, askingApps: false)
+            guard !session.apps.isEmpty, !session.isSweeping else { continue }
+            session.isSweeping = true
+            Task {
+                await gather(session)
+                session.isSweeping = false
+            }
         }
         updateSweep()
+    }
+
+    /// Asks the apps, off the main thread. Replaced in tests.
+    var runSweep: (GUISandboxSweep) async -> GUISandboxSweep.Report = GUISandboxSweep.runInBackground
+
+    /// Put `session`'s windows on the display, unless the user has them. Returns how many it has.
+    /// Without `all`, apps that haven't been answering are left out until their wait is over.
+    @discardableResult
+    private func gather(_ session: GUISandboxSession, all: Bool = false) async -> Int {
+        guard let bounds = display.bounds else { return 0 }
+        let sweep = session.nextSweep(onto: session.takenOver ? nil : bounds, taken: othersWindows(than: session), all: all)
+        let report = await runSweep(sweep)
+        session.record(report, of: sweep)
+        // Meanwhile the user may have taken the apps back, or the session let go of them.
+        GUIWindowMover.rescue(strays(among: report.moved, display: bounds), from: bounds)
+        guard isLive(session) else { return 0 }
+        if report.lostDeviceHub, let hub = sweep.deviceHub, session.deviceHub?.id == hub.id {
+            session.forget(hub.pid)
+            releaseIfUnused(session)
+            updateSweep()
+        }
+        if !session.takenOver {
+            session.recorder?.follow(session.captureScope(), windows: session.onScreenWindows().map(\.frame))
+        }
+        return report.windows
+    }
+
+    /// Those of `windows`, just moved to `bounds`, that no longer belong there.
+    func strays(among windows: [AXElement], display bounds: CGRect) -> [AXElement] {
+        windows.filter { window in
+            display.bounds != bounds || !sessions.values.contains { session in
+                guard !session.takenOver, session.allows(window.pid) else { return false }
+                // Sessions share Device Hub, each with a window of its own.
+                guard let hub = session.deviceHub, hub.pid == window.pid else { return true }
+                return window.windowID == hub.id
+            }
+        }
     }
 
     // MARK: Actions
@@ -364,7 +403,8 @@ final class GUISandbox: ObservableObject {
     }
 
     func status(_ session: GUISandboxSession) -> [String: Any] {
-        pruneExited(session)
+        // The host asks twice a second while the user has the apps; the sweep asks the apps.
+        pruneExited(session, askingApps: false)
         return [
             "ok": true,
             "enabled": enabled,
@@ -648,17 +688,14 @@ final class GUISandbox: ObservableObject {
             releaseIfUnused(session)
             return interrupted
         }
-        session.askForTrees()
         updateSweep()
         // Give the app a moment to open its first window, then put it on the display.
         var windows = 0
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(250))
             guard isLive(session), !session.takenOver, session.apps.contains(where: { $0.pid == launched.pid }),
-                  let bounds = display.bounds else { break }
-            let open = session.windows()
-            GUIWindowMover.gather(open, onto: bounds, taken: othersWindows(than: session))
-            windows = open.count
+                  display.bounds != nil else { break }
+            windows = await gather(session, all: true)
             if windows > 0, session.deviceHub?.isReady != false { break }
         }
         var note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"

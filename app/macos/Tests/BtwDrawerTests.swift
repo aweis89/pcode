@@ -325,6 +325,47 @@ struct BtwDrawerTests {
     }
 
     @MainActor
+    @Test func aQuoteGoesWithTheFirstSideQuestionAndStaysUntilItsThreadOpens() throws {
+        let session = Self.openSession(asides: [Self.answered])
+        defer { session.stop() }
+        let quote = try #require(ComposerQuote(text: "Trap about $openai:gpt-5", origin: .memory))
+        let input = session.btwInput
+        let text = input.editor.textView
+        text.insertText("half a thought", replacementRange: text.selectedRange())
+        session.askBtw(about: quote)
+        #expect(session.btwDrawer.thread?.thread == ComposerSession.newBtwThread)
+        #expect(text.string == "half a thought" && input.quotes == [quote])
+        input.targetEffort = "high"
+        input.submit()
+        #expect(input.quotes == [quote])
+        // The model the quote mentions doesn't stand in for the pill's pick.
+        guard case .command(let sent, _) = try #require(session.outbox.last) else {
+            Issue.record("not a command")
+            return
+        }
+        #expect(sent == "/btw +high half a thought\n\n> From the memories agents keep:\n>\n> Trap about $openai:gpt-5")
+        session.openBtw(thread: "t9")
+        #expect(input.quotes.isEmpty && text.string == "")
+
+        // Edited after sending: the new words stay, but the quote has gone with the first ones.
+        text.insertText("why?", replacementRange: text.selectedRange())
+        session.askBtw(about: quote)
+        input.submit()
+        text.insertText(" And when?", replacementRange: text.selectedRange())
+        session.openBtw(thread: "t10")
+        #expect(input.quotes.isEmpty && text.string == "why? And when?")
+    }
+
+    @Test func onlyQuestionsTakeTheSideChatsQuotes() {
+        for text in ["why?", "/etc/hosts looks odd", "/btw why?", "!wow"] {
+            #expect(ComposerSession.isBtwQuestion(text), "\(text)")
+        }
+        for text in ["/btw", "/copy", "/merge keep it short", "/close"] {
+            #expect(!ComposerSession.isBtwQuestion(text), "\(text)")
+        }
+    }
+
+    @MainActor
     @Test func refusedFirstSideQuestionIsKeptAndCanBeSentAgain() {
         let session = Self.openSession(asides: [Self.answered])
         defer { session.stop() }

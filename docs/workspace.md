@@ -51,7 +51,11 @@ Nothing an agent saves is used until you approve it, unless you change **When ag
 /memory add TEXT        # save a project note yourself
 ```
 
-In the app, **Settings > Memory** (or **Show Memory** in the ⌘K palette) lists everything on this Mac, to search, edit or delete, with **Undo** for the last change. If you use several profiles, each group says which ones read it. **Open Session** goes back to the conversation that saved an entry. Outside a session, `pcode memory` takes the same commands; it refuses them in a shell command an agent runs, so an agent can't approve its own request that way.
+In the app, **Settings > Memory** (or **Show Memory** in the ⌘K palette) lists everything on this Mac, to search, edit or delete, with **Undo** for the last change. If you use several profiles, each group says which ones read it. **Open Session** goes back to the conversation that saved an entry.
+
+Not sure a memory is right, or worth keeping? **Ask About This**, on a request or a saved entry, opens a [side thread](side-questions.md) on the session that filed it, with the memory quoted above the input. That agent was there, so it can say what happened, and your question stays out of the main conversation. If the session is gone, a new one opens in the memory's project with the same quote. Requests keep waiting in the title bar, ready to approve or decline once you have the answer.
+
+Outside a session, `pcode memory` takes the same commands; it refuses them in a shell command an agent runs, so an agent can't approve its own request that way.
 
 Each [profile](app/settings.md#profiles-isolated-logins-secrets-and-mcp-per-folder) has two settings under **Settings > Memory**:
 

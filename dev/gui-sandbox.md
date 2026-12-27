@@ -113,6 +113,15 @@ passes the user's mouse and keys on. It shares `LiveStage.swift` with the
 - Keys are copies of the real events. An input method composes in Pcode's window, not the
   app's, so composed text doesn't get through.
 
+## Sweep
+
+`GUISandboxSweep.swift`. Every second while a session has apps, `GUISandbox.sweepOnce` puts new
+windows on the display. Accessibility calls wait for the app's answer (up to 250 ms each), so the
+sweep makes them off the main thread: an app that is stuck or stopped in a debugger used to freeze
+typing in Pcode for half a second every second. One that times out is asked again after 2, 4, then
+every 8 seconds. If the user takes the apps back while a sweep is out, whatever it moved is moved
+back when it returns (`strays`).
+
 ## Recording
 
 `GUISandboxRecording.swift`. `GUIRecorder` owns one `SCStream`, filtered like a

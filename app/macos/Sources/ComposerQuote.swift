@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// Transcript text picked with "Ask About This", kept above the editor until the next message
-/// takes it along.
+/// Transcript text or a memory picked with "Ask About This", kept above the editor until the
+/// next message takes it along.
 struct ComposerQuote: Identifiable, Equatable {
     /// What the text was selected from.
     enum Origin: Equatable, CaseIterable {
-        case reply, prompt, activity, mixed
+        case reply, prompt, activity, mixed, memory
 
         /// How the model is told of it, without and with the prompt whose turn it is in.
         fileprivate var words: (alone: String, beforeTurn: String) {
@@ -14,6 +14,7 @@ struct ComposerQuote: Identifiable, Equatable {
             case .prompt: return ("my earlier message", "my earlier message")
             case .activity: return ("your earlier work", "your work on")
             case .mixed: return ("earlier in this conversation", "the conversation from")
+            case .memory: return ("the memories agents keep", "the memories agents keep, saved during")
             }
         }
     }
@@ -65,6 +66,7 @@ struct ComposerQuote: Identifiable, Equatable {
         case .prompt: return "From your message" + of
         case .activity: return "From the work on" + (turnPrompt.isEmpty ? " an earlier message" : of)
         case .mixed: return "From the conversation" + of
+        case .memory: return "From memory" + of
         }
     }
 
@@ -151,8 +153,9 @@ extension ComposerSession {
 
 /// The quotes the next message asks about, above the editor.
 struct ComposerQuoteList: View {
-    @ObservedObject var session: ComposerSession
+    let quotes: [ComposerQuote]
     let accent: Color
+    let onRemove: (ComposerQuote) -> Void
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     /// Rows shown at once; the rest scroll.
     private static let maxHeight: CGFloat = 150
@@ -168,7 +171,7 @@ struct ComposerQuoteList: View {
 
     private var rows: some View {
         VStack(spacing: 4) {
-            ForEach(session.quotes) { quote in row(quote) }
+            ForEach(quotes) { quote in row(quote) }
         }
     }
 
@@ -188,8 +191,7 @@ struct ComposerQuoteList: View {
             .help(quote.text)
             Spacer(minLength: 4)
             Button {
-                session.quotes.removeAll { $0.id == quote.id }
-                session.focus()
+                onRemove(quote)
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))

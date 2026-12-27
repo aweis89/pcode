@@ -64,7 +64,7 @@ struct MemorySettingsPane: View {
             if !center.pending.isEmpty {
                 Section("Waiting for You") {
                     ForEach(center.pending) { entry in
-                        MemoryRequestCard(entry: entry) { openSession($0) }
+                        MemoryRequestCard(entry: entry, openSession: { openSession($0) }, ask: { ask(entry) })
                     }
                 }
             }
@@ -179,6 +179,12 @@ struct MemorySettingsPane: View {
         target.presentation(for: pane).window?.makeKeyAndOrderFront(nil)
     }
 
+    private func ask(_ entry: MemoryEntry) {
+        guard let target = WorkspaceController.navigationWorkspace(), let pane = target.askAbout(entry)
+        else { return }
+        target.presentation(for: pane).window?.makeKeyAndOrderFront(nil)
+    }
+
     @ViewBuilder private func row(_ entry: MemoryEntry) -> some View {
         if editing == entry.id {
             VStack(alignment: .leading, spacing: 6) {
@@ -216,6 +222,7 @@ struct MemorySettingsPane: View {
                                 .buttonStyle(.link)
                                 .help("Open the session that saved it")
                         }
+                        MemoryAskButton { ask(entry) }
                     }
                     .font(.caption)
                 }

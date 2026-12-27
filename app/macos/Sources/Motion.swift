@@ -33,7 +33,9 @@ enum Motion {
     static let disclosureDuration: TimeInterval = 0.18
     /// Programmatic scroll-to reveals across inspector lists, source viewer, and diffs.
     static let scrollDuration: TimeInterval = 0.20
-    /// Structural slide panels: sidebar toggle/search width, inspector, `/btw` drawer, file column.
+    /// The whole sidebar and the session card beside it, sliding a sidebar's width.
+    static let sidebarDuration: TimeInterval = 0.28
+    /// Structural slide panels: sidebar search width, inspector, `/btw` drawer, file column.
     static let panelDuration: TimeInterval = 0.18
     /// Modal overlays (Directory Picker, Quick Add, Quick Open, Conductor, terminal/picker popups).
     static let overlayEnterDuration: TimeInterval = 0.17
@@ -131,9 +133,16 @@ enum Motion {
         reduceMotion ? nil : .easeOut(duration: scaled(scrollDuration))
     }
 
-    /// Structural panels and drawers (sidebar, inspector, `/btw` drawer, file list column).
+    /// Structural panels and drawers (sidebar search, inspector, `/btw` drawer, file list column).
     static func panel(reduceMotion: Bool = false) -> Animation? {
         reduceMotion ? nil : easeOutCubicSwiftUI(duration: panelDuration)
+    }
+
+    /// The auto-hiding sidebar. It travels further than any panel, so `panel`'s launch would
+    /// cover a third of the way in the first frame. A bounceless spring starts gently, and
+    /// turns around without a jolt when the pointer leaves or comes back mid-slide.
+    static func sidebar(reduceMotion: Bool = false) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: scaled(sidebarDuration))
     }
 
     /// Modal overlays and centered cards (crisp launch, fast fade-away, zero bounce).
