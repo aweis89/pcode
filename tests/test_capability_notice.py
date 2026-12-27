@@ -18,6 +18,9 @@ def tides(place: str) -> str:
 
     Args:
         place: Where.
+
+    Returns:
+        The table.
     """
     return place
 
@@ -79,6 +82,16 @@ def test_a_summary_that_fails_leaves_the_load_alone(monkeypatch):
     monkeypatch.setattr("pcode.capability_notice._summary", broken)
     (result,), _ = load()
     assert result.startswith("Capability 'sea' loaded.")
+
+
+def test_messages_an_instruction_function_queues_arrive_once():
+    def instructions(ctx):
+        ctx.enqueue("queued note")
+        return "Always name the harbour."
+
+    (result,), messages = load(instructions)
+    assert "harbour" in result
+    assert str(messages).count("queued note") == 1
 
 
 def test_shared_secrets_stay_out_of_the_row(monkeypatch):

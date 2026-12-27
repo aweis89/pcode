@@ -5,7 +5,9 @@ instructions reach it with the next request. A reader would see none of that, so
 the result carries a summary of it as metadata, which is never sent to a model.
 """
 
+import asyncio
 import logging
+import re
 from dataclasses import replace
 
 from pydantic_ai.capabilities import AbstractCapability
@@ -20,6 +22,9 @@ from pcode.session_secrets import STORE
 LOAD_CAPABILITY = "load_capability"
 _METADATA_KEY = "pcode_loaded_capability"
 
+# The load waits for the summary, which can ask a toolset for its tools again.
+_TIMEOUT = 5.0
+
 log = logging.getLogger(__name__)
 
 
@@ -32,7 +37,8 @@ class LoadedCapabilityDetails(AbstractCapability):
         if args["id"] in ctx.active_capability_ids:
             return result  # Loaded by an earlier step: this call added nothing.
         try:
-            summary = await _summary(ctx, args["id"], result.tools or [])
+            async with asyncio.timeout(_TIMEOUT):
+                summary = await _summary(ctx, args["id"], result.tools or [])
         except Exception:
             # Only the row's text is lost; the capability did load.
             log.warning("Could not describe capability %r", args.get("id"), exc_info=True)
@@ -46,6 +52,9 @@ class LoadedCapabilityDetails(AbstractCapability):
 
 async def _summary(ctx, capability_id: str, names: list[str]) -> str:
     """Markdown: what the capability is for, the tools it added, its instructions."""
+    # Instructions can be functions that queue messages, and the next request runs them
+    # again: what they queue here goes nowhere, or the model would get it twice.
+    ctx = replace(ctx, pending_messages=[])
     capability = ctx.capabilities[capability_id]
     toolset = ctx.tool_manager.toolset
     sections = []
@@ -56,7 +65,7 @@ async def _summary(ctx, capability_id: str, names: list[str]) -> str:
         about = {
             name: tool.tool_def.description or ""
             for owned in owned_toolsets(toolset, capability)
-            for name, tool in (await owned.live.get_tools(ctx)).items()
+            for name, tool in (await owned.list_tools(ctx)).items()
         }
         sections.append(f"**Tools ({len(names)})**")
         sections.append("\n".join(_tool_line(name, about.get(name, "")) for name in names))
@@ -68,6 +77,9 @@ async def _summary(ctx, capability_id: str, names: list[str]) -> str:
 
 
 def _tool_line(name: str, description: str) -> str:
+    # Pydantic AI wraps a docstring that has a `Returns:` section in tags.
+    if match := re.match(r"\s*<summary>(.*?)</summary>", description, re.DOTALL):
+        description = match[1]
     # The first paragraph's first sentence: docstrings wrap mid-sentence.
     opening = " ".join(description.strip().partition("\n\n")[0].split())
     sentence, stop, _ = opening.partition(". ")
