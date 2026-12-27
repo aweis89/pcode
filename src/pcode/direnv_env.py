@@ -8,9 +8,9 @@ what to change, and direnv unloads the old directory as it loads the new one.
 Approval stays direnv's: a blocked `.envrc` is reported, never allowed. That
 approval covers the `.envrc` alone, though, not the files it runs, and direnv
 runs outside the sandbox. Nor does direnv know all of those files. So with the
-sandbox on the user is asked before anything runs again that the agent could have
-had a hand in, whatever seems to have changed. The exception is the folder a
-session opens in: opening it loads its direnv, as opening a terminal there does.
+sandbox on the user is asked before every load, whatever seems to have changed.
+The exception is the folder a session opens in: opening it loads its direnv, as
+opening a terminal there does.
 What direnv or an `.envrc` prints is never shown: it can hold values.
 """
 
@@ -89,6 +89,8 @@ class _State:
     # And when the agent was last told about them.
     noted: Mapping[str, Stamp] | None = None
     # Failures in a row for a reason that may pass, and when to try again.
+    # Said by a load no command was waiting for; the next one passes it on.
+    pending: str = ""
     failures: int = 0
     retry_at: float = 0.0
 
@@ -184,14 +186,15 @@ def _changes(output: bytes) -> dict[str, str | None]:
 
 
 class Direnv:
-    """What direnv last said about each directory commands ran in."""
+    """What direnv last said about each `.envrc`, which folders below it share."""
 
     def __init__(self) -> None:
-        self._states: dict[Path, _State] = {}
-        # Per directory: a slow `.envrc` or an open question holds up only its own.
-        self._locks: dict[Path, threading.Lock] = {}
-        self._asking: dict[tuple[int, Path], asyncio.Lock] = {}
-        self._priming: dict[Path, threading.Thread] = {}
+        # None holds folders without one.
+        self._states: dict[Path | None, _State] = {}
+        # Per `.envrc`: a slow `.envrc` or an open question holds up only its own.
+        self._locks: dict[Path | None, threading.Lock] = {}
+        self._asking: dict[tuple[int, Path | None], asyncio.Lock] = {}
+        self._priming: threading.Thread | None = None
         self._primed = False
         self._program: str | None = None
 
@@ -201,24 +204,29 @@ class Direnv:
             self._program = shutil.which("direnv")
         return self._program
 
-    def prime(self, directory: Path) -> None:
+    def prime(self, directory: Path, *, load: bool = True) -> None:
         """Load the directory this process's session opens in, without asking.
 
         Only the first call counts: a worker's or a later session's directory may
-        hold what an agent here already wrote.
+        hold what an agent here already wrote. With `load` off the chance is still used
+        up, so turning direnv on later asks.
         """
         if self._primed:
             return
         self._primed = True
+        if not load:
+            return
         directory = directory.resolve()
         self._find_program()
         if nearest_envrc(directory) is None and not os.environ.get("DIRENV_DIR"):
             return
-        thread = threading.Thread(
-            target=self._resolve, args=(directory,), kwargs={"trusted": True}, daemon=True
-        )
-        self._priming[directory] = thread
-        thread.start()
+        self._priming = threading.Thread(target=self._open, args=(directory,), daemon=True)
+        self._priming.start()
+
+    def _open(self, directory: Path) -> None:
+        loaded = self._resolve(directory, trusted=True)
+        if state := self._states.get(nearest_envrc(directory)):
+            state.pending = loaded.note
 
     async def environment(
         self, directory: Path, confirm: Confirm | None = None, *, root: Path | None = None
@@ -231,7 +239,7 @@ class Direnv:
         if confirm is None:
             return await asyncio.to_thread(self.resolve, directory, root=root)
         # Commands started together would otherwise each ask.
-        key = (id(asyncio.get_running_loop()), directory)
+        key = (id(asyncio.get_running_loop()), nearest_envrc(directory))
         async with self._asking.setdefault(key, asyncio.Lock()):
             loaded = await asyncio.to_thread(self.resolve, directory, root=root)
             if loaded.ask is None:
@@ -264,8 +272,9 @@ class Direnv:
         With `ask` set in the reply nothing new was run; `answer` is the user's reply to it.
         """
         directory = directory.resolve()
-        if (thread := self._priming.pop(directory, None)) is not None:
-            thread.join()
+        if (opening := self._priming) is not None:
+            opening.join()
+            self._priming = None
         return self._resolve(directory, root=root or directory, answer=answer, asked=asked)
 
     def _resolve(
@@ -277,32 +286,30 @@ class Direnv:
         asked: Ask | None = None,
         trusted: bool = False,
     ) -> Loaded:
-        with self._locks.setdefault(directory, threading.Lock()):
-            writable = None if trusted else _agent_writes(root or directory)
+        rc = nearest_envrc(directory)
+        with self._locks.setdefault(rc, threading.Lock()):
+            writable = _agent_writes(root or directory)
             direnv = self._find_program()
             if direnv is not None and writable is not None and writable(direnv):
                 direnv = None  # Perhaps the agent's own.
-            rc = nearest_envrc(directory)
-            state = self._states.get(directory)
+            state = self._states.get(rc)
             if state is None:
                 state = _inherited_state()
             if direnv is None or (rc is None and state.rc is None):
                 return Loaded(state.changes)
             stamps = {path: _stamp(path) for path in state.stamps}
             changed = [path for path, stamp in stamps.items() if stamp != state.stamps[path]]
-            waiting = not state.failures or time.monotonic() < state.retry_at
-            if rc == state.rc and stamps and not changed and waiting:
-                self._states[directory] = state
-                return Loaded(state.changes)
+            sandboxed = writable is not None and not trusted
+            # Trying a failed load again would mean asking again, for the same thing.
+            retry = state.failures and not sandboxed and time.monotonic() >= state.retry_at
+            if rc == state.rc and stamps and not changed and not retry:
+                self._states[rc] = state
+                note, state.pending = state.pending, ""
+                return Loaded(state.changes, note)
 
             if rc is not None:
                 stamps[str(rc)] = _stamp(str(rc))
-                # A project new to this session may run anything, so ask even where the
-                # agent can't write.
-                doubtful = writable is not None and (
-                    rc != state.rc or any(map(writable, [str(rc.parent), *stamps]))
-                )
-                if doubtful and self._allowed(direnv, directory) is not False:
+                if sandboxed and self._allowed(direnv, directory) is not False:
                     approved = answer is True and asked is not None and asked.stamps == stamps
                     if not approved:
                         if answer is False:
@@ -311,7 +318,7 @@ class Direnv:
                             # Another directory's variables don't belong here meanwhile.
                             state.changes = self._unloaded(direnv, state)
                             state.loaded = False
-                        self._states[directory] = state
+                        self._states[rc] = state
                         note = (
                             f"[direnv: {rc} is new or changed, and the user hasn't agreed to "
                             "load it. This command ran with "
@@ -327,8 +334,8 @@ class Direnv:
 
     def _evaluate(self, direnv: str, directory: Path, rc: Path | None, state: _State) -> Loaded:
         if rc is None:
-            self._states[directory] = _State(self._unloaded(direnv, state))
-            return Loaded(self._states[directory].changes)
+            self._states[None] = _State(self._unloaded(direnv, state))
+            return Loaded(self._states[None].changes)
         env = {n: v for n, v in {**os.environ, **state.changes}.items() if v is not None}
         # Without its record direnv always evaluates: it would miss a second edit
         # within the second its timestamps are kept to.
@@ -366,9 +373,7 @@ class Direnv:
             note = f"[direnv: {note}]"
         # What stopped it may pass (a slow download), but don't make every command wait.
         retry_at = time.monotonic() + RETRY_SECONDS * 2 ** (failures - 1) if failures else 0.0
-        self._states[directory] = _State(
-            changes, rc, stamps, loaded, failures=failures, retry_at=retry_at
-        )
+        self._states[rc] = _State(changes, rc, stamps, loaded, failures=failures, retry_at=retry_at)
         return Loaded(changes, note)
 
     def _unloaded(self, direnv: str, state: _State) -> dict[str, str | None]:

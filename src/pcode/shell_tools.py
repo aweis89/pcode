@@ -47,6 +47,7 @@ from pcode import change_events, direnv_env, inherited_secrets, own_worktrees, s
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
 from pcode.review_bot import _TOKEN as BOT_TOKEN
 from pcode.review_bot import BotShell
+from pcode.review_policy import bot_login, project_policy
 from pcode.session_secrets import STORE, StreamRedactor
 from pcode.shell import clipped
 from pcode.steering import holding_back_results, steering_pending
@@ -462,13 +463,13 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         """What a command in `directory` runs with: its environment, the secrets it
         asked for, and a line to put above its result."""
         env, note = self._resolve_env(), ""
-        session = env  # The session's own directory's, where its bot login is.
+        session = env  # Where this project's bot login is, if it has one.
         if self._direnv:
             base = dict(os.environ) if env is None else env
             env, note = await self._loaded(directory, base)
-            session = env if directory == self._workdir else base
-            if directory != self._workdir:
-                session, _ = await self._loaded(self._workdir, base)
+            if directory != self._workdir and await anyio.to_thread.run_sync(self._has_bot):
+                session, other = await self._loaded(self._workdir, base)
+                note = "\n".join(filter(None, [note, other]))
         found: Mapping[str, str] = {}
         withheld: Mapping[str, str] = {}
         if env is not None:
@@ -496,6 +497,12 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         """`env` with `directory`'s direnv, less what commands may never have."""
         env, note = await direnv_env.command_env(directory, env, root=self._workdir)
         return self._permitted(env), note
+
+    def _has_bot(self) -> bool:
+        try:
+            return bool(bot_login(project_policy(self._workdir)))
+        except ValueError:
+            return True  # A damaged policy may name one; `BotShell` decides.
 
     def _with_bot(
         self, directory: Path, env: dict[str, str] | None, session: dict[str, str] | None

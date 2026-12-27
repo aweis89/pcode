@@ -52,6 +52,7 @@ _DIFF_TAIL = re.compile(rf"{_DIFF_NAME}{_DIFF_GAP}{{0,8}}[\w-]*=*\Z", re.ASCII)
 _DIFF_VALUE_BYTES = re.compile(_DIFF_VALUE.pattern.encode())
 # What follows directly on a masked one was printed after the mask.
 _DIFF_REST_BYTES = re.compile(rb"(\[secret:%s\**\])([\w-]+=*)" % _DIFF_NAME.encode())
+_DIFF_LAST_BYTES = re.compile(rb"\[secret:%s\**\]\Z" % _DIFF_NAME.encode())
 _PADDED = re.compile(r"\[secret((?::[A-Za-z_][A-Za-z0-9_]*)?)\*+\]")
 
 
@@ -212,11 +213,12 @@ class Redactor:
         return re.compile(b"|".join(map(re.escape, present))) if present else None
 
     def scrub_file(self, path: Path, start: int = 0) -> int:
-        """Overwrite the values in a file, keeping every byte offset. Returns its size.
+        """Overwrite the values in a file, keeping every byte offset.
+
+        Returns where to `start` the next time, if more is added.
 
         A reader may be partway through the file and a background process may
         still be appending to it, so nothing moves and nothing is truncated.
-        `start` skips what an earlier call, which returned it, already cleaned.
         """
         with path.open("r+b") as file:
             size = file.seek(0, 2)
@@ -228,7 +230,7 @@ class Redactor:
                 if (found := data.find(_DIFF_NAME.encode(), max(0, start - MAX_LENGTH))) >= 0:
                     # The rest of one that was still being printed last time comes first.
                     for unfinished in (_DIFF_REST_BYTES, _DIFF_VALUE_BYTES):
-                        for match in list(unfinished.finditer(data, found)):
+                        for match in list(unfinished.finditer(data, max(0, found - 8))):
                             size_found = len(match[2])
                             data[match.start(2) : match.end(2)] = _mask(_DIFF_NAME, size_found)
                 if finder := self._bytes_finder(data, start):
@@ -236,6 +238,10 @@ class Redactor:
                         data[match.start() : match.end()] = _mask(
                             self._byte_names[match[0]], len(match[0])
                         )
+                # One that may still be being printed: its rest is known by this label alone.
+                label = max(0, data.rfind(b"[secret:"))
+                if _DIFF_LAST_BYTES.match(data, label):
+                    return label
             return size
 
 

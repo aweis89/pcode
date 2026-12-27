@@ -137,12 +137,14 @@ def test_scrubbing_goes_on_where_it_left_off(tmp_path):
 def test_a_direnv_record_caught_half_written_is_hidden_whole(tmp_path):
     log = tmp_path / "log"
     redactor = Redactor(())
-    log.write_text(f"DIRENV_DIFF={DIFF[:30]}")
+    blob = DIFF.rstrip("=") + "x" * 30_000
+    log.write_text(f"DIRENV_DIFF={blob[:20_000]}")
     done = redactor.scrub_file(log)
     with log.open("a") as file:
-        file.write(DIFF[30:] + "\nafter")
-    redactor.scrub_file(log, done)
-    assert DIFF[30:40] not in log.read_text() and log.read_text().endswith("\nafter")
+        file.write(blob[20_000:] + "\nafter")
+    done = redactor.scrub_file(log, done)
+    assert done == log.stat().st_size
+    assert "xxx" not in log.read_text() and log.read_text().endswith("\nafter")
 
 
 def test_a_placeholder_is_not_written_over_the_real_value():

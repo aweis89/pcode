@@ -344,8 +344,8 @@ def _job_shell(workspace: Path, *, opening: bool = True) -> JobShell:
     ]
     # pcode's own requests can carry these too, so hide them before the first one.
     inherited_secrets.observe(os.environ)
-    if opening and direnv_env.enabled():
-        direnv_env.DIRENV.prime(workspace)
+    if opening:
+        direnv_env.DIRENV.prime(workspace, load=direnv_env.enabled())
     return JobShell(**values, workdir=workspace, direnv=True)
 
 

@@ -138,7 +138,7 @@ def ask(answers, asked):
 def opened(directory) -> Direnv:
     direnv = Direnv()
     direnv.prime(directory)
-    direnv.resolve(directory)
+    assert direnv.resolve(directory).ask is None
     return direnv
 
 
@@ -266,3 +266,36 @@ def test_the_setting_turns_it_off_and_loaded_values_are_hidden(tmp_path):
     assert variables["A_TOKEN"] and "fake0" not in STORE.redact(str(variables))
     update_preferences({"direnv": "off"})
     assert asyncio.run(direnv_env.command_env(a, {"X": "1"})) == ({"X": "1"}, "")
+
+
+def test_a_failed_opening_is_reported_to_the_first_command_and_not_asked_about(sandboxed, tmp_path):
+    a = project(tmp_path, "a", "exit 3\n")
+    direnv = Direnv()
+    direnv.prime(a)
+    assert "could not be loaded" in direnv.resolve(a).note
+    later = direnv_env.time.monotonic() + 9999
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(direnv_env.time, "monotonic", lambda: later)
+        assert direnv.resolve(a) == direnv_env.Loaded(direnv.resolve(a).changes)
+
+
+def test_turning_direnv_on_later_asks(sandboxed, tmp_path):
+    a = project(tmp_path, "a", "export A=1\n")
+    direnv = Direnv()
+    direnv.prime(a, load=False)
+    direnv.prime(a)
+    assert direnv.resolve(a).ask
+
+
+def test_folders_share_the_envrc_above_them(sandboxed, tmp_path):
+    a = project(tmp_path, "a", "export A=1\n")
+    direnv = opened(a)
+    sub = a / "sub"
+    sub.mkdir()
+    assert direnv.resolve(sub).changes["A"] == "1"
+    (sub / ".envrc").write_text("export B=1\n")
+    allow(sub)
+    question = direnv.resolve(sub).ask
+    assert "A" not in direnv.resolve(sub, answer=False, asked=question).changes
+    (sub / ".envrc").unlink()
+    assert direnv.resolve(sub).changes["A"] == "1"
