@@ -494,39 +494,65 @@ def session_memory(workspace: Path) -> SessionMemory:
 
 
 def render_index(memory: SessionMemory, *, limit: int = INDEX_CHARS) -> str:
-    """The one-line-per-entry list every session starts with, newest first in each scope.
+    """What every session starts with: entries in full while they fit `limit`, newest first.
 
-    Entries a person or another tool wrote into the folder are scanned here too, since
-    nothing else sees them before the model does.
+    Every title comes before any body, so a long lesson never hides another one; a title
+    whose body was left out ends in "…". Entries a person or another tool wrote into the
+    folder are scanned here too, since nothing else sees them before the model does.
     """
-    lines = {
+    entries = {
         scope: [
-            f"- [{entry.id}] {entry.title}"
+            entry
             for entry in memory.store(scope).list("active")
             if not problem(f"{entry.title}\n{entry.body}")
         ]
         for scope in ("project", "global")
     }
 
-    def size(items: list[str]) -> int:
-        return sum(len(line) + 1 for line in items)
+    def line(entry: Memory) -> str:
+        return f"- [{entry.id}] {entry.title}" + (" …" if entry.body else "")
 
+    def full(entry: Memory) -> str:
+        body = [f"  {text}" for text in entry.body.splitlines() if text.strip()]
+        return "\n".join([f"- [{entry.id}] {entry.title}", *body])
+
+    def size(items: list[str]) -> int:
+        return sum(len(item) + 1 for item in items)
+
+    lines = {scope: [line(entry) for entry in found] for scope, found in entries.items()}
     # A busy project must not push out everything global: each is sure of half.
     budgets = {
         "project": max(limit // 2, limit - size(lines["global"])),
         "global": max(limit // 2, limit - size(lines["project"])),
     }
+    shown: dict[str, list[str]] = {"project": [], "global": []}
+    for scope, items in shown.items():
+        for item in lines[scope]:
+            if size([*items, item]) > budgets[scope]:
+                break
+            items.append(item)
+    room = limit - size(shown["project"]) - size(shown["global"])
+    newest = sorted(
+        (
+            (entry.updated_at, scope, index)
+            for scope, items in shown.items()
+            for index, entry in enumerate(entries[scope][: len(items)])
+        ),
+        reverse=True,
+    )
+    for _, scope, index in newest:
+        text = full(entries[scope][index])
+        extra = len(text) - len(shown[scope][index])
+        if extra <= room:
+            shown[scope][index] = text
+            room -= extra
     sections = []
     for scope, title in (("project", "This project"), ("global", "Every project")):
-        shown: list[str] = []
-        for line in lines[scope]:
-            if size([*shown, line]) > budgets[scope]:
-                break
-            shown.append(line)
-        if left := len(lines[scope]) - len(shown):
-            shown.append(f"- ({left} older not shown; use memory_search)")
-        if shown:
-            sections.append("\n".join([f"{title}:", *shown]))
+        items = shown[scope]
+        if left := len(lines[scope]) - len(items):
+            items.append(f"- ({left} older not shown; use memory_search)")
+        if items:
+            sections.append("\n".join([f"{title}:", *items]))
     return "\n\n".join(sections)
 
 
