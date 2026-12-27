@@ -55,11 +55,16 @@ struct WorkSheet: View {
                     Text("\(work.omitted) earlier steps are on your Mac.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                ForEach(work.steps) { step in
+                ForEach(work.listed) { listed in
+                    let step = listed.step
                     if step.kind == "tool" {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             StepMark(state: step.state)
                             Text(step.name).lineLimit(4)
+                            if listed.times > 1 {
+                                Text("×\(listed.times)").foregroundStyle(.secondary).monospacedDigit()
+                                    .accessibilityLabel("\(listed.times) times")
+                            }
                         }
                         .accessibilityElement(children: .combine)
                     } else {

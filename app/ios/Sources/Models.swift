@@ -73,7 +73,9 @@ struct Row: Decodable, Identifiable, Equatable {
 
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
 enum ServerMessage: Decodable, Equatable {
-    case hello(version: Int)
+    /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
+    /// takes none.
+    case hello(version: Int, uploadLimit: Int? = nil)
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
@@ -84,19 +86,23 @@ enum ServerMessage: Decodable, Equatable {
     case ended(session: String, message: String)
     /// The answer to a request; `error` is empty when the session took it. Starting one
     /// also gives its id.
-    case done(tag: String, error: String, session: String?)
+    /// For the end of an upload, `file` is how a message's text names it.
+    case done(tag: String, error: String, session: String?, file: String? = nil)
     case unknown
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
-        case models, efforts, choice, effort
+        case models, efforts, choice, effort, file
+        case uploadLimit = "upload_limit"
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Key.self)
         switch try values.decode(String.self, forKey: .type) {
         case "hello":
-            self = .hello(version: try values.decode(Int.self, forKey: .version))
+            self = .hello(
+                version: try values.decode(Int.self, forKey: .version),
+                uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit))
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
         case "projects":
@@ -129,7 +135,8 @@ enum ServerMessage: Decodable, Equatable {
             self = .done(
                 tag: try values.decode(String.self, forKey: .tag),
                 error: try values.decode(String.self, forKey: .error),
-                session: try values.decodeIfPresent(String.self, forKey: .session))
+                session: try values.decodeIfPresent(String.self, forKey: .session),
+                file: try values.decodeIfPresent(String.self, forKey: .file))
         case "ended":
             self = .ended(
                 session: try values.decode(String.self, forKey: .session),

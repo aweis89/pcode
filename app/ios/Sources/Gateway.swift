@@ -23,6 +23,7 @@ final class Gateway {
     struct Reply {
         var error: String?
         var session: String?
+        var file: String?
     }
 
     /// `VERSION` in `src/pcode/mobile.py`.
@@ -35,6 +36,8 @@ final class Gateway {
     private static let loadingSeconds = 60.0
     /// The most to wait between tries.
     private static let retrySeconds = 15.0
+    /// A file goes in pieces this large, so pings get through between them, also over cellular.
+    private static let pieceBytes = 192 * 1024
 
     let machines: Machines
     private(set) var status = Status.disconnected
@@ -50,6 +53,12 @@ final class Gateway {
     private(set) var transcript: Transcript?
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
+    /// What is attached to them.
+    var attachments: [String: [Attachment]] = [:]
+    /// The sessions a message is on its way to. Kept here, as its screen can go meanwhile.
+    private(set) var sending: Set<String> = []
+    /// The most bytes one attached file can have. Nil when this Mac takes none.
+    private(set) var uploadLimit: Int?
     /// Why the last message or stop failed, by session.
     var problems: [String: String] = [:]
 
@@ -133,6 +142,7 @@ final class Gateway {
         sessions = []
         projects = []
         models = []
+        uploadLimit = nil
         transcript = nil
     }
 
@@ -176,9 +186,54 @@ final class Gateway {
         send(["type": "close"])
     }
 
-    /// Send `text` to `session`. Nil once the session has it, else why not.
-    func send(_ text: String, to session: String) async -> String? {
-        await request(["type": "send", "session": session, "text": text]).error
+    /// Send `session` its draft and what is attached to it. Whether the session has it: if
+    /// not, `problems` says why, and the draft stays.
+    func sendDraft(to session: String) async -> Bool {
+        let began = key(session)
+        guard !sending.contains(began) else { return false }
+        let text = drafts[began] ?? "", attached = attachments[began] ?? []
+        sending.insert(began)
+        defer { sending.remove(began) }
+        problems[began] = nil
+        let (message, problem) = await upload(attached, with: text)
+        let error: String? = if let message {
+            await request(["type": "send", "session": session, "text": message]).error
+        } else {
+            problem
+        }
+        // One that just started may be known by another name now.
+        let key = key(session)
+        problems[key] = error
+        guard error == nil else { return false }
+        // What was typed or attached since stays.
+        if drafts[key] == text { drafts[key] = "" }
+        attachments[key]?.removeAll { attached.contains($0) }
+        return true
+    }
+
+    /// Give the Mac `files`: `text` with their names there, or why it doesn't have them.
+    private func upload(_ files: [Attachment], with text: String) async -> (String?, problem: String?) {
+        guard !files.isEmpty else { return (text, nil) }
+        guard uploadLimit != nil else { return (nil, "Update pcode on this computer to send attachments.") }
+        var names: [String] = []
+        for file in files {
+            let id = UUID().uuidString
+            var start = 0
+            while start < file.data.count {
+                let end = min(start + Self.pieceBytes, file.data.count)
+                var piece = ["type": "upload", "file": id, "data": file.data[start..<end].base64EncodedString()]
+                if end == file.data.count { piece["name"] = file.name }
+                let reply = await request(piece)
+                if let error = reply.error {
+                    // Nothing was sent yet, so there is nothing to check for on the Mac.
+                    return (nil, status == .connected
+                        ? error : "The connection dropped before this was sent. Try again.")
+                }
+                if let name = reply.file, !name.isEmpty { names.append(name) }
+                start = end
+            }
+        }
+        return (SentMessage.compose(text, files: names), nil)
     }
 
     /// Stop what `session` is doing. Nil once it was told to, else why not.
@@ -195,9 +250,13 @@ final class Gateway {
     }
 
     /// Start a session in `project` with its first message.
-    func start(_ text: String, in project: String, on choice: ModelChoice) async -> Reply {
-        await request([
-            "type": "start", "project": project, "text": text,
+    func start(
+        _ text: String, attaching files: [Attachment], in project: String, on choice: ModelChoice
+    ) async -> Reply {
+        let (message, problem) = await upload(files, with: text)
+        guard let message else { return Reply(error: problem) }
+        return await request([
+            "type": "start", "project": project, "text": message,
             "model": choice.model, "effort": choice.effort,
         ])
     }
@@ -301,12 +360,13 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version):
+        case .hello(let version, let uploadLimit):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
             }
             status = .connected
+            self.uploadLimit = uploadLimit
             if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.
             if let session = transcript?.session { open(session) }
@@ -317,6 +377,7 @@ final class Gateway {
             for session in sessions {
                 guard let host = session.host, host != session.id else { continue }
                 if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
+                if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
             }
             // Read as it arrives, while it is on screen.
@@ -327,10 +388,10 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session):
+        case .done(let tag, let error, let session, let file):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
-                session: session?.isEmpty == false ? session : nil))
+                session: session?.isEmpty == false ? session : nil, file: file))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true

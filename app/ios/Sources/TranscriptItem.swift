@@ -32,6 +32,24 @@ struct Work: Identifiable, Equatable {
         return "\(count) action\(count == 1 ? "" : "s")" + (failed > 0 ? ", \(failed) failed" : "")
     }
 
+    /// Steps as they are listed: the same one several times in a row is told once.
+    struct Listed: Identifiable, Equatable {
+        var step: Row
+        var times = 1
+        var id: String { step.id }
+    }
+
+    var listed: [Listed] {
+        steps.reduce(into: []) { listed, step in
+            if step.kind == "tool", let last = listed.last?.step, last.kind == "tool",
+               last.name == step.name, last.state == step.state {
+                listed[listed.count - 1].times += 1
+            } else {
+                listed.append(Listed(step: step))
+            }
+        }
+    }
+
     /// The newest thing said while it still works.
     var progress: String? {
         isRunning && !isAnswering ? steps.last { $0.kind == "answer" }?.text : nil

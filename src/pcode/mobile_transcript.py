@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime
 
@@ -11,6 +12,8 @@ _VERBS = {
     "grep": "Searched for", "list_files": "Listed files in", "web_search": "Searched the web for",
     "get_page": "Read", "delegate_task": "Started a worker:", "wait_for_job": "Waited for",
 }  # fmt: skip
+# What `pcode.prompt_images.Attached.report` notes.
+_ATTACHED = re.compile(r"Attached \d+ images?: ")
 _PLAN = {"write_plan", "read_plan", "add_task", "remove_task", "update_task_statuses"}
 
 
@@ -50,7 +53,8 @@ class Transcript:
     def __init__(self) -> None:
         self.rows: list[dict] = []
         self._changed: dict[str, dict] = {}
-        self._tools: dict[str, dict] = {}
+        # By call, None once its row was left out.
+        self._tools: dict[str, dict | None] = {}
         self._streaming: dict | None = None
         self._next = 0
         # When the running turn began, and its newest answer.
@@ -125,7 +129,10 @@ class Transcript:
                 kept.append(row)
         self.rows = kept[-limit:]
         left = {row["id"] for row in self.rows}
-        self._tools = {call: row for call, row in self._tools.items() if row["id"] in left}
+        self._tools = {
+            call: row if row is not None and row["id"] in left else None
+            for call, row in self._tools.items()
+        }
         return len(kept) > limit
 
     def caught_up(self) -> None:
@@ -171,6 +178,8 @@ class Transcript:
         elif method == "after_turn":
             self._turn_ended(first or "completed")
         elif method in ("note", "retained_note", "warning", "error") and first:
+            if _ATTACHED.match(first):
+                return False  # The message shows them, and a path is no use on a phone.
             # Text still streaming carries on above it: its `Message` has the whole answer.
             state = {"error": "failed", "warning": "warning"}.get(method, "done")
             self._add("note", first, state=state)
@@ -209,7 +218,7 @@ class Transcript:
         self._end_text()
         self._settle(self._now - self._turn if self._turn and self._now else None)
         for row in self._tools.values():
-            if row["state"] == "running":
+            if row is not None and row["state"] == "running":
                 self._update(row, state="stopped")
         if outcome in ("cancelled", "interrupted"):
             # A cancelled turn is reported twice: `cancelled`, then `after_turn`.
@@ -232,11 +241,13 @@ class Transcript:
             elif text.strip():
                 self._add_answer(text, "done", fields.get("phase", ""))
         elif kind == "ToolStarted" and not fields.get("parent_call_id"):
+            call_id = fields.get("call_id", "")
+            if call_id and call_id in self._tools:
+                return  # A worker's call is sent again each time what it is doing changes.
             self._end_text()
             self._was_told = False
             purpose = fields.get("purpose") or ""
             text = purpose or fields.get("detail") or fields.get("command") or ""
-            call_id = fields.get("call_id", "")
             self._tools[call_id] = self._add(
                 "tool",
                 text,

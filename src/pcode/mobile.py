@@ -13,7 +13,7 @@ while (`_Keeper`), since a host with no terminal stops seconds after its answer.
 It listens on loopback and every connection needs the token in `token_path()`.
 Messages are one JSON object per frame. From the server:
 
-    {"type": "hello", "version": 2}
+    {"type": "hello", "version": 2, "upload_limit": int}   # bytes in one attached file
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
@@ -26,7 +26,9 @@ Messages are one JSON object per frame. From the server:
                                                         # `choice` is what was picked: the
                                                         # model, "auto" or "team:NAME"
     {"type": "done", "tag": str, "error": str}          # "" when the host took it;
-                                                        # for a start, "session": id too
+                                                        # for a start, "session": id too;
+                                                        # for an upload's end, "file": how
+                                                        # a message's text names it
 
 From the app:
 
@@ -38,6 +40,8 @@ From the app:
                                                         # "model" and "effort" are optional
     {"type": "tune", "session": id, "tag": str, "model": str, "effort": str}
                                                         # either may be left out
+    {"type": "upload", "file": id, "tag": str, "data": base64}    # one piece at a time;
+                                                        # "name" on the last one saves it
 
 A session is named by its own ID or its host's. One that is not running is shown from
 its journal, and a message (or another model) starts it again.
@@ -80,6 +84,7 @@ from pcode.host_protocol import _alive as alive
 from pcode.mobile_network import CHALLENGE, REFUSAL, proof
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
+from pcode.mobile_uploads import MAX_UPLOAD_BYTES, Upload, UploadError, save
 
 logger = logging.getLogger(__name__)
 
@@ -454,6 +459,7 @@ class _Connection:
         self._following: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
+        self._upload = Upload()
 
     async def send(self, **message) -> None:
         await self.socket.send(json.dumps(message, ensure_ascii=False))
@@ -474,7 +480,7 @@ class _Connection:
         return asyncio.create_task(supervised())
 
     async def run(self) -> None:
-        await self.send(type="hello", version=VERSION)
+        await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES)
         try:
             projects = await asyncio.to_thread(list_projects)
         except Exception:
@@ -498,6 +504,8 @@ class _Connection:
                     self._following = self._spawn(self._follow(identity))
                 elif message.get("type") == "start":
                     self._keeper.run(self._start(message, [p["path"] for p in projects]))
+                elif message.get("type") == "upload":
+                    await self._receive_file(message)
                 elif message.get("type") in ("send", "stop", "tune"):
                     identity = str(message.get("session", ""))
                     previous = self._acting.get(identity)
@@ -517,6 +525,19 @@ class _Connection:
             logger.exception("Could not list the models")
             return  # Sessions keep the one they have.
         await self.send(type="models", models=models, efforts=EFFORTS)
+
+    async def _receive_file(self, message: dict) -> None:
+        file, error = "", ""
+        try:
+            self._upload.add(str(message.get("file", "")), str(message.get("data", "")))
+            if name := message.get("name"):
+                file = await asyncio.to_thread(save, str(name), self._upload.take())
+        except UploadError as failure:
+            error = str(failure)
+        except OSError:
+            logger.exception("Could not save a file from the phone")
+            error = "Your Mac could not save the file."
+        await self.send(type="done", tag=str(message.get("tag", "")), error=error, file=file)
 
     async def _start(self, message: dict, projects: list[str]) -> None:
         """Start a session with its first message. A phone that goes away meanwhile

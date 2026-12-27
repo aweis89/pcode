@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 
 @testable import PcodeMobile
 
@@ -348,5 +349,72 @@ struct ModelsTests {
         #expect(open().servers == [work] && open().selected == work)
         store.remove(work)
         #expect(open().selected == nil)
+    }
+
+    @Test func theSameStepSeveralTimesInARowIsListedOnce() {
+        let work = Work(id: "w", steps: [
+            row("a", "tool"), row("a2", "tool"), row("said", "answer"), row("a3", "tool"), row("a4", "tool", state: "failed"),
+        ].map { step in
+            var step = step
+            if step.kind == "tool" { step.label = "Waited for CI" }
+            return step
+        })
+        #expect(work.listed.map(\.times) == [2, 1, 1, 1])
+        #expect(work.listed.map(\.id) == ["a", "said", "a3", "a4"])
+        #expect(work.summary == "4 actions, 1 failed")
+    }
+
+    @Test func aSentMessageShowsItsFilesByNameAndNotByPath() {
+        let image = "~/.local/state/pcode/pastes/paste-0123456789ab.png"
+        let file = "/Users/me/.local/state/pcode/pastes/file-0123456789ab-My-notes.txt"
+        let sent = SentMessage(SentMessage.compose("What is this?", files: [image, file]))
+        #expect(sent.text == "What is this?")
+        #expect(sent.files.map(\.name) == ["Image 1", "My-notes.txt"])
+        #expect(sent.files.map(\.isImage) == [true, false])
+        #expect(SentMessage(SentMessage.compose(" ", files: [image])).text.isEmpty)
+        // Pasted into the middle of a line in Pcode.app.
+        #expect(SentMessage("Make \(image), the first, blue").text == "Make Image 1, the first, blue")
+        let spaced = SentMessage("\"/Users/a b/state/pcode/pastes/file-0123456789ab-a.pdf\"")
+        #expect(spaced.text.isEmpty && spaced.files.map(\.name) == ["a.pdf"])
+        // Any other path is part of what was said.
+        #expect(SentMessage("Read /tmp/a.png\n\nplease").text == "Read /tmp/a.png\n\nplease")
+    }
+
+    @Test func aPhotoIsMadeSmallerAndAScreenshotIsSentAsItIs() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 1500), format: format).image {
+            UIColor.red.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 3000, height: 1500))
+        }
+        let png = try #require(picture.pngData()), jpeg = try #require(picture.jpegData(compressionQuality: 1))
+        let screenshot = try Attachment(name: "a.png", data: png, limit: 1_000_000)
+        #expect(screenshot.data == png && screenshot.name == "a.png" && screenshot.thumbnail != nil)
+        let photo = try Attachment(name: "b.heic", data: jpeg, limit: 1_000_000)
+        #expect(UIImage(data: photo.data)?.size == CGSize(width: 2000, height: 1000) && photo.name == "b.jpg")
+        let text = try Attachment(name: "c.txt", data: Data("hello".utf8), limit: 5)
+        #expect(text.thumbnail == nil && text.data.count == 5)
+        #expect(throws: Attachment.Problem.self) { try Attachment(name: "c.txt", data: text.data, limit: 4) }
+        #expect(throws: Attachment.Problem.self) { try Attachment(name: "c.txt", data: Data(), limit: 4) }
+    }
+
+    @MainActor @Test func aCopiedPictureIsPastedAsItWasCopied() throws {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        board.string = "not a picture"
+        #expect(AttachButton.picture(on: board) == nil)
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
+        let jpeg = try #require(picture.jpegData(compressionQuality: 1))
+        board.setData(jpeg, forPasteboardType: "public.jpeg")
+        #expect(board.hasImages)
+        #expect(AttachButton.picture(on: board)?.data == jpeg)
+        board.image = picture
+        #expect(AttachButton.picture(on: board)?.name == "Pasted image.png")
+    }
+
+    @Test func aMacSaysWhetherItTakesFiles() throws {
+        #expect(try decode(#"{"type": "hello", "version": 2, "upload_limit": 9}"#) == .hello(version: 2, uploadLimit: 9))
+        #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "file": "~/a.png"}"#)
+            == .done(tag: "t", error: "", session: nil, file: "~/a.png"))
     }
 }

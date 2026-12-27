@@ -12,7 +12,6 @@ struct Composer: View {
     let onSent: () -> Void
 
     @Environment(Gateway.self) private var gateway
-    @State private var isSending = false
 
     private var problem: String? {
         get { gateway.problems[gateway.key(session)] }
@@ -24,8 +23,15 @@ struct Composer: View {
         nonmutating set { gateway.drafts[gateway.key(session)] = newValue }
     }
 
+    private var attachments: [Attachment] {
+        get { gateway.attachments[gateway.key(session)] ?? [] }
+        nonmutating set { gateway.attachments[gateway.key(session)] = newValue }
+    }
+
+    private var isSending: Bool { gateway.sending.contains(gateway.key(session)) }
+
     private var isEmpty: Bool {
-        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        attachments.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -36,6 +42,10 @@ struct Composer: View {
                     .foregroundStyle(.red)
             }
             VStack(alignment: .leading, spacing: 10) {
+                if !attachments.isEmpty {
+                    AttachmentStrip(files: Binding { attachments } set: { attachments = $0 })
+                        .disabled(isSending)
+                }
                 TextField(
                     isWorking ? "Add to this turn" : "Message",
                     text: Binding { draft } set: { draft = $0 }, axis: .vertical)
@@ -43,6 +53,12 @@ struct Composer: View {
                     .lineLimit(1...8)
                     .accessibilityIdentifier("message")
                 HStack(spacing: 10) {
+                    if !hasEnded {
+                        AttachButton(
+                            files: Binding { attachments } set: { attachments = $0 },
+                            problem: Binding { problem } set: { problem = $0 })
+                            .disabled(isSending)
+                    }
                     if let choice, !hasEnded {
                         ModelPill(choice: choice, isPicking: $isPicking)
                     }
@@ -55,8 +71,12 @@ struct Composer: View {
                             }
                             .tint(.red)
                         }
-                        Button("Send", systemImage: "arrow.up.circle.fill", action: send)
-                            .disabled(isEmpty || isSending || hasEnded || gateway.status != .connected)
+                        if isSending, !attachments.isEmpty {
+                            ProgressView().controlSize(.regular).accessibilityLabel("Sending")
+                        } else {
+                            Button("Send", systemImage: "arrow.up.circle.fill", action: send)
+                                .disabled(isEmpty || isSending || hasEnded || gateway.status != .connected)
+                        }
                     }
                     .labelStyle(.iconOnly)
                     .font(.title)
@@ -73,16 +93,8 @@ struct Composer: View {
     }
 
     private func send() {
-        let text = draft
-        isSending = true
         Task {
-            problem = await gateway.send(text, to: session)
-            // Kept if it failed, and so is anything typed since.
-            if problem == nil {
-                if draft == text { draft = "" }
-                onSent()
-            }
-            isSending = false
+            if await gateway.sendDraft(to: session) { onSent() }
         }
     }
 }

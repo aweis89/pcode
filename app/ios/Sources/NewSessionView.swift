@@ -8,6 +8,7 @@ struct NewSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var project = ""
     @State private var text = ""
+    @State private var files: [Attachment] = []
     @State private var choice = ModelChoice()
     @State private var isPicking = false
     @State private var isStarting = false
@@ -15,7 +16,7 @@ struct NewSessionView: View {
 
     private var canStart: Bool {
         !project.isEmpty && !isStarting
-            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !(files.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
@@ -38,6 +39,8 @@ struct NewSessionView: View {
                     TextField("What should it do?", text: $text, axis: .vertical)
                         .lineLimit(4...12)
                         .accessibilityIdentifier("first message")
+                    if !files.isEmpty { AttachmentStrip(files: $files) }
+                    AttachButton(files: $files, problem: $problem, showsTitle: true)
                 } footer: {
                     if isStarting {
                         Label { Text("Starting on your Mac") } icon: { ProgressView() }
@@ -65,7 +68,7 @@ struct NewSessionView: View {
             return nil
         }
         // A swipe would lose what was typed.
-        .interactiveDismissDisabled(isStarting || !text.isEmpty)
+        .interactiveDismissDisabled(isStarting || !text.isEmpty || !files.isEmpty)
         .onAppear { if project.isEmpty { project = gateway.projects.first?.path ?? "" } }
     }
 
@@ -73,13 +76,14 @@ struct NewSessionView: View {
         isStarting = true
         problem = nil
         Task {
-            let reply = await gateway.start(text, in: project, on: choice)
+            let reply = await gateway.start(text, attaching: files, in: project, on: choice)
             isStarting = false
             if let error = reply.error {
                 problem = error
                 // It is running, only without the message: show it, and keep the text.
                 guard let session = reply.session else { return }
                 gateway.drafts[gateway.key(session)] = text
+                gateway.attachments[gateway.key(session)] = files
                 gateway.problems[gateway.key(session)] = error
                 onStart(session)
             } else if let session = reply.session {

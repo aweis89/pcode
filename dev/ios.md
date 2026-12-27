@@ -1,7 +1,7 @@
 # iPhone app
 
 Status (2026-12-27): it lists every session in the Status view's groups, follows one
-live, changes its model and effort, sends it messages, stops it and starts new ones, on any computer it was told
+live, changes its model and effort, sends it messages with pictures and files, stops it and starts new ones, on any computer it was told
 about, in the simulator or on an iPhone.
 
 ```
@@ -98,6 +98,14 @@ relay that needs more than the bearer token also needs a change to the link and 
 - **A message joins the running turn** (`steering`), and the app shows it as
   waiting until the model has it. Slash commands are not run (they need a
   terminal): the model gets them as plain text.
+- **An attached file goes ahead of its message,** in pieces small enough for a ping to get
+  through between them. The Mac keeps it with the pasted images (`mobile_uploads.py`) and
+  says how to name it, and the message then names it by path, as one written in Pcode.app
+  does: no session or host needs to know. The app shows such paths as "Image 1" or the
+  file's name (`SentMessage`). Photos are made smaller on the phone, which also drops where
+  they were taken; screenshots go as they are. `hello`'s `upload_limit` says a Mac takes files.
+- **A call is one step** however often pcode sends its start, which it does each time what a
+  worker is doing changes. The same step several times in a row is listed once, with a count.
 - **A new session starts as a pane in Pcode.app does** (`pcode --host --spawn-only`,
   in a process of its own, with the project's direnv), so it gets the project's
   profile, model and worktree setting. A project whose launch code is not trusted yet

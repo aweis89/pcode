@@ -248,9 +248,16 @@ private struct ItemView: View {
 private struct PromptBubble: View {
     private static let foldedLines = 8
 
-    let text: String
+    private let text: String
+    private let files: [SentMessage.File]
     @State private var isOpen = false
     @Environment(\.colorScheme) private var scheme
+
+    init(text: String) {
+        let message = SentMessage(text)
+        self.text = message.text
+        files = message.files
+    }
 
     /// About what fits in the folded lines. Exact is not worth measuring for.
     private var isLong: Bool {
@@ -259,12 +266,20 @@ private struct PromptBubble: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(text)
-                .textSelection(.enabled)
-                .lineLimit(isLong && !isOpen ? Self.foldedLines : nil)
+            if !text.isEmpty {
+                Text(text)
+                    .textSelection(.enabled)
+                    .lineLimit(isLong && !isOpen ? Self.foldedLines : nil)
+            }
             if isLong {
                 Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
                     .font(.footnote.weight(.medium))
+            }
+            ForEach(files) { file in
+                Label(file.name, systemImage: file.isImage ? "photo" : "doc")
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
         .padding(.horizontal, 14)

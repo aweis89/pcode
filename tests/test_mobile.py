@@ -1,6 +1,7 @@
 """`pcode mobile`: sessions and transcripts as the iPhone app receives them."""
 
 import asyncio
+import base64
 import json
 import os
 import stat
@@ -12,9 +13,10 @@ from test_session_host import host_dir as host_dir
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from pcode import mobile
+from pcode import mobile, mobile_uploads
 from pcode.host_protocol import HostEntry, remember_stopped
 from pcode.mobile import Transcript
+from pcode.prompt_images import attach
 from pcode.queue_holds import HoldKind
 from pcode.remote import request_host
 from pcode.rpc import encode
@@ -61,6 +63,28 @@ def test_tools_settle_by_call_and_a_workers_own_calls_are_left_out():
         ("tool", "sleep", "stopped"),
         ("note", "Stopped", "stopped"),
     ]
+
+
+def test_a_worker_reporting_what_it_does_stays_one_step():
+    transcript = Transcript()
+    transcript.call("turn_started", ["hi"], {})
+    transcript.call(*event(ToolStarted("delegate_task", "review", "c1", activity="Starting")))
+    transcript.call(*event(TextDelta("Meanwhile")))
+    transcript.take_changed()
+    transcript.call(*event(ToolStarted("delegate_task", "review", "c1", activity="Working")))
+    assert transcript.take_changed() == []
+    transcript.call(*event(ToolStarted("delegate_task", "another", "c2")))
+    transcript.call(*event(ToolSummary("delegate_task", "review", call_id="c1")))
+    assert shown(transcript)[1:] == [
+        ("tool", "review", "done"),
+        ("answer", "Meanwhile", "done"),
+        ("tool", "another", "running"),
+    ]
+    # Nor does it come back once its step was left out.
+    transcript.trim(2)
+    transcript.call(*event(ToolStarted("delegate_task", "review", "c1", activity="Reading")))
+    transcript.call("after_turn", ["completed"], {})
+    assert "review" not in [row["text"] for row in transcript.rows]
 
 
 def test_history_keeps_merged_side_questions_and_skips_prompts_the_user_did_not_write():
@@ -194,6 +218,49 @@ def test_a_phone_sends_a_message_and_stops_the_turn(tmp_path, host_dir):
             await stop_host(host)
 
     asyncio.run(run())
+
+
+def test_a_phone_attaches_files_in_pieces(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(mobile_uploads, "MAX_UPLOAD_BYTES", 100)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 40
+
+    async def run():
+        async with mobile.listen("secret", 0) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            headers = {"Authorization": "Bearer secret"}
+            async with connect(url, additional_headers=headers) as socket:
+                assert (await receive(socket, "hello"))["upload_limit"] > 0
+
+                async def upload(file: str, data: bytes, **fields) -> dict:
+                    piece = base64.b64encode(data).decode()
+                    message = {"type": "upload", "file": file, "tag": "t", "data": piece}
+                    await socket.send(json.dumps(message | fields))
+                    return await receive(socket, "done")
+
+                # One that was given up on doesn't end up in the next.
+                assert (await upload("a", b"lost"))["error"] == ""
+                assert (await upload("b", png[:20]))["file"] == ""
+                image = (await upload("b", png[20:], name="Screenshot 1.png"))["file"]
+                text = (await upload("c", b"notes", name="../My notes.txt"))["file"]
+                assert "100" not in (await upload("d", b"x" * 90))["error"]
+                assert "limit" in (await upload("d", b"x" * 90))["error"]
+                await socket.send(json.dumps({"type": "upload", "file": "e", "data": "%"}))
+                assert "whole" in (await receive(socket, "done"))["error"]
+                assert "empty" in (await upload("f", b"", name="none"))["error"]
+                return image, text
+
+    image, text = asyncio.run(run())
+    attached = attach(f"What is this?\n\n{image}\n{text}", tmp_path)
+    assert attached.content[2].data == png and not attached.problems
+    # The message shows them, so the note about it is left out.
+    transcript = Transcript()
+    transcript.call("note", [attached.report("claude:claude-haiku-5-5")[0]], {})
+    assert transcript.rows == []
+    path = Path(text)
+    assert path.parent == tmp_path / "state" / "pcode" / "pastes"
+    assert path.name.startswith("file-") and path.name.endswith("-My-notes.txt")
+    assert path.read_bytes() == b"notes" and stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_a_session_busy_outside_a_turn_can_be_stopped_and_one_that_never_started_says_so(

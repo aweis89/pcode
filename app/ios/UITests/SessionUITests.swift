@@ -155,9 +155,63 @@ final class SessionUITests: XCTestCase {
         XCTAssertEqual(field.value as? String, "Not sent yet")
     }
 
+    /// Starts a session of its own and sends it pictures from the photo library.
+    func testAttachingPicturesToMessages() {
+        app.launchEnvironment = ["PCODE_MOBILE_URL": url, "PCODE_MOBILE_TOKEN": token]
+        app.launch()
+        let new = app.buttons["New Session"]
+        XCTAssertTrue(new.waitForExistence(timeout: 20))
+        wait(for: [expectation(
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
+        new.tap()
+        pickHaiku()
+        let first = app.descendants(matching: .any).matching(identifier: "first message").firstMatch
+        first.tap()
+        first.typeText("In one word, which animal, plant or thing is this?")
+        attachPhoto()
+        attach("new session with a picture")
+        app.buttons["Start"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 120))
+        let picture = app.staticTexts["Image 1"]
+        XCTAssertTrue(picture.waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 60))
+        attach("sent with a picture")
+
+        // One can be taken off again, and a picture alone is a message.
+        attachPhoto()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch.tap()
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        attachPhoto()
+        attach("composer with a picture")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts.matching(identifier: "Image 1").element(boundBy: 1)
+            .waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 30))
+        attach("a picture alone")
+    }
+
+    private func attachPhoto() {
+        app.buttons["attach"].firstMatch.tap()
+        let library = app.buttons["Photo Library"]
+        XCTAssertTrue(library.waitForExistence(timeout: 10))
+        // A tap while the menu is still opening is lost.
+        Thread.sleep(forTimeInterval: 1)
+        library.tap()
+        let photo = app.images.matching(NSPredicate(format: "identifier == 'PXGGridLayout-Info'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 30))
+        photo.tap()
+        let add = app.navigationBars.buttons.matching(NSPredicate(format: "label IN {'Add', 'Done'}")).firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch
+            .waitForExistence(timeout: 20))
+    }
+
     private var row: XCUIElement { app.buttons.matching(identifier: "session").firstMatch }
 
     private func openPicker() {
+        // The models come after the projects, a while after on a server just started.
+        XCTAssertTrue(app.buttons["model"].firstMatch.waitForExistence(timeout: 30))
         app.buttons["model"].firstMatch.tap()
         XCTAssertTrue(app.searchFields["Model or provider"].waitForExistence(timeout: 10))
     }
