@@ -7,7 +7,6 @@ display, the per-session allowlist and the user's approval. The protocol
 
 import asyncio
 import base64
-import weakref
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -148,13 +147,8 @@ def _show_recording(result: dict[str, Any]) -> str:
 
 def gui_sandbox_capability(pcode: Any):
     """Capability with the `gui_*` tools, sending each action through `pcode.ui.gui_action`."""
-    from pydantic_ai import BinaryContent, RunContext, ToolReturn
+    from pydantic_ai import BinaryContent, RunContext, Tool, ToolReturn
     from pydantic_ai.capabilities import Capability
-
-    # Calls made together run one at a time, in order: a screenshot beside a launch is of the
-    # app it launched, and one beside a click shows what the click did. Per run: a sub-agent
-    # shares these tools, and its wait for the user must not hold up the main agent.
-    in_order: weakref.WeakValueDictionary[Any, asyncio.Lock] = weakref.WeakValueDictionary()
 
     async def _handed_back() -> dict[str, Any]:
         # `status` answers whoever has the app, and touches nothing (a `tree` replaces refs).
@@ -166,11 +160,6 @@ def gui_sandbox_capability(pcode: Any):
         """Send an action with unset params dropped; a failure comes back worded."""
         sent = {k: v for k, v in params.items() if v is not None}
         since = steering_mark(ctx)
-        lock = in_order.setdefault(ctx.run_id, asyncio.Lock())
-        async with lock:
-            return await _send(ctx, action, sent, since)
-
-    async def _send(ctx, action: str, sent: dict[str, Any], since: int) -> dict[str, Any] | str:
         result = await pcode.ui.gui_action(action, sent)
         if result.get("code") == "paused":
             try:
@@ -362,19 +351,23 @@ def gui_sandbox_capability(pcode: Any):
         closed = ", ".join(str(p) for p in result.get("closed") or []) or "none"
         return f"{message or f'Closed: {closed}.'}{_show_recording(result)}"
 
+    # Calls made together run one at a time, in the order the model wrote them: a screenshot
+    # beside a launch is of the app it launched, and one beside a click shows what it did. A
+    # lock can't do that: calls started together reach it in any order.
+    tools = [
+        gui_launch,
+        gui_screenshot,
+        gui_record,
+        gui_tree,
+        gui_click,
+        gui_type,
+        gui_press,
+        gui_scroll,
+        gui_close,
+    ]
     return Capability(
         id=pcode.id,
-        tools=[
-            gui_launch,
-            gui_screenshot,
-            gui_record,
-            gui_tree,
-            gui_click,
-            gui_type,
-            gui_press,
-            gui_scroll,
-            gui_close,
-        ],
+        tools=[Tool(tool, takes_ctx=True, sequential=True) for tool in tools],
         instructions=INSTRUCTIONS,
         description=DESCRIPTION,
         defer_loading=True,

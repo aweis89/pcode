@@ -407,23 +407,35 @@ def test_a_sub_agents_wait_does_not_hold_up_the_main_agent():
     asyncio.run(scenario())
 
 
-def test_calls_made_together_run_in_order():
-    done = []
+def test_calls_made_together_run_in_the_order_the_model_wrote_them():
+    """Even when something else, such as a hook, holds up the first one."""
+    from pydantic_ai import Agent
+    from pydantic_ai.capabilities import AbstractCapability
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
 
-    class App(Recorder):
-        async def __call__(self, action, params=None):
-            await asyncio.sleep(0.02 if action == "launch" else 0)
-            done.append(action)
-            return {"ok": True, "tree": ""}
+    class SlowStart(AbstractCapability):
+        async def before_tool_execute(self, ctx, *, call, tool_def, args):
+            await asyncio.sleep(0.05 if call.tool_name == "gui_close" else 0)
+            return args
 
-    async def together():
-        made = tools(App())
-        await asyncio.gather(
-            made["gui_launch"].function(CTX, "/tmp/My.app"), made["gui_tree"].function(CTX)
+    def model(messages, info):
+        if len(messages) > 1:
+            return ModelResponse([TextPart("Done.")])
+        return ModelResponse(
+            [
+                ToolCallPart("gui_close", {}),
+                ToolCallPart("gui_launch", {"app_path_or_bundle": "/tmp/My.app"}),
+                ToolCallPart("gui_press", {"key": "s"}),
+            ]
         )
 
-    asyncio.run(together())
-    assert done == ["launch", "tree"]
+    recorder = Recorder({"ok": True, "message": "Done."})
+    pcode = SimpleNamespace(id="ext.gui_sandbox", ui=ExtensionUI(gui_action=recorder))
+    sandbox = gui_sandbox_capability(pcode)
+    sandbox.defer_loading = False
+    Agent(FunctionModel(model), capabilities=[sandbox, SlowStart()]).run_sync("Go")
+    assert [action for action, _ in recorder.calls] == ["close", "launch", "press"]
 
 
 def test_record_starts_and_stops_and_says_how_to_show_the_video():
