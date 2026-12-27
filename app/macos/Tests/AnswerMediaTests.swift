@@ -284,6 +284,36 @@ import Testing
         #expect(MarkdownImageButton(preview: card).bar == nil)
     }
 
+    /// ffmpeg leaves such a clip when it cuts one: 0.2 seconds in before there is a picture.
+    @Test func aClipWhoseFirstFrameComesLateHasAStillAndPlays() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("late.mp4")
+        let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 240,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        try #require(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for time in [0.2, 0.6, 1] {
+            var made: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 320, 240, kCVPixelFormatType_32BGRA, nil, &made)
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(adaptor.append(try #require(made), withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(MarkdownImage.thumbnail(file) != nil)
+
+        // Play works before the still has loaded.
+        let button = MarkdownImageButton(preview: .init(file: file, extent: .size(CGSize(width: 320, height: 240))))
+        #expect(!button.isShowing)
+        button.bar?.playButton.performClick(nil)
+        #expect(button.player != nil && button.bar?.superview === button)
+        button.player?.pause()
+    }
+
     @Test func askingNamesTheFileAndTheMoment() throws {
         let clip = URL(fileURLWithPath: "/tmp/cut.mp4")
         let time = CMTime(seconds: 72.4, preferredTimescale: 600)

@@ -507,6 +507,9 @@ enum MarkdownImage {
         // The frame on screen, not the nearest one that is quick to reach.
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
+        if let exact = try? generator.copyCGImage(at: time, actualTime: nil) { return exact }
+        // A clip cut from another often starts a moment before its first frame.
+        generator.requestedTimeToleranceAfter = .positiveInfinity
         return try? generator.copyCGImage(at: time, actualTime: nil)
     }
 

@@ -69,7 +69,11 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         }
         if preview.barHeight > 0 {
             let made = MediaPlayerBar()
-            made.onPlay = { [weak self] in self?.open() }
+            made.onPlay = { [weak self] in
+                // Whether or not its still has loaded. Only a file that is gone is left to `open`.
+                guard let self, !play() else { return }
+                open()
+            }
             addSubview(made)
             bar = made
             (cell as? StillCell)?.below = preview.barHeight
