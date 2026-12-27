@@ -3,7 +3,7 @@ import AVKit
 
 /// A clip's controls, in a strip under its picture. AVKit's own go over the picture, where on a
 /// clip as narrow as a phone they hide most of it.
-final class MediaPlayerBar: NSView {
+final class MediaPlayerBar: NSView, TranscriptControl {
     static let height: CGFloat = 32
 
     /// Plays, pauses and is scrubbed here. Without one the bar is a still's: Play starts it.
@@ -28,8 +28,8 @@ final class MediaPlayerBar: NSView {
     /// Where the reader dragged to while an earlier seek was still on its way.
     private var wanted: CMTime?
     private var isSeeking = false
-    /// It was playing when the drag began, so it goes on after.
-    private var resumes = false
+    /// How fast it was playing when the drag began, so it goes on like that after.
+    private var resumes: Float?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -44,6 +44,14 @@ final class MediaPlayerBar: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit {
+        // A player must not outlive its observer's token.
+        if let ticks { player?.removeTimeObserver(ticks) }
+    }
+
+    /// In the order Tab goes through them.
+    var controls: [NSView] { [playButton, position, speedButton, muteButton, volume] }
+
     // MARK: Following the player
 
     private func observe(_ old: MediaPlayer?) {
@@ -52,7 +60,7 @@ final class MediaPlayerBar: NSView {
         observations = []
         wanted = nil
         isSeeking = false
-        resumes = false
+        resumes = nil
         hasSound = false
         defer { refresh() }
         guard let player else { return }
@@ -80,7 +88,7 @@ final class MediaPlayerBar: NSView {
     }
 
     private func refresh() {
-        let isPlaying = resumes || player.map { $0.rate != 0 } == true
+        let isPlaying = resumes != nil || player.map { $0.rate != 0 } == true
         playButton.show(isPlaying ? "pause.fill" : "play.fill", isPlaying ? "Pause" : "Play")
         let now = (wanted ?? player?.currentTime())?.seconds ?? 0
         position.isEnabled = duration != nil
@@ -88,7 +96,6 @@ final class MediaPlayerBar: NSView {
         let whole = duration.map { MarkdownImage.timestamp($0) } ?? length
         clock.stringValue = player == nil ? length : "\(MarkdownImage.timestamp(now)) / \(whole)"
         position.setAccessibilityValueDescription(clock.stringValue)
-        let isMuted = player?.isMuted == true || player?.volume == 0
         muteButton.show(isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", isMuted ? "Unmute" : "Mute")
         if !volume.isDragging { volume.doubleValue = isMuted ? 0 : Double(player?.volume ?? 1) }
         needsLayout = true
@@ -129,10 +136,13 @@ final class MediaPlayerBar: NSView {
         player.rate == 0 ? player.resume() : player.pause()
     }
 
-    private func toggleMuted() {
+    private var isMuted: Bool { player?.isMuted == true || player?.volume == 0 }
+
+    func toggleMuted() {
         guard let player else { return }
-        if player.volume == 0 { player.volume = 1 }
-        player.isMuted.toggle()
+        let silent = isMuted
+        if silent, player.volume == 0 { player.volume = 1 }
+        player.isMuted = !silent
         refresh()
     }
 
@@ -154,7 +164,7 @@ final class MediaPlayerBar: NSView {
     private func scrub(to fraction: Double) {
         guard let player, let duration else { return }
         if player.rate != 0 {
-            resumes = true
+            resumes = player.rate
             player.pause()
         }
         wanted = CMTime(seconds: fraction * duration, preferredTimescale: 600)
@@ -177,9 +187,9 @@ final class MediaPlayerBar: NSView {
     }
 
     private func endScrub() {
-        guard resumes else { return }
-        resumes = false
-        player?.play()
+        guard let rate = resumes else { return }
+        resumes = nil
+        player?.rate = rate
     }
 
     // A miss between the controls is not a click on the picture, or beside the large view.

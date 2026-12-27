@@ -99,6 +99,8 @@ struct GUIActionTarget {
     /// Show an action on the recording, at a global point.
     private func mark(_ point: CGPoint, _ make: (CGPoint) -> GUIRecordingMark) {
         let local = VirtualDisplayGeometry.agentRect(fromGlobal: CGRect(origin: point, size: .zero), display: bounds).origin
+        // The click before this one may have just opened the window it is on.
+        session.recorder?.follow(session.captureScope(), windows: session.onScreenWindows().map(\.frame))
         session.recorder?.mark(make(local))
         session.onAgentPoint?(point)
     }

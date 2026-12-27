@@ -283,11 +283,14 @@ final class GUIRecordingWriter {
                 CGRect(x: center.x, y: center.y, width: 0, height: 0).insetBy(dx: -radius * unit, dy: -radius * unit)
             }
             let color = NSColor.systemOrange
+            context.saveGState()
+            context.clip(to: CGRect(origin: .zero, size: shot.size))
             context.setFillColor(color.withAlphaComponent(0.35 * fade).cgColor)
             context.fillEllipse(in: circle(9))
             context.setStrokeColor(color.withAlphaComponent(0.95 * fade).cgColor)
             context.setLineWidth(3 * unit)
             context.strokeEllipse(in: circle(10 + 18 * min(1, progress * 2.5)))
+            context.restoreGState()
             if case .scroll = mark { caption("Scroll", fade: fade) }
         case .caption(let text):
             caption(text, fade: fade)

@@ -253,6 +253,9 @@ struct GUISandboxRecordingTests {
         for _ in 0..<200 where again.currentTime().seconds < 0.9 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(again.currentTime().seconds >= 0.9)
         // One is heard at a time, whichever button started it.
+        // Its own start has to be over first: the last to start is the one that plays.
+        for _ in 0..<200 where again.timeControlStatus != .playing { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(50))
         let other = try #require(MediaPlayer(file))
         other.isMuted = true
         other.play()

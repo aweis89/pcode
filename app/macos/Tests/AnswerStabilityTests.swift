@@ -104,6 +104,39 @@ extension TranscriptTests {
         #expect(bar.frame.minY == picture.frame.maxY && bar.frame.maxY == button.bounds.maxY)
         #expect(picture.frame.height == MarkdownImage.maxHeight)
         #expect(places() == before)
+        // The transcript hands the pointer to the bar and its controls, not to the button around them.
+        for _ in 0..<300 where !bar.position.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        bar.layoutSubtreeIfNeeded()
+        func hit(_ point: CGPoint) -> NSView? {
+            doc.hitTest(doc.superview!.convert(bar.convert(point, to: nil), from: nil))
+        }
+        let slider = bar.position
+        #expect(hit(CGPoint(x: slider.frame.midX, y: slider.frame.midY)) === slider)
+        #expect(hit(CGPoint(x: 2, y: 2)) === bar)
+        #expect(hit(CGPoint(x: bar.playButton.frame.midX, y: bar.playButton.frame.midY)) === bar.playButton)
+        // Dragging it moves the clip, which was playing faster and goes on like that.
+        player.rate = 1.5
+        func mouse(_ type: NSEvent.EventType, at fraction: CGFloat) throws -> NSEvent {
+            let point = slider.convert(CGPoint(x: slider.bounds.width * fraction, y: slider.bounds.midY), to: nil)
+            return try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        NSApp.postEvent(try mouse(.leftMouseDragged, at: 0.6), atStart: false)
+        NSApp.postEvent(try mouse(.leftMouseUp, at: 0.6), atStart: false)
+        slider.mouseDown(with: try mouse(.leftMouseDown, at: 0.1))
+        #expect(!slider.isDragging && player.rate == 1.5)
+        // The clip is 3 seconds long.
+        for _ in 0..<200 where player.currentTime().seconds < 1.5 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(player.currentTime().seconds >= 1.5 && player.currentTime().seconds < 2.9)
+        #expect(places() == before)
+        // Turned all the way down, one press brings the sound back.
+        player.volume = 0
+        player.isMuted = false
+        bar.toggleMuted()
+        #expect(player.volume == 1 && !player.isMuted)
+        bar.toggleMuted()
+        #expect(player.isMuted)
 
         // The same button pauses it, and the picture is still there to play on from.
         for _ in 0..<200 where player.rate == 0 { try await Task.sleep(for: .milliseconds(10)) }

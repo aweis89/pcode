@@ -227,6 +227,8 @@ final class MediaViewer: NSView {
         made.player = player
         addSubview(made, positioned: .below, relativeTo: header)
         bar = made
+        let ring = [stage].compactMap { $0 } + made.controls + [askButton]
+        for (view, following) in zip(ring, ring.dropFirst()) { view.nextKeyView = following }
     }
 
     /// A player steps frames with the arrow keys and pauses with Space.
@@ -519,13 +521,13 @@ final class MediaViewer: NSView {
     /// never written to.
     func trim() {
         guard trimmer == nil, let bar, let player, let item = player.currentItem else { return }
-        endArea()
-        player.pause()
         let view = AVPlayerView(frame: bar.frame)
         // AVKit only trims with controls of its own.
         view.controlsStyle = .inline
         view.player = player
         guard view.canBeginTrimming else { return view.player = nil }
+        endArea()
+        player.pause()
         // Its own small picture would show around the handles.
         let cover = NSBox(frame: view.bounds)
         cover.boxType = .custom
@@ -547,9 +549,9 @@ final class MediaViewer: NSView {
             // Nil when Escape has already put the clip back.
             guard let self, trimmingFrom != nil else { return }
             trimmingFrom = nil
-            removeTrimmer()
             let start = item.reversePlaybackEndTime.isNumeric ? item.reversePlaybackEndTime : .zero
             let end = item.forwardPlaybackEndTime.isNumeric ? item.forwardPlaybackEndTime : item.duration
+            removeTrimmer()
             // Only the copy is cut short, not the clip on screen.
             restore(item, to: time)
             guard result == .okButton else { return }
@@ -559,10 +561,12 @@ final class MediaViewer: NSView {
 
     private func removeTrimmer() {
         guard let trimmer else { return }
+        let hadKeyboard = (window?.firstResponder as? NSView)?.isDescendant(of: trimmer) == true
         trimmer.player = nil
         trimmer.removeFromSuperview()
         self.trimmer = nil
         bar?.isHidden = false
+        if hadKeyboard { window?.makeFirstResponder(focusTarget) }
         needsLayout = true
     }
 
