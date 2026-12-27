@@ -818,6 +818,7 @@ struct ClosedWorkStatus: View {
     /// commits isn't shown as theirs. Nil in a main checkout, or once the worktree is gone.
     @State private var head: String?
     @State private var recorded: RecordedChanges?
+    @State private var patches = ClosedSessionPatches()
     @State private var mergeState: MergeState?
     @State private var createdPRs: [SessionResults.CreatedPR] = []
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
@@ -874,6 +875,9 @@ struct ClosedWorkStatus: View {
 
     private func actions(_ item: ReviewItem?) -> ResultCardActions {
         var actions = ResultCardActions()
+        actions.fileDiff = { [patches] file in patches.diff(of: file) }
+        actions.loadFileDiffs = { [patches, recorded] in await patches.load(recorded) }
+        actions.fileDiffSource = .init(recorded: recorded)
         if let item {
             actions.refreshReview = { [weak workspace] in try await workspace?.refreshReview(item) }
         }

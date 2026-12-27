@@ -957,8 +957,11 @@ final class InspectorState: ObservableObject {
     /// Closed because the session's split column was too narrow, not by choice. Any later
     /// open or close clears it.
     private(set) var closedForSplit = false
+    /// The tab the Apps tab took the place of in an open panel; nil when it opened the panel.
+    private var tabBeforeApps: InspectorTab?
     @Published var activeTab: InspectorTab = .files {
         didSet {
+            if activeTab == .gui, oldValue != .gui { tabBeforeApps = isOpen ? oldValue : nil }
             if activeTab != .files { dismissTransientOverlays() }
             refreshVisibleInlinePlan()
         }
@@ -1068,9 +1071,19 @@ final class InspectorState: ObservableObject {
 
     /// The live browser ended: leave the tab, so the panel doesn't reopen on nothing.
     func leaveLive() {
+        if tabBeforeApps == .live { tabBeforeApps = nil }
         guard activeTab == .live else { return }
         close()
         activeTab = .files
+    }
+
+    /// The agent's last app went: go back to the tab the apps replaced, or close the panel if
+    /// it was closed before them.
+    func leaveApps() {
+        guard activeTab == .gui else { return }
+        let previous = tabBeforeApps
+        if previous == nil { close() } else { isExpanded = false }
+        activeTab = previous ?? .files
     }
     @Published var focusedFilePath: String?
     /// Bumped to scroll the diff to `focusedFilePath` again when it hasn't changed.
@@ -1201,6 +1214,7 @@ final class InspectorState: ObservableObject {
     func close() {
         isOpen = false
         isExpanded = false
+        tabBeforeApps = nil
     }
 
     func closeForSplit() {

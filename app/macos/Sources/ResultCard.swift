@@ -27,6 +27,16 @@ struct ResultCardActions {
     var openReview: (() -> Void)?
     var refreshReview: (() async throws -> Void)?
     var openChanges: ((_ filePath: String?) -> Void)?
+    /// A changed file's diff, for its row's hover, and reading the patches that needs.
+    var fileDiff: ((SessionResults.ChangedFile) -> FileDiff?)?
+    var loadFileDiffs: (() async -> Void)?
+    /// What the patches are read from: they are read again when it changes.
+    var fileDiffSource: FileDiffSource?
+
+    struct FileDiffSource: Equatable {
+        let recorded: RecordedChanges?
+        var isRunning = false
+    }
     var openFileLink: (@MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void)?
 }
 
@@ -60,6 +70,7 @@ struct ResultCard: View {
     @State private var copied = false
     @State private var refreshing = false
     @State private var refreshError: String?
+    @StateObject private var filePeek = ChangedFilePeek()
 
     private var isDark: Bool { theme.isDark }
     private var changedFilesExpanded: Bool { changedFilesChoice ?? (scope == .work) }
@@ -533,10 +544,6 @@ struct ResultCard: View {
                 .buttonStyle(.plain)
                 .help(changedFilesExpanded ? "Hide changed files" : "Show changed files")
 
-                if let state = changes.mergeState {
-                    chip(state.label, systemImage: state.symbol, tint: state.tint).help(state.detail)
-                }
-                if !branchSummary.isEmpty { branchLabel(branchSummary) }
                 Spacer(minLength: 8)
                 if let openChanges = actions.openChanges {
                     actionButton("Files", systemImage: "sidebar.right") { openChanges(nil) }
@@ -544,11 +551,21 @@ struct ResultCard: View {
                 }
                 reviewButton(canReview)
             }
+            // On their own line: beside the counts and the buttons they left neither any room.
+            if changes.mergeState != nil || !branchSummary.isEmpty {
+                HStack(spacing: 8) {
+                    if let state = changes.mergeState {
+                        chip(state.label, systemImage: state.symbol, tint: state.tint).help(state.detail)
+                    }
+                    if !branchSummary.isEmpty { branchLabel(branchSummary) }
+                }
+            }
 
             if changedFilesExpanded, !changes.files.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(changes.files) { file in
                         Button {
+                            filePeek.close()
                             actions.openChanges?(file.path)
                         } label: {
                             HStack(spacing: 6) {
@@ -572,15 +589,28 @@ struct ResultCard: View {
                                 }
                                 .font(.system(size: 11).monospacedDigit())
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 3.5)
+                            .padding(.horizontal, 4)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(actions.openChanges == nil)
+                        .background(
+                            RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
+                                .fill(Color.primary.opacity(filePeek.markedID == file.id ? 0.08 : 0)))
+                        // Outside the button, which is disabled without an Inspector to open.
+                        .contentShape(Rectangle())
+                        .onHover { inside in
+                            guard let fileDiff = actions.fileDiff else { return }
+                            filePeek.hoverChanged(inside, file: file, theme: theme, diff: fileDiff)
+                        }
                     }
                 }
-                .padding(.top, 2)
-                .padding(.leading, 4)
+                .padding(.horizontal, -4)
+                .background { ChangedFilePeekAnchor(peek: filePeek) }
+                .onDisappear { filePeek.close() }
+                .onChange(of: changes.files) { _, files in filePeek.filesChanged(files) }
+                .task(id: actions.fileDiffSource) { await actions.loadFileDiffs?() }
             }
         }
     }
@@ -850,6 +880,13 @@ struct PaneResultView: View {
                     pane.inspectorState.openChanges(scope: shown.isEmpty ? .branch : .session)
                 }
             }
+        }
+        if scope == .work {
+            actions.fileDiff = { [weak pane] file in
+                pane.flatMap { $0.changesStore.diff(of: file, in: $0.workDirectory) }
+            }
+            actions.loadFileDiffs = { [weak pane] in await pane?.changesStore.loadRecordedPatches() }
+            actions.fileDiffSource = .init(recorded: changesStore.recorded, isRunning: pane.isTurnInFlight)
         }
         guard scope == .full else { return actions }
         actions.showInTranscript = { [weak pane] answer in
