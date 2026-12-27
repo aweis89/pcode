@@ -218,7 +218,7 @@ Agents open your app on a hidden virtual display, then click, type and look at t
 <video controls muted playsinline preload="none" width="1008" height="1080" poster="assets/videos/gui-sandbox-demo.jpg" aria-label="An agent fixes a checkout discount, then shows a before and after slider and a video of the fixed app">
   <source src="assets/videos/gui-sandbox-demo.mp4" type="video/mp4">
 </video>
-<p class="pcode-feature-row__caption">A staged session, sped up while the agent works.</p>
+<p class="pcode-feature-row__caption">A scripted session, sped up while the agent works.</p>
 </div>
 </div>
 

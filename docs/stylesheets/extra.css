@@ -1483,7 +1483,7 @@ a.pcode-pill:hover {
   max-height: 540px;
 }
 
-.md-typeset .pcode-feature-row__caption {
+.md-typeset .pcode-feature-row__media .pcode-feature-row__caption {
   margin-top: 12px;
   text-align: center;
   font-size: 12.5px;

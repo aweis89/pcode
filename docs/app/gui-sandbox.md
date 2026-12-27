@@ -13,8 +13,8 @@ answers with a before and after you can slide between and a video of the fixed a
   <source src="../assets/videos/gui-sandbox-demo.mp4" type="video/mp4">
 </video>
 
-*A staged session with a made-up shop, sped up while the agent works. The pictures and the video
-in its answer were taken with the real GUI Sandbox tools.*
+*A scripted session with a made-up shop, sped up while the agent works. Its sandbox steps replay an
+earlier run: the pictures and the video in the answer were taken then, with the real tools.*
 
 ```text
 gui_launch("build/Debug/MyApp.app")   → Launched MyApp (pid 4312); 1 window(s) on the GUI Sandbox.

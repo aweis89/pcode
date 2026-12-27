@@ -39,7 +39,19 @@ build:
 """
 
 
+def check_targets() -> None:
+    """`setup` deletes the folder, stops the app and clears its settings: only ever a demo's."""
+    root, app = shots.ROOT.resolve(), shots.APP.resolve()
+    if Path("/private/tmp") not in root.parents:
+        raise SystemExit("DOCSHOTS_ROOT must be a folder inside /tmp")
+    if Path("/private/tmp") not in app.parents or root in app.parents:
+        raise SystemExit("DOCSHOTS_APP must be a copy inside /tmp, and not inside DOCSHOTS_ROOT")
+    if shots.BUNDLE_ID == "com.pcode.terminal" or not shots.BUNDLE_ID.startswith("com.pcode."):
+        raise SystemExit("DOCSHOTS_BUNDLE_ID must be the demo copy's own, such as com.pcode.demo")
+
+
 def setup() -> None:
+    check_targets()
     root = shots.ROOT
     shots.quit_app(argparse.Namespace())
     shutil.rmtree(root, ignore_errors=True)

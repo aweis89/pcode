@@ -508,9 +508,11 @@ enum MarkdownImage {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         if let exact = try? generator.copyCGImage(at: time, actualTime: nil) { return exact }
-        // A clip cut from another often starts a moment before its first frame.
-        generator.requestedTimeToleranceAfter = .positiveInfinity
-        return try? generator.copyCGImage(at: time, actualTime: nil)
+        // A clip cut from another often starts a moment before its first frame. Ask for that one
+        // exactly: with a tolerance, AVFoundation may pick one from seconds later.
+        guard let first = asset.tracks(withMediaType: .video).first?.segments
+            .first(where: { !$0.isEmpty })?.timeMapping.target.start, time < first else { return nil }
+        return try? generator.copyCGImage(at: first, actualTime: nil)
     }
 
     /// `0:07`, or `0:07.42` where a moment in a clip has to be exact.

@@ -57,7 +57,8 @@ session is implied; Python never sends a session id.
 An old Pcode.app can stay attached beside a new one. With several clients the host asks
 each for `status` first and goes to the one with the session's `apps` or an `uncollected`
 recording (`gui_app_first`). A run's calls go one at a time, in the order the model
-made them (each tool is `sequential`), so a look beside a launch waits for the app.
+made them (each tool is `sequential`), so a look beside a launch waits for the app. It also
+means one waits for whatever else came before it in the same batch, a sub-agent included.
 
 Every reply is a dict with `ok: bool`. Failures carry `error` (a sentence for
 the model) and `code`:

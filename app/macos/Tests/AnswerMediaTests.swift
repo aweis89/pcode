@@ -296,15 +296,23 @@ import Testing
         writer.add(input)
         try #require(writer.startWriting())
         writer.startSession(atSourceTime: .zero)
-        for time in [0.2, 0.6, 1] {
+        // Dark first, then light for long enough to have other frames that are easier to reach.
+        for index in 0..<150 {
+            let time = 0.2 + Double(index) / 30
             var made: CVPixelBuffer?
             CVPixelBufferCreate(nil, 320, 240, kCVPixelFormatType_32BGRA, nil, &made)
+            let buffer = try #require(made)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            memset(CVPixelBufferGetBaseAddress(buffer), index == 0 ? 30 : 220, CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
-            try #require(adaptor.append(try #require(made), withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)))
+            try #require(adaptor.append(buffer, withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)))
         }
         input.markAsFinished()
         await writer.finishWriting()
-        #expect(MarkdownImage.thumbnail(file) != nil)
+        let still = try #require(MarkdownImage.thumbnail(file))
+        let color = try #require(NSBitmapImageRep(cgImage: still).colorAt(x: 100, y: 100)?.usingColorSpace(.sRGB))
+        #expect(color.redComponent < 0.3)
 
         // Play works before the still has loaded.
         let button = MarkdownImageButton(preview: .init(file: file, extent: .size(CGSize(width: 320, height: 240))))
