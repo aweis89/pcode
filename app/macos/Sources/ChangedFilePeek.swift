@@ -371,8 +371,7 @@ final class ChangedFilePeek: ObservableObject {
         listFrame = list.frame
         rowsOffset = Self.rowsOffset(of: anchor, in: list)
         let size = panel.peek.configure(
-            diff: diff, keepsScroll: isUpdate, maxWidth: place.room.width,
-            maxHeight: min(place.room.height, RowPeekView.maxDiffHeight(in: place.bounds.height)),
+            diff: diff, keepsScroll: isUpdate, maxWidth: place.room.width, maxHeight: place.room.height,
             typography: Typography.shared.snapshot, theme: theme)
         panel.show(
             ChangedFilePlacement.frame(size: size, side: place.side, list: place.list, bounds: place.bounds),
