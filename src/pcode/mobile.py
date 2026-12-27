@@ -129,6 +129,31 @@ def load_token() -> str:
     return token
 
 
+def _phones_path() -> Path:
+    return token_path().with_name("mobile-phones.json")
+
+
+def phones() -> dict:
+    """How many connections phones have now, and when one last did (0 for never). The count
+    is only right while a server runs."""
+    try:
+        saved = json.loads(_phones_path().read_text())
+        return {"connected": int(saved["connected"]), "last_seen": float(saved["last_seen"])}
+    except OSError, ValueError, KeyError, TypeError:
+        return {"connected": 0, "last_seen": 0.0}
+
+
+def record_phones(connected: int, *, seen: bool = True) -> None:
+    last_seen = time.time() if seen else phones()["last_seen"]
+    path = _phones_path()
+    new = path.with_name(f"{path.name}.new")
+    try:
+        new.write_text(json.dumps({"connected": connected, "last_seen": last_seen}))
+        new.replace(path)  # Whole: the Mac's Settings may be reading it.
+    except OSError:
+        logger.exception("Could not note the connected phones")
+
+
 def list_projects() -> list[dict]:
     """The projects with a saved session, the last used first."""
     from pcode.sessions import list_sessions
@@ -707,9 +732,13 @@ class _Connection:
 
 @contextlib.asynccontextmanager
 async def listen(
-    token: str | Callable[[], str], port: int = DEFAULT_PORT, keeper: _Keeper | None = None
+    token: str | Callable[[], str],
+    port: int = DEFAULT_PORT,
+    keeper: _Keeper | None = None,
+    on_phones: Callable[[int], None] = lambda connected: None,
 ):
-    """The server, as an async context manager. A `token` that can change is a function."""
+    """The server, as an async context manager. A `token` that can change is a function.
+    `on_phones` is told how many connections there are whenever that changes."""
     from websockets.asyncio.server import serve
 
     def current() -> str:
@@ -726,9 +755,18 @@ async def listen(
 
     keeper, index = keeper or _Keeper(), SessionIndex()
 
+    connected = 0
+
     async def handle(socket) -> None:
-        with contextlib.suppress(ConnectionClosed):
-            await _Connection(socket, keeper, index).run()
+        nonlocal connected
+        connected += 1
+        on_phones(connected)
+        try:
+            with contextlib.suppress(ConnectionClosed):
+                await _Connection(socket, keeper, index).run()
+        finally:
+            connected -= 1
+            on_phones(connected)
 
     # `origins=[None]` refuses web pages: a browser always says where it is from.
     options = {"process_request": authorize, "origins": [None]}
@@ -772,7 +810,9 @@ def computer_name() -> str:
 async def _serve(port: int, service: bool = False) -> None:
     keeper = _Keeper()
     load_token()
-    async with listen(load_token, port, keeper) as server:
+    async with listen(load_token, port, keeper, record_phones) as server:
+        # A server that was killed left its count behind.
+        record_phones(0, seen=False)
         print(f"Serving pcode sessions on ws://127.0.0.1:{port}")
         print(f"The app's token is in {token_path()}", flush=True)
         if not service:

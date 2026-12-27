@@ -10,10 +10,8 @@ struct SessionListView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if case .failed(let message) = gateway.status {
-                    Label(message, systemImage: "wifi.exclamationmark")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                if isOffline, let server = store.selected {
+                    ConnectionNotice(server: server)
                 }
                 ForEach(SessionGroup.allCases, id: \.self) { group in
                     let sessions = sessions(in: group)
@@ -21,7 +19,7 @@ struct SessionListView: View {
                         Section(group.title) {
                             ForEach(sessions) { session in
                                 NavigationLink(value: session.id) {
-                                    SessionRow(session: session, group: group)
+                                    SessionRow(session: session, group: group, isLive: !isOffline)
                                 }
                                 .accessibilityIdentifier("session")
                             }
@@ -47,8 +45,7 @@ struct SessionListView: View {
                     }
                 }
             }
-            // Which computer, once there is more than one it could be.
-            .navigationTitle(store.servers.count > 1 ? store.selected?.name ?? "" : "Sessions")
+            .navigationTitle("Sessions")
             .navigationDestination(for: String.self) { TranscriptView(session: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { computers }
@@ -63,8 +60,8 @@ struct SessionListView: View {
                     path = [session]
                 }
             }
-            .sheet(isPresented: Binding { store.isAdding } set: { store.isAdding = $0 }) {
-                ConnectView { store.isAdding = false }
+            .sheet(isPresented: Binding { store.isShowingComputers } set: { store.isShowingComputers = $0 }) {
+                MachinesView()
             }
         }
         #if DEBUG
@@ -77,6 +74,11 @@ struct SessionListView: View {
         #endif
     }
 
+    /// What is listed is from before the connection was lost.
+    private var isOffline: Bool {
+        if case .failed = gateway.status { true } else { false }
+    }
+
     private func sessions(in group: SessionGroup) -> [Session] {
         gateway.sessions.filter { session in
             gateway.group(of: session) == group
@@ -85,35 +87,32 @@ struct SessionListView: View {
         }
     }
 
-    /// The computers this phone knows, to switch between.
+    /// The computer this list is from and whether it is live. Opens the others.
     private var computers: some View {
-        Menu {
-            Picker("Computer", selection: Binding { store.selected?.id } set: { id in
-                if let id { store.select(id) }
-            }) {
-                ForEach(store.servers) { Text($0.name).tag(Optional($0.id)) }
-            }
-            Button("Add a Computer", systemImage: "plus") { store.isAdding = true }
-            if let server = store.selected {
-                Button("Remove \(server.name)", systemImage: "trash", role: .destructive) {
-                    store.remove(server)
+        Button { store.isShowingComputers = true } label: {
+            HStack(spacing: 5) {
+                if let server = store.selected {
+                    MachineMark(state: gateway.state(of: server))
+                    Text(server.name).lineLimit(1)
                 }
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
             }
-        } label: {
-            Label(store.selected?.name ?? "", systemImage: "desktopcomputer")
-                .labelStyle(.titleAndIcon)
         }
         .accessibilityIdentifier("Connection")
+        .accessibilityLabel(store.selected?.name ?? "")
+        .accessibilityValue(store.selected.map { gateway.state(of: $0).title } ?? "")
+        .accessibilityHint("Shows your computers")
     }
 }
 
 private struct SessionRow: View {
     let session: Session
     let group: SessionGroup
+    let isLive: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            StateMark(group: group, hasFailed: session.state == "failed")
+            StateMark(group: group, hasFailed: session.state == "failed", isLive: isLive)
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.title).lineLimit(2)
                 HStack(spacing: 4) {
@@ -129,6 +128,7 @@ private struct SessionRow: View {
             }
         }
         .padding(.vertical, 2)
+        .opacity(isLive ? 1 : 0.55)
         .accessibilityElement(children: .combine)
     }
 }
@@ -136,12 +136,13 @@ private struct SessionRow: View {
 private struct StateMark: View {
     let group: SessionGroup
     let hasFailed: Bool
+    let isLive: Bool
 
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: group == .needs ? 13 : 9))
             .foregroundStyle(color)
-            .symbolEffect(.pulse, isActive: group == .running)
+            .symbolEffect(.pulse, isActive: group == .running && isLive)
             .frame(width: 14)
             .accessibilityLabel(label)
     }

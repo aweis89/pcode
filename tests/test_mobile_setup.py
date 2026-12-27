@@ -156,6 +156,35 @@ def test_on_says_so_when_one_already_runs_in_a_terminal(home, monkeypatch):
     assert "already running" in on["error"] and not on["enabled"]
 
 
+def test_status_says_whether_a_phone_is_connected_and_when_one_last_was(monkeypatch):
+    from websockets.asyncio.client import connect
+
+    monkeypatch.setattr(mobile, "list_models", lambda: [])
+    assert mobile.phones() == {"connected": 0, "last_seen": 0.0}
+
+    async def until(connected):
+        async with asyncio.timeout(10):
+            while mobile.phones()["connected"] != connected:
+                await asyncio.sleep(0.01)
+
+    async def run():
+        async with mobile.listen(mobile.load_token, 0, on_phones=mobile.record_phones) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            headers = {"Authorization": f"Bearer {mobile.load_token()}"}
+            async with connect(url, additional_headers=headers):
+                await until(1)
+                assert mobile_setup._state(running=True)["phones"] == 1
+                # A count left by a server that was killed.
+                assert mobile_setup._state(running=False)["phones"] == 0
+            await until(0)
+
+    asyncio.run(run())
+    seen = mobile.phones()["last_seen"]
+    assert seen > 0
+    mobile.record_phones(0, seen=False)
+    assert mobile_setup._state(running=True)["phone_last_seen"] == seen
+
+
 def test_a_reset_cuts_off_a_connected_phone(monkeypatch):
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed, InvalidStatus

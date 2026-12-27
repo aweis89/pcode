@@ -56,7 +56,7 @@ struct Composer: View {
                             .tint(.red)
                         }
                         Button("Send", systemImage: "arrow.up.circle.fill", action: send)
-                            .disabled(isEmpty || isSending || hasEnded)
+                            .disabled(isEmpty || isSending || hasEnded || gateway.status != .connected)
                     }
                     .labelStyle(.iconOnly)
                     .font(.title)

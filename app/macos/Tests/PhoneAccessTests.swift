@@ -54,6 +54,19 @@ struct PhoneAccessTests {
         #expect((found.first as? CIQRCodeFeature)?.messageString == link)
     }
 
+    @Test func saysWhetherAPhoneIsConnectedAndElseWhenOneWas() throws {
+        func detail(_ json: String) throws -> String {
+            try JSONDecoder().decode(PhoneAccess.self, from: Data("""
+                {"enabled": true, "running": true, "network": "N", "error": "", "reach": \
+                {"ready": true, "detail": "", "fix_title": "", "fix_target": ""}\(json)}
+                """.utf8)).phonesDetail(now: Date(timeIntervalSince1970: 10_000))
+        }
+        #expect(try detail(#", "phones": 1, "phone_last_seen": 9990"#) == "1 connected now")
+        #expect(try detail(#", "phones": 0, "phone_last_seen": 9990"#) == "Last seen just now")
+        #expect(try detail(#", "phones": 0, "phone_last_seen": 2800"#) == "Last seen 2 hours ago")
+        #expect(try detail(#", "phones": 0, "phone_last_seen": 0"#) == "None has connected yet")
+    }
+
     @Test func aFixIsAnAppOrAPage() {
         #expect(PhoneSettingsPane.target("/Applications/X.app")?.isFileURL == true)
         #expect(PhoneSettingsPane.target("https://example.com")?.scheme == "https")
