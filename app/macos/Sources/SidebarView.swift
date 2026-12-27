@@ -1072,7 +1072,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
     private func edge(_ section: SidebarRowList.FlatSection, collapsed: Binding<Bool>) -> some View {
         let facts = workspace.rowFacts
         return SidebarSectionEdge(
-            kind: section.kind, count: section.liveCount,
+            kind: section.kind, count: section.entries.count,
             // Unread names itself.
             unread: section.kind == .unread ? 0 : section.entries.count { facts.isUnread($0.row) },
             collapsed: collapsed, leadingInset: 8, trailingInset: 6
@@ -1193,7 +1193,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                         }
                     }
                 }
-                // VoiceOver still hears which section it is in without a header to read.
+                // VoiceOver hears which section a row is in: most have no header to read.
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(section.kind.title)
             }
