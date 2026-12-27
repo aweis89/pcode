@@ -180,6 +180,7 @@ OWN_HELPERS = {
         "_wait_seconds",
         "_with_bot",
     },
+    "pcode.workspace.WorkspaceGuard": {"_recover", "_recovery", "_tell"},
     "pcode.workspace_filesystem.WorkspaceFileSystem": {"_toolset_type"},
 }
 # Python's and Pydantic AI's own bookkeeping, not methods anyone overrides.
