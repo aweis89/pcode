@@ -10,13 +10,7 @@ struct MarkdownTableCell: Equatable {
 
 /// Structured GFM table extracted from Markdown AST.
 struct MarkdownTable: Equatable {
-    enum Alignment: Equatable {
-        /// No alignment given in the Markdown: left, or right for a column of numbers.
-        case natural
-        case left
-        case center
-        case right
-    }
+    typealias Alignment = ColumnAlignment
 
     let headers: [MarkdownTableCell]
     let alignments: [Alignment]

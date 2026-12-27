@@ -1164,33 +1164,8 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         }
     }
 
-    /// Each column's alignment. One the Markdown leaves unaligned is right-aligned when
-    /// every non-placeholder body cell in it is a number (optionally with a sign, comparator,
-    /// currency or known unit), so figures line up by magnitude; otherwise it is left-aligned.
     static func resolvedAlignments(_ table: MarkdownTable, colCount: Int) -> [MarkdownTable.Alignment] {
-        (0..<colCount).map { col in
-            let declared = col < table.alignments.count ? table.alignments[col] : .natural
-            guard declared == .natural else { return declared }
-            let cells = table.rows.compactMap { col < $0.count ? $0[col].plainText : nil }
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty && !numericPlaceholderCells.contains($0) }
-            let numeric = !cells.isEmpty && cells.allSatisfy(isNumericCell)
-            return numeric ? .right : .left
-        }
-    }
-
-    private static let numericPlaceholderCells: Set<String> = ["-", "–", "—", "−"]
-
-    private static let numericCellRegex: NSRegularExpression = {
-        let unit = #"(?:%|×|x|°[CF]?|KiB|MiB|GiB|TiB|PiB|KB|MB|GB|TB|PB|kb|mb|gb|tb|B|b|k|K|M|G|T|ns|us|µs|μs|ms|sec|min|hr|wk|mo|yr|s|m|h|d|w|y|Hz|kHz|MHz|GHz|bps|bp|pp|fps|rps|qps|ops|px|pt|dp|em|rem|ch|vh|vw)(?:/(?:ns|us|µs|μs|ms|sec|min|hr|mo|yr|s|m|h|d|w|y|px|pt|req|op|ops|B|KB|MB|GB))?"#
-        let pattern = #"^(?:>=|<=|[+\-−±~≈<>≤≥])?\s*[$€£¥]?(?:\d[\d,_]*(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?(?:\s*"# + unit + #")?$"#
-        // swiftlint:disable:next force_try
-        return try! NSRegularExpression(pattern: pattern)
-    }()
-
-    private static func isNumericCell(_ text: String) -> Bool {
-        let range = NSRange(location: 0, length: (text as NSString).length)
-        return numericCellRegex.firstMatch(in: text, range: range) != nil
+        ColumnAlignment.resolved(table.alignments, rows: table.rows.map { $0.map(\.plainText) }, count: colCount)
     }
 
     private static func buildRow(
