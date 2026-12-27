@@ -68,7 +68,7 @@ def setup(pcode) -> None:
         create_coder,
         tool_retries,
     )
-    from pcode.delegation import ResumableAgent
+    from pcode.delegation import ResumableAgent, leading
     from pcode.ext import ID_PREFIX
     from pcode.preferences import SETTINGS, load_preferences
     from pcode.worker_channel import ChildChannel, current_worker
@@ -175,11 +175,8 @@ def setup(pcode) -> None:
             # Without the agent there are no guardrails to hand on: do not run bare.
             raise ModelRetry(f"{TOOL} is unavailable in this run; use delegate_task instead.")
         counts.update(running=0, done=0, failed=0)
-        token = _inherited.set(inherited(ctx.agent))
-        try:
+        with _inherited.set(inherited(ctx.agent)), leading(ctx):
             return await handler(args)
-        finally:
-            _inherited.reset(token)
 
     @pcode.hooks.on.prepare_tools
     async def parent_only(ctx, tool_defs):

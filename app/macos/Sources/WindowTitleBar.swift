@@ -99,6 +99,8 @@ struct WindowTitleBar: View {
     let titleSpan: SessionTitles.Span?
     /// The content card's left edge, which the project lines up with.
     let cardMinX: CGFloat
+    /// Whether the sidebar is on screen or sliding in, so the bar moves along with it.
+    let sidebarOpen: Bool
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
     @ObservedObject private var extensions = ExtensionStore.shared
@@ -123,7 +125,7 @@ struct WindowTitleBar: View {
     }
 
     private var leadingClearance: CGFloat {
-        windowInset + DestinationLayout.compactWidth(sidebarVisible: sidebar.visible, tabCount: spaces.count)
+        windowInset + DestinationLayout.compactWidth(sidebarVisible: sidebarOpen, tabCount: spaces.count)
     }
 
     private var titlebarColorScheme: ColorScheme {
@@ -171,7 +173,7 @@ struct WindowTitleBar: View {
 
             Group {
                 let leading = WindowTitleBarMetrics.leadingClearance(
-                    windowInset: windowInset, sidebarVisible: sidebar.visible, tabCount: spaces.count)
+                    windowInset: windowInset, sidebarVisible: sidebarOpen, tabCount: spaces.count)
                 let trailing = trailingClearance
                 if sessionVisible, let pane = workspace.selectedPane {
                     if let titles, let titleSpan {
@@ -205,7 +207,7 @@ struct WindowTitleBar: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 0) {
-                if !sidebar.visible, spaces.count > 1 {
+                if !sidebarOpen, spaces.count > 1 {
                     SpaceSwitcher(workspace: workspace, spaces: spaces, compact: true)
                     TitleBarDivider()
                 }

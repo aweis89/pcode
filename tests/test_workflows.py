@@ -15,6 +15,7 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai_harness.sub_agents import SubAgents
 
 from pcode.agent import create_agent
+from pcode.delegation import lead_conversation
 from pcode.edit_preview import StreamingEditPreview
 from pcode.ext import BUNDLED_DIR, Extension, ExtensionUI, load_extension
 from pcode.preferences import save_preferences
@@ -152,6 +153,30 @@ def test_other_extensions_tools_and_guardrails_reach_a_workflow_worker(tmp_path)
     assert run().output == "writes are blocked"
     assert blocked == ["out.txt"]
     assert not (tmp_path / "out.txt").exists()
+
+
+def test_a_workflow_worker_works_for_the_session_that_started_it(tmp_path):
+    """A memory it files names that session, not its own run (`lead_conversation`)."""
+    hooks = Hooks(id="ext.recorder.hooks")
+    own, lead = set(), set()
+
+    @hooks.on.before_model_request
+    async def record(ctx, request_context):
+        own.add(ctx.conversation_id)
+        lead.add(lead_conversation(ctx))
+        return request_context
+
+    def respond(messages, info):
+        names = tool_names(info)
+        if "delegate_task" in names:
+            return orchestrate(names, messages)
+        return ModelResponse([TextPart("ok")])
+
+    _, run = build(tmp_path, respond, extra=[hooks])
+    run()
+
+    assert len(own) == 3  # The parent's and each worker's.
+    assert len(lead) == 1 and lead < own
 
 
 def test_what_delegate_task_shares_with_delegates_reaches_a_workflow_worker(tmp_path):

@@ -78,6 +78,14 @@ extension ComposerSession {
         return first == "/btw" || first == "/side"
     }
 
+    /// Whether the side chat sends `text` to a model, rather than running it as a command.
+    static func isBtwQuestion(_ text: String) -> Bool {
+        if isBtwCommand(text) { return !isBareBtw(text) }
+        let first = text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first ?? ""
+        // `/etc/hosts …` is a path, so a question.
+        return !text.hasPrefix("/") || first.dropFirst().contains("/")
+    }
+
     /// The `$PROVIDER:MODEL[+EFFORT]` or `+EFFORT` word the side chat's model and
     /// effort pills add to what it sends (`pcode.aside.word_target`); nil sends as is.
     static func btwTargetWord(model: String?, effort: String?) -> String? {
@@ -187,10 +195,10 @@ extension ComposerSession {
 
     /// Submit from the dedicated `/btw` mini-composer. Returns true when the draft
     /// should clear; on host failure `onRestore` puts the draft back. `target` is the
-    /// pills' `btwTargetWord`, added to a question that names none itself. `mode` matters only
-    /// while the thread's answer runs.
+    /// pills' `btwTargetWord`, added to a question that names none itself; `quotes` are what a
+    /// question is about. `mode` matters only while the thread's answer runs.
     func submitBtw(
-        _ raw: String, target: String? = nil, mode: SendMode = .steering,
+        _ raw: String, about quotes: [ComposerQuote] = [], target: String? = nil, mode: SendMode = .steering,
         onRestore: @escaping (String) -> Void
     ) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,9 +207,12 @@ extension ComposerSession {
         let parts = text.split(maxSplits: 1, whereSeparator: \.isWhitespace)
         guard let first = parts.first.map(String.init) else { return false }
         let argument = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
-        // `/etc/hosts …` is a path, so a follow-up question.
-        if !text.hasPrefix("/") || first.dropFirst().contains("/") {
-            let question = Self.btwTargeted(text, target: target)
+        // The target first: a `$model` the quotes mention is not one the question names.
+        func asking(_ question: String) -> String {
+            ComposerQuote.prompt(Self.btwTargeted(question, target: target), about: quotes)
+        }
+        if Self.isBtwQuestion(text), !Self.isBtwCommand(text) {
+            let question = asking(text)
             if thread == Self.newBtwThread {
                 // The host opens the new thread here once it starts (`read_asides`).
                 // The draft stays until then: a refusal (reported in the conversation)
@@ -244,7 +255,7 @@ extension ComposerSession {
             if argument.isEmpty {
                 openBtw(focusInput: true)
             } else {
-                sendSessionCommand("\(first) \(Self.btwTargeted(argument, target: target))")
+                sendSessionCommand("\(first) \(asking(argument))")
             }
             return true
         default:
