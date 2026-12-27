@@ -21,20 +21,63 @@ final class SessionUITests: XCTestCase {
     func testConnectByTypingTheAddressAndToken() {
         app.launch()
         let address = app.textFields["Address"]
-        if !address.waitForExistence(timeout: 10) { disconnect() }
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        // Past the end of the text, then back over it: a triple tap doesn't always select.
-        address.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
-        let old = address.value as? String ?? ""
-        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + url)
-        XCTAssertEqual(address.value as? String, url)
+        while !address.waitForExistence(timeout: 10) { remove() }
+        app.textFields["Name (optional)"].tap()
+        app.textFields["Name (optional)"].typeText("First Mac")
+        address.tap()
+        address.typeText(url)
         app.textFields["Token"].tap()
         app.textFields["Token"].typeText(token)
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 10))
-        disconnect()
+        XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
+
+        // A second computer, which is not there, then back to the first.
+        app.buttons["Connection"].tap()
+        app.buttons["Add a Computer"].tap()
         XCTAssertTrue(address.waitForExistence(timeout: 10))
+        app.textFields["Name (optional)"].tap()
+        app.textFields["Name (optional)"].typeText("Second Mac")
+        address.tap()
+        address.typeText("ws://127.0.0.1:9")
+        app.textFields["Token"].tap()
+        app.textFields["Token"].typeText("none")
+        app.buttons["Connect"].tap()
+        XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["New Session"].isEnabled)
+        app.buttons["Connection"].tap()
+        attach("computers")
+        app.buttons["First Mac"].firstMatch.tap()
+        let enabled = expectation(
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["New Session"])
+        wait(for: [enabled], timeout: 15)
+        remove()
+        remove()
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+    }
+
+    /// Runs first, by its name, and leaves the session the last test needs.
+    func testAStartedSessionStaysUp() {
+        app.launchEnvironment = ["PCODE_MOBILE_URL": url, "PCODE_MOBILE_TOKEN": token]
+        app.launch()
+        let new = app.buttons["New Session"]
+        XCTAssertTrue(new.waitForExistence(timeout: 20))
+        wait(for: [expectation(
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
+        new.tap()
+        let message = app.descendants(matching: .any).matching(identifier: "first message").firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        message.tap()
+        message.typeText("Reply with exactly: Started from a phone")
+        attach("new session")
+        app.buttons["Start"].tap()
+        let reply = NSPredicate(format: "label MATCHES %@", "Started from a phone\\.?")
+        XCTAssertTrue(app.staticTexts.matching(reply).firstMatch.waitForExistence(timeout: 120))
+        // Longer than a session with no terminal lasts by itself.
+        app.navigationBars.buttons.firstMatch.tap()
+        Thread.sleep(forTimeInterval: 25)
+        XCTAssertTrue(app.cells.firstMatch.exists)
+        attach("sessions")
     }
 
     func testSendAMessageThenStopALongReply() {
@@ -80,8 +123,16 @@ final class SessionUITests: XCTestCase {
         app.buttons["Send"].tap()
     }
 
-    private func disconnect() {
+    /// Forget the computer it is connected to.
+    private func remove() {
         app.buttons["Connection"].tap()
-        app.buttons["Disconnect from this Mac"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch.tap()
+    }
+
+    private func attach(_ name: String) {
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
     }
 }

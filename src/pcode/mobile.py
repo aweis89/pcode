@@ -7,7 +7,8 @@ sends plain rows that are already reduced for display.
 
 It attaches as a transcript observer, and sends and stops through calls that need
 no terminal. So a phone never counts as one: nothing is marked seen, and no
-approval is routed to it.
+approval is routed to it. What it does do is keep a session it used running for a
+while (`_Keeper`), since a host with no terminal stops seconds after its answer.
 
 It listens on loopback and every connection needs the token in `token_path()`.
 Messages are one JSON object per frame. From the server:
@@ -18,7 +19,9 @@ Messages are one JSON object per frame. From the server:
     {"type": "rows", "session": id, "rows": [...]}      # new rows, or changed ones by id
     {"type": "status", "session": id, "working": bool, "queued": [str]}
     {"type": "ended", "session": id, "message": str}
-    {"type": "done", "tag": str, "error": str}          # "" when the host took it
+    {"type": "projects", "projects": [{"path", "name"}]}  # where a session can start
+    {"type": "done", "tag": str, "error": str}          # "" when the host took it;
+                                                        # for a start, "session": id too
 
 From the app:
 
@@ -26,6 +29,7 @@ From the app:
     {"type": "close"}
     {"type": "send", "session": id, "tag": str, "text": str}
     {"type": "stop", "session": id, "tag": str}
+    {"type": "start", "project": path, "tag": str, "text": str}   # its first message
 
 A message sent while the session works joins the running turn, as Enter does on
 the Mac; `queued` lists it until then.
@@ -42,12 +46,15 @@ import logging
 import os
 import secrets
 import sys
+import tempfile
+import time
 from http import HTTPStatus
 from pathlib import Path
 
 from websockets.exceptions import ConnectionClosed
 
 from pcode.host_protocol import LINE_LIMIT, HostEntry, dumps, list_hosts, read_message, socket_path
+from pcode.host_protocol import _alive as alive
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +65,12 @@ SESSION_POLL_SECONDS = 2.0
 FLUSH_SECONDS = 0.1
 # The newest rows a phone gets on opening a session.
 ROW_LIMIT = 200
+PROJECT_LIMIT = 40
+SCRATCH = Path("/tmp")
+# How long a session stays up after a phone last opened, messaged or started it.
+KEEP_SECONDS = 3600.0
+# Making a worktree and running its setup script can take minutes.
+START_SECONDS = 300.0
 
 
 def token_path() -> Path:
@@ -92,6 +105,152 @@ def session_row(entry: HostEntry) -> dict:
         "unseen": entry.unseen,
         "updated": entry.updated,
     }
+
+
+def list_projects() -> list[dict]:
+    """The projects with a saved session, the last used first."""
+    from pcode.sessions import list_sessions
+
+    # Scratch folders, and pcode's own (the Conductor's), are not projects.
+    folders = SCRATCH, Path(tempfile.gettempdir()), token_path().parent
+    skipped = [folder.resolve() for folder in folders]
+    found: dict[str, dict] = {}
+    for info in list_sessions():
+        path = info.project or info.workspace
+        if path in found or not Path(path).is_dir():
+            continue
+        if any(Path(path).resolve().is_relative_to(folder) for folder in skipped):
+            continue
+        found[path] = {"path": path, "name": Path(path).name}
+        if len(found) == PROJECT_LIMIT:
+            break
+    return list(found.values())
+
+
+class StartError(Exception):
+    """Why a session could not be started, for the phone to show."""
+
+
+async def _spawn_session(project: str) -> dict:
+    """Start a host in `project` as a new pane in Pcode.app would; what it printed.
+
+    In a process of its own: a project's profile and settings are applied to the
+    whole process, and this one serves every project.
+    """
+    from pcode.remote import workspace_env
+
+    env, problem = await asyncio.to_thread(workspace_env, Path(project))
+    if problem:
+        logger.warning("Starting a session without its direnv: %s", problem)
+    process = await asyncio.create_subprocess_exec(
+        *(
+            sys.executable,
+            "-P",
+            "-m",
+            "pcode.cli",
+            "--host",
+            "--spawn-only",
+            "--workspace",
+            project,
+        ),
+        cwd=project,
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), 60)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        raise StartError("pcode took too long to start a session.") from None
+    try:
+        reply = json.loads(output.decode().strip().splitlines()[-1])
+    except ValueError, IndexError:
+        raise StartError("pcode could not start a session.") from None
+    if "trust" in reply:
+        raise StartError(
+            "This project runs its own code when a session starts, and you have not trusted "
+            "it yet. Open a session in it on your Mac and answer the question there first."
+        )
+    if error := reply.get("error"):
+        raise StartError(error)
+    return reply
+
+
+async def start_session(project: str) -> HostEntry:
+    """A new session in `project`, once it has finished starting."""
+    from pcode.remote import HostError, request_host, stop_entry
+    from pcode.rpc import RemoteError
+
+    spawned = await _spawn_session(project)
+    deadline = time.monotonic() + START_SECONDS
+    listed = False
+    while time.monotonic() < deadline:
+        entries = await asyncio.to_thread(list_hosts)
+        entry = next((entry for entry in entries if entry.id == spawned["id"]), None)
+        if entry is not None:
+            listed = True
+            try:
+                state = await request_host(entry, "peek")
+            except HostError, RemoteError, OSError:
+                state = {"startup_pending": True}  # Its socket comes after its entry.
+            if error := state.get("startup_error"):
+                with contextlib.suppress(HostError, RemoteError, OSError):
+                    await stop_entry(entry)
+                raise StartError(f"This session could not start: {error}")
+            if not state.get("startup_pending"):
+                return entry
+        elif listed or not alive(spawned["pid"]):
+            raise StartError(f"The session stopped while starting. See {spawned['log']}")
+        await asyncio.sleep(0.1)
+    raise StartError(f"The session is taking too long to start. See {spawned['log']}")
+
+
+class _Keeper:
+    """Keeps the sessions phones use running, by staying connected to their hosts.
+
+    A host with no terminal stops seconds after its last answer, which would be gone
+    before a phone in a pocket is looked at again. A connection holds it without
+    counting as a terminal.
+    """
+
+    def __init__(self) -> None:
+        self._until: dict[str, float] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._running: set[asyncio.Task] = set()
+
+    def run(self, coroutine) -> None:
+        """Run what must outlive the phone's connection."""
+        task = asyncio.create_task(coroutine)
+        self._running.add(task)
+        task.add_done_callback(self._running.discard)
+
+    def keep(self, entry: HostEntry) -> None:
+        self._until[entry.id] = time.monotonic() + KEEP_SECONDS
+        if entry.id not in self._tasks:
+            self._tasks[entry.id] = asyncio.create_task(self._hold(entry))
+
+    async def _hold(self, entry: HostEntry) -> None:
+        from pcode.remote import HostError, _host_peer
+
+        try:
+            async with _host_peer(entry) as peer:
+                while (left := self._until[entry.id] - time.monotonic()) > 0:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(peer.closed.wait(), left)
+                        return
+        except HostError, OSError:
+            pass
+        finally:
+            del self._tasks[entry.id], self._until[entry.id]
+
+    async def close(self) -> None:
+        tasks = [*self._tasks.values(), *self._running]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class Transcript:
@@ -245,8 +404,9 @@ class Transcript:
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
-    def __init__(self, socket) -> None:
+    def __init__(self, socket, keeper: _Keeper) -> None:
         self.socket = socket
+        self._keeper = keeper
         self._following: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
@@ -271,6 +431,8 @@ class _Connection:
 
     async def run(self) -> None:
         await self.send(type="hello", version=VERSION)
+        projects = await asyncio.to_thread(list_projects)
+        await self.send(type="projects", projects=projects)
         sessions = self._spawn(self._watch_sessions())
         try:
             async for frame in self.socket:
@@ -285,6 +447,8 @@ class _Connection:
                 if message.get("type") == "open":
                     identity = str(message.get("session", ""))
                     self._following = self._spawn(self._follow(identity))
+                elif message.get("type") == "start":
+                    self._keeper.run(self._start(message, [p["path"] for p in projects]))
                 elif message.get("type") in ("send", "stop"):
                     identity = str(message.get("session", ""))
                     previous = self._acting.get(identity)
@@ -296,6 +460,30 @@ class _Connection:
             for task in self._acting.values():
                 task.cancel()
             await asyncio.gather(*self._acting.values(), return_exceptions=True)
+
+    async def _start(self, message: dict, projects: list[str]) -> None:
+        """Start a session with its first message. A phone that goes away meanwhile
+        finds it in its list, so this outlives the connection."""
+        identity, error = "", ""
+        text = message.get("text")
+        try:
+            if message.get("project") not in projects:
+                error = "This project isn't on your Mac any more."
+            elif not isinstance(text, str) or not text.strip():
+                error = "There was nothing to send."
+            else:
+                entry = await start_session(message["project"])
+                identity = entry.id
+                self._keeper.keep(entry)
+                error = await self._act({"type": "send", "session": identity, "text": text})
+        except StartError as failure:
+            error = str(failure)
+        except Exception:
+            logger.exception("Could not start a session")
+            error = "pcode could not start a session."
+        tag = str(message.get("tag", ""))
+        with contextlib.suppress(ConnectionClosed):
+            await self.send(type="done", tag=tag, error=error, session=identity)
 
     async def _answer(self, message: dict, previous: asyncio.Task | None) -> None:
         """Do what `message` asks, after the session's `previous` one: messages arrive in
@@ -324,6 +512,7 @@ class _Connection:
                     return f"This session could not start: {startup_error}"
                 try:
                     await send_nowait(entry, text)
+                    self._keeper.keep(entry)
                 except HostError as error:
                     return f"{error} Your message may still arrive, so check before resending."
             else:
@@ -353,7 +542,9 @@ class _Connection:
         """Send session `identity`'s transcript, then what changes, until its host goes."""
         message = "This session isn't running any more."
         # Only a listed id becomes a path.
-        if any(entry.id == identity for entry in await asyncio.to_thread(list_hosts)):
+        entries = await asyncio.to_thread(list_hosts)
+        if entry := next((entry for entry in entries if entry.id == identity), None):
+            self._keeper.keep(entry)
             try:
                 message = await self._observe(identity) or message
             except OSError:
@@ -427,12 +618,8 @@ class _Connection:
             await self._send_changed(identity, transcript)
 
 
-async def _handle(socket) -> None:
-    with contextlib.suppress(ConnectionClosed):
-        await _Connection(socket).run()
-
-
-def listen(token: str, port: int = DEFAULT_PORT):
+@contextlib.asynccontextmanager
+async def listen(token: str, port: int = DEFAULT_PORT):
     """The server, as an async context manager."""
     from websockets.asyncio.server import serve
 
@@ -444,8 +631,19 @@ def listen(token: str, port: int = DEFAULT_PORT):
             return connection.respond(HTTPStatus.UNAUTHORIZED, "Wrong or missing token.\n")
         return None
 
+    keeper = _Keeper()
+
+    async def handle(socket) -> None:
+        with contextlib.suppress(ConnectionClosed):
+            await _Connection(socket, keeper).run()
+
     # `origins=[None]` refuses web pages: a browser always says where it is from.
-    return serve(_handle, "127.0.0.1", port, process_request=authorize, origins=[None])
+    options = {"process_request": authorize, "origins": [None]}
+    try:
+        async with serve(handle, "127.0.0.1", port, **options) as server:
+            yield server
+    finally:
+        await keeper.close()
 
 
 async def _serve(port: int) -> None:

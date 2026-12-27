@@ -59,5 +59,42 @@ struct ModelsTests {
         #expect(Server(address: " ws://127.0.0.1:8790 ", token: "t\n")?.token == "t")
         #expect(Server(address: "http://127.0.0.1", token: "t") == nil)
         #expect(Server(address: "ws://127.0.0.1", token: " ") == nil)
+        #expect(Server(name: " ", address: "ws://a.example.ts.net:8790", token: "t")?.name
+            == "a.example.ts.net")
+    }
+
+    @Test func aStartedSessionsAnswerHasItsID() throws {
+        #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "session": "s"}"#)
+            == .done(tag: "t", error: "", session: "s"))
+        #expect(try decode(#"{"type": "done", "tag": "t", "error": "no"}"#)
+            == .done(tag: "t", error: "no", session: nil))
+        #expect(try decode(#"{"type": "projects", "projects": [{"path": "/a/b", "name": "b"}]}"#)
+            == .projects([Project(path: "/a/b", name: "b")]))
+    }
+
+    @MainActor @Test func computersAreRememberedAndSwitchedBetween() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func open() -> ServerStore { ServerStore(defaults: defaults, keychainService: suite) }
+
+        let store = open()
+        let home = try #require(Server(name: "Home", address: "ws://home", token: "h"))
+        let work = try #require(Server(name: "Work", address: "ws://work", token: "w"))
+        #expect(store.selected == nil)
+        #expect(store.add(home) && store.add(work))
+        #expect(store.selected == work)
+        store.select(home.id)
+        #expect(open().servers == [home, work] && open().selected == home)
+
+        // The same address again is the same computer, with a new token.
+        let renewed = try #require(Server(name: "Home", address: "ws://home", token: "new"))
+        #expect(store.add(renewed))
+        #expect(open().servers == [renewed, work] && open().selected == renewed)
+
+        store.remove(renewed)
+        #expect(open().servers == [work] && open().selected == work)
+        store.remove(work)
+        #expect(open().selected == nil)
     }
 }

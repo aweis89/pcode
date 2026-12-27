@@ -72,6 +72,7 @@ print(status["Self"]["DNSName"].rstrip(".") if status.get("BackendState") == "Ru
     [ -z "${PCODE_MOBILE_OPEN:-}" ] || export DEVICECTL_CHILD_PCODE_MOBILE_OPEN="$PCODE_MOBILE_OPEN"
     # devicectl hands DEVICECTL_CHILD_* to the app, which keeps the token out of its arguments.
     DEVICECTL_CHILD_PCODE_MOBILE_TOKEN=$(cat "$token_file") DEVICECTL_CHILD_PCODE_MOBILE_URL=$url \
+        DEVICECTL_CHILD_PCODE_MOBILE_NAME=$(scutil --get ComputerName) \
         xcrun devicectl device process launch --terminate-existing --device "$phone" com.pcode.mobile
     exit
 fi

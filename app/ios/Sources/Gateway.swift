@@ -11,11 +11,19 @@ final class Gateway {
         case failed(String)
     }
 
+    /// How a request went: `error` is nil once the Mac did it.
+    struct Reply {
+        var error: String?
+        var session: String?
+    }
+
     /// `VERSION` in `src/pcode/mobile.py`.
     static let version = 2
 
     private(set) var status = Status.disconnected
     private(set) var sessions: [Session] = []
+    /// Where a session can start. Empty for a pcode too old to start one from here.
+    private(set) var projects: [Project] = []
     private(set) var transcript: Transcript?
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
@@ -23,7 +31,7 @@ final class Gateway {
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     /// Requests the Mac has not answered yet, by tag.
-    private var waiting: [String: CheckedContinuation<String?, Never>] = [:]
+    private var waiting: [String: CheckedContinuation<Reply, Never>] = [:]
 
     /// Connect, and keep reconnecting until `disconnect`.
     func connect(to server: Server) {
@@ -47,11 +55,12 @@ final class Gateway {
     }
 
     /// Disconnect, and drop what this Mac sent: the next server may be another one.
+    /// Drafts stay, so what was typed is there on switching back.
     func forget() {
         disconnect()
         sessions = []
+        projects = []
         transcript = nil
-        drafts = [:]
     }
 
     func open(_ session: String) {
@@ -68,16 +77,21 @@ final class Gateway {
 
     /// Send `text` to `session`. Nil once the session has it, else why not.
     func send(_ text: String, to session: String) async -> String? {
-        await request(["type": "send", "session": session, "text": text])
+        await request(["type": "send", "session": session, "text": text]).error
     }
 
     /// Stop what `session` is doing. Nil once it was told to, else why not.
     func stop(_ session: String) async -> String? {
-        await request(["type": "stop", "session": session])
+        await request(["type": "stop", "session": session]).error
     }
 
-    private func request(_ message: [String: String]) async -> String? {
-        guard status == .connected else { return "Not connected to your Mac." }
+    /// Start a session in `project` with its first message.
+    func start(_ text: String, in project: String) async -> Reply {
+        await request(["type": "start", "project": project, "text": text])
+    }
+
+    private func request(_ message: [String: String]) async -> Reply {
+        guard status == .connected else { return Reply(error: "Not connected to your Mac.") }
         let tag = UUID().uuidString
         return await withCheckedContinuation { continuation in
             waiting[tag] = continuation
@@ -89,8 +103,8 @@ final class Gateway {
         let dropped = waiting.values
         waiting = [:]
         for continuation in dropped {
-            continuation.resume(
-                returning: "The connection dropped. Check whether it arrived before trying again.")
+            continuation.resume(returning: Reply(
+                error: "The connection dropped. Check whether it arrived before trying again."))
         }
     }
 
@@ -135,8 +149,12 @@ final class Gateway {
             if let session = transcript?.session { open(session) }
         case .sessions(let sessions):
             self.sessions = sessions
-        case .done(let tag, let error):
-            waiting.removeValue(forKey: tag)?.resume(returning: error.isEmpty ? nil : error)
+        case .projects(let projects):
+            self.projects = projects
+        case .done(let tag, let error, let session):
+            waiting.removeValue(forKey: tag)?.resume(returning: Reply(
+                error: error.isEmpty ? nil : error,
+                session: session?.isEmpty == false ? session : nil))
         default:
             transcript?.apply(message)
         }

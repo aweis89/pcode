@@ -1,7 +1,8 @@
 # iPhone app
 
 Status: first step (2026-12-26). It lists the running sessions and follows one
-live, sends it messages and stops it, in the simulator or on an iPhone.
+live, sends it messages, stops it and starts new ones, on any computer it was told
+about, in the simulator or on an iPhone.
 
 ```
 app/ios (SwiftUI) ── WebSocket, bearer token ── pcode mobile (src/pcode/mobile.py) ── session hosts
@@ -22,10 +23,11 @@ a new simulator is slow for a few minutes: a launched app may not be on screen
 yet, which is not a crash.
 
 `app/scripts/ios.sh ui-test` taps and types its way through the app: it connects,
-sends a message, and stops a long reply. It uses the first session listed on
+switches between two computers, starts a session, sends a message, and stops a long
+reply. It starts sessions in the first project and uses the first session listed on
 `PCODE_MOBILE_URL` (with `PCODE_MOBILE_TOKEN`), so point it at a `pcode mobile
 --port N` with its own `PCODE_HOST_DIR`, `PCODE_SESSION_DIR` and `XDG_STATE_HOME`,
-and a new session on a cheap model. Record it with `xcrun simctl io <device>
+and a saved session in a throwaway project. Record it with `xcrun simctl io <device>
 recordVideo`. `make ios-test` leaves these tests out.
 
 ## On an iPhone
@@ -64,6 +66,16 @@ CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 - **A message joins the running turn** (`steering`), and the app shows it as
   waiting until the model has it. Slash commands are not run (they need a
   terminal): the model gets them as plain text.
+- **A new session starts as a pane in Pcode.app does** (`pcode --host --spawn-only`,
+  in a process of its own, with the project's direnv), so it gets the project's
+  profile, model and worktree setting. A project whose launch code is not trusted yet
+  has to be opened on the Mac first. The phone picks from projects with saved
+  sessions; it cannot name another folder.
+- **`pcode mobile` keeps the sessions a phone uses running** for an hour after it
+  last opened or messaged them. A host with no terminal stops 15 seconds after its
+  answer, before anyone looks at the phone again.
+- **Each computer runs its own `pcode mobile`,** and the app connects to one at a
+  time, so nothing has to be shared between them.
 - **The token can run commands on the Mac,** since a message can ask for one.
 - **Loopback only.** Reaching it from a phone is Tailscale's job (`tailscale
   serve` in front of it), not a port opened here. The token is required anyway,
@@ -81,5 +93,5 @@ CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 3. Push notifications (needs a paid developer account).
 4. A stop that does nothing once the turn is over: tapped just too late, it now
    cancels a side question running beside it, as Ctrl+C does.
-5. Sessions whose host has stopped (one with nothing attached stops when idle, even
-   while the phone shows it), starting one, earlier history, tables, diffs.
+5. Sessions whose host has stopped, choosing a new session's model, earlier history,
+   tables, diffs.
