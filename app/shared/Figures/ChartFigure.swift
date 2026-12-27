@@ -1,21 +1,37 @@
 import Charts
 import SwiftUI
 
-/// A chart in the app's own look. The model picks the numbers, never the colours or type.
+/// The colours a chart takes from the app it is in.
+struct ChartStyle {
+    let foreground: Color
+    let secondary: Color
+    let accent: Color
+    let isDark: Bool
+}
+
+/// A chart in the app's own look, on the Mac and the iPhone. The model picks the numbers,
+/// never the colours or type.
 struct ChartFigure: View {
     let spec: ChartSpec
-    let theme: TranscriptTheme
+    let style: ChartStyle
     /// Bigger type in the large view.
     var isLarge = false
-    /// The label under the pointer.
+    /// How wide it is drawn on a phone, which has less room for names. Nil on the Mac.
+    var phoneWidth: CGFloat?
+    /// The label under the pointer, or the one tapped.
     @State private var hovered: String?
+    /// The reader's text size. Always 1 on the Mac.
+    @ScaledMetric private var textScale: CGFloat = 1
 
     /// In the transcript, whatever the data: a row must have its height before it is drawn.
     static let height: CGFloat = 268
 
-    private var foreground: Color { Color(nsColor: theme.foreground) }
-    private var secondary: Color { Color(nsColor: theme.secondaryForeground) }
-    private var small: Font { .system(size: isLarge ? 13 : 11) }
+    private var foreground: Color { style.foreground }
+    private var secondary: Color { style.secondary }
+    private var small: Font { .system(size: size(isLarge ? 13 : 11)) }
+
+    /// Larger with the reader's text, up to what the fixed height has room for.
+    private func size(_ points: CGFloat) -> CGFloat { points * min(max(textScale, 1), 1.35) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: liesDown ? 14 : 10) {
@@ -31,22 +47,40 @@ struct ChartFigure: View {
 
     // MARK: Heading and legend
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if !spec.title.isEmpty {
-                Text(spec.title)
-                    .font(.system(size: isLarge ? 17 : 13, weight: .semibold))
-                    .foregroundStyle(foreground)
-                    .lineLimit(1)
+    @ViewBuilder private var header: some View {
+        // Heights are reserved, so pointing at a bar moves nothing.
+        if phoneWidth == nil {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                heading
+                Spacer(minLength: 12)
+                legend
             }
-            if !spec.unit.isEmpty {
-                Text(spec.unit).font(small).foregroundStyle(secondary)
+            .frame(height: isLarge ? 24 : 18)
+        } else {
+            // Too narrow for both on one line.
+            VStack(alignment: .leading, spacing: 4) {
+                if !spec.title.isEmpty || !spec.unit.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) { heading }
+                }
+                ScrollView(.horizontal) { legend }
+                    .scrollIndicators(.hidden)
+                    .frame(height: size(isLarge ? 20 : 16))
             }
-            Spacer(minLength: 12)
-            legend
+            // Beside the button in the corner.
+            .padding(.trailing, isLarge ? 0 : 32)
         }
-        // Reserved, so pointing at a bar moves nothing.
-        .frame(height: isLarge ? 24 : 18)
+    }
+
+    @ViewBuilder private var heading: some View {
+        if !spec.title.isEmpty {
+            Text(spec.title)
+                .font(.system(size: size(isLarge ? 17 : 13), weight: .semibold))
+                .foregroundStyle(foreground)
+                .lineLimit(1)
+        }
+        if !spec.unit.isEmpty {
+            Text(spec.unit).font(small).foregroundStyle(secondary)
+        }
     }
 
     /// What the colours mean, or the values under the pointer.
@@ -76,8 +110,8 @@ struct ChartFigure: View {
     /// One accent for a single series. A before beside an after recedes, so the eye goes to
     /// what changed; other series take colours that differ in lightness as well as hue.
     private var colors: [Color] {
-        let accent = Color(nsColor: theme.accent)
-        let quiet = Color(nsColor: theme.secondaryForeground).opacity(0.45)
+        let accent = style.accent
+        let quiet = style.secondary.opacity(0.45)
         if spec.series.count == 2, ["before", "old", "baseline", "control", "base", "previous", "main", "master"]
             .contains(spec.series[0].name.lowercased())
         {
@@ -87,7 +121,7 @@ struct ChartFigure: View {
             (0xF2B35E, 0xB86A0B), (0x5CC8B8, 0x0B7A6E), (0xEE8FB2, 0xB23A6B), (0x9FB4C8, 0x5B7186), (0xC9D86A, 0x6E7D12),
         ]
         return ([accent] + others.map { pair in
-            let hex = theme.isDark ? pair.dark : pair.light
+            let hex = style.isDark ? pair.dark : pair.light
             return Color(
                 .sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255,
                 blue: Double(hex & 0xFF) / 255)
@@ -115,7 +149,17 @@ struct ChartFigure: View {
 
     /// Names too long to stand side by side read better down the left.
     private var liesDown: Bool {
-        spec.shape == .bar && spec.labels.count <= 8 && spec.labels.reduce(0, { $0 + $1.count + 3 }) * 7 > 560
+        let length = spec.labels.reduce(0) { $0 + $1.count + 3 } * 7
+        let room = phoneWidth.map { $0 - 50 } ?? 560
+        return spec.shape == .bar && spec.labels.count <= 8 && CGFloat(length) > room
+    }
+
+    /// The most names there is room for along the bottom.
+    private var labelsThatFit: Int {
+        guard let phoneWidth else { return 12 }
+        let longest = spec.labels.map(\.count).max() ?? 0
+        let width: CGFloat = size(isLarge ? 7 : 6) * CGFloat(longest) + 10
+        return min(12, max(2, Int((phoneWidth - 50) / width)))
     }
 
     /// Numbers along the bottom keep their distances.
@@ -125,7 +169,9 @@ struct ChartFigure: View {
         return numbers.count == spec.labels.count && numbers.count > 1 ? numbers : nil
     }
 
-    private var writesValues: Bool { spec.shape == .bar && spec.labels.count * spec.series.count <= 12 }
+    private var writesValues: Bool {
+        spec.shape == .bar && spec.labels.count * spec.series.count <= (phoneWidth == nil || liesDown ? 12 : 8)
+    }
 
     @ViewBuilder private var chart: some View {
         if liesDown {
@@ -205,7 +251,7 @@ struct ChartFigure: View {
 
     private func value(_ point: Point) -> some View {
         Text(point.value.formatted(.number.precision(.significantDigits(1...4))))
-            .font(.system(size: isLarge ? 12 : 10, weight: .medium).monospacedDigit())
+            .font(.system(size: size(isLarge ? 12 : 10), weight: .medium).monospacedDigit())
             .foregroundStyle(secondary)
     }
 
@@ -220,19 +266,31 @@ struct ChartFigure: View {
 
     /// Every label that fits; a long run shows every so many.
     private var labelAxis: some AxisContent {
-        let step = max(1, Int((Double(spec.labels.count) / 12).rounded(.up)))
-        return AxisMarks(values: spec.labels.enumerated().filter { $0.offset % step == 0 }.map(\.element)) { _ in
-            AxisValueLabel().font(small).foregroundStyle(secondary)
+        let step = max(1, Int((Double(spec.labels.count) / Double(labelsThatFit)).rounded(.up)))
+        let shown = Set(spec.labels.enumerated().filter { $0.offset % step == 0 }.map(\.element))
+        // Charts marks every name whatever `values` it is given, so the rest are left blank.
+        return AxisMarks { mark in
+            if let name = mark.as(String.self), shown.contains(name) {
+                AxisValueLabel().font(small).foregroundStyle(secondary)
+            }
         }
     }
 
+    /// Reads values off the chart: by pointing at it, or with a tap, which leaves scrolling alone.
     private func pointer(_ label: @escaping (CGPoint) -> String?) -> some View {
-        Rectangle().fill(.clear).contentShape(Rectangle())
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let point): hovered = label(point)
-                case .ended: hovered = nil
-                }
+        let area = Rectangle().fill(.clear).contentShape(Rectangle())
+        #if os(macOS)
+        return area.onContinuousHover { phase in
+            switch phase {
+            case .active(let point): hovered = label(point)
+            case .ended: hovered = nil
             }
+        }
+        #else
+        return area.onTapGesture { point in
+            let tapped = label(point)
+            hovered = tapped == hovered ? nil : tapped
+        }
+        #endif
     }
 }

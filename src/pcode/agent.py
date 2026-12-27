@@ -123,8 +123,8 @@ _FORMAT_INSTRUCTIONS = (
     "To show the user a local image, SVG, PDF, video or sound, put "
     "`![what it shows](</absolute/path>)` on a line of its own; use MP4 for video, not "
     "WebM. "
-    # Also drawn by the app (`TranscriptFigure.swift`); the terminal prints a chart
-    # as a table (`chart_block.py`) and a comparison as its two paths.
+    # Pcode.app draws both (`TranscriptFigure.swift`) and the iPhone app charts (`ChartSpec.swift`);
+    # the terminal prints a chart as a table (`chart_block.py`) and a comparison as its two paths.
     "Use a visual when it clarifies a relationship, and state the takeaway in prose. "
     "For numeric trends or comparisons, use a `chart` fence: `bar | title | unit` "
     "(or `line`) first, then CSV (header, labels in column 1, numbers in the rest). "

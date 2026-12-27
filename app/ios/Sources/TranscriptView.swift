@@ -196,7 +196,7 @@ private struct ItemView: View {
         switch item {
         case .prompt(let row): PromptBubble(text: row.text)
         case .work(let work): WorkLine(work: work) { open(work) }
-        case .answer(let row): MarkdownText(markdown: row.text)
+        case .answer(let row): MarkdownText(markdown: row.text, isStreaming: row.state == "running")
         case .note(let row): NoteView(row: row)
         }
     }

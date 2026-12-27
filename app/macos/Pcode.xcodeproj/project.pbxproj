@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AC0DE0000000000000000101 /* chart_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000102 /* chart_cases.json */; };
 		AC0DE0000000000000000001 /* GhosttyKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000002 /* GhosttyKit.xcframework */; };
 		AC0DE0000000000000000003 /* Carbon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000004 /* Carbon.framework */; };
 		AC0DE0000000000000000005 /* Deps in Frameworks */ = {isa = PBXBuildFile; productRef = AC0DE0000000000000000006 /* Deps */; };
@@ -29,6 +30,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		AC0DE0000000000000000102 /* chart_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = chart_cases.json; path = ../../tests/data/chart_cases.json; sourceTree = "<group>"; };
 		AC0DE0000000000000000016 /* Pcode.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pcode.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC0DE0000000000000000017 /* PcodeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PcodeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC0DE0000000000000000002 /* GhosttyKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = GhosttyKit/GhosttyKit.xcframework; sourceTree = "<group>"; };
@@ -57,6 +59,8 @@
 		AC0DE000000000000000001A /* Ghostty */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (AC0DE00000000000000000F1 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Ghostty; sourceTree = "<group>"; };
 		AC0DE000000000000000001B /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		AC0DE000000000000000001C /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
+		AC0DE0000000000000000100 /* Shared Figures */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Figures"; path = ../shared/Figures; sourceTree = "<group>"; };
+		AC0DE0000000000000000103 /* Shared Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Tests"; path = ../shared/Tests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -86,7 +90,9 @@
 				AC0DE0000000000000000019 /* App */,
 				AC0DE000000000000000001A /* Ghostty */,
 				AC0DE000000000000000001B /* Sources */,
+				AC0DE0000000000000000100 /* Shared Figures */,
 				AC0DE000000000000000001C /* Tests */,
+				AC0DE0000000000000000103 /* Shared Tests */,
 				AC0DE0000000000000000018 /* Pcode-Info.plist */,
 				AC0DE0000000000000000020 /* GhosttyKit */,
 				AC0DE0000000000000000021 /* Test Data */,
@@ -108,6 +114,7 @@
 		AC0DE0000000000000000021 /* Test Data */ = {
 			isa = PBXGroup;
 			children = (
+				AC0DE0000000000000000102 /* chart_cases.json */,
 				AC0DE000000000000000000C /* pick_fuzzy_cases.json */,
 				AC0DE000000000000000000E /* task_cases.json */,
 				AC0DE0000000000000000010 /* schedule_cases.json */,
@@ -152,6 +159,7 @@
 				AC0DE0000000000000000019 /* App */,
 				AC0DE000000000000000001A /* Ghostty */,
 				AC0DE000000000000000001B /* Sources */,
+				AC0DE0000000000000000100 /* Shared Figures */,
 			);
 			name = Pcode;
 			packageProductDependencies = (
@@ -176,6 +184,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				AC0DE000000000000000001C /* Tests */,
+				AC0DE0000000000000000103 /* Shared Tests */,
 			);
 			name = PcodeTests;
 			productName = PcodeTests;
@@ -233,6 +242,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC0DE0000000000000000101 /* chart_cases.json in Resources */,
 				AC0DE000000000000000000B /* pick_fuzzy_cases.json in Resources */,
 				AC0DE000000000000000000D /* task_cases.json in Resources */,
 				AC0DE000000000000000000F /* schedule_cases.json in Resources */,

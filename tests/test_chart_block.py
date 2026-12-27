@@ -1,9 +1,37 @@
 """A fenced `chart` block prints its numbers as a table in the terminal."""
 
+import json
+from pathlib import Path
+
+import pytest
 from rich.console import Console
 
 from pcode import chart_block
 from pcode.markdown import Markdown
+
+# What the Mac and iPhone apps' parser (`ChartSpec.swift`) is tested against too.
+CASES = json.loads((Path(__file__).parent / "data" / "chart_cases.json").read_text())["blocks"]
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
+def test_reads_what_the_apps_read(case):
+    chart = chart_block.parse(case["code"])
+    if case.get("drawing_only"):
+        # Nothing to draw, but still a table.
+        assert chart is not None
+    elif (expected := case["chart"]) is None:
+        assert chart is None
+    else:
+        assert (chart.shape, chart.title, chart.unit) == (
+            expected["shape"],
+            expected["title"],
+            expected["unit"],
+        )
+        assert chart.header == [expected["axis"], *(s["name"] for s in expected["series"])]
+        assert [row[0] for row in chart.rows] == expected["labels"]
+        for column, series in enumerate(expected["series"], 1):
+            values = [float(row[column]) if row[column] else None for row in chart.rows]
+            assert values == series["values"]
 
 
 def _render(markup: str) -> str:

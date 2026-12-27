@@ -78,8 +78,18 @@ relay that needs more than the bearer token also needs a change to the link and 
   them fold into the line, which opens a sheet. Never inline: a turn can have hundreds
   of steps, and opening them would lose the reader's place. Only failures, warnings and
   Stopped are shown unfolded.
-- **Answers have no bubble,** which would squeeze code and tables. A table that doesn't
-  fit on one line per row is shown as records.
+- **Answers have no bubble,** which would squeeze code and tables. A table is a
+  grid when each row fits on one line, or when wrapping its one long column makes it fit.
+  Else one that is mostly figures scrolls sideways with its first column staying put, since
+  figures are read down a column, and any other is shown as records.
+- **Charts are drawn by the Mac app's code.** `app/shared/Figures` is compiled into both
+  apps (each project includes the folder), so the format and the look can't drift;
+  platform parts (hover or tap, menus, sheets) stay in each app. `tests/data/chart_cases.json`
+  holds the format's cases, for both apps and the terminal's parser. A `compare` block stays
+  code: its pictures are files on the Mac, which the phone cannot read.
+- **What is still arriving doesn't change kind.** While an answer streams, a chart holds its
+  place at its final height, and a table's header, a half-written row and a fence's language
+  wait until it is clear what they are (`MarkdownBlock.parse(isStreaming:)`).
 - **It scrolls along only from the end.** A finished answer opens at its first line.
   When rows must go (`Transcript.trim`), old steps go before anything that was said.
 - **It observes, it does not attach.** An attached terminal marks the session

@@ -134,6 +134,8 @@ You can also right-click a table of numbers and choose **View as Chart**.
 
 Charts and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
 
+The iPhone app draws charts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Comparisons show as their text there, because the pictures are on your Mac.
+
 ### Working on a video with the agent
 
 Drop a clip on the composer to give the agent its path, and ask for an edit. When it shows you the result, play it in the answer, stop where something should change and choose **Add 0:12 to Message** (with your clip's time) from the **More** menu. The clip and the exact moment go along with your next message, so "cut this" is enough.

@@ -20,6 +20,7 @@ from collections import defaultdict
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+TESTS = ("app/macos/Tests", "app/shared/Tests")
 sys.path.insert(0, str(REPO / "scripts"))
 
 from swift_boundaries import TYPE_DECL, strip  # noqa: E402
@@ -47,7 +48,7 @@ def needed(sources: dict[str, str], suites: set[str]) -> set[str]:
 
     missing = sorted(suite for suite in suites if suite not in declared)
     if missing:
-        raise SystemExit(f"error: no test suite named {', '.join(missing)} in app/macos/Tests")
+        raise SystemExit(f"error: no test suite named {', '.join(missing)} in {' or '.join(TESTS)}")
 
     files: set[str] = set()
     queue = [name for root in suites | {ALWAYS} for name in declared[root]]
@@ -70,7 +71,7 @@ def main() -> None:
     wanted = [ONLY.fullmatch(argument) for argument in sys.argv[1:]]
     if not wanted or None in wanted:
         return
-    tests = (REPO / "app/macos/Tests").rglob("*.swift")
+    tests = [path for folder in TESTS for path in (REPO / folder).rglob("*.swift")]
     sources = {path.name: path.read_text() for path in tests}
     files = needed(sources, {match[1] for match in wanted})
     if len(files) <= len(sources) / 2:

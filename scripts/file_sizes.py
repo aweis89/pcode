@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SOURCES = [("src/pcode", "*.py"), ("app/macos/Sources", "*.swift")]
+SOURCES = [("src/pcode", "*.py"), ("app/macos/Sources", "*.swift"), ("app/shared", "*.swift")]
 LIMIT = 1500
 STEP = 100
 SLACK = 300

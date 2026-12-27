@@ -1,16 +1,18 @@
 import SwiftUI
 import UIKit
 
-/// Markdown at phone width: lists hang, tables that don't fit become records, and long
-/// code folds.
+/// Markdown at phone width: lists hang, tables take the layout that fits, charts are drawn,
+/// and long code folds.
 struct MarkdownText: View {
     let markdown: String
+    /// More of it is still to come.
+    var isStreaming = false
 
     var body: some View {
-        let blocks = MarkdownBlock.parse(markdown)
+        let blocks = MarkdownBlock.parse(markdown, isStreaming: isStreaming)
         VStack(alignment: .leading, spacing: 11) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                view(of: block, isFirst: index == 0)
+                view(of: block, isFirst: index == 0, isGrowing: isStreaming && index == blocks.count - 1)
             }
         }
         .textSelection(.enabled)
@@ -18,7 +20,7 @@ struct MarkdownText: View {
     }
 
     @ViewBuilder
-    private func view(of block: MarkdownBlock, isFirst: Bool) -> some View {
+    private func view(of block: MarkdownBlock, isFirst: Bool, isGrowing: Bool) -> some View {
         switch block {
         case .text(let text):
             Text(Self.inline(text)).lineSpacing(2)
@@ -29,10 +31,16 @@ struct MarkdownText: View {
                 .accessibilityAddTraits(.isHeader)
         case .list(let items):
             ListBlock(items: items)
-        case .table(let header, let rows):
-            TableBlock(header: header, rows: rows)
-        case .code(let language, let code):
-            CodeBlock(language: language, code: code)
+        case .table(let table):
+            TableBlock(table: table, isGrowing: isGrowing).equatable()
+        case .code(let language, let code, let isOpen):
+            if language.lowercased() == "chart", isOpen && isStreaming {
+                ChartPlaceholder()
+            } else if language.lowercased() == "chart", let spec = ChartSpec(code: code) {
+                ChartBlock(spec: spec, source: code)
+            } else {
+                CodeBlock(language: language, code: code)
+            }
         case .quote(let text):
             Text(Self.inline(text))
                 .foregroundStyle(.secondary)
@@ -45,7 +53,7 @@ struct MarkdownText: View {
         }
     }
 
-    static func inline(_ text: String) -> AttributedString {
+    nonisolated static func inline(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace)
         guard var result = try? AttributedString(markdown: text, options: options) else {
@@ -77,60 +85,6 @@ private struct ListBlock: View {
                 .accessibilityElement(children: .combine)
             }
         }
-    }
-}
-
-private struct TableBlock: View {
-    let header: [String]
-    let rows: [[String]]
-
-    var body: some View {
-        // A grid when every cell fits on one line, at whatever size the text is.
-        ViewThatFits(in: .horizontal) {
-            grid
-            records
-        }
-        .font(.subheadline)
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
-    }
-
-    private var grid: some View {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-            GridRow {
-                ForEach(header.indices, id: \.self) { column in
-                    Text(MarkdownText.inline(header[column])).fontWeight(.semibold)
-                }
-            }
-            ForEach(rows.indices, id: \.self) { row in
-                Divider()
-                GridRow {
-                    ForEach(header.indices, id: \.self) { Text(MarkdownText.inline(cell(row, $0))) }
-                }
-            }
-        }
-        .lineLimit(1)
-        .fixedSize()
-    }
-
-    private var records: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(rows.indices, id: \.self) { row in
-                if row > 0 { Divider() }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(MarkdownText.inline(cell(row, 0))).fontWeight(.semibold)
-                    ForEach(header.indices.dropFirst().filter { !cell(row, $0).isEmpty }, id: \.self) { column in
-                        Text("\(Text(MarkdownText.inline(header[column] + ": ")).foregroundStyle(.secondary))\(Text(MarkdownText.inline(cell(row, column))))")
-                    }
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-
-    private func cell(_ row: Int, _ column: Int) -> String {
-        rows[row].indices.contains(column) ? rows[row][column] : ""
     }
 }
 
@@ -188,15 +142,24 @@ enum MarkdownBlock: Equatable {
         var text: String
     }
 
+    struct Table: Equatable {
+        var headers: [String]
+        var alignments: [ColumnAlignment]
+        var rows: [[String]]
+    }
+
     case text(String)
     case heading(Int, String)
     case list([Item])
-    case table([String], [[String]])
-    case code(String, String)
+    case table(Table)
+    /// Its language and text. Open until the line that ends it.
+    case code(String, String, isOpen: Bool = false)
     case quote(String)
     case rule
 
-    static func parse(_ markdown: String) -> [MarkdownBlock] {
+    /// While `isStreaming`, what can't be told yet (a table's header, a fence's language, half
+    /// a row) waits, instead of showing as something else first.
+    static func parse(_ markdown: String, isStreaming: Bool = false) -> [MarkdownBlock] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var text: [String] = []
@@ -219,21 +182,26 @@ enum MarkdownBlock: Equatable {
             if trimmed.hasPrefix("~~~")
                 || trimmed.hasPrefix("```") && !trimmed.drop(while: { $0 == "`" }).contains("`") {
                 flush()
+                if isStreaming, index == lines.count { break }
                 let fence = String(trimmed.prefix { $0 == trimmed.first })
                 var code: [String] = []
+                var isOpen = true
                 while index < lines.count {
                     let next = lines[index]
                     index += 1
                     let end = next.trimmingCharacters(in: .whitespaces)
                     // Closed by a line of at least as many of the same mark, and nothing
                     // else. One still open is still streaming in.
-                    if end.hasPrefix(fence), end.allSatisfy({ $0 == fence.first }) { break }
+                    if end.hasPrefix(fence), end.allSatisfy({ $0 == fence.first }) {
+                        isOpen = false
+                        break
+                    }
                     // As far in as its fence is, in a list.
                     let extra = next.prefix(indent).prefix { $0 == " " }.count
                     code.append(String(next.dropFirst(extra)))
                 }
                 let language = trimmed.dropFirst(fence.count).split(separator: " ").first ?? ""
-                blocks.append(.code(String(language), code.joined(separator: "\n")))
+                blocks.append(.code(String(language), code.joined(separator: "\n"), isOpen: isOpen))
             } else if trimmed.isEmpty {
                 flush()
                 isAfterBlank = true
@@ -273,13 +241,19 @@ enum MarkdownBlock: Equatable {
                 }
             } else if trimmed.contains("|"), index < lines.count, isDelimiter(lines[index]) {
                 flush()
+                let alignments = cells(lines[index]).map(alignment)
                 index += 1
                 var rows: [[String]] = []
                 while index < lines.count, lines[index].contains("|") {
-                    rows.append(cells(lines[index]))
+                    if !isStreaming || index < lines.count - 1 { rows.append(cells(lines[index])) }
                     index += 1
                 }
-                blocks.append(.table(cells(trimmed), rows))
+                blocks.append(.table(Table(headers: cells(trimmed), alignments: alignments, rows: rows)))
+            } else if isStreaming, trimmed.hasPrefix("|"), index >= lines.count - 1,
+                      lines[index...].allSatisfy({ $0.allSatisfy { "|-: \t".contains($0) } }) {
+                // A table whose second line is still to come.
+                flush()
+                break
             } else if text.isEmpty, case .list(var items)? = blocks.last, !isAfterBlank || indent > 1 {
                 // The rest of the item above.
                 items[items.count - 1].text += (isAfterBlank ? "\n" : " ") + trimmed
@@ -297,6 +271,15 @@ enum MarkdownBlock: Equatable {
     private static func isDelimiter(_ line: String) -> Bool {
         line.contains("|") && line.contains("-")
             && line.allSatisfy { "|-: \t".contains($0) }
+    }
+
+    private static func alignment(_ cell: String) -> ColumnAlignment {
+        switch (cell.hasPrefix(":"), cell.count > 1 && cell.hasSuffix(":")) {
+        case (true, true): .center
+        case (false, true): .right
+        case (true, false): .left
+        case (false, false): .natural
+        }
     }
 
     private static func cells(_ line: String) -> [String] {

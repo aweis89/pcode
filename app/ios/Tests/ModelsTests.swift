@@ -56,7 +56,7 @@ struct ModelsTests {
             .text("```a``` is inline"),
             .list([.init(depth: 0, marker: "•", text: "x"), .init(depth: 0, marker: "•", text: "y")]),
         ])
-        #expect(MarkdownBlock.parse("```\nstill typing") == [.code("", "still typing")])
+        #expect(MarkdownBlock.parse("```\nstill typing") == [.code("", "still typing", isOpen: true)])
     }
 
     @Test func listsKeepTheirLevelsAndWrappedLines() {
@@ -79,10 +79,40 @@ struct ModelsTests {
     @Test func tablesAreReadWithPipesInCode() {
         let markdown = "| a | b |\n|---|:-:|\n| `x|y` | 1 \\| 2 |\n| only |\nEnd"
         #expect(MarkdownBlock.parse(markdown) == [
-            .table(["a", "b"], [["`x|y`", "1 | 2"], ["only"]]), .text("End"),
+            .table(.init(
+                headers: ["a", "b"], alignments: [.natural, .center], rows: [["`x|y`", "1 | 2"], ["only"]])),
+            .text("End"),
         ])
         // Its second line has not come in yet.
         #expect(MarkdownBlock.parse("| a | b |") == [.text("| a | b |")])
+    }
+
+    @Test func blocksStillArrivingWaitForWhatTheyAre() {
+        func streaming(_ text: String) -> [MarkdownBlock] { MarkdownBlock.parse(text, isStreaming: true) }
+        // Neither a table's header nor a fence's language shows as text first.
+        for start in ["| a | b |", "| a | b |\n", "| a | b |\n|", "```cha"] {
+            #expect(streaming("So:\n" + start) == [.text("So:")])
+        }
+        // Rows come whole.
+        let table = MarkdownBlock.Table(headers: ["a", "b"], alignments: [.left, .right], rows: [["1", "2"]])
+        #expect(streaming("| a | b |\n|:--|--:|\n| 1 | 2 |\n| 3 |") == [.table(table)])
+        #expect(streaming("a|b, not a table\nmore") == [.text("a|b, not a table\nmore")])
+        #expect(streaming("```chart\nbar") == [.code("chart", "bar", isOpen: true)])
+        #expect(streaming("```chart\nbar\n```") == [.code("chart", "bar")])
+    }
+
+    @Test func aTablePicksTheLayoutItsCellsNeed() {
+        func layout(_ rows: [[String]]) -> TableLayout {
+            TableLayout(.init(headers: ["Name"] + rows[0].dropFirst().map { _ in "x" }, alignments: [], rows: rows))
+        }
+        let long = "What it does, in enough words to need two lines"
+        #expect(layout([["a", long], ["b", "short"]]).wrapping == 1)
+        #expect(layout([["a", String(repeating: long, count: 4)]]).wrapping == nil)
+        #expect(layout([["a", long, long]]).wrapping == nil)
+        let numbers = layout([["a", "1", "2 ms", "—"], ["b", "3", "4 ms", "5"]])
+        #expect(numbers.isForComparing && numbers.alignments == [.left, .right, .right, .right])
+        #expect(!layout([["a", "web", "api"]]).isForComparing)
+        #expect(!layout([[long, "1", "2"]]).isForComparing)
     }
 
     private func row(_ id: String, _ kind: String, state: String? = nil, final: Bool? = nil) -> Row {

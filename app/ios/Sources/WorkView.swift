@@ -63,7 +63,7 @@ struct WorkSheet: View {
                         }
                         .accessibilityElement(children: .combine)
                     } else {
-                        MarkdownText(markdown: step.text).foregroundStyle(.secondary)
+                        MarkdownText(markdown: step.text, isStreaming: step.state == "running").foregroundStyle(.secondary)
                     }
                 }
                 .font(.subheadline)

@@ -1,0 +1,315 @@
+{
+  "blocks": [
+    {
+      "name": "two series with a gap",
+      "code": "bar | p95 latency | ms\nroute, before, after\n\"checkout, v2\", 220, 134\nsearch, , 188",
+      "chart": {
+        "shape": "bar",
+        "title": "p95 latency",
+        "unit": "ms",
+        "axis": "route",
+        "labels": [
+          "checkout, v2",
+          "search"
+        ],
+        "series": [
+          {
+            "name": "before",
+            "values": [
+              220,
+              null
+            ]
+          },
+          {
+            "name": "after",
+            "values": [
+              134,
+              188
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a line without title or unit",
+      "code": "line\nday, users\nMon, 1\nTue, 2.5",
+      "chart": {
+        "shape": "line",
+        "title": "",
+        "unit": "",
+        "axis": "day",
+        "labels": [
+          "Mon",
+          "Tue"
+        ],
+        "series": [
+          {
+            "name": "users",
+            "values": [
+              1,
+              2.5
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "blank lines and capitals",
+      "code": "\nBar | Size |\n\nfile, kb\n\na, -3\n",
+      "chart": {
+        "shape": "bar",
+        "title": "Size",
+        "unit": "",
+        "axis": "file",
+        "labels": [
+          "a"
+        ],
+        "series": [
+          {
+            "name": "kb",
+            "values": [
+              -3
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "quotes written twice",
+      "code": "bar\nname, n\n\"the \"\"big\"\" one\", 1",
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "",
+        "axis": "name",
+        "labels": [
+          "the \"big\" one"
+        ],
+        "series": [
+          {
+            "name": "n",
+            "values": [
+              1
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "still arriving, after its first row",
+      "code": "bar | t | ms\nroute, p95\na, 22",
+      "chart": {
+        "shape": "bar",
+        "title": "t",
+        "unit": "ms",
+        "axis": "route",
+        "labels": [
+          "a"
+        ],
+        "series": [
+          {
+            "name": "p95",
+            "values": [
+              22
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "no rows yet",
+      "code": "bar | t | ms\nroute, p95",
+      "chart": null
+    },
+    {
+      "name": "only its heading",
+      "code": "bar | t",
+      "chart": null
+    },
+    {
+      "name": "empty",
+      "code": "",
+      "chart": null
+    },
+    {
+      "name": "words for numbers",
+      "code": "bar | t | ms\nroute, p95\ncheckout, fast",
+      "chart": null
+    },
+    {
+      "name": "another shape",
+      "code": "pie | t\na, b\nc, 1",
+      "chart": null
+    },
+    {
+      "name": "a row too long",
+      "code": "bar\na, b\nc, 1, 2",
+      "chart": null
+    },
+    {
+      "name": "not finite",
+      "code": "bar\na, b\nc, inf\nd, 1e400",
+      "chart": null
+    },
+    {
+      "name": "too many parts in the heading",
+      "code": "bar | a | b | c\nx, y\nz, 1",
+      "chart": null
+    },
+    {
+      "name": "a label twice",
+      "code": "bar\na, b\nc, 1\nc, 2",
+      "chart": null,
+      "drawing_only": true
+    },
+    {
+      "name": "a series twice",
+      "code": "bar\na, b, b\nc, 1, 2",
+      "chart": null,
+      "drawing_only": true
+    },
+    {
+      "name": "more series than colours",
+      "code": "bar\na, b, c, d, e, f, g, h\nx, 1, 2, 3, 4, 5, 6, 7",
+      "chart": null,
+      "drawing_only": true
+    },
+    {
+      "name": "no numbers at all",
+      "code": "bar\na, b\nc, \nd, ",
+      "chart": null,
+      "drawing_only": true
+    }
+  ],
+  "tables": [
+    {
+      "name": "columns in one unit",
+      "headers": [
+        "Route",
+        "Before",
+        "After",
+        "Owner"
+      ],
+      "rows": [
+        [
+          "a",
+          "1,220 ms",
+          "134 ms",
+          "web"
+        ],
+        [
+          "b",
+          "310 ms",
+          "188 ms",
+          "api"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "ms",
+        "axis": "Route",
+        "labels": [
+          "a",
+          "b"
+        ],
+        "series": [
+          {
+            "name": "Before",
+            "values": [
+              1220,
+              310
+            ]
+          },
+          {
+            "name": "After",
+            "values": [
+              134,
+              188
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "numbers down the side",
+      "headers": [
+        "Workers",
+        "$"
+      ],
+      "rows": [
+        [
+          "1",
+          "$2"
+        ],
+        [
+          "2",
+          "$4"
+        ],
+        [
+          "4",
+          "$7.5"
+        ],
+        [
+          "8",
+          "−"
+        ]
+      ],
+      "chart": {
+        "shape": "line",
+        "title": "",
+        "unit": "$",
+        "axis": "Workers",
+        "labels": [
+          "1",
+          "2",
+          "4",
+          "8"
+        ],
+        "series": [
+          {
+            "name": "$",
+            "values": [
+              2,
+              4,
+              7.5,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "words",
+      "headers": [
+        "Name",
+        "Role"
+      ],
+      "rows": [
+        [
+          "a",
+          "web"
+        ],
+        [
+          "b",
+          "api"
+        ]
+      ],
+      "chart": null
+    },
+    {
+      "name": "one row",
+      "headers": [
+        "Name",
+        "n"
+      ],
+      "rows": [
+        [
+          "a",
+          "1"
+        ]
+      ],
+      "chart": null
+    }
+  ]
+}

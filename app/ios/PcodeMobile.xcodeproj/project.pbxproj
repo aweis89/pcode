@@ -24,6 +24,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		AC10500000000000000000C3 /* chart_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = chart_cases.json; path = ../../tests/data/chart_cases.json; sourceTree = "<group>"; };
 		AC1050000000000000000003 /* PcodeMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PcodeMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC1050000000000000000004 /* PcodeMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PcodeMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC1050000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -32,6 +33,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXBuildFile section */
+		AC10500000000000000000C2 /* chart_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC10500000000000000000C3 /* chart_cases.json */; };
 		AC1050000000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC1050000000000000000006 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -39,6 +41,8 @@
 		AC1050000000000000000008 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		AC1050000000000000000009 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 		AC10500000000000000000B3 /* UITests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = UITests; sourceTree = "<group>"; };
+		AC10500000000000000000C1 /* Shared Figures */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Figures"; path = ../shared/Figures; sourceTree = "<group>"; };
+		AC10500000000000000000C5 /* Shared Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Tests"; path = ../shared/Tests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXGroup section */
@@ -46,10 +50,13 @@
 			isa = PBXGroup;
 			children = (
 				AC1050000000000000000008 /* Sources */,
+				AC10500000000000000000C1 /* Shared Figures */,
 				AC1050000000000000000009 /* Tests */,
+				AC10500000000000000000C5 /* Shared Tests */,
 				AC10500000000000000000B3 /* UITests */,
 				AC1050000000000000000006 /* Assets.xcassets */,
 				AC1050000000000000000005 /* Info.plist */,
+				AC10500000000000000000C3 /* chart_cases.json */,
 				AC105000000000000000000A /* Products */,
 			);
 			sourceTree = "<group>";
@@ -80,6 +87,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				AC1050000000000000000008 /* Sources */,
+				AC10500000000000000000C1 /* Shared Figures */,
 			);
 			name = PcodeMobile;
 			productName = PcodeMobile;
@@ -91,6 +99,7 @@
 			buildConfigurationList = AC1050000000000000000021 /* Build configuration list for PBXNativeTarget "PcodeMobileTests" */;
 			buildPhases = (
 				AC1050000000000000000014 /* Sources */,
+				AC10500000000000000000C4 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -99,6 +108,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				AC1050000000000000000009 /* Tests */,
+				AC10500000000000000000C5 /* Shared Tests */,
 			);
 			name = PcodeMobileTests;
 			productName = PcodeMobileTests;
@@ -160,6 +170,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				AC1050000000000000000007 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC10500000000000000000C4 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AC10500000000000000000C2 /* chart_cases.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

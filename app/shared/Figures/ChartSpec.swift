@@ -1,0 +1,162 @@
+import Foundation
+
+/// Numbers to draw: `bar | p95 latency | ms`, then CSV whose first row names the series.
+struct ChartSpec: Equatable, Sendable {
+    enum Shape: String, Sendable { case bar, line }
+
+    struct Series: Equatable, Sendable {
+        let name: String
+        /// One per label; nil where there is no number.
+        let values: [Double?]
+    }
+
+    static let maxSeries = 6
+    static let maxLabels = 200
+
+    let shape: Shape
+    let title: String
+    let unit: String
+    /// What the labels are, from the first column's heading.
+    let axis: String
+    let labels: [String]
+    let series: [Series]
+
+    init(shape: Shape, title: String, unit: String, axis: String, labels: [String], series: [Series]) {
+        self.shape = shape
+        self.title = title
+        self.unit = unit
+        self.axis = axis
+        self.labels = labels
+        self.series = series
+    }
+
+    /// The chart a `chart` block holds, or nil to show it as code.
+    init?(code: String) {
+        self.init(lines: Self.lines(of: code))
+    }
+
+    /// The lines that count: blank ones are allowed anywhere.
+    static func lines(of code: String) -> [String] {
+        code.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    init?(lines: [String]) {
+        guard lines.count >= 3, let heading = lines.first.flatMap(Self.heading) else { return nil }
+        let rows = lines.dropFirst().map(Self.cells)
+        guard let names = rows.first, (2...Self.maxSeries + 1).contains(names.count),
+              Set(names.dropFirst()).count == names.count - 1, names.dropFirst().allSatisfy({ !$0.isEmpty }),
+              rows.count - 1 <= Self.maxLabels, rows.allSatisfy({ $0.count == names.count }) else { return nil }
+        let body = rows.dropFirst()
+        var columns: [[Double?]] = []
+        for column in 1..<names.count {
+            var values: [Double?] = []
+            for row in body {
+                guard !row[column].isEmpty else { values.append(nil); continue }
+                guard let value = Self.number(row[column]) else { return nil }
+                values.append(value)
+            }
+            columns.append(values)
+        }
+        let labels = body.map { $0[0] }
+        // Two rows with one label would be drawn on top of each other.
+        guard Set(labels).count == labels.count, columns.contains(where: { $0.contains { $0 != nil } }) else { return nil }
+        self.init(
+            shape: heading.shape, title: heading.title, unit: heading.unit, axis: names[0], labels: labels,
+            series: zip(names.dropFirst(), columns).map { Series(name: $0, values: $1) })
+    }
+
+    static func heading(_ line: String) -> (shape: Shape, title: String, unit: String)? {
+        let parts = line.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard (1...3).contains(parts.count), let shape = Shape(rawValue: parts[0].lowercased()) else { return nil }
+        return (shape, parts.count > 1 ? parts[1] : "", parts.count > 2 ? parts[2] : "")
+    }
+
+    /// One CSV row; a cell in double quotes may hold commas, and quotes written twice.
+    static func cells(_ line: String) -> [String] {
+        var cells: [String] = [], cell = "", isQuoted = false, hasJustClosed = false
+        for character in line {
+            defer { hasJustClosed = character == "\"" && !isQuoted }
+            switch character {
+            case "\"":
+                if hasJustClosed { cell.append(character) }
+                isQuoted.toggle()
+            case "," where !isQuoted:
+                cells.append(cell.trimmingCharacters(in: .whitespaces))
+                cell = ""
+            default: cell.append(character)
+            }
+        }
+        return cells + [cell.trimmingCharacters(in: .whitespaces)]
+    }
+
+    static func number(_ text: String) -> Double? {
+        Double(text.replacingOccurrences(of: "_", with: "")).flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    /// A table's plain text as a chart, when its first column names things and others hold numbers.
+    init?(headers: [String], rows: [[String]]) {
+        guard headers.count >= 2, (2...Self.maxLabels).contains(rows.count) else { return nil }
+        let labels = rows.map { $0.first ?? "" }
+        guard Set(labels).count == labels.count else { return nil }
+        var unit: String?
+        var series: [Series] = []
+        for column in 1..<headers.count {
+            let read = rows.map { row in column < row.count ? Self.measure(row[column]) : nil }
+            let cells = read.compactMap { $0 }
+            // Columns in other units, or of words, have no place on the same axis.
+            guard !cells.isEmpty, cells.count * 4 >= read.count * 3, Set(cells.map(\.unit)).count == 1,
+                  unit == nil || unit == cells[0].unit else { continue }
+            unit = cells[0].unit
+            series.append(Series(name: headers[column], values: read.map { $0?.value }))
+        }
+        guard (1...Self.maxSeries).contains(series.count), Set(series.map(\.name)).count == series.count else { return nil }
+        // Numbers in the first column run along the axis, so a line reads better.
+        let runs = labels.count > 3 && labels.allSatisfy { Self.number($0) != nil }
+        self.init(
+            shape: runs ? .line : .bar, title: "", unit: unit ?? "", axis: headers[0], labels: labels,
+            series: series)
+    }
+
+    /// `1,240 ms` as a number and what it counts.
+    private static func measure(_ text: String) -> (value: Double, unit: String)? {
+        let text = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "−", with: "-")
+        let isMoney = text.hasPrefix("$")
+        let rest = isMoney ? text.dropFirst() : text[...]
+        let digits = rest.prefix { $0.isASCII && ($0.isNumber || ".,-+".contains($0)) }
+        guard let value = number(digits.replacingOccurrences(of: ",", with: "")) else { return nil }
+        let unit = rest.dropFirst(digits.count).trimmingCharacters(in: .whitespaces)
+        // "3 of 5" or "2 days ago" is a phrase.
+        guard unit.count <= 6, !unit.contains(" ") else { return nil }
+        return (value, isMoney ? "$" : unit)
+    }
+
+    var csv: String {
+        func field(_ text: String) -> String {
+            text.contains { ",\"\n".contains($0) } ? "\"\(text.replacingOccurrences(of: "\"", with: "\"\""))\"" : text
+        }
+        let head = ([axis] + series.map(\.name)).map(field).joined(separator: ",")
+        let rows = labels.indices.map { index in
+            ([field(labels[index])] + series.map { $0.values[index].map(Self.written) ?? "" }).joined(separator: ",")
+        }
+        return ([head] + rows).joined(separator: "\n")
+    }
+
+    static func written(_ value: Double) -> String {
+        value == value.rounded() && abs(value) < 1e15 ? String(Int64(value)) : String(value)
+    }
+
+    /// A value as read off the chart, with its unit.
+    func spoken(_ value: Double) -> String {
+        let number = value.formatted(.number.precision(.significantDigits(1...5)))
+        if unit == "$" { return "$" + number }
+        return unit.isEmpty ? number : unit == "%" ? number + "%" : "\(number) \(unit)"
+    }
+
+    /// The data in words, for VoiceOver.
+    var summary: String {
+        let kind = shape == .bar ? "Bar chart" : "Line chart"
+        return "\(kind)\(title.isEmpty ? "" : ", \(title)"): "
+            + series.map(\.name).joined(separator: ", ") + " by \(axis), \(labels.count) values"
+    }
+}

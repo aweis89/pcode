@@ -1,7 +1,7 @@
 """A fenced `chart` block in the terminal: its numbers as a table.
 
-Pcode.app draws the same block as a chart (`app/macos/Sources/TranscriptFigure.swift`,
-which holds the full rules). Anything not in the format stays a code block in both.
+Pcode.app and the iPhone app draw the same block as a chart; `ChartSpec.swift` in
+`app/shared/Figures` holds the full rules. Anything not in the format stays a code block.
 """
 
 import csv
