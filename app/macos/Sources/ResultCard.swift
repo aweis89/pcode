@@ -564,7 +564,7 @@ struct ResultCard: View {
             if changedFilesExpanded, !changes.files.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(changes.files) { file in
-                        let showsButtons = actions.openChanges != nil && filePeek.markedID == file.id
+                        let showsButtons = actions.openChanges != nil && filePeek.activeID == file.id
                         ZStack(alignment: .trailing) {
                             Button {
                                 filePeek.close()

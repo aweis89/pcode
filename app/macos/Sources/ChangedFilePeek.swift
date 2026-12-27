@@ -12,6 +12,8 @@ enum ChangedFilePlacement {
     static let comfortableWidth: CGFloat = 560
     /// Narrower than this beside the list, the diff goes under or over it instead.
     static let minimumWidth: CGFloat = 340
+    /// With less room than this (a small window), a diff would be a strip: none is shown.
+    static let minimumHeight: CGFloat = 120
     static let gap = FloatingCard.gap
 
     static func side(list: CGRect, bounds: CGRect) -> Side {
@@ -174,6 +176,9 @@ final class ChangedFilePeek: ObservableObject {
     /// The file whose diff shows, else the one under the pointer: its row is marked, so the
     /// diff says which file it is of.
     @Published private(set) var markedID: String?
+    /// The file under the pointer, else the one whose diff shows. Its row has the buttons, so
+    /// they are there to click before the diff has caught up.
+    @Published private(set) var activeID: String?
 
     /// In the list, to find its window.
     weak var anchor: NSView?
@@ -251,6 +256,8 @@ final class ChangedFilePeek: ObservableObject {
     private func mark() {
         let id = hover.shown ?? hover.hovered
         if markedID != id { markedID = id }
+        let active = hover.hovered ?? hover.shown
+        if activeID != active { activeID = active }
     }
 
     /// Polled while the pointer is on a row or a diff shows: the pointer crosses two windows,
@@ -290,7 +297,7 @@ final class ChangedFilePeek: ObservableObject {
         case .none:
             break
         case .show(let id):
-            if let file = files[id], let diff = diff?(file), show(diff, beside: list) {
+            if let file = files[id], let place = place(beside: list), let diff = diff?(file), show(diff, at: place, over: list) {
                 refreshedAt = now
                 hover.didShow(id)
             } else if hover.shown != nil {
@@ -320,33 +327,56 @@ final class ChangedFilePeek: ObservableObject {
             latest = diff?(file) ?? shownDiff
         }
         guard let latest, latest != shownDiff || list.frame != listFrame else { return }
-        _ = show(latest, beside: list, isUpdate: true)
+        guard let place = place(beside: list), show(latest, at: place, over: list, isUpdate: true) else {
+            hidePanel(animated: true)
+            hover.didHide()
+            return
+        }
     }
 
-    private func show(_ diff: FileDiff, beside list: FloatingPanel, isUpdate: Bool = false) -> Bool {
-        guard let theme, let anchor, let screen = list.screen ?? NSScreen.main else { return false }
+    private struct Place {
+        let side: ChangedFilePlacement.Side
+        let list: CGRect
+        let bounds: CGRect
+        let room: CGSize
+    }
+
+    /// Where a diff goes now, on the side it is already on if one shows and still fits. Nil
+    /// without the room.
+    private func place(beside list: FloatingPanel) -> Place? {
+        guard let screen = list.screen ?? NSScreen.main else { return nil }
         // Inside the app's window: a glance at a file has no business over other apps.
         let window = list.parent?.frame ?? screen.visibleFrame
         let bounds = window.intersection(screen.visibleFrame)
             .insetBy(dx: FloatingCard.screenMargin, dy: FloatingCard.screenMargin)
         let card = list.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)
-        let wasShown = panel?.shownFrame != nil
-        if !wasShown {
-            side = ChangedFilePlacement.side(list: card, bounds: bounds)
+        let kept = panel?.shownFrame != nil ? [side] : []
+        for side in kept + [ChangedFilePlacement.side(list: card, bounds: bounds)] {
+            let room = ChangedFilePlacement.room(on: side, list: card, bounds: bounds)
+            if room.width >= ChangedFilePlacement.minimumWidth, room.height >= ChangedFilePlacement.minimumHeight {
+                return Place(side: side, list: card, bounds: bounds, room: room)
+            }
         }
+        return nil
+    }
+
+    private func show(_ diff: FileDiff, at place: Place, over list: FloatingPanel, isUpdate: Bool = false) -> Bool {
+        guard let theme, let anchor else { return false }
+        let wasShown = panel?.shownFrame != nil
+        side = place.side
         let panel = panel ?? ChangedFilePanel()
         self.panel = panel
-        let room = ChangedFilePlacement.room(on: side, list: card, bounds: bounds)
         panel.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         shownDiff = diff
         listFrame = list.frame
         rowsOffset = Self.rowsOffset(of: anchor, in: list)
         let size = panel.peek.configure(
-            diff: diff, keepsScroll: isUpdate, maxWidth: room.width,
-            maxHeight: min(room.height, RowPeekView.maxDiffHeight(in: bounds.height)),
+            diff: diff, keepsScroll: isUpdate, maxWidth: place.room.width,
+            maxHeight: min(place.room.height, RowPeekView.maxDiffHeight(in: place.bounds.height)),
             typography: Typography.shared.snapshot, theme: theme)
         panel.show(
-            ChangedFilePlacement.frame(size: size, side: side, list: card, bounds: bounds), over: list, fades: !wasShown, isUpdate: isUpdate)
+            ChangedFilePlacement.frame(size: size, side: place.side, list: place.list, bounds: place.bounds),
+            over: list, fades: !wasShown, isUpdate: isUpdate)
         return true
     }
 

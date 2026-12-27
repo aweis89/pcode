@@ -173,6 +173,11 @@ struct ChangedFilePeekTests {
         #expect(!panel.canBecomeKey)
         #expect(!first.intersects(list.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)))
 
+        // The next row has its buttons at once, though the diff is still the first one's.
+        peek.hoverChanged(true, file: Self.file("b"), theme: theme, diff: diffs)
+        #expect(peek.activeID == "b")
+        #expect(peek.markedID == "a")
+
         // Another file's diff takes its place, from the same corner.
         rest(on: "b")
         let second = try #require(panel.shownFrame)
@@ -207,6 +212,16 @@ struct ChangedFilePeekTests {
         peek.filesChanged([Self.file("b")])
         #expect(panel.shownFrame == nil)
         #expect(peek.markedID == nil)
+
+        rest(on: "b")
+        #expect(panel.shownFrame != nil)
+        // A window too small for a readable diff has none, rather than a strip of one.
+        let full = app.frame
+        app.setFrame(list.frame.insetBy(dx: -10, dy: -10), display: false)
+        list.setFrame(list.frame.offsetBy(dx: 1, dy: 0), display: false)
+        peek.tick(now: ProcessInfo.processInfo.systemUptime + 1)
+        #expect(panel.shownFrame == nil)
+        app.setFrame(full, display: false)
 
         rest(on: "b")
         #expect(panel.shownFrame != nil)
