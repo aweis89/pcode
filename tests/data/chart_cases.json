@@ -418,6 +418,209 @@
           }
         ]
       }
+    },
+    {
+      "name": "units in the headings",
+      "headers": [
+        "Region",
+        "p95 (ms)",
+        "Errors (%)"
+      ],
+      "rows": [
+        [
+          "us",
+          "220",
+          "1.2"
+        ],
+        [
+          "eu",
+          "310",
+          "0.4"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "ms",
+        "axis": "Region",
+        "labels": [
+          "us",
+          "eu"
+        ],
+        "series": [
+          {
+            "name": "p95",
+            "values": [
+              220,
+              310
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "one unit in the headings",
+      "headers": [
+        "Region",
+        "Before (ms)",
+        "After [ms]"
+      ],
+      "rows": [
+        [
+          "us",
+          "220",
+          "120"
+        ],
+        [
+          "eu",
+          "310",
+          "90"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "ms",
+        "axis": "Region",
+        "labels": [
+          "us",
+          "eu"
+        ],
+        "series": [
+          {
+            "name": "Before",
+            "values": [
+              220,
+              310
+            ]
+          },
+          {
+            "name": "After",
+            "values": [
+              120,
+              90
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "millions in the heading",
+      "headers": [
+        "Plan",
+        "Revenue ($M)"
+      ],
+      "rows": [
+        [
+          "a",
+          "$5"
+        ],
+        [
+          "b",
+          "$0"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "$M",
+        "axis": "Plan",
+        "labels": [
+          "a",
+          "b"
+        ],
+        "series": [
+          {
+            "name": "Revenue",
+            "values": [
+              5,
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "brackets that hold no unit",
+      "headers": [
+        "Case",
+        "Score (A)",
+        "Score (B)"
+      ],
+      "rows": [
+        [
+          "x",
+          "1",
+          "2"
+        ],
+        [
+          "y",
+          "3",
+          "4"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "",
+        "axis": "Case",
+        "labels": [
+          "x",
+          "y"
+        ],
+        "series": [
+          {
+            "name": "Score (A)",
+            "values": [
+              1,
+              3
+            ]
+          },
+          {
+            "name": "Score (B)",
+            "values": [
+              2,
+              4
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a rate in the heading",
+      "headers": [
+        "Model",
+        "Speed (tok/s)"
+      ],
+      "rows": [
+        [
+          "x",
+          "41"
+        ],
+        [
+          "y",
+          "88"
+        ]
+      ],
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "tok/s",
+        "axis": "Model",
+        "labels": [
+          "x",
+          "y"
+        ],
+        "series": [
+          {
+            "name": "Speed",
+            "values": [
+              41,
+              88
+            ]
+          }
+        ]
+      }
     }
   ]
 }

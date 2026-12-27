@@ -88,13 +88,10 @@ private struct PhoneChart: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        // Its height is set outside, so reading the width moves nothing.
-        GeometryReader { place in
-            ChartFigure(
-                spec: spec,
-                style: ChartStyle(foreground: .primary, secondary: .secondary, accent: .accentColor, isDark: scheme == .dark),
-                isLarge: isLarge, phoneWidth: place.size.width)
-        }
+        ChartFigure(
+            spec: spec,
+            style: ChartStyle(foreground: .primary, secondary: .secondary, accent: .accentColor, isDark: scheme == .dark),
+            isLarge: isLarge, isPhone: true)
         // A long press on its text would start selecting a label.
         .textSelection(.disabled)
     }

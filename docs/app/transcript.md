@@ -136,7 +136,7 @@ A table of numbers has a small chart button beside its header. Click it, or righ
 
 Charts and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
 
-The iPhone app draws charts and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Comparisons show as their text there, because the pictures are on your Mac.
+The iPhone app draws charts and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the first unit. Comparisons show as their text there, because the pictures are on your Mac.
 
 ### Working on a video with the agent
 

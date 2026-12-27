@@ -108,11 +108,14 @@ struct ChartSpec: Equatable, Sendable {
             // `$0` is on every scale of money.
             if units.contains(where: { $0.hasPrefix("$") && $0 != "$" }),
                cells.allSatisfy({ $0.unit != "$" || $0.value == 0 }) { units.remove("$") }
+            let (name, headed) = Self.splitUnit(headers[column])
+            // Bare numbers are in their heading's unit, and `$5` under "Revenue ($M)" is millions.
+            if units == [""] || units == ["$"] && headed.hasPrefix("$") { units = [headed] }
             // Columns in other units, or of words, have no place on the same axis.
             guard !cells.isEmpty, cells.count * 4 >= read.count * 3, units.count == 1,
                   unit == nil || unit == units.first else { continue }
             unit = units.first
-            series.append(Series(name: headers[column], values: read.map { $0?.value }))
+            series.append(Series(name: headed == unit ? name : headers[column], values: read.map { $0?.value }))
         }
         guard (1...Self.maxSeries).contains(series.count), Set(series.map(\.name)).count == series.count else { return nil }
         // Numbers in the first column run along the axis, so a line reads better.
@@ -120,6 +123,14 @@ struct ChartSpec: Equatable, Sendable {
         self.init(
             shape: runs ? .line : .bar, title: "", unit: unit ?? "", axis: headers[0], labels: labels,
             series: series)
+    }
+
+    /// `Latency (ms)` as a name and its unit, which is empty when what is in brackets isn't one.
+    private static func splitUnit(_ header: String) -> (name: String, unit: String) {
+        let header = header.trimmingCharacters(in: .whitespaces)
+        guard let match = header.wholeMatch(of: #/(.*\S)\s*[(\[]([^()\[\]]+)[)\]]/#) else { return (header, "") }
+        let unit = match.2.trimmingCharacters(in: .whitespaces)
+        return ColumnAlignment.isUnit(unit) ? (String(match.1), unit) : (header, "")
     }
 
     /// `1,240 ms` as a number and what it counts.
@@ -153,10 +164,14 @@ struct ChartSpec: Equatable, Sendable {
 
     /// A value as read off the chart, with its unit.
     func spoken(_ value: Double) -> String {
-        let number = value.formatted(.number.precision(.significantDigits(1...5)))
+        // Every digit it was written with; the chart's own labels are the short ones.
+        let number = value.formatted(.number.precision(.significantDigits(1...15)))
         if unit.hasPrefix("$") { return "$" + number + unit.dropFirst() }
         return unit.isEmpty ? number : unit == "%" ? number + "%" : "\(number) \(unit)"
     }
+
+    /// What it shows: its title, or else the one thing it measures.
+    var heading: String { title.isEmpty && series.count == 1 ? series[0].name : title }
 
     /// The data in words, for VoiceOver.
     var summary: String {

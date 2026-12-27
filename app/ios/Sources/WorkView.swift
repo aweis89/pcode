@@ -31,7 +31,7 @@ struct WorkLine: View {
             .accessibilityIdentifier("work")
             .accessibilityHint(work.steps.isEmpty ? "" : "Shows the steps")
             if let progress = work.progress {
-                Text(MarkdownText.inline(progress))
+                Text(MarkdownText.inline(progress, codeFont: .footnote.monospaced()))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(3)

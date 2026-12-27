@@ -13,15 +13,15 @@ struct MarkdownText: View {
             .textSelection(.enabled)
     }
 
-    nonisolated static func inline(_ text: String) -> AttributedString {
+    /// `codeFont` is a step below the text it is in: monospace looks larger at the same size.
+    nonisolated static func inline(_ text: String, codeFont: Font = .callout.monospaced()) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace)
         guard var result = try? AttributedString(markdown: text, options: options) else {
             return AttributedString(text)
         }
         for run in result.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            // Monospace looks larger than the text around it at the same size.
-            result[run.range].font = .callout.monospaced()
+            result[run.range].font = codeFont
             result[run.range].backgroundColor = Color(.tertiarySystemFill)
         }
         return result

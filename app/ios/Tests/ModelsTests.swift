@@ -142,7 +142,9 @@ struct ModelsTests {
         let numbers = layout([["a", "1", "2 ms", "—"], ["b", "3", "4 ms", "5"]])
         #expect(numbers.isForComparing && numbers.alignments == [.left, .right, .right, .right])
         #expect(!layout([["a", "web", "api"]]).isForComparing)
-        #expect(!layout([[long, "1", "2"]]).isForComparing)
+        let named = layout([["app/ios/Sources/TableBlock.swift", "1", "2"]])
+        #expect(named.isForComparing && named.hasLongNames && !numbers.hasLongNames)
+        #expect(!layout([[long + long, "1", "2"]]).isForComparing)
         // Units the rule for figures doesn't know, in columns said to be figures.
         let declared = MarkdownBlock.Table(
             headers: ["a", "b", "c"], alignments: [.left, .right, .right], rows: [["x", "2 users", "3 users"]])

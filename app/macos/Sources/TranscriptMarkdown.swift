@@ -1960,7 +1960,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
             italic: italicDepth > 0))
         let inlineCodeForeground: NSColor = {
             if activeLinkURL != nil { return theme.linkColor }
-            if blockquoteDepth > 0 { return theme.secondaryForeground }
+            if blockquoteDepth > (callout == nil ? 0 : 1) { return theme.secondaryForeground }
             return theme.inlineCodeForeground
         }()
         var attrs: [NSAttributedString.Key: Any] = [
