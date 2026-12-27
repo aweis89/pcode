@@ -174,8 +174,10 @@ struct ChangedFilePeekTests {
         // A long one takes the screen's full height, still clear of the list.
         rest(on: "long")
         let long = try #require(panel.shownFrame)
-        #expect(long.height > screen.height - 2 * FloatingCard.screenMargin - 2)
-        #expect(screen.contains(long))
+        // The list's own screen: another can be the main one.
+        let shownOn = try #require(list.screen).visibleFrame
+        #expect(long.height > shownOn.height - 2 * FloatingCard.screenMargin - 2)
+        #expect(shownOn.contains(long))
         #expect(long.minX == second.minX)
 
         // One without a diff doesn't leave another file's up.
