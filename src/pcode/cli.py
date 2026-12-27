@@ -131,6 +131,11 @@ def main() -> None:
         from pcode.envs.cli import main as env_main
 
         sys.exit(env_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["mobile"]:
+        # The iPhone app's connection to this machine's sessions.
+        from pcode.mobile import main as mobile_main
+
+        sys.exit(mobile_main(sys.argv[2:]))
     if sys.argv[1:2] == ["env-agent"]:
         # What pcode runs inside an environment: the host bridge and helpers.
         from pcode.envs.agent import main as env_agent

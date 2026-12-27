@@ -1,0 +1,115 @@
+import Foundation
+import Observation
+
+/// The connection to `pcode mobile` on the Mac, and what it has sent so far.
+@MainActor @Observable
+final class Gateway {
+    enum Status: Equatable {
+        case disconnected
+        case connecting
+        case connected
+        case failed(String)
+    }
+
+    /// `VERSION` in `src/pcode/mobile.py`.
+    static let version = 1
+
+    private(set) var status = Status.disconnected
+    private(set) var sessions: [Session] = []
+    private(set) var transcript: Transcript?
+
+    private var connection: Task<Void, Never>?
+    private var socket: URLSessionWebSocketTask?
+
+    /// Connect, and keep reconnecting until `disconnect`.
+    func connect(to server: Server) {
+        disconnect()
+        connection = Task { [weak self] in
+            while !Task.isCancelled {
+                let retry = await self?.run(server) ?? false
+                guard retry else { return }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    func disconnect() {
+        connection?.cancel()
+        connection = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        status = .disconnected
+    }
+
+    /// Disconnect, and drop what this Mac sent: the next server may be another one.
+    func forget() {
+        disconnect()
+        sessions = []
+        transcript = nil
+    }
+
+    func open(_ session: String) {
+        if transcript?.session != session { transcript = Transcript(session: session) }
+        send(["type": "open", "session": session])
+    }
+
+    func close(_ session: String) {
+        // A session opened since must not be closed by the screen going away.
+        guard transcript?.session == session else { return }
+        transcript = nil
+        send(["type": "close"])
+    }
+
+    /// One connection, start to end. False when trying again would end the same way.
+    private func run(_ server: Server) async -> Bool {
+        // While retrying, keep saying what went wrong.
+        if case .failed = status {} else { status = .connecting }
+        var request = URLRequest(url: server.url)
+        request.setValue("Bearer \(server.token)", forHTTPHeaderField: "Authorization")
+        let socket = URLSession.shared.webSocketTask(with: request)
+        // A long conversation arrives as one message; the default limit is 1 MB.
+        socket.maximumMessageSize = 64 * 1024 * 1024
+        self.socket = socket
+        socket.resume()
+        defer { socket.cancel(with: .goingAway, reason: nil) }
+        do {
+            while true {
+                let message = try await socket.receive()
+                guard !Task.isCancelled else { return false }
+                guard case .string(let text) = message else { continue }
+                let decoded = try JSONDecoder().decode(ServerMessage.self, from: Data(text.utf8))
+                guard receive(decoded) else { return false }
+            }
+        } catch {
+            guard !Task.isCancelled else { return false }
+            let refused = (socket.response as? HTTPURLResponse)?.statusCode == 401
+            status = .failed(refused ? "The Mac refused this token." : error.localizedDescription)
+            return !refused
+        }
+    }
+
+    private func receive(_ message: ServerMessage) -> Bool {
+        switch message {
+        case .hello(let version):
+            guard version == Self.version else {
+                status = .failed("This app and the Mac's pcode are too far apart. Update both.")
+                return false
+            }
+            status = .connected
+            // Back after a drop: the Mac no longer knows what was open.
+            if let session = transcript?.session { open(session) }
+        case .sessions(let sessions):
+            self.sessions = sessions
+        default:
+            transcript?.apply(message)
+        }
+        return true
+    }
+
+    private func send(_ message: [String: String]) {
+        guard status == .connected, let socket,
+              let data = try? JSONEncoder().encode(message) else { return }
+        // A failed send also ends `receive`, which reports it and reconnects.
+        socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
+    }
+}

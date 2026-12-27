@@ -1,0 +1,46 @@
+# iPhone app
+
+Status: first step (2026-12-26). It lists the running sessions and follows one
+live, in the simulator. It cannot send anything yet.
+
+```
+app/ios (SwiftUI) ── WebSocket, bearer token ── pcode mobile (src/pcode/mobile.py) ── session hosts
+```
+
+## Run it
+
+```sh
+xcodebuild -downloadPlatform iOS     # once: the simulator, about 9 GB
+pcode mobile                         # leave running
+make ios-run                         # build, install, launch, already connected
+make ios-test
+```
+
+`PCODE_MOBILE_OPEN=<host id> make ios-run` opens a session with no tap, and
+`xcrun simctl io booted screenshot out.png` takes the picture. The first boot of
+a new simulator is slow for a few minutes: a launched app may not be on screen
+yet, which is not a crash.
+
+## Decisions and why
+
+- **Rows are reduced on the Mac.** The app gets `prompt`, `answer`, `tool` and
+  `note` rows, not pcode's events. Host protocol versions must match exactly, and
+  a phone's app will often be older than the Mac's pcode. Unknown message types
+  and fields are ignored; only a changed `VERSION` refuses to connect.
+- **It observes, it does not attach.** An attached terminal marks the session
+  seen, and approvals go to the terminal attached last, falling back only when
+  that connection drops. A suspended phone would hold one up.
+- **Loopback only.** Reaching it from a phone is Tailscale's job (`tailscale
+  serve` in front of it), not a port opened here. The token is required anyway,
+  and requests from web pages are refused.
+
+## Next
+
+1. Send and stop. Then approvals and questions, asked of every device at once
+   with the first answer winning.
+2. A real iPhone: signing, `tailscale serve`, and pairing with a QR code and one
+   token per device in place of the shared one. Before then: send a streaming
+   answer's new text only (each flush now repeats the whole row, which is fine on
+   loopback but not on cellular), and notice a dead connection with pings.
+3. Push notifications (needs a paid developer account).
+4. Sessions whose host has stopped, starting one, earlier history, tables, diffs.
