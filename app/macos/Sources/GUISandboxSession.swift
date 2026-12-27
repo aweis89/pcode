@@ -235,19 +235,27 @@ final class GUISandboxSession: ObservableObject, Identifiable {
 
     func windows() -> [AXElement] { windows(of: runningPIDs()) }
 
-    /// The app keys go to when none is named: the last one used, or whichever has a window. One
-    /// started through another program (`npm start`) isn't the process that was launched.
+    /// The app keys go to when none is named: the last one used. One started through another
+    /// program (`npm start`) isn't the process that was launched, but one that process started.
     var keyPID: pid_t? {
+        guard let used = lastPID ?? apps.last?.pid else { return nil }
         let open = onScreenWindows().map(\.pid)
-        if let lastPID, open.isEmpty || open.contains(lastPID) { return lastPID }
-        return open.first ?? apps.last?.pid
+        if open.contains(used) { return used }
+        var started = GUIAllowlist()
+        started.admit(used)
+        return open.first { started.allows($0) } ?? used
     }
 
     /// Electron and Chromium build their accessibility tree only when asked, each process once.
     func askForTrees() {
-        for pid in runningPIDs() where pid != deviceHub?.pid && askedForTree.insert(pid).inserted {
-            AXUIElementSetAttributeValue(
-                AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let running = Set(runningPIDs())
+        // A number may be another process's by now.
+        askedForTree.formIntersection(running)
+        for pid in running.subtracting(askedForTree) where pid != deviceHub?.pid {
+            let reply = AXUIElementSetAttributeValue(
+                AXElement.application(pid).element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            // One still starting doesn't answer yet: ask again next time.
+            if reply != .cannotComplete, reply != .apiDisabled { askedForTree.insert(pid) }
         }
     }
     private var askedForTree: Set<pid_t> = []

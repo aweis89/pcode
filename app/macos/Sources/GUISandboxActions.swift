@@ -297,7 +297,14 @@ struct GUIActionTarget {
         }
         if let hub = hub(pid) { return await type(text, into: nil, submit: params["submit"] as? Bool == true, hub: hub) }
         // Whatever has focus now (a ref's focus can move elsewhere) must not be secure.
-        let focused = AXElement.application(pid).focusedElement
+        var focused = AXElement.application(pid).focusedElement
+        // A web page moves its focus a moment after it is asked to.
+        for _ in 0..<5 {
+            guard posts, let named, GUIGuards.isElsewhere(focused, named: named) else { break }
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !session.paused, session.allows(pid) else { return GUISandbox.failure(.paused, "The user has taken the app over.") }
+            focused = AXElement.application(pid).focusedElement
+        }
         if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) {
             return refusal.reply
         }

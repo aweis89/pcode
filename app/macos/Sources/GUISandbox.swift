@@ -229,7 +229,7 @@ final class GUISandbox: ObservableObject {
     func handBack(_ session: GUISandboxSession) {
         session.takenOver = false
         session.paused = false
-        if let bounds = display.bounds { GUIWindowMover.gather(session.windows(), onto: bounds) }
+        if let bounds = display.bounds { GUIWindowMover.gather(session.windows(), onto: bounds, taken: othersWindows(than: session)) }
     }
 
     private func rescue(_ windows: [AXElement]) {
@@ -309,9 +309,7 @@ final class GUISandbox: ObservableObject {
         if action == "close" {
             pruneExited(session)
             // Quitting an app under the user's hands would lose what they are doing in it.
-            if session.paused || session.userDriving, !session.apps.isEmpty {
-                return Self.failure(.paused, "The user is using the app, so it wasn't closed.")
-            }
+            if let refusal = Self.inUse(session) { return refusal }
             return await closeSaving(params, session: session)
         }
         // The user is clicking or typing in the app: act once they stop, as the live browser does.
@@ -543,6 +541,11 @@ final class GUISandbox: ObservableObject {
         return ["ok": true, "path": recording.file.path, "seconds": recording.duration, "message": recording.message]
     }
 
+    private static func inUse(_ session: GUISandboxSession) -> [String: Any]? {
+        guard session.paused || session.userDriving, !session.apps.isEmpty else { return nil }
+        return failure(.paused, "The user is using the app, so it wasn't closed.")
+    }
+
     /// Closing the last app ends a recording. Save it first, while the app is still there,
     /// and hand it over with the reply.
     private func closeSaving(_ params: [String: Any], session: GUISandboxSession) async -> [String: Any] {
@@ -552,6 +555,11 @@ final class GUISandbox: ObservableObject {
         let closesAll = params["pid"] == nil || pids.allSatisfy { Int($0) == (params["pid"] as? NSNumber)?.intValue }
         guard closesAll, let recorder = session.recorder else { return close(params, session: session) }
         _ = await recorder.finish().value
+        // They may have started while it was saved.
+        if var refusal = Self.inUse(session) {
+            refusal["error"] = "\(refusal["error"] ?? "") Your recording has ended; collect it by stopping it."
+            return refusal
+        }
         var reply = close(params, session: session)
         guard reply["ok"] as? Bool == true else {
             // Such as a PID that has already quit.

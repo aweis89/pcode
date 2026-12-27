@@ -184,7 +184,8 @@ def gui_sandbox_capability(pcode: Any):
                 return format_gui_error(status)
             if "paused" not in status:  # An older app: there is no telling when they are done.
                 return format_gui_error(result)
-            if action in _INPUT or action == "close":
+            # One the user quit themselves leaves nothing to look at, but maybe a recording.
+            if action in _INPUT or (action == "close" and status.get("apps")):
                 CONTROL.told()  # This says it.
                 return CONTROL.with_recording(_HANDED_BACK)
             result = await pcode.ui.gui_action(action, sent)
@@ -286,7 +287,8 @@ def gui_sandbox_capability(pcode: Any):
         if isinstance(result, str):
             return result
         tree = sanitize_agent_text(str(result.get("tree") or "")) or "(no elements)"
-        if result.get("truncated"):
+        # The app says so itself, and why.
+        if result.get("truncated") and "\n…" not in tree:
             tree += f"\n(truncated at {result.get('count', max_nodes)} elements; narrow with query)"
         return tree
 

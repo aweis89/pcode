@@ -190,11 +190,11 @@ struct PastedImageTests {
         // Its path pasted as text means the picture too, but text that only mentions it is text.
         board.clearContents()
         board.setString(shot.path, forType: .string)
-        #expect(PastedImage.prefersImage(board))
+        #expect(PastedImage.transientPath(in: board)?.path == shot.path)
         #expect(PastedImage.paste(from: board, directory: directory).first?.savedPath == saved)
         board.clearContents()
         board.setString("See \(shot.path)", forType: .string)
-        #expect(!PastedImage.prefersImage(board) && !PastedImage.canPaste(board))
+        #expect(PastedImage.transientPath(in: board) == nil && !PastedImage.canPaste(board))
         board.clearContents()
         board.writeObjects([shot as NSURL])
         try FileManager.default.removeItem(at: shot)

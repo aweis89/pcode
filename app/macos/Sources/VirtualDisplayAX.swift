@@ -88,13 +88,14 @@ struct GUIAXTree {
         let limit = max(1, min(maxNodes, 400))
         let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         var result = Result(lines: [], refs: [:], truncated: false)
-        var visited = 0
+        var visited = 0, isLate = false
 
         func visit(_ live: GUIAXNode, clip: CGRect, depth: Int) {
             guard !result.truncated else { return }
             let node = ReadOnce(live)
             visited += 1
-            if visited > visitBudget || depth > maxDepth || deadline < .now {
+            isLate = deadline < .now
+            if visited > visitBudget || depth > maxDepth || isLate {
                 result.truncated = true
                 return
             }
@@ -117,7 +118,9 @@ struct GUIAXTree {
 
         for root in roots { visit(root.node, clip: root.clip.intersection(display), depth: 0) }
         if result.truncated {
-            result.lines.append("… truncated at \(result.refs.count) elements; narrow with query.")
+            result.lines.append(isLate
+                ? "… stopped at \(result.refs.count) elements: the app is answering slowly. Try again in a moment."
+                : "… truncated at \(result.refs.count) elements; narrow with query.")
         }
         return result
     }
@@ -395,7 +398,9 @@ enum GUIWindowMover {
         for (index, window) in windows.enumerated() {
             let frame = window.frame
             guard !frame.isNull else { continue }
-            let target = VirtualDisplayGeometry.placement(for: frame, on: display, index: index, taken: taken)
+            // Only one arriving: one too tall to fit is put back every second, and mustn't wander.
+            let arriving = !VirtualDisplayGeometry.overlaps(frame, display)
+            let target = VirtualDisplayGeometry.placement(for: frame, on: display, index: index, taken: arriving ? taken : [])
             if target != frame { window.setFrame(target) }
         }
     }

@@ -237,7 +237,7 @@ struct GUISandboxTreeTests {
         let window = FakeNode(role: "AXWindow", title: "Main", frame: display)
         window.children = (0..<50).map { FakeNode(role: "AXButton", title: "B\($0)", frame: CGRect(x: 10, y: 10, width: 10, height: 10)) }
         let tree = GUIAXTree.build(roots: [.init(node: window, clip: display)], display: display, query: nil, maxNodes: 100, within: -1)
-        #expect(tree.truncated && tree.refs.isEmpty)
+        #expect(tree.truncated && tree.refs.isEmpty && tree.text.contains("answering slowly"))
     }
 
     @Test func untitledContainersAndOffDisplayElementsAreSkipped() {

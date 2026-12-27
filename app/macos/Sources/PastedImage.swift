@@ -53,7 +53,7 @@ enum PastedImage {
     /// document often puts a picture of the selection beside its text, and the
     /// user meant the text. Only a pasteboard with no `.string` goes this way.
     static func prefersImage(_ pasteboard: NSPasteboard) -> Bool {
-        (pasteboard.availableType(from: [.string]) == nil || transientPath(in: pasteboard) != nil) && canPaste(pasteboard)
+        pasteboard.availableType(from: [.string]) == nil && canPaste(pasteboard)
     }
 
     /// The references for `pasteboard`: its file URLs as they are (as a terminal
@@ -138,7 +138,7 @@ enum PastedImage {
     /// The screenshot named by a pasteboard that holds only its path as text, as some apps and
     /// terminals pass one on. As text it would be a dead path by the time the agent looks. Nil
     /// when it can't be read here: then the text is all there is.
-    private static func transientPath(in pasteboard: NSPasteboard) -> URL? {
+    static func transientPath(in pasteboard: NSPasteboard) -> URL? {
         guard let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               text.hasPrefix("/"), !text.contains("\n") else { return nil }
         let url = URL(fileURLWithPath: text)
