@@ -287,7 +287,7 @@ final class GUISandbox: ObservableObject {
     func sweepOnce() {
         for session in sessions.values where !session.apps.isEmpty {
             pruneExited(session, askingApps: false)
-            guard !session.apps.isEmpty, !session.takenOver, !session.isSweeping else { continue }
+            guard !session.apps.isEmpty, !session.isSweeping else { continue }
             session.isSweeping = true
             Task {
                 await gather(session)
@@ -300,12 +300,12 @@ final class GUISandbox: ObservableObject {
     /// Asks the apps, off the main thread. Replaced in tests.
     var runSweep: (GUISandboxSweep) async -> GUISandboxSweep.Report = GUISandboxSweep.runInBackground
 
-    /// Put `session`'s windows on the display. Returns how many it has. Without `all`, apps
-    /// that haven't been answering are left out until their wait is over.
+    /// Put `session`'s windows on the display, unless the user has them. Returns how many it has.
+    /// Without `all`, apps that haven't been answering are left out until their wait is over.
     @discardableResult
     private func gather(_ session: GUISandboxSession, all: Bool = false) async -> Int {
         guard let bounds = display.bounds else { return 0 }
-        let sweep = session.nextSweep(onto: bounds, taken: othersWindows(than: session), all: all)
+        let sweep = session.nextSweep(onto: session.takenOver ? nil : bounds, taken: othersWindows(than: session), all: all)
         let report = await runSweep(sweep)
         session.record(report, of: sweep)
         // Meanwhile the user may have taken the apps back, or the session let go of them.
@@ -325,7 +325,12 @@ final class GUISandbox: ObservableObject {
     /// Those of `windows`, just moved to `bounds`, that no longer belong there.
     func strays(among windows: [AXElement], display bounds: CGRect) -> [AXElement] {
         windows.filter { window in
-            display.bounds != bounds || !sessions.values.contains { !$0.takenOver && $0.allows(window.pid) }
+            display.bounds != bounds || !sessions.values.contains { session in
+                guard !session.takenOver, session.allows(window.pid) else { return false }
+                // Sessions share Device Hub, each with a window of its own.
+                guard let hub = session.deviceHub, hub.pid == window.pid else { return true }
+                return window.windowID == hub.id
+            }
         }
     }
 
@@ -398,7 +403,8 @@ final class GUISandbox: ObservableObject {
     }
 
     func status(_ session: GUISandboxSession) -> [String: Any] {
-        pruneExited(session)
+        // The host asks twice a second while the user has the apps; the sweep asks the apps.
+        pruneExited(session, askingApps: false)
         return [
             "ok": true,
             "enabled": enabled,

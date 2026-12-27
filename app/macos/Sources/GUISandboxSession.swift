@@ -272,7 +272,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     private var backoff = GUISandboxBackoff()
 
     /// What the next sweep does; `all` includes apps that haven't been answering.
-    func nextSweep(onto display: CGRect, taken: [CGRect], all: Bool) -> GUISandboxSweep {
+    func nextSweep(onto display: CGRect?, taken: [CGRect], all: Bool) -> GUISandboxSweep {
         let running = runningPIDs()
         backoff.keep(only: running)
         askedForTree.formIntersection(running)

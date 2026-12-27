@@ -10,7 +10,8 @@ struct GUISandboxSweep {
     /// Those of `pids` to ask for their tree.
     let unasked: Set<pid_t>
     let deviceHub: DeviceHubWindow?
-    let display: CGRect
+    /// Nil while the user has the apps: their windows stay where they are.
+    let display: CGRect?
     /// Other sessions' windows.
     let taken: [CGRect]
 
@@ -55,7 +56,7 @@ struct GUISandboxSweep {
             }
         }
         report.windows = windows.count
-        report.moved = GUIWindowMover.gather(windows, onto: display, taken: taken)
+        if let display { report.moved = GUIWindowMover.gather(windows, onto: display, taken: taken) }
         return report
     }
 }

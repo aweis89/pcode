@@ -90,7 +90,15 @@ struct GUISandboxSweepTests {
 
         sandbox.sweepOnce()
         try await wait { apps.sweeps.count == 2 }
-        #expect(apps.sweeps[1].pids.isEmpty)
+        #expect(apps.sweeps[1].pids.isEmpty && apps.sweeps[1].display != nil)
+        apps.answer()
+        try await wait { !session.isSweeping }
+
+        // The user has the apps: still looked at, but not moved.
+        session.takenOver = true
+        sandbox.sweepOnce()
+        try await wait { apps.sweeps.count == 3 }
+        #expect(apps.sweeps[2].display == nil)
         apps.answer()
         try await wait { !session.isSweeping }
     }
@@ -104,6 +112,10 @@ struct GUISandboxSweepTests {
         session.takenOver = true
         #expect(sandbox.strays(among: [window], display: bounds).count == 1)
         session.takenOver = false
+        // Device Hub's other windows aren't this session's.
+        session.deviceHub = DeviceHubWindow(pid: pid, id: 1 << 30, title: "", opened: false)
+        #expect(sandbox.strays(among: [window], display: bounds).count == 1)
+        session.deviceHub = nil
         sandbox.endSession(session.id)
         #expect(sandbox.strays(among: [window], display: bounds).count == 1)
     }
