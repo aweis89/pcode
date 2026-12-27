@@ -70,17 +70,7 @@ enum GUIGuards {
         return .success(hit.pid)
     }
 
-    static func onScreenWindows() -> [(pid: pid_t, frame: CGRect)] {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
-        return list.compactMap { info in
-            guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { return nil }
-            return (pid, frame)
-        }
-    }
+    static func onScreenWindows() -> [(pid: pid_t, frame: CGRect)] { GUIWindow.onScreen().map { ($0.pid, $0.frame) } }
 }
 
 struct GUIRefusal: Error {
@@ -114,8 +104,9 @@ struct GUIActionTarget {
     }
 
     func screenshot() async -> [String: Any] {
+        if let hub = session.deviceHub, hub.window == nil { return hub.refusal.reply }
         do {
-            let png = try await VirtualDisplayCapture.png(of: displayID, onlyPIDs: Set(session.runningPIDs()))
+            let png = try await VirtualDisplayCapture.png(of: displayID, scope: session.captureScope())
             let size = VirtualDisplayGeometry.agentSize
             return [
                 "ok": true, "png_base64": png.base64EncodedString(),
@@ -130,17 +121,29 @@ struct GUIActionTarget {
     func tree(_ params: [String: Any]) -> [String: Any] {
         let query = params["query"] as? String
         let maxNodes = (params["max_nodes"] as? NSNumber)?.intValue ?? 120
-        let windows: [GUIAXNode] = session.runningPIDs()
+        let roots = session.runningPIDs()
             // The app in use first: a big one before it could use up the element budget.
             .sorted { ($0 == session.lastPID ? 0 : 1, $0) < ($1 == session.lastPID ? 0 : 1, $1) }
-            .flatMap { AXElement.application($0).windows }
-        let result = GUIAXTree.build(windows: windows, display: bounds, query: query, maxNodes: maxNodes)
+            .flatMap { pid -> [GUIAXTree.Root] in
+                if let hub = session.deviceHub, hub.pid == pid { return hub.treeRoots() }
+                return AXElement.application(pid).windows.map { .init(node: $0, clip: bounds) }
+            }
+        let result = GUIAXTree.build(roots: roots, display: bounds, query: query, maxNodes: maxNodes)
         session.refs = result.refs
         let text = result.lines.isEmpty ? "(no elements on the GUI Sandbox\(query.map { " matching \"\($0)\"" } ?? ""))" : result.text
         return [
             "ok": true, "tree": text, "count": result.refs.count, "truncated": result.truncated,
             "message": "\(result.refs.count) element(s)\(result.truncated ? ", truncated" : "").",
         ]
+    }
+
+    /// The simulator's window when `pid` is Device Hub, which takes none of the usual input.
+    private func hub(_ pid: pid_t) -> DeviceHubWindow? { session.deviceHub.flatMap { $0.pid == pid ? $0 : nil } }
+
+    private func pressed(_ hub: DeviceHubWindow, at point: CGPoint, _ what: String) -> [String: Any] {
+        mark(point) { .click($0) }
+        session.lastPID = hub.pid
+        return ["ok": true, "message": "Pressed \(what)."]
     }
 
     func click(_ params: [String: Any]) -> [String: Any] {
@@ -152,6 +155,13 @@ struct GUIActionTarget {
             switch GUIGuards.node(for: ref, refs: session.refs, allows: allows) {
             case .failure(let refusal): return refusal.reply
             case .success(let value): node = value
+            }
+            if let hub = hub(node.pid) {
+                guard let element = node as? AXElement, hub.owns(element) else { return hub.refusal.reply }
+                let frame = node.frame  // Pressing it can make it go away.
+                guard button == .left, clicks == 1, element.actions.contains(kAXPressAction as String),
+                      element.perform(kAXPressAction as String) else { return DeviceHubWindow.noControl.reply }
+                return pressed(hub, at: CGPoint(x: frame.midX, y: frame.midY), ref)
             }
             // A plain click on a pressable element: press it through AX, which works
             // even when the app isn't frontmost.
@@ -185,6 +195,11 @@ struct GUIActionTarget {
             case .success(let value): pid = value
             }
         }
+        if let hub = hub(pid) {
+            guard hub.window != nil else { return hub.refusal.reply }
+            guard button == .left, clicks == 1, hub.press(at: point) else { return DeviceHubWindow.noControl.reply }
+            return pressed(hub, at: point, "the control at (\(params["x"] ?? "?"), \(params["y"] ?? "?"))")
+        }
         var did = "Clicked"
         if posts {
             GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
@@ -200,7 +215,30 @@ struct GUIActionTarget {
         return ["ok": true, "message": "\(did) \(what)\(clicks > 1 ? " \(clicks)x" : "")."]
     }
 
-    func type(_ params: [String: Any]) -> [String: Any] {
+    private func type(_ text: String, into ref: AXElement?, submit: Bool, hub: DeviceHubWindow) async -> [String: Any] {
+        guard hub.window != nil else { return hub.refusal.reply }
+        let field = ref ?? hub.focusedField()
+        if let refusal = GUIGuards.focusRefusal(field, verifiedRef: false) { return refusal.reply }
+        guard let field, field.takesText, hub.owns(field) else {
+            return GUISandbox.failure(.badArgs, "That isn't a text field; on the simulator, text goes into one gui_tree lists.")
+        }
+        // Focus moves to a field when it is pressed, so before its text is set.
+        let focused = submit ? await hub.focus(field) : false
+        // The user may have taken over, or the simulator gone, while it was waiting.
+        var isStillOurs: Bool { !session.paused && session.deviceHub?.id == hub.id }
+        guard isStillOurs else { return GUISandbox.failure(.paused, "The user has taken the app over.") }
+        guard await hub.fill(field, with: text, replacing: ref?.isSingleLineField == true) else {
+            return GUISandbox.failure(.badArgs, "That field didn't take the text.")
+        }
+        // Whatever has the keyboard by now, Return is only meant for this field.
+        let ours = isStillOurs
+        let sent = focused && posts && ours && field.isFocused && GUIInput.keyCode("return").map { hub.key($0, shift: false) } == true
+        session.recorder?.mark(.typed(text, submit: sent))
+        if ours { session.lastPID = hub.pid }
+        return ["ok": true, "message": "Filled in \(text.count) character(s)\(!submit ? "" : sent ? " and pressed Return" : ", but couldn't press Return; press the button that submits it")."]
+    }
+
+    func type(_ params: [String: Any]) async -> [String: Any] {
         guard let text = params["text"] as? String else {
             return GUISandbox.failure(.badArgs, "Give the text to type.")
         }
@@ -213,6 +251,10 @@ struct GUIActionTarget {
             case .success(let value): node = value
             }
             if let refusal = GUIGuards.typingRefusal(node) { return refusal.reply }
+            if let hub = hub(node.pid) {
+                guard let element = node as? AXElement else { return hub.refusal.reply }
+                return await type(text, into: element, submit: params["submit"] as? Bool == true, hub: hub)
+            }
             (node as? AXElement)?.focus()
             named = node as? AXElement
             if node.isSingleLineField { replacing = node as? AXElement }
@@ -226,6 +268,7 @@ struct GUIActionTarget {
         guard session.allows(pid) else {
             return GUISandbox.failure(.notAllowed, "The app to type into isn't one this session launched.")
         }
+        if let hub = hub(pid) { return await type(text, into: nil, submit: params["submit"] as? Bool == true, hub: hub) }
         // Whatever has focus now (a ref's focus can move elsewhere) must not be secure.
         let focused = AXElement.application(pid).focusedElement
         if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) {
@@ -280,13 +323,28 @@ struct GUIActionTarget {
         }
         // Shortcuts with cmd or control never insert text; anything else might land in a
         // password field, so it needs a readable, non-secure focus.
+        let hub = hub(pid)
+        if let hub {
+            guard hub.window != nil else { return hub.refusal.reply }
+            // A shortcut is Device Hub's own: ⌘Q would shut down every simulator.
+            guard flags.subtracting(.maskShift).isEmpty else {
+                return GUISandbox.failure(.badArgs, "Only shift works with a key on the simulator: Device Hub takes other shortcuts for itself.")
+            }
+        }
         let shortcut = flags.contains(.maskCommand) || flags.contains(.maskControl)
         if !GUIGuards.navigationKeys.contains(key.lowercased()), !shortcut,
-           let refusal = GUIGuards.focusRefusal(AXElement.application(pid).focusedElement, verifiedRef: false) {
+           let refusal = GUIGuards.focusRefusal(hub != nil ? hub?.focusedField() : AXElement.application(pid).focusedElement, verifiedRef: false) {
             return refusal.reply
         }
         guard posts else { return GUISandbox.inputFailure() }
-        GUIInput.press(code, flags: flags, pid: pid)
+        if let hub {
+            guard !hub.isFrontmost else {
+                return GUISandbox.failure(.badArgs, "The user is in Device Hub right now, so a key could go to another window; try again in a moment.")
+            }
+            guard hub.key(code, shift: flags.contains(.maskShift)) else { return hub.refusal.reply }
+        } else {
+            GUIInput.press(code, flags: flags, pid: pid)
+        }
         session.recorder?.mark(.pressed(key, modifiers: (params["modifiers"] as? [String]) ?? []))
         let combo = ((params["modifiers"] as? [String]) ?? []) + [key]
         return ["ok": true, "message": "Pressed \(combo.joined(separator: "+"))."]
@@ -304,6 +362,15 @@ struct GUIActionTarget {
         }
         let dx = (params["dx"] as? NSNumber)?.intValue ?? 0
         let dy = (params["dy"] as? NSNumber)?.intValue ?? 0
+        if let hub = hub(pid) {
+            guard hub.window != nil else { return hub.refusal.reply }
+            guard let way = hub.scroll(at: point, dx: dx, dy: dy) else {
+                return GUISandbox.failure(.badArgs, "Nothing gui_tree lists there scrolls that way.")
+            }
+            mark(point) { .scroll($0) }
+            session.lastPID = pid
+            return ["ok": true, "message": "Scrolled one page \(way); the simulator only scrolls by pages."]
+        }
         guard posts else { return GUISandbox.inputFailure() }
         GUIInput.scroll(at: point, pid: pid, dx: dx, dy: dy)
         mark(point) { .scroll($0) }

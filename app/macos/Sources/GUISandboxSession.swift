@@ -135,6 +135,8 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     }
 
     private(set) var allowlist = GUIAllowlist()
+    /// The simulator's window when Device Hub shows it. The rest of that app is off limits.
+    var deviceHub: DeviceHubWindow?
     /// `Process` handles for launched executables, to terminate them on close.
     var processes: [pid_t: Process] = [:]
     /// The latest `tree`'s refs; a new tree replaces them all.
@@ -179,6 +181,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
 
     func forget(_ pid: pid_t) {
         allowlist.remove(pid)
+        if deviceHub?.pid == pid { deviceHub = nil }
         processes.removeValue(forKey: pid)
         apps.removeAll { $0.pid == pid }
         if lastPID == pid { lastPID = apps.last?.pid }
@@ -211,7 +214,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
 
     /// Running GUI processes this session may drive: its roots and their app children.
     func runningPIDs(process: GUIProcessInfo = .live) -> [pid_t] {
-        var pids = Set(allowlist.roots.filter(Self.isAlive))
+        var pids = Set(allowlist.roots.filter { Self.isAlive($0) && allowlist.allows($0, process: process) })
         for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
             let pid = app.processIdentifier
             if !pids.contains(pid), allowlist.allows(pid, process: process) { pids.insert(pid) }
@@ -219,10 +222,36 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         return pids.sorted()
     }
 
+    /// The windows this session may see and move: all of its apps', but one of Device Hub's.
+    func windows(of pids: [pid_t]) -> [AXElement] {
+        pids.flatMap { pid -> [AXElement] in
+            if let deviceHub, deviceHub.pid == pid { return [deviceHub.window].compactMap { $0 } }
+            return AXElement.application(pid).windows
+        }
+    }
+
+    func windows() -> [AXElement] { windows(of: runningPIDs()) }
+
+    /// Its windows on screen, front to back.
+    func onScreenWindows() -> [GUIWindow] { onScreenWindows(of: Set(runningPIDs())) }
+
+    private func onScreenWindows(of pids: Set<pid_t>) -> [GUIWindow] {
+        GUIWindow.onScreen().filter { pids.contains($0.pid) && ($0.pid != deviceHub?.pid || $0.id == deviceHub?.id) }
+    }
+
+    /// What pictures of the display may show of it. Asked several times a second, so it goes
+    /// by the window's number alone; `pruneExited` lets go of one that shows something else.
+    func captureScope() -> GUICaptureScope {
+        let pids = Set(runningPIDs())
+        guard let deviceHub, pids.contains(deviceHub.pid) else { return GUICaptureScope(pids: pids) }
+        return GUICaptureScope(pids: pids, windows: Set(onScreenWindows(of: pids).map(\.id)))
+    }
+
     /// Drop apps whose process has exited. Returns whether any did.
     @discardableResult
     func pruneExited() -> Bool {
-        let dead = apps.map(\.pid).filter { !Self.isAlive($0) }
+        // Device Hub lives on without the simulator's window, but there is nothing left to use.
+        let dead = apps.map(\.pid).filter { !Self.isAlive($0) || $0 == deviceHub?.pid && deviceHub?.isLost == true }
         for pid in dead { forget(pid) }
         // A child (Electron under npm) can exit while its root lives on; never keep
         // sending to its number, which the system may hand to another process.

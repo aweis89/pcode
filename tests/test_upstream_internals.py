@@ -168,12 +168,17 @@ OWN_HELPERS = {
     },
     "pcode.shell_tools.JobShellToolset": {
         "_compile",
+        "_directory",
         "_emit_finished",
         "_handle",
+        "_has_bot",
+        "_loaded",
+        "_permitted",
         "_require",
         "_result",
         "_wait",
         "_wait_seconds",
+        "_with_bot",
     },
     "pcode.workspace_filesystem.WorkspaceFileSystem": {"_toolset_type"},
 }

@@ -31,7 +31,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from pcode.session_secrets import STORE
+from pcode.session_secrets import STORE, diff_start
 
 # Bytes of one append-only file sent per flush; the rest follows next flush.
 CHUNK = 4 * 1024 * 1024
@@ -262,6 +262,9 @@ def _masked(data: bytes) -> bytes:
     """A job log's bytes without shared secrets. The host's own copy is cleaned when the
     job ends, which this mirror, sending only what was appended, would never see."""
     redactor = STORE.redactor
+    # Latin-1 keeps one character per byte.
+    if len(data) - (begun := diff_start(data.decode("latin-1"))) >= 4:
+        data = data[:begun]
     data = redactor.mask(data)
     text = data.decode("utf-8", errors="replace")
     # Half a value stays for the next delta, where the rest of it is.

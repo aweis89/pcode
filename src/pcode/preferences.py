@@ -433,6 +433,26 @@ SETTINGS = {
         ("on", "off"),
         description="Start new sessions inside the filesystem and credential sandbox",
     ),
+    "direnv": Setting(
+        "on",
+        ("on", "off"),
+        description="Load each folder's allowed .envrc for the commands an agent runs there",
+    ),
+    "inherited_secrets": Setting(
+        "mask",
+        ("mask", "withhold"),
+        description="Hide inherited keys in output, or also keep them from agent commands",
+    ),
+    "mask_env": Setting(
+        "",
+        name_list=True,
+        description="Variables always treated as secret, comma-separated",
+    ),
+    "unmask_env": Setting(
+        "",
+        name_list=True,
+        description="Variables never treated as secret, comma-separated",
+    ),
     "worker_isolation": Setting(
         "off",
         ("on", "off"),
@@ -1081,6 +1101,10 @@ USER_ONLY = frozenset(
         "extensions_off",
         "extensions_on",
         "sandbox",
+        "direnv",
+        "inherited_secrets",
+        "mask_env",
+        "unmask_env",
         "conductor_model",
         "conductor_effort",
         "conductor_profile",

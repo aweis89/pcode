@@ -98,12 +98,41 @@ final class GUISandbox: ObservableObject {
     private func revokeSimulator() {
         for session in sessions.values {
             guard let pid = session.allowlist.simulator else { continue }
-            // Forgetting ends a recording, which must happen before its window moves away.
-            session.forget(pid)
-            rescue([pid])
+            letGo(ofSimulator: pid, session: session)
             releaseIfUnused(session)
         }
         updateSweep()
+    }
+
+    /// Simulator and Device Hub are shared: never quit (Device Hub would shut down every
+    /// booted simulator), and left where they are while another session has the same window.
+    func letGo(ofSimulator pid: pid_t, session: GUISandboxSession) {
+        let window = session.deviceHub, users = session.takenOver
+        let windows = session.windows(of: [pid])
+        // Forgetting ends a recording, which must happen before its window moves away.
+        session.forget(pid)
+        if let other = sessions.values.first(where: { $0 !== session && $0.isSimulator(pid) && $0.deviceHub?.id == window?.id }) {
+            // Closing a window the sandbox opened is now up to whoever still has it.
+            if let window, window.opened { other.deviceHub = window }
+            return
+        }
+        if let window, window.opened, !users { window.close() } else { rescue(windows) }
+    }
+
+    /// Give `session` the window opened for it, unless the user took over, the session closed
+    /// or the setting went off while it opened. Then only what the launch added is undone:
+    /// the user may be in the window the session had.
+    func adopt(_ new: DeviceHubWindow, session: GUISandboxSession) -> Bool {
+        guard isLive(session), !session.paused, allowSimulator else {
+            if new.opened, !sessions.values.contains(where: { $0.deviceHub?.id == new.id }) { new.close() }
+            return false
+        }
+        let old = session.deviceHub
+        // One simulator at a time.
+        if let old, old.id != new.id { letGo(ofSimulator: old.pid, session: session) }
+        // Launched again, it is still a window the sandbox opened.
+        session.deviceHub = old?.id == new.id && old?.opened == true ? new.with(opened: true) : new
+        return true
     }
 
     static var hasAccessibility: Bool { GUISandboxPermission.accessibility.isGranted }
@@ -163,8 +192,9 @@ final class GUISandbox: ObservableObject {
         for waiter in waiters { waiter.resume(returning: nil) }
         // Drop exited roots first: a reused PID must never be terminated.
         session.pruneExited()
-        rescue(session.runningPIDs())
-        for pid in session.apps.map(\.pid) where !session.isSimulator(pid) { quit(pid, session: session) }
+        if let pid = session.allowlist.simulator { letGo(ofSimulator: pid, session: session) }
+        rescue(session.windows())
+        for pid in session.apps.map(\.pid) { quit(pid, session: session) }
         display.release(session.holderKey)
         updateSweep()
     }
@@ -184,14 +214,14 @@ final class GUISandbox: ObservableObject {
 
     /// Bring every sandboxed window to the main display (the manual "Rescue Windows").
     func rescueAll() {
-        for session in sessions.values { rescue(session.runningPIDs()) }
+        for session in sessions.values { rescue(session.windows()) }
     }
 
     /// The user takes `session`'s apps back: windows to the main display, agent paused.
     func takeOver(_ session: GUISandboxSession) {
         session.takenOver = true
         session.paused = true
-        rescue(session.runningPIDs())
+        rescue(session.windows())
         if let pid = session.apps.last?.pid { NSRunningApplication(processIdentifier: pid)?.activate() }
     }
 
@@ -199,12 +229,12 @@ final class GUISandbox: ObservableObject {
     func handBack(_ session: GUISandboxSession) {
         session.takenOver = false
         session.paused = false
-        if let bounds = display.bounds { GUIWindowMover.gather(session.runningPIDs(), onto: bounds) }
+        if let bounds = display.bounds { GUIWindowMover.gather(session.windows(), onto: bounds) }
     }
 
-    private func rescue(_ pids: [pid_t]) {
-        guard !pids.isEmpty, Self.controlsAnyApp else { return }
-        GUIWindowMover.rescue(pids, from: display.bounds)
+    private func rescue(_ windows: [AXElement]) {
+        guard !windows.isEmpty, Self.controlsAnyApp else { return }
+        GUIWindowMover.rescue(windows, from: display.bounds)
     }
 
     /// Quit a root the session launched and the apps it started (Electron under
@@ -254,9 +284,8 @@ final class GUISandbox: ObservableObject {
         for session in sessions.values where !session.apps.isEmpty {
             pruneExited(session)
             guard !session.apps.isEmpty, !session.takenOver, let bounds = display.bounds, Self.controlsAnyApp else { continue }
-            let pids = session.runningPIDs()
-            GUIWindowMover.gather(pids, onto: bounds)
-            session.recorder?.follow(Set(pids))
+            GUIWindowMover.gather(session.windows(), onto: bounds)
+            session.recorder?.follow(session.captureScope())
         }
         updateSweep()
     }
@@ -317,7 +346,7 @@ final class GUISandbox: ObservableObject {
         case "record": return await startRecording(target.session, displayID: target.displayID)
         case "tree": return target.tree(params)
         case "click": return target.click(params)
-        case "type": return target.type(params)
+        case "type": return await target.type(params)
         case "press": return target.press(params)
         case "scroll": return target.scroll(params)
         default: return Self.failure(.badArgs, "Unknown GUI Sandbox action \"\(action)\".")
@@ -475,7 +504,7 @@ final class GUISandbox: ObservableObject {
         session.startingRecording = true
         defer { session.startingRecording = false }
         do {
-            let recorder = try await GUIRecorder.start(displayID: displayID, pids: Set(session.runningPIDs()))
+            let recorder = try await GUIRecorder.start(displayID: displayID, scope: session.captureScope())
             // The pane closed, or the user paused it, while the capture started.
             guard isLive(session), !session.paused, !session.apps.isEmpty else {
                 if let left = await recorder.finish().value { try? FileManager.default.removeItem(at: left.file) }
@@ -538,9 +567,7 @@ final class GUISandbox: ObservableObject {
         }
         for pid in pids {
             if session.isSimulator(pid) {
-                // Simulator is shared: leave it where it is while another session has it.
-                if !sessions.values.contains(where: { $0 !== session && $0.isSimulator(pid) }) { rescue([pid]) }
-                session.forget(pid)
+                letGo(ofSimulator: pid, session: session)
             } else {
                 quit(pid, session: session)
             }
@@ -569,22 +596,37 @@ final class GUISandbox: ObservableObject {
         case .success: break
         }
         let launched: GUILauncher.Launched
+        var deviceHub: DeviceHubWindow?
         do {
             session.pendingLaunches += 1
             defer { session.pendingLaunches -= 1 }
-            launched = try await GUILauncher.launch(resolved, args: args, directory: session.directory)
+            if case .deviceHub(let app) = resolved.kind {
+                let window = try await DeviceHub.open(args, app: app).get()
+                deviceHub = window
+                launched = GUILauncher.Launched(pid: window.pid, name: resolved.name, process: nil)
+            } else {
+                launched = try await GUILauncher.launch(resolved, args: args, directory: session.directory)
+            }
+        } catch let refusal as GUIRefusal {
+            releaseIfUnused(session)
+            return refusal.reply
         } catch {
             releaseIfUnused(session)
             return Self.failure(.launchFailed, "\(target) did not start: \(error.localizedDescription)")
+        }
+        let interrupted = Self.failure(.disabled, "The session closed, the sandbox was turned off, or the user paused it while \(target) started.")
+        if let deviceHub, !adopt(deviceHub, session: session) {
+            releaseIfUnused(session)
+            return interrupted
         }
         session.admit(launched.pid, name: launched.name, simulator: resolved.isSimulator)
         if let process = launched.process { session.processes[launched.pid] = process }
         // The pane closed or the sandbox went off while the app started: don't leave it
         // running, unowned.
-        guard isLive(session), !session.paused else {
-            if !resolved.isSimulator { quit(launched.pid, session: session) } else { session.forget(launched.pid) }
+        guard isLive(session), !session.paused, !resolved.isSimulator || allowSimulator else {
+            if !resolved.isSimulator { quit(launched.pid, session: session) } else { letGo(ofSimulator: launched.pid, session: session) }
             releaseIfUnused(session)
-            return Self.failure(.disabled, "The session closed, the sandbox was turned off, or the user paused it while \(target) started.")
+            return interrupted
         }
         // Electron/Chromium build their accessibility tree only when asked.
         AXUIElementSetAttributeValue(AXUIElementCreateApplication(launched.pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -594,10 +636,15 @@ final class GUISandbox: ObservableObject {
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(250))
             guard isLive(session), !session.takenOver, let bounds = display.bounds else { break }
-            windows = GUIWindowMover.gather(session.runningPIDs(), onto: bounds)
-            if windows > 0 { break }
+            let open = session.windows()
+            GUIWindowMover.gather(open, onto: bounds)
+            windows = open.count
+            if windows > 0, session.deviceHub?.isReady != false { break }
         }
-        let note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"
+        var note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"
+        if resolved.isSimulator, session.deviceHub?.isReady == false {
+            note += "; nothing on its screen can be read yet (it may still be starting), so look again in a few seconds"
+        }
         return [
             "ok": true, "pid": Int(launched.pid), "name": launched.name, "windows": windows,
             "message": "Launched \(launched.name) (pid \(launched.pid)); \(note).",

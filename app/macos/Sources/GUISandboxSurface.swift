@@ -173,11 +173,11 @@ final class GUISandboxSurface: NSView, LiveSurface {
         }
         let limited = GUISandboxPermission.accessibility.isLimitedToChosenApps
         if session.inputLimited != limited { session.inputLimited = limited }
-        let pids = Set(session.runningPIDs())
-        let windows = GUIGuards.onScreenWindows().filter { pids.contains($0.pid) }.map(\.frame)
+        let scope = session.captureScope()
+        let windows = session.onScreenWindows().map(\.frame)
         guard let crop = GUIStageLayout.crop(windows: windows, display: display) else { return }
         do {
-            try await stream.show(crop, of: display, id: id, pids: pids)
+            try await stream.show(crop, of: display, id: id, scope: scope)
             if session.streamProblem != nil { session.streamProblem = nil }
         } catch {
             session.streamProblem = error.localizedDescription
@@ -201,9 +201,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
         guard let session, !session.takenOver else { return nil }
         // Another session's window may be in front on the shared display, but isn't in this
         // picture. The event goes to this session's process alone, so it is no obstacle.
-        let own = Set(session.runningPIDs())
         guard case .success(let pid) = GUIGuards.owner(
-            at: point, windows: GUIGuards.onScreenWindows().filter { own.contains($0.pid) },
+            at: point, windows: session.onScreenWindows().map { ($0.pid, $0.frame) },
             allows: { session.allows($0) }) else { return nil }
         return pid
     }
@@ -237,6 +236,11 @@ final class GUISandboxSurface: NSView, LiveSurface {
         guard let point = global(event), let pid = owner(at: point), session?.blocksUser() != true else { return }
         session?.userActed()
         pointer.hide()
+        if let deviceHub = session?.deviceHub, deviceHub.pid == pid {
+            target = pid
+            if button == .left { _ = deviceHub.press(at: point) }
+            return
+        }
         if session?.inputLimited == true {
             target = pid
             if button == .left { _ = AXElement.press(at: point, pid: pid) }
@@ -275,7 +279,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
 
     override func mouseMoved(with event: NSEvent) {
         // Hovering is no reason to hold the agent off, and would disturb it mid-action.
-        guard session?.userDriving == true, let point = global(event), let target, mayDrive(target) else { return }
+        guard session?.userDriving == true, let point = global(event), let target, mayDrive(target),
+              target != session?.deviceHub?.pid else { return }
         GUIInput.pointer(.mouseMoved, at: point, pid: target, button: .left, clicks: 0, flags: event.cgFlags)
     }
 
@@ -283,7 +288,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
         guard session?.inputLimited != true, let stage, let point = global(event), let pid = owner(at: point) else { return }
         let unit = (event.hasPreciseScrollingDeltas ? 1 : 40) / stage.scale
         let dx = Int((-event.scrollingDeltaX * unit).rounded()), dy = Int((-event.scrollingDeltaY * unit).rounded())
-        guard dx != 0 || dy != 0, session?.blocksUser() != true else { return }
+        // Device Hub drops them; don't hold the agent off for nothing.
+        guard dx != 0 || dy != 0, pid != session?.deviceHub?.pid, session?.blocksUser() != true else { return }
         session?.userActed()
         pointer.hide()
         GUIInput.scroll(at: point, pid: pid, dx: dx, dy: dy, flags: event.cgFlags)
@@ -297,6 +303,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
             if event.type == .keyDown { _ = session?.blocksUser() }
             return
         }
+        // Keys go to whichever of its windows is the main one.
+        if let deviceHub = session?.deviceHub, deviceHub.pid == pid, !deviceHub.takeKeys() { return }
         session?.userActed()
         GUIInput.forward(event, to: pid)
     }
@@ -332,7 +340,7 @@ final class GUISandboxStream: NSObject, SCStreamOutput, SCStreamDelegate {
     var onFrame: ((IOSurface) -> Void)?
     private var stream: SCStream?
     private var display: CGDirectDisplayID?
-    private var pids: Set<pid_t> = []
+    private var scope = GUICaptureScope(pids: [])
     /// An app that only just started may not be listed yet, and a plain process (`npm`)
     /// never will be: look again a few times, not for ever.
     private var missing = false
@@ -343,16 +351,16 @@ final class GUISandboxStream: NSObject, SCStreamOutput, SCStreamDelegate {
     private var shown: CMSampleBuffer?
     private let queue = DispatchQueue(label: "pcode.gui-sandbox.stage", qos: .userInteractive)
 
-    func show(_ crop: CGRect, of bounds: CGRect, id: CGDirectDisplayID, pids: Set<pid_t>) async throws {
+    func show(_ crop: CGRect, of bounds: CGRect, id: CGDirectDisplayID, scope: GUICaptureScope) async throws {
         if display != id { stop() }
-        guard let stream else { return try await start(crop, of: bounds, id: id, pids: pids) }
+        guard let stream else { return try await start(crop, of: bounds, id: id, scope: scope) }
         do {
-            if pids != self.pids { retries = 0 }
-            if pids != self.pids || (missing && retries < 20) {
-                let (filter, covered) = try await VirtualDisplayCapture.filter(for: id, onlyPIDs: pids)
+            if scope != self.scope { retries = 0 }
+            if scope != self.scope || (missing && retries < 20) {
+                let (filter, covered) = try await VirtualDisplayCapture.filter(for: id, scope: scope)
                 try await stream.updateContentFilter(filter)
                 guard self.stream === stream else { return }
-                (self.pids, missing, retries) = (pids, covered != pids, retries + 1)
+                (self.scope, missing, retries) = (scope, covered != scope, retries + 1)
             }
             if crop != self.crop {
                 try await stream.updateConfiguration(Self.configuration(crop, of: bounds, id: id))
@@ -365,14 +373,14 @@ final class GUISandboxStream: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    private func start(_ crop: CGRect, of bounds: CGRect, id: CGDirectDisplayID, pids: Set<pid_t>) async throws {
+    private func start(_ crop: CGRect, of bounds: CGRect, id: CGDirectDisplayID, scope: GUICaptureScope) async throws {
         let wanted = generation
-        let (filter, covered) = try await VirtualDisplayCapture.filter(for: id, onlyPIDs: pids)
+        let (filter, covered) = try await VirtualDisplayCapture.filter(for: id, scope: scope)
         guard wanted == generation else { return }
         let made = SCStream(filter: filter, configuration: Self.configuration(crop, of: bounds, id: id), delegate: self)
         try made.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         // Before it starts: an idle app sends one frame, which can beat the reply.
-        (stream, display, self.crop, self.pids, missing, retries) = (made, id, crop, pids, covered != pids, 0)
+        (stream, display, self.crop, self.scope, missing, retries) = (made, id, crop, scope, covered != scope, 0)
         do {
             try await made.startCapture()
         } catch {
@@ -386,7 +394,7 @@ final class GUISandboxStream: NSObject, SCStreamOutput, SCStreamDelegate {
     func stop() {
         generation += 1
         guard let stream else { return }
-        (self.stream, display, crop, shown, pids) = (nil, nil, nil, nil, [])
+        (self.stream, display, crop, shown, scope) = (nil, nil, nil, nil, GUICaptureScope(pids: []))
         Task { try? await stream.stopCapture() }
     }
 

@@ -5,22 +5,30 @@ socket each. A phone can have neither: its app updates on its own schedule and
 reaches the Mac through one connection. So this process watches the hosts and
 sends plain rows that are already reduced for display.
 
-Read-only: it attaches as a transcript observer, which never counts as a
-terminal (nothing is marked seen, and no approval is routed to a phone).
+It attaches as a transcript observer, and sends and stops through calls that need
+no terminal. So a phone never counts as one: nothing is marked seen, and no
+approval is routed to it.
 
 It listens on loopback and every connection needs the token in `token_path()`.
 Messages are one JSON object per frame. From the server:
 
-    {"type": "hello", "version": 1}
+    {"type": "hello", "version": 2}
     {"type": "sessions", "sessions": [{"id", "title", "project", "state", ...}]}
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
     {"type": "rows", "session": id, "rows": [...]}      # new rows, or changed ones by id
+    {"type": "status", "session": id, "working": bool, "queued": [str]}
     {"type": "ended", "session": id, "message": str}
+    {"type": "done", "tag": str, "error": str}          # "" when the host took it
 
 From the app:
 
     {"type": "open", "session": id}                     # replaces the one open before
     {"type": "close"}
+    {"type": "send", "session": id, "tag": str, "text": str}
+    {"type": "stop", "session": id, "tag": str}
+
+A message sent while the session works joins the running turn, as Enter does on
+the Mac; `queued` lists it until then.
 """
 
 from __future__ import annotations
@@ -43,7 +51,7 @@ from pcode.host_protocol import LINE_LIMIT, HostEntry, dumps, list_hosts, read_m
 
 logger = logging.getLogger(__name__)
 
-VERSION = 1
+VERSION = 2
 DEFAULT_PORT = 8790
 SESSION_POLL_SECONDS = 2.0
 # Streamed text is merged for this long, so a fast reply is a few frames a second.
@@ -240,6 +248,8 @@ class _Connection:
     def __init__(self, socket) -> None:
         self.socket = socket
         self._following: asyncio.Task | None = None
+        # The last request for each session, which the next one waits for.
+        self._acting: dict[str, asyncio.Task] = {}
 
     async def send(self, **message) -> None:
         await self.socket.send(json.dumps(message, ensure_ascii=False))
@@ -275,10 +285,54 @@ class _Connection:
                 if message.get("type") == "open":
                     identity = str(message.get("session", ""))
                     self._following = self._spawn(self._follow(identity))
+                elif message.get("type") in ("send", "stop"):
+                    identity = str(message.get("session", ""))
+                    previous = self._acting.get(identity)
+                    self._acting[identity] = self._spawn(self._answer(message, previous))
         finally:
             sessions.cancel()
             await asyncio.gather(sessions, return_exceptions=True)
             await self._stop_following()
+            for task in self._acting.values():
+                task.cancel()
+            await asyncio.gather(*self._acting.values(), return_exceptions=True)
+
+    async def _answer(self, message: dict, previous: asyncio.Task | None) -> None:
+        """Do what `message` asks, after the session's `previous` one: messages arrive in
+        the order they were typed, and a stuck session holds up no other."""
+        if previous is not None:
+            await asyncio.wait([previous])
+        error = await self._act(message)
+        await self.send(type="done", tag=str(message.get("tag", "")), error=error)
+
+    async def _act(self, message: dict) -> str:
+        """Send or stop, and why it failed ("" if it did not)."""
+        from pcode.gateway import send_nowait
+        from pcode.remote import HostError, request_host
+        from pcode.rpc import RemoteError
+
+        entries = await asyncio.to_thread(list_hosts)
+        entry = next((entry for entry in entries if entry.id == message.get("session")), None)
+        if entry is None:
+            return "This session isn't running any more."
+        try:
+            if message["type"] == "stop":
+                await request_host(entry, "cancel")
+            elif isinstance(text := message.get("text"), str) and text.strip():
+                # A session that failed to start takes messages only to drop them.
+                if startup_error := (await request_host(entry, "peek")).get("startup_error"):
+                    return f"This session could not start: {startup_error}"
+                try:
+                    await send_nowait(entry, text)
+                except HostError as error:
+                    return f"{error} Your message may still arrive, so check before resending."
+            else:
+                return "There was nothing to send."
+        except (HostError, RemoteError) as error:
+            return str(error)
+        except OSError:
+            return "This session could not be reached."
+        return ""
 
     async def _stop_following(self) -> None:
         if self._following is not None:
@@ -330,11 +384,24 @@ class _Connection:
             for method, args, kwargs in welcome["calls"]:
                 transcript.call(method, args, kwargs)
             await self._send_transcript(identity, transcript)
+            working, queued = (
+                welcome.get("busy", welcome["state"] == "working"),
+                welcome["queued_prompts"],
+            )
+            await self.send(type="status", session=identity, working=working, queued=queued)
             flusher = self._spawn(self._flush(identity, transcript))
             while (message := await read_message(reader)) is not None:
-                if message.get("type") == "notify" and transcript.call(
-                    message["method"], message["args"], message["kwargs"]
-                ):
+                if message.get("type") != "notify":
+                    continue
+                method, args = message["method"], message["args"]
+                if method == "state":
+                    now = (args[0].get("busy", working), args[0].get("queued_prompts", queued))
+                    if now != (working, queued):
+                        working, queued = now
+                        await self.send(
+                            type="status", session=identity, working=working, queued=queued
+                        )
+                elif transcript.call(method, args, message["kwargs"]):
                     await self._send_transcript(identity, transcript)
             await self._send_changed(identity, transcript)
             return ""
@@ -390,7 +457,7 @@ async def _serve(port: int) -> None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="pcode mobile", description="Serve running sessions to the iPhone app (read-only)."
+        prog="pcode mobile", description="Let the iPhone app follow and drive the running sessions."
     )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args(argv)

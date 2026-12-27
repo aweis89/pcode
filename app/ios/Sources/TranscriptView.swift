@@ -21,12 +21,20 @@ struct TranscriptView: View {
                         .frame(maxWidth: .infinity)
                 }
                 ForEach(transcript?.rows ?? []) { RowView(row: $0) }
+                ForEach(Array((transcript?.queued ?? []).enumerated()), id: \.offset) { _, text in
+                    VStack(alignment: .trailing, spacing: 4) {
+                        PromptBubble(text: text).opacity(0.6)
+                        Text("Waiting").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
                 if let ended = transcript?.ended {
                     Label(ended, systemImage: "moon.zzz")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
+            // Full width even with no rows, or the overlay below is squeezed into none.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
         // Opens at the newest message, and stays there while a reply streams in.
@@ -40,10 +48,31 @@ struct TranscriptView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if let transcript, transcript.isLoaded {
+                Composer(
+                    session: session, isWorking: transcript.isWorking,
+                    hasEnded: transcript.ended != nil)
+            }
+        }
         .navigationTitle(gateway.sessions.first { $0.id == session }?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { gateway.open(session) }
         .onDisappear { gateway.close(session) }
+    }
+}
+
+private struct PromptBubble: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .textSelection(.enabled)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 40)
     }
 }
 
@@ -53,13 +82,7 @@ private struct RowView: View {
     var body: some View {
         switch row.kind {
         case "prompt":
-            Text(row.text)
-                .textSelection(.enabled)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 40)
+            PromptBubble(text: row.text)
         case "answer":
             MarkdownText(markdown: row.text)
         case "tool":

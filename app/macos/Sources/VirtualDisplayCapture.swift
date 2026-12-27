@@ -2,6 +2,15 @@ import AppKit
 import CoreGraphics
 import ScreenCaptureKit
 
+/// Whose windows a picture of the shared display shows.
+struct GUICaptureScope: Hashable {
+    var pids: Set<pid_t>
+    /// Only these windows, when one of the apps has others the session may not see.
+    var windows: Set<CGWindowID>?
+
+    var isEmpty: Bool { pids.isEmpty || windows?.isEmpty == true }
+}
+
 /// Frames of the virtual display, through ScreenCaptureKit.
 ///
 /// Only the virtual display is ever captured: the filter names its `SCDisplay`, so no
@@ -12,10 +21,10 @@ enum VirtualDisplayCapture {
     static var hasScreenRecording: Bool { CGPreflightScreenCaptureAccess() }
 
     /// A PNG of `displayID` at `VirtualDisplayGeometry.agentSize`, showing only the
-    /// windows of `onlyPIDs`: the display is shared, so one session's screenshot must not
+    /// windows in `scope`: the display is shared, so one session's screenshot must not
     /// show another session's apps, or anything else that strays onto it.
-    static func png(of displayID: CGDirectDisplayID, onlyPIDs: Set<pid_t>) async throws -> Data {
-        let image = try await image(of: displayID, size: VirtualDisplayGeometry.agentSize, onlyPIDs: onlyPIDs)
+    static func png(of displayID: CGDirectDisplayID, scope: GUICaptureScope) async throws -> Data {
+        let image = try await image(of: displayID, size: VirtualDisplayGeometry.agentSize, scope: scope)
         let rep = NSBitmapImageRep(cgImage: image)
         guard let data = rep.representation(using: .png, properties: [:]) else {
             throw VirtualDisplayError(description: "Could not encode the screenshot as PNG.")
@@ -23,8 +32,8 @@ enum VirtualDisplayCapture {
         return data
     }
 
-    static func image(of displayID: CGDirectDisplayID, size: CGSize, onlyPIDs: Set<pid_t>) async throws -> CGImage {
-        let (filter, _) = try await filter(for: displayID, onlyPIDs: onlyPIDs)
+    static func image(of displayID: CGDirectDisplayID, size: CGSize, scope: GUICaptureScope) async throws -> CGImage {
+        let (filter, _) = try await filter(for: displayID, scope: scope)
         let config = SCStreamConfiguration()
         config.width = Int(size.width)
         config.height = Int(size.height)
@@ -41,15 +50,20 @@ enum VirtualDisplayCapture {
         CGRect(origin: .zero, size: CGDisplayBounds(displayID).size)
     }
 
-    /// The capture filter: only `onlyPIDs`' windows. Also which of them it covers: the
-    /// system may not list an app that has only just started.
-    static func filter(for displayID: CGDirectDisplayID, onlyPIDs: Set<pid_t>) async throws -> (SCContentFilter, Set<pid_t>) {
+    /// The capture filter for `scope`. Also how much of it that covers: the system may not
+    /// list an app that has only just started.
+    static func filter(for displayID: CGDirectDisplayID, scope: GUICaptureScope) async throws -> (SCContentFilter, GUICaptureScope) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw VirtualDisplayError(description: "The virtual display isn't available to screen capture yet.")
         }
         // Never Pcode's own windows, even if one strays onto the display.
-        let apps = content.applications.filter { onlyPIDs.contains($0.processID) && $0.processID != getpid() }
-        return (SCContentFilter(display: display, including: apps, exceptingWindows: []), Set(apps.map(\.processID)))
+        let apps = content.applications.filter { scope.pids.contains($0.processID) && $0.processID != getpid() }
+        let pids = Set(apps.map(\.processID))
+        guard let wanted = scope.windows else {
+            return (SCContentFilter(display: display, including: apps, exceptingWindows: []), GUICaptureScope(pids: pids))
+        }
+        let windows = content.windows.filter { wanted.contains($0.windowID) && pids.contains($0.owningApplication?.processID ?? 0) }
+        return (SCContentFilter(display: display, including: windows), GUICaptureScope(pids: pids, windows: Set(windows.map(\.windowID))))
     }
 }

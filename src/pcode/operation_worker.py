@@ -132,9 +132,9 @@ def _run(batch_id: str, command: str, purpose: str, workspace: str, stop: Event)
     store = Coordination(conductor_state_dir(profile) / "coordination.sqlite3")
     rows = [r for r in store.list_requests() if r["batch_id"] == batch_id]
     cwd = _workspace(rows, workspace, profile)
-    shell = _job_shell(cwd)._make_toolset()
+    shell = _job_shell(cwd, opening=False)._make_toolset()
     shell._check_command(command)
-    env = shell._resolve_env()
+    env, _secrets, _note = asyncio.run(shell.environment(cwd))
     prefix = _shell_policy(cwd)
     jobs = JobRegistry()
     executor = jobs.session = uuid4().hex

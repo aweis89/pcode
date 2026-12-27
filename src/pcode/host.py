@@ -1761,6 +1761,7 @@ class SessionHost:
             "effort": self.controller.current_effort(),
             "context": self.controller.context_label().removeprefix(" · "),
             "state": self.entry.state,
+            "busy": self.activity.busy,  # Later `state` calls carry only changes.
             "paced_scrollback": paced,
             "show_thinking": self.activity.thinking_mode,
             "queued_prompts": list(self.activity.queued_prompts),

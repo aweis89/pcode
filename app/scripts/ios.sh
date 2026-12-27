@@ -3,6 +3,8 @@
 #
 #   ios.sh run    build, install and launch it, connected to `pcode mobile` on this Mac
 #   ios.sh test   run its unit tests
+#   ios.sh ui-test   tap through it against PCODE_MOBILE_URL. It sends messages to
+#                 the first session listed: use a throwaway one (dev/ios.md)
 #
 # PCODE_IOS_DEVICE names the simulator (default: a booted iPhone, else the first one).
 # PCODE_MOBILE_URL and PCODE_MOBILE_OPEN (a session id to open) pass through to the app.
@@ -33,7 +35,13 @@ build() {
 
 case $command in
 test)
-    build test
+    build test -only-testing:PcodeMobileTests
+    ;;
+ui-test)
+    : "${PCODE_MOBILE_URL:?}" "${PCODE_MOBILE_TOKEN:?}"
+    # xcodebuild hands TEST_RUNNER_* to the tests, without the prefix.
+    TEST_RUNNER_PCODE_MOBILE_URL=$PCODE_MOBILE_URL TEST_RUNNER_PCODE_MOBILE_TOKEN=$PCODE_MOBILE_TOKEN \
+        build test -only-testing:PcodeMobileUITests
     ;;
 run)
     token_file="${XDG_STATE_HOME:-$HOME/.local/state}/pcode/mobile-token"
@@ -53,7 +61,7 @@ run)
     echo "Simulator: $device"
     ;;
 *)
-    echo "usage: ios.sh run|test" >&2
+    echo "usage: ios.sh run|test|ui-test" >&2
     exit 2
     ;;
 esac

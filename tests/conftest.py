@@ -214,6 +214,9 @@ def no_plan_usage(monkeypatch):
 def isolated_preferences(monkeypatch, tmp_path, request):
     """Tests must neither consume nor overwrite the user's saved defaults."""
     monkeypatch.delenv("PCODE_CONFIG_DIR", raising=False)
+    # Whoever runs the tests may have a directory's direnv loaded, which commands would unload.
+    for name in [name for name in os.environ if name.startswith("DIRENV_")]:
+        monkeypatch.delenv(name)
     monkeypatch.delenv("PCODE_CODEX_CREDENTIALS_FILE", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))

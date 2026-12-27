@@ -793,6 +793,25 @@ struct GUISandboxLauncherTests {
         if case .failure(let refusal) = resolve(vault.path) { #expect(refusal.code == .notAllowed) } else { Issue.record("password manager launched") }
         if case .failure(let refusal) = resolve("simulator") { #expect(refusal.code == .notAllowed) } else { Issue.record("simulator without toggle") }
         if case .success(let target) = resolve("simulator", simulator: true) { #expect(target.isSimulator) } else { Issue.record("simulator refused") }
+
+        // Xcode 27 has Device Hub instead. However it is named, it needs the same toggle.
+        let hubApp = dir.appendingPathComponent("DeviceHub.app"), binary = hubApp.appendingPathComponent("Contents/MacOS/DeviceHub")
+        try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        func hub(_ target: String, simulator: Bool, installed: Bool = true) -> Result<GUILauncher.Target, GUIRefusal> {
+            GUILauncher.resolve(
+                target, directory: dir.path, allowSimulator: simulator,
+                locate: { installed && $0 == GUIRefusals.deviceHubBundleID ? hubApp : nil },
+                bundleID: { $0.lastPathComponent == "DeviceHub.app" ? GUIRefusals.deviceHubBundleID : nil })
+        }
+        for name in ["simulator", "com.apple.dt.Devices", "DeviceHub.app", hubApp.path, binary.path] {
+            if case .failure(let refusal) = hub(name, simulator: false) { #expect(refusal.code == .notAllowed) } else { Issue.record("\(name) without toggle") }
+            if case .success(let target) = hub(name, simulator: true) { #expect(target.kind == .deviceHub(hubApp) && target.isSimulator) } else { Issue.record("\(name) refused") }
+        }
+        if case .failure(let refusal) = hub("simulator", simulator: true, installed: false) {
+            #expect(refusal.code == .launchFailed && refusal.message.contains("Device Hub"))
+        } else { Issue.record("no simulator app at all") }
         if case .failure(let refusal) = resolve("com.unknown.thing") { #expect(refusal.code == .badArgs) } else { Issue.record("unknown bundle id") }
         if case .failure(let refusal) = resolve("Missing.app") { #expect(refusal.code == .launchFailed) } else { Issue.record("missing app") }
     }

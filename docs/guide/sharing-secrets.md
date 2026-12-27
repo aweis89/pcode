@@ -34,6 +34,21 @@ In Pcode.app, use the prompt's **Paste** button for a value with several lines, 
 
 Using a secret for something new, such as another host, asks you first.
 
+## Keys already in your environment
+
+Your shell profile or a project's `.envrc` may export keys such as `GH_TOKEN`. Commands the agent runs inherit them, so `gh` and `git push` work without setup. pcode hides their values like shared ones: if a command prints its whole environment, the agent sees `GH_TOKEN=[secret:GH_TOKEN]`.
+
+pcode picks these out by name (`…_TOKEN`, `…_PASSWORD`, `…_API_KEY`) and by what the value looks like. It leaves paths, numbers, short lowercase words (`DB_PASSWORD=postgres`) and values under 8 characters alone, since hiding those would garble ordinary output. Correct a wrong guess by name:
+
+```sh
+pcode config set mask_env DB_PASSWORD,LEGACY_LOGIN   # Always secret
+pcode config set unmask_env SORT_KEY                 # Never secret
+```
+
+To keep these keys from commands altogether, run `pcode config set inherited_secrets withhold`. The agent is told the names and gets a value only in a command that asks for it. The trade-off is that a tool which needs a key fails, or uses another saved login, until the agent asks. Your own `!command` runs still get everything.
+
+Changes apply to new sessions.
+
 ## What is protected
 
 - **The model doesn't see it.** pcode replaces the value, and common encodings of it such as base64, in tool results, errors, live output and what it sends to the model.
@@ -46,7 +61,8 @@ Using a secret for something new, such as another host, asks you first.
 This guards against accidental exposure. It isn't a barrier against a command that sets out to leak the value.
 
 - **A command you share a secret with can do anything with it:** write it to a file, transform it so pcode doesn't recognise it, or send it somewhere. Limit the secret to hosts when you can.
-- **Only shared values are hidden.** pcode doesn't know about other keys in your files, so the agent can still read those.
+- **Only values pcode knows are hidden:** the ones you shared and the ones in its environment. It doesn't know about other keys in your files, so the agent can still read those.
+- **A value that was changed isn't recognised,** such as one printed backwards, cut short or compressed.
 - **Command logs on your disk** hold the raw output while a command runs, and are cleaned when it finishes. If a command that wasn't given the secret prints it, as `cat .env` might, the value stays in that log.
 - **`antigravity:` and `grok:` models** can use shared secrets, but pcode can't clean what their own terminal and file tools print. Keep the value out of files they might read.
 

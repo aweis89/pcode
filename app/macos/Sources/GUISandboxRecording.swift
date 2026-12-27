@@ -273,14 +273,14 @@ final class GUIRecorder: ObservableObject {
     @Published private(set) var isRecording = true
     private let capture: Capture
     /// The apps in the video now.
-    private var shown: Set<pid_t>
+    private var shown: GUICaptureScope
     /// The apps the last sweep asked for.
-    private var wanted: Set<pid_t>
+    private var wanted: GUICaptureScope
     private var updating = false
     private let displayID: CGDirectDisplayID
     private var finishing: Task<GUIRecording?, Never>?
 
-    init(capture: Capture, displayID: CGDirectDisplayID, shown: Set<pid_t>) {
+    init(capture: Capture, displayID: CGDirectDisplayID, shown: GUICaptureScope) {
         self.capture = capture
         self.displayID = displayID
         self.shown = shown
@@ -290,8 +290,8 @@ final class GUIRecorder: ObservableObject {
         }
     }
 
-    static func start(displayID: CGDirectDisplayID, pids: Set<pid_t>) async throws -> GUIRecorder {
-        let (filter, shown) = try await VirtualDisplayCapture.filter(for: displayID, onlyPIDs: pids)
+    static func start(displayID: CGDirectDisplayID, scope: GUICaptureScope) async throws -> GUIRecorder {
+        let (filter, shown) = try await VirtualDisplayCapture.filter(for: displayID, scope: scope)
         let capture = try Capture(file: GUIRecording.newFile(), filter: filter, displayID: displayID)
         do { try await capture.start() } catch {
             await capture.discard()
@@ -305,13 +305,13 @@ final class GUIRecorder: ObservableObject {
     /// Follow the session's apps: one that starts later is in the video, one that left isn't.
     /// Called every second, so an app the system doesn't list yet, or an update that
     /// failed, gets another try.
-    func follow(_ current: Set<pid_t>) {
+    func follow(_ current: GUICaptureScope) {
         wanted = current
         guard isRecording, !updating, current != shown, !current.isEmpty else { return }
         updating = true
         Task {
             defer { updating = false }
-            guard let (filter, listed) = try? await VirtualDisplayCapture.filter(for: displayID, onlyPIDs: current),
+            guard let (filter, listed) = try? await VirtualDisplayCapture.filter(for: displayID, scope: current),
                   // An app that left meanwhile must not be put back; the next sweep tries again.
                   isRecording, wanted == current, listed != shown, (try? await capture.update(filter)) != nil else { return }
             shown = listed
