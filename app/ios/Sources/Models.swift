@@ -1,0 +1,100 @@
+import Foundation
+
+/// A running session, as `pcode mobile` lists it (`src/pcode/mobile.py`).
+struct Session: Decodable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let project: String
+    let model: String
+    let state: String
+    let unseen: Bool
+    let updated: Double
+
+    /// The model without its provider: `claude:claude-opus` is `claude-opus`.
+    var shortModel: String { model.split(separator: ":").last.map(String.init) ?? model }
+    var updatedAt: Date { Date(timeIntervalSince1970: updated) }
+}
+
+/// One row of a conversation. A row sent again with the same `id` replaces the first.
+struct Row: Decodable, Identifiable, Equatable {
+    let id: String
+    /// `prompt`, `answer`, `tool` or `note`. Text, so a newer server's kind still decodes.
+    let kind: String
+    let text: String
+    var title: String?
+    var state: String?
+}
+
+/// What the server sends. A type this app doesn't know is `unknown`, never an error.
+enum ServerMessage: Decodable, Equatable {
+    case hello(version: Int)
+    case sessions([Session])
+    case transcript(session: String, rows: [Row], truncated: Bool)
+    case rows(session: String, rows: [Row])
+    case ended(session: String, message: String)
+    case unknown
+
+    private enum Key: String, CodingKey {
+        case type, version, sessions, session, rows, truncated, message
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: Key.self)
+        switch try values.decode(String.self, forKey: .type) {
+        case "hello":
+            self = .hello(version: try values.decode(Int.self, forKey: .version))
+        case "sessions":
+            self = .sessions(try values.decode([Session].self, forKey: .sessions))
+        case "transcript":
+            self = .transcript(
+                session: try values.decode(String.self, forKey: .session),
+                rows: try values.decode([Row].self, forKey: .rows),
+                truncated: try values.decode(Bool.self, forKey: .truncated))
+        case "rows":
+            self = .rows(
+                session: try values.decode(String.self, forKey: .session),
+                rows: try values.decode([Row].self, forKey: .rows))
+        case "ended":
+            self = .ended(
+                session: try values.decode(String.self, forKey: .session),
+                message: try values.decode(String.self, forKey: .message))
+        default:
+            self = .unknown
+        }
+    }
+}
+
+/// The conversation on screen.
+struct Transcript: Equatable {
+    let session: String
+    private(set) var rows: [Row] = []
+    private(set) var truncated = false
+    private(set) var isLoaded = false
+    /// Why it stopped updating, once it has.
+    private(set) var ended: String?
+
+    init(session: String) { self.session = session }
+
+    mutating func apply(_ message: ServerMessage) {
+        switch message {
+        case .transcript(session, let rows, let truncated):
+            self.rows = rows
+            self.truncated = truncated
+            isLoaded = true
+            ended = nil
+        case .rows(session, let changed):
+            for row in changed {
+                // Changes are nearly always to the newest rows.
+                if let index = rows.lastIndex(where: { $0.id == row.id }) {
+                    rows[index] = row
+                } else {
+                    rows.append(row)
+                }
+            }
+        case .ended(session, let message):
+            ended = message
+        default:
+            break
+        }
+    }
+}
