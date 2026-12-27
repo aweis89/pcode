@@ -500,26 +500,10 @@ struct InspectorSplit<MainContent: View>: View {
     static func reservedSplitWidth(
         state: InspectorState, in totalWidth: CGFloat, suppressInspector: Bool
     ) -> CGFloat {
-        reservedSplitWidth(
-            isOpen: state.isOpen, isExpanded: state.isExpanded, splitFraction: state.splitFraction,
-            in: totalWidth, suppressInspector: suppressInspector)
-    }
-
-    static func reservedSplitWidth(
-        isOpen: Bool, isExpanded: Bool, splitFraction: CGFloat,
-        in totalWidth: CGFloat, suppressInspector: Bool
-    ) -> CGFloat {
-        guard isOpen, !suppressInspector, !isExpanded,
+        guard state.isOpen, !suppressInspector, !state.isExpanded,
               !InspectorState.shouldUseOverlay(containerWidth: totalWidth)
         else { return 0 }
-        return InspectorState.clampedWidth(in: totalWidth, fraction: splitFraction)
-            + ChromeStyle.panelChannelWidth
-    }
-
-    static func overlayDrawerWidth(in totalWidth: CGFloat, fraction: CGFloat) -> CGFloat {
-        let minWidth = min(totalWidth, InspectorState.minSplitWidth)
-        let maxWidth = max(minWidth, totalWidth * 0.85)
-        return min(maxWidth, max(minWidth, totalWidth * fraction))
+        return state.panelWidth(in: totalWidth) + ChromeStyle.panelChannelWidth
     }
 
     /// Minimum height preserved for the slide-over inspector overlay on short windows so
@@ -560,9 +544,9 @@ struct InspectorSplit<MainContent: View>: View {
             let isOverlay = panelShown && !inspectorState.isExpanded && useOverlay
             let isExpanded = panelShown && inspectorState.isExpanded
             let inspectorWidth = isSplit
-                ? InspectorState.clampedWidth(in: totalWidth, fraction: inspectorState.splitFraction)
+                ? inspectorState.panelWidth(in: totalWidth)
                 : 0
-            let drawerWidth = Self.overlayDrawerWidth(in: totalWidth, fraction: inspectorState.splitFraction)
+            let drawerWidth = inspectorState.panelWidth(in: totalWidth, isOverlay: true)
             let effectiveBottomInset = Self.overlayBottomInset(
                 trayHeight: overlayBottomInset,
                 containerHeight: totalHeight
@@ -717,11 +701,7 @@ struct InspectorSplit<MainContent: View>: View {
                             cardWidth: btwCardWidth,
                             onResizeInspector: btwCoversInspector
                                 ? { nextFraction in
-                                    let clamped = min(
-                                        InspectorState.maxSplitFraction,
-                                        max(InspectorState.minSplitFraction, nextFraction)
-                                    )
-                                    inspectorState.splitFraction = clamped
+                                    inspectorState.resizePanel(to: nextFraction * totalWidth, in: totalWidth)
                                 }
                                 : nil,
                             onInspectFile: Drawer.makeInspectFileHandler(
@@ -830,8 +810,7 @@ struct InspectorSplit<MainContent: View>: View {
 
     private func resizeHandle(totalWidth: CGFloat, displayedWidth: CGFloat, isOverlay: Bool) -> some View {
         func resize(_ width: CGFloat) {
-            let maxFrac: CGFloat = isOverlay ? 0.85 : InspectorState.maxSplitFraction
-            inspectorState.splitFraction = min(maxFrac, max(InspectorState.minSplitFraction, width / max(1, totalWidth)))
+            inspectorState.resizePanel(to: width, in: totalWidth, isOverlay: isOverlay)
         }
         return ResizeHandle(
             orientation: .horizontal,
@@ -898,7 +877,10 @@ struct InspectorSplit<MainContent: View>: View {
             )
             .id(pane.id)
         case .gui:
-            GUISandboxInspectorView(paneKey: pane.guiSandboxKey)
+            GUISandboxInspectorView(
+                paneKey: pane.guiSandboxKey,
+                fit: { if inspectorState.appsWidth != $0 { inspectorState.appsWidth = $0 } },
+                refit: inspectorState.appsFraction == nil ? nil : { inspectorState.fitApps() })
                 .id(pane.id)
         case .live:
             LiveBrowserInspectorView(pane: pane)

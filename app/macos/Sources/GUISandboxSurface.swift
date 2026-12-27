@@ -9,8 +9,8 @@ struct GUIStageLayout: Equatable {
     let crop: CGRect
     let view: CGSize
 
-    /// Between the picture and the edges of the view, where its outline goes.
-    static let inset: CGFloat = 12
+    /// Between the picture and the edges of the view, where its outline and shadow go.
+    static let inset: CGFloat = 20
     /// A macOS window's corners, or a little rounder: the display behind them is black.
     static let cornerRadius: CGFloat = 12
 
@@ -28,12 +28,13 @@ struct GUIStageLayout: Equatable {
         return max(0, min(room.width / crop.width, room.height / crop.height, 1))
     }
 
-    /// Where the picture goes, in the view's top-left coordinates: under the toolbar, not
-    /// adrift in the middle of a tall pane.
+    /// Where the picture goes, in the view's top-left coordinates: a little above the middle,
+    /// where a window on a desktop looks centered.
     var picture: CGRect {
         let size = CGSize(width: crop.width * scale, height: crop.height * scale)
         return CGRect(
-            x: ((view.width - size.width) / 2).rounded(), y: Self.inset,
+            x: ((view.width - size.width) / 2).rounded(),
+            y: (Self.inset + max(0, view.height - size.height - 2 * Self.inset) * 0.4).rounded(),
             width: size.width, height: size.height)
     }
 
@@ -67,6 +68,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
     private var target: pid_t?
     private var lastPoint = CGPoint.zero
     private var holding: Timer?
+    private var fit = GUIStageFit()
 
     init(session: GUISandboxSession) {
         self.session = session
@@ -77,9 +79,12 @@ final class GUISandboxSurface: NSView, LiveSurface {
         picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull()]
         picture.masksToBounds = true
         picture.cornerCurve = .continuous
-        outline.actions = ["bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull(), "hidden": NSNull()]
+        outline.actions = ["bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull(), "hidden": NSNull(), "shadowPath": NSNull()]
         outline.cornerCurve = .continuous
         outline.isHidden = true
+        outline.shadowColor = .black
+        outline.shadowRadius = 14
+        outline.shadowOffset = CGSize(width: 0, height: 6)
         layer?.addSublayer(outline)
         layer?.addSublayer(picture)
         layer?.addSublayer(pointer)
@@ -108,15 +113,27 @@ final class GUISandboxSurface: NSView, LiveSurface {
         picture.contents = surface
         outline.isHidden = false
         CATransaction.commit()
+        guard session?.hasPicture == false else { return }
+        session?.hasPicture = true
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        for layer in [outline, picture] {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.duration = 0.15
+            layer.add(fade, forKey: "appear")
+        }
     }
 
     private func place() {
-        guard let stage else { return }
+        guard let stage, outline.frame != stage.picture.insetBy(dx: -outline.borderWidth, dy: -outline.borderWidth) else { return }
         picture.frame = stage.picture
         picture.cornerRadius = GUIStageLayout.cornerRadius * stage.scale
         let gap = outline.borderWidth
         outline.frame = stage.picture.insetBy(dx: -gap, dy: -gap)
         outline.cornerRadius = picture.cornerRadius + gap
+        let radius = min(outline.cornerRadius, outline.bounds.width / 2, outline.bounds.height / 2)
+        outline.shadowPath = CGPath(
+            roundedRect: outline.bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
     private func outline(held: Bool, recording: Bool) {
@@ -132,8 +149,19 @@ final class GUISandboxSurface: NSView, LiveSurface {
         place()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        shade()
+    }
+
+    private func shade() {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        outline.shadowOpacity = dark ? 0.5 : 0.22
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        shade()
         watching?.cancel()
         guard window != nil else {
             letGo()
@@ -145,8 +173,10 @@ final class GUISandboxSurface: NSView, LiveSurface {
             guard let self, let stage else { return }
             pointer.move(to: stage.local(point), pressed: true)
         }
+        fit = GUIStageFit()
         // Windows open, move and close whenever the app likes.
         watching = Task { [weak self] in
+            if let self, picture.contents == nil, session?.hasPicture == true { session?.hasPicture = false }
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.follow()
@@ -174,8 +204,12 @@ final class GUISandboxSurface: NSView, LiveSurface {
         let limited = GUISandboxPermission.accessibility.isLimitedToChosenApps
         if session.inputLimited != limited { session.inputLimited = limited }
         let scope = session.captureScope()
-        let windows = session.onScreenWindows().map(\.frame)
-        guard let crop = GUIStageLayout.crop(windows: windows, display: display) else { return }
+        let onScreen = session.onScreenWindows()
+        fitPanel(to: onScreen, of: session)
+        let windows = onScreen.map(\.frame)
+        let crop = GUIStageLayout.crop(windows: windows, display: display)
+        if session.hasWindows != (crop != nil) { session.hasWindows = crop != nil }
+        guard let crop else { return }
         do {
             try await stream.show(crop, of: display, id: id, scope: scope)
             if session.streamProblem != nil { session.streamProblem = nil }
@@ -183,6 +217,14 @@ final class GUISandboxSurface: NSView, LiveSurface {
             session.streamProblem = error.localizedDescription
         }
         if window == nil { blank() }  // Hidden while it was starting.
+    }
+
+    /// Ask for a panel that shows the apps at their own size, though not while the user is
+    /// using them or resizing the window.
+    private func fitPanel(to windows: [GUIWindow], of session: GUISandboxSession) {
+        guard bounds.height > 0, window?.inLiveResize != true, !session.userDriving,
+              let wanted = session.fit(windows, height: bounds.height) else { return }
+        if let width = fit.settle(on: wanted, at: .now) { session.fitWidth = width }
     }
 
     // MARK: Input

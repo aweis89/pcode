@@ -88,6 +88,10 @@ passes the user's mouse and keys on. It shares `LiveStage.swift` with the
 - The first launch shows the tab (`introduceApps`). Two seconds after the last app goes, the
   panel returns to the tab the apps replaced, or closes if it was closed (`leaveApps`). The
   next launch shows it again, unless the user put it away while an app ran.
+- The panel is as wide as the apps need at 1:1, from 320 pt to half the space
+  (`GUIStageFit`, in points). Each change reflows the conversation, so it waits for a size to
+  hold and ignores small changes and menus. A width the user drags wins until the apps are
+  gone, or **Fit Panel to App**.
 - `GUIStageLayout` maps between the view and global points. Clicks use the crop of the
   frame on screen, so they land where they look even while windows move.
 - A click goes through `GUIGuards.owner` like the agent's: only apps this session launched.

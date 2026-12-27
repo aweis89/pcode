@@ -110,7 +110,9 @@ final class SessionPane: ObservableObject, Identifiable {
                 try? await Task.sleep(for: grace)
                 if Task.isCancelled { return }
             } while isLaunching()
-            self?.inspectorState.leaveApps()
+            guard let self else { return }
+            inspectorState.leaveApps()
+            GUISandbox.shared.sessions[guiSandboxKey]?.forgetLastClosed()
         }
     }
 
@@ -769,16 +771,24 @@ final class SessionPane: ObservableObject, Identifiable {
                 sandbox.askInComposer(composer)
                 if self.guiSandboxUseObserver == nil {
                     self.guiSandboxUseObserver = GUISandbox.shared.use(by: self.guiSandboxKey)
-                        .sink { [weak self, weak sandbox] use in
+                        .sink { [weak self] use in
                             guard let self, self.guiSandboxUse != use else { return }
                             self.guiSandboxUse = use
                             MainActor.assumeIsolated {
-                                self.appsChanged(anyOpen: use != nil) { [weak sandbox] in (sandbox?.pendingLaunches ?? 0) > 0 }
+                                let key = self.guiSandboxKey
+                                self.appsChanged(anyOpen: use != nil) {
+                                    (GUISandbox.shared.sessions[key]?.pendingLaunches ?? 0) > 0
+                                }
                             }
                         }
                 }
                 let reply = await GUISandbox.shared.perform(action, params: params, session: sandbox)
-                if action == "launch", reply["ok"] as? Bool == true { self.introduceApps(sandbox.introduce) }
+                if action == "launch", reply["ok"] as? Bool == true, !sandbox.apps.isEmpty {
+                    // Known before the panel opens, so it opens at the app's size.
+                    let height = composer.textView?.window.map { $0.frame.height - 100 }
+                    self.inspectorState.appsWidth = sandbox.measureFit(height: height) ?? self.inspectorState.appsWidth
+                    self.introduceApps(sandbox.introduce)
+                }
                 completion(reply)
             }
         }

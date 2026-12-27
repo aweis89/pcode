@@ -29,10 +29,14 @@ struct GUISandboxTabButton<Content: View>: View {
 struct GUISandboxInspectorView: View {
     @ObservedObject private var sandbox = GUISandbox.shared
     let paneKey: String
+    /// Makes the panel this wide, which shows the apps at their own size.
+    let fit: (CGFloat) -> Void
+    /// Goes back to that after the user made it another width; nil when they haven't.
+    let refit: (() -> Void)?
 
     var body: some View {
         if let session = sandbox.sessions[paneKey] {
-            Observed(session: session) { empty }
+            Observed(session: session, fit: fit, refit: refit) { empty }
         } else {
             empty
         }
@@ -41,10 +45,20 @@ struct GUISandboxInspectorView: View {
     /// Watches the session itself, so apps coming and going while the tab shows update it.
     private struct Observed<Empty: View>: View {
         @ObservedObject var session: GUISandboxSession
+        let fit: (CGFloat) -> Void
+        let refit: (() -> Void)?
         @ViewBuilder let empty: () -> Empty
 
         var body: some View {
-            if session.apps.isEmpty { empty() } else { GUISandboxSessionView(session: session) }
+            if !session.apps.isEmpty {
+                GUISandboxSessionView(session: session, fit: fit, refit: refit)
+            } else if let name = session.lastClosed {
+                // The panel is about to go (`SessionPane.appsChanged`).
+                Text("\(name) closed").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                empty()
+            }
         }
     }
 
@@ -66,7 +80,12 @@ struct GUISandboxInspectorView: View {
 
 private struct GUISandboxSessionView: View {
     @ObservedObject var session: GUISandboxSession
+    let fit: (CGFloat) -> Void
+    let refit: (() -> Void)?
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @State private var tint: Color?
+
+    private var icon: NSImage? { session.apps.last.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.icon } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,9 +107,16 @@ private struct GUISandboxSessionView: View {
                             }
                         }
                     }
+                } else if !session.hasPicture {
+                    GUISandboxOpening(name: session.apps.last?.name, icon: icon, hasWindows: session.hasWindows)
                 }
             }
         }
+        .background { GUISandboxBackdrop(tint: tint) }
+        .onReceive(session.$fitWidth) { width in
+            if let width { fit(width) }
+        }
+        .task(id: session.apps.last?.pid) { tint = icon?.tint.map { Color(nsColor: $0) } }
     }
 
     private func message<Action: View>(_ text: String, @ViewBuilder action: () -> Action) -> some View {
@@ -106,7 +132,7 @@ private struct GUISandboxSessionView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            if let pid = session.apps.last?.pid, let icon = NSRunningApplication(processIdentifier: pid)?.icon {
+            if let icon {
                 Image(nsImage: icon).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
             }
             Text(session.apps.map(\.name).joined(separator: ", "))
@@ -125,6 +151,7 @@ private struct GUISandboxSessionView: View {
             }
             Menu {
                 if !session.takenOver { Button("Move to My Screen") { GUISandbox.shared.takeOver(session) } }
+                if let refit { Button("Fit Panel to App", action: refit) }
                 Button("Rescue All Windows") { GUISandbox.shared.rescueAll() }
             } label: {
                 Image(systemName: "ellipsis").frame(width: 26, height: 26)
@@ -135,6 +162,55 @@ private struct GUISandboxSessionView: View {
         .controlSize(.small)
         .padding(.leading, 10)
         .panelControlsInset()
+    }
+}
+
+/// What the app stands on: a soft light in its icon's color, falling off to the panel.
+struct GUISandboxBackdrop: View {
+    let tint: Color?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        ZStack {
+            LinearGradient(
+                colors: [.primary.opacity(dark ? 0.05 : 0.02), .primary.opacity(dark ? 0.02 : 0.06)],
+                startPoint: .top, endPoint: .bottom)
+            if let tint {
+                EllipticalGradient(
+                    colors: [tint.opacity(dark ? 0.12 : 0.18), tint.opacity(0.02)],
+                    center: UnitPoint(x: 0.5, y: 0.4), startRadiusFraction: 0, endRadiusFraction: 0.75)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Until the first picture arrives. The spinner is only for an app that takes its time.
+private struct GUISandboxOpening: View {
+    let name: String?
+    let icon: NSImage?
+    let hasWindows: Bool
+    @State private var slow = false
+    /// Long enough that an app without a window isn't merely starting.
+    @State private var settled = false
+
+    private var isWindowless: Bool { settled && !hasWindows }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let icon { Image(nsImage: icon).resizable().frame(width: 64, height: 64).accessibilityHidden(true) }
+            Text(isWindowless ? "\(name ?? "The app") has no open windows" : "Opening \(name ?? "the app")…").font(.callout).foregroundStyle(.secondary)
+            ProgressView().controlSize(.small).opacity(slow && !isWindowless ? 1 : 0)
+        }
+        .allowsHitTesting(false)
+        .task {
+            try? await Task.sleep(for: .milliseconds(400))
+            slow = true
+            try? await Task.sleep(for: .seconds(2))
+            settled = true
+        }
     }
 }
 

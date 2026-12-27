@@ -926,6 +926,7 @@ final class InspectorState: ObservableObject {
     static let stageSplitFraction: CGFloat = 0.5
     static let minSplitFraction: CGFloat = 0.25
     static let maxSplitFraction: CGFloat = 0.72
+    static let maxOverlayFraction: CGFloat = 0.85
 
     static let sessionDiffViewModeKey = "PCodeInspectorSessionDiffViewMode"
     static let diffWrapLinesKey = "PCodeInspectorDiffWrapLines"
@@ -1064,6 +1065,35 @@ final class InspectorState: ObservableObject {
     /// A page or an app needs more room than a list, so those tabs keep a width of their own.
     @Published private var listFraction: CGFloat = InspectorState.defaultSplitFraction
     @Published private var stageFraction: CGFloat = InspectorState.stageSplitFraction
+    /// The width that shows the agent's apps at their own size (`GUIStageFit`).
+    @Published var appsWidth: CGFloat?
+    /// The share of the width the user dragged the Apps tab to, which wins over `appsWidth`
+    /// until the apps are gone.
+    @Published private(set) var appsFraction: CGFloat?
+    func fitApps() { appsFraction = nil }
+
+    /// The panel's width in a split, or as a drawer over a narrow session.
+    func panelWidth(in total: CGFloat, isOverlay: Bool = false) -> CGFloat {
+        let floor = min(total, Self.minSplitWidth)
+        func clamp(_ width: CGFloat, to share: CGFloat) -> CGFloat { min(max(floor, total * share), max(floor, width)) }
+        guard activeTab == .gui else {
+            return clamp(total * max(Self.minSplitFraction, splitFraction), to: isOverlay ? Self.maxOverlayFraction : Self.maxSplitFraction)
+        }
+        if let appsFraction { return clamp(total * appsFraction, to: isOverlay ? Self.maxOverlayFraction : Self.maxSplitFraction) }
+        // Fitting an app never takes more than half; the user can drag it wider.
+        return clamp(appsWidth ?? total * Self.stageSplitFraction, to: Self.stageSplitFraction)
+    }
+
+    /// The user dragged the panel's edge.
+    func resizePanel(to width: CGFloat, in total: CGFloat, isOverlay: Bool = false) {
+        let fraction = min(isOverlay ? Self.maxOverlayFraction : Self.maxSplitFraction, width / max(1, total))
+        if activeTab == .gui {
+            appsFraction = max(Self.minSplitWidth / max(Self.minSplitWidth, total), fraction)
+        } else {
+            splitFraction = max(Self.minSplitFraction, fraction)
+        }
+    }
+
     var splitFraction: CGFloat {
         get { activeTab.isStage ? stageFraction : listFraction }
         set { if activeTab.isStage { stageFraction = newValue } else { listFraction = newValue } }
@@ -1080,9 +1110,15 @@ final class InspectorState: ObservableObject {
     /// The agent's last app went: go back to the tab the apps replaced, or close the panel if
     /// it was closed before them.
     func leaveApps() {
+        appsWidth = nil
+        appsFraction = nil
         guard activeTab == .gui else { return }
         let previous = tabBeforeApps
-        if previous == nil { close() } else { isExpanded = false }
+        if previous == nil {
+            close()
+            closedForSplit = false  // Leaving the split has nothing to bring back.
+        }
+        isExpanded = false
         activeTab = previous ?? .files
     }
     @Published var focusedFilePath: String?
@@ -1185,13 +1221,6 @@ final class InspectorState: ObservableObject {
         containerWidth < splitMinContainerWidth
     }
 
-    static func clampedWidth(in total: CGFloat, fraction: CGFloat) -> CGFloat {
-        let clampedFraction = min(maxSplitFraction, max(minSplitFraction, fraction))
-        let floor = min(total, minSplitWidth)
-        let upper = max(floor, total * maxSplitFraction)
-        return min(upper, max(floor, total * clampedFraction))
-    }
-
     /// ⌘I: flips the inspector and makes the result the default for new sessions.
     func toggle() {
         setOpenByUser(!isOpen)
@@ -1218,7 +1247,9 @@ final class InspectorState: ObservableObject {
     }
 
     func closeForSplit() {
+        let replaced = tabBeforeApps
         close()
+        tabBeforeApps = replaced
         closedForSplit = true
     }
 

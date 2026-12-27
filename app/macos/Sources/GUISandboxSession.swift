@@ -97,6 +97,15 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     static let userHold: TimeInterval = 2.5
     /// Where the agent just clicked, in global points, for whoever is watching.
     var onAgentPoint: ((CGPoint) -> Void)?
+    /// The panel width that shows the apps at their own size.
+    @Published var fitWidth: CGFloat?
+    /// A picture of the apps is up.
+    @Published var hasPicture = false
+    /// The app that went last, to say so while the panel is still open.
+    @Published private(set) var lastClosed: String?
+    func forgetLastClosed() { lastClosed = nil }
+    /// Whether the apps have any window to show.
+    @Published var hasWindows = true
     /// Why the apps can't be shown.
     @Published var streamProblem: String?
     /// The view of the apps, kept so hiding the tab doesn't lose the keyboard's target.
@@ -186,6 +195,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         allowlist.remove(pid)
         if deviceHub?.pid == pid { deviceHub = nil }
         processes.removeValue(forKey: pid)
+        if let app = apps.first(where: { $0.pid == pid }) { lastClosed = app.name }
         apps.removeAll { $0.pid == pid }
         if lastPID == pid { lastPID = apps.last?.pid }
         // However the last app went, nothing is left to record.
