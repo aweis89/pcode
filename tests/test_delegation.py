@@ -452,7 +452,8 @@ def test_timeout_settles_inflight_child_tool_before_parent_resumes():
             FunctionModel(stream_function=parent_model),
             capabilities=[
                 SubAgents(
-                    agents=[SubAgent(child, timeout_seconds=0.05)],
+                    # Long enough for a busy machine to get the child as far as its tool.
+                    agents=[SubAgent(child, timeout=1)],
                     agent_folders=None,
                     event_stream_handler=stream_child_activity,
                 ),
