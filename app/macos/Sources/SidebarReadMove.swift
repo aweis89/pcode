@@ -21,6 +21,8 @@ final class SidebarReadMove {
     }
 
     func sync(unread now: Set<String>, pinned nowPinned: Set<String> = [], read: Set<String>) {
+        // Gone from Read too, or in a view without it, where the move means nothing.
+        if let key, !read.contains(key) { self.key = nil }
         // Drawing the same rows again must not forget a move still on screen.
         guard now != unread || nowPinned != pinned else { return }
         let left = unread.subtracting(now)
@@ -50,8 +52,9 @@ struct SidebarReadMoveTransition: Transition {
             .opacity(hidden ? 0 : 1)
             .offset(y: tucks ? Motion.readMoveDrop : 0)
             .transaction(value: phase) { transaction in
-                // Nil under Reduce Motion, and for changes that don't animate.
-                guard transaction.animation != nil, !fadesOtherwise || tucks else { return }
+                // Nil under Reduce Motion, and for changes that don't animate. A row coming in keeps
+                // its animation, which its matched position glides by.
+                guard phase == .didDisappear, transaction.animation != nil, !fadesOtherwise || tucks else { return }
                 transaction.animation = tucks ? .easeOut(duration: Motion.scaled(Motion.readMoveDuration)) : nil
             }
     }
