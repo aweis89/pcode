@@ -286,12 +286,12 @@ class SessionPickers:
         elif action == "start":
             if not self.controller.model:
                 raise ValueError("Starting a task session needs a model.")
-            in_git = worktree.project_checkout(self.controller.workspace) is not None
+            can_branch = worktree.can_branch(self.controller.workspace)
             claimed = store.claim(task.id)
             await self.actions.start_host_session(
                 claimed.prompt_text(),
                 task_id=claimed.id,
-                worktree_flag=in_git,
+                worktree_flag=can_branch,
             )
 
     async def _edit_task(self, task, store) -> None:

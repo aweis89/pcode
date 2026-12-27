@@ -137,24 +137,9 @@ final class ComposerSession: ObservableObject {
         case failed(String)
     }
 
-    enum WorktreeChoice: String, CaseIterable {
-        case automatic, new, main
-    }
-
     /// Only an unused, newly spawned host is ours to replace. In particular,
     /// `--no-worktree` means *stay here*, not switch out of a linked checkout.
-    private lazy var inMainCheckout: Bool = {
-        var current = URL(fileURLWithPath: directory).resolvingSymlinksInPath()
-        while current.path != "/" {
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: current.appendingPathComponent(".git").path,
-                                              isDirectory: &isDirectory) {
-                return isDirectory.boolValue
-            }
-            current.deleteLastPathComponent()
-        }
-        return false
-    }()
+    private lazy var inMainCheckout = Self.isMainCheckout(directory)
 
     /// The comparison this session was started for or belongs to (`ModelComparison`).
     let comparisonID: String?
@@ -170,12 +155,17 @@ final class ComposerSession: ObservableObject {
 
     @Published private var checkoutChoice: WorktreeChoice = .automatic
     @Published private var checkoutLocked = false
-    var canChooseWorktree: Bool {
+    /// Whether git can give sessions here worktrees of their own (`refreshRepository`).
+    @Published private(set) var repository = ProjectRepository.ready
+    var canChooseWorktree: Bool { isUnusedDraft && inMainCheckout }
+
+    /// Nothing sent yet, on a host of this pane's own.
+    var isUnusedDraft: Bool {
         !stopped && !checkoutLocked && !isConductor && existingHostID == nil
             && resumeSessionID == nil && pendingFork == nil && pendingTaskID == nil
             && state.sessionID.isEmpty && !hasSentInput && !isBusy && state.queuedPrompts.isEmpty
             && !state.hasActiveTurn && !transcript.hasItems && pendingApproval == nil
-            && btwThreadCount == 0 && inMainCheckout
+            && btwThreadCount == 0
     }
 
     var worktreeChoice: WorktreeChoice {
@@ -183,14 +173,31 @@ final class ComposerSession: ObservableObject {
         set {
             guard newValue != checkoutChoice, canChooseWorktree else { return }
             checkoutChoice = newValue
-            guard hostID != nil else { return }
-            // start() runs as soon as a pane opens. Invalidate that host synchronously
-            // so even a send in the same event queues for the replacement. relaunch()
-            // also fences late spawn results and closes the previous RPC connection.
-            pendingModel = selectedModel
-            pendingEffort = selectedEffort
-            pendingSandboxEnabled = selectedSandbox
-            triggerManualReopen()
+            replaceUnusedHost()
+        }
+    }
+
+    private func replaceUnusedHost() {
+        guard hostID != nil else { return }
+        // start() runs as soon as a pane opens. Invalidate that host synchronously
+        // so even a send in the same event queues for the replacement. relaunch()
+        // also fences late spawn results and closes the previous RPC connection.
+        pendingModel = selectedModel
+        pendingEffort = selectedEffort
+        pendingSandboxEnabled = selectedSandbox
+        triggerManualReopen()
+    }
+
+    func repositoryFound(_ found: ProjectRepository) {
+        guard found != repository, isUnusedDraft else { return }
+        let becameReady = found == .ready
+        repository = found
+        inMainCheckout = Self.isMainCheckout(directory)
+        if becameReady {
+            // Its host started in the folder itself; a new one can take a worktree.
+            if inMainCheckout { replaceUnusedHost() }
+        } else if worktreeChoice == .new {
+            worktreeChoice = .automatic  // Carried over from another project's draft.
         }
     }
 
@@ -1720,7 +1727,11 @@ final class ComposerSession: ObservableObject {
 
     /// A turn is running: busy, but not just connecting default MCP servers at startup
     /// (as the Stop button tells them apart). Also determines the editor placeholder.
-    var isTurnRunning: Bool { isBusy && !state.isOnlyEnablingMCPDefaults }
+    /// Without a host there is none, whatever is still queued for the next one.
+    var isTurnRunning: Bool {
+        if case .failed = connection { return false }
+        return isBusy && !state.isOnlyEnablingMCPDefaults
+    }
 
     /// Ctrl+C with nothing typed: stop the turn and clear the queue.
     func cancel() {

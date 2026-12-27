@@ -136,7 +136,7 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
         claimed_task = task_store.claim(args.task)
         if not args.model and claimed_task.model:
             args.model = claimed_task.model
-        if worktree_arg is None and not args.no_worktree and worktree.main_checkout(workspace):
+        if worktree_arg is None and not args.no_worktree and worktree.can_branch(workspace):
             worktree_arg = True
     prefs = load_preferences()
     model = saved_model or args.model or default_startup_model(prefs)

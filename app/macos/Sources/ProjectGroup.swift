@@ -317,6 +317,8 @@ struct DirectoryCandidate: Identifiable, Hashable {
     let isCurrent: Bool
     let isPinned: Bool
     let isRawPath: Bool
+    /// A folder that doesn't exist yet: choosing it creates the project.
+    var isNew = false
 
-    var id: String { isRawPath ? "raw:\(path)" : path }
+    var id: String { isNew ? "new:\(path)" : isRawPath ? "raw:\(path)" : path }
 }

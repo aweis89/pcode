@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import Foundation
 import SwiftUI
 import Testing
@@ -67,6 +68,87 @@ extension TranscriptTests {
         doc.setItems([Self.prose("other", "No illustration")], pinToBottom: true)
         #expect(button.superview == nil)
         #expect(row.imageButtons.isEmpty)
+    }
+
+    /// A clip's controls sit under its picture, in room the row holds from the start.
+    @Test @MainActor func playingAClipNeverMovesTheAnswerUnderIt() async throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        defer { window.contentView = nil }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // A phone's shape: 864 x 1880 pixels.
+        try await TestClip.write(to: folder.appendingPathComponent("phone.mp4"), width: 400, height: 860)
+        doc.pathLinkBaseDirectoriesProvider = { [folder.path] }
+        doc.setItems([Self.prose("clip", "![Demo](phone.mp4)"), Self.prose("answer", "That is the sign-up form.")],
+                     pinToBottom: true)
+        let row = try #require(doc.mountedRow(forItemID: "clip") as? ProseRowView)
+        let button = try #require(row.imageButtons.first)
+        let bar = try #require(button.bar)
+        #expect(button.frame.height == MarkdownImage.maxHeight + MediaPlayerBar.height)
+        for _ in 0..<300 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        doc.layoutSubtreeIfNeeded()
+        let places = { (doc.layoutEngine.entries.map(\.yOffset), row.frame, scroll.contentView.bounds.origin) }
+        let before = places()
+
+        bar.playButton.performClick(nil)
+        let player = try #require(button.player)
+        player.isMuted = true
+        button.layoutSubtreeIfNeeded()
+        let picture = try #require(button.subviews.first { $0 is AnswerPlayerView } as? AnswerPlayerView)
+        #expect(picture.controlsStyle == .none)
+        #expect(!picture.frame.intersects(bar.frame))
+        #expect(bar.frame.minY == picture.frame.maxY && bar.frame.maxY == button.bounds.maxY)
+        #expect(picture.frame.height == MarkdownImage.maxHeight)
+        #expect(places() == before)
+        // The transcript hands the pointer to the bar and its controls, not to the button around them.
+        for _ in 0..<300 where !bar.position.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        bar.layoutSubtreeIfNeeded()
+        func hit(_ point: CGPoint) -> NSView? {
+            doc.hitTest(doc.superview!.convert(bar.convert(point, to: nil), from: nil))
+        }
+        let slider = bar.position
+        #expect(hit(CGPoint(x: slider.frame.midX, y: slider.frame.midY)) === slider)
+        #expect(hit(CGPoint(x: 2, y: 2)) === bar)
+        #expect(hit(CGPoint(x: bar.playButton.frame.midX, y: bar.playButton.frame.midY)) === bar.playButton)
+        // Dragging it moves the clip, which was playing faster and goes on like that.
+        player.rate = 1.5
+        func mouse(_ type: NSEvent.EventType, at fraction: CGFloat) throws -> NSEvent {
+            let point = slider.convert(CGPoint(x: slider.bounds.width * fraction, y: slider.bounds.midY), to: nil)
+            return try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        NSApp.postEvent(try mouse(.leftMouseDragged, at: 0.6), atStart: false)
+        NSApp.postEvent(try mouse(.leftMouseUp, at: 0.6), atStart: false)
+        slider.mouseDown(with: try mouse(.leftMouseDown, at: 0.1))
+        #expect(!slider.isDragging && player.rate == 1.5)
+        // The clip is 3 seconds long.
+        for _ in 0..<200 where player.currentTime().seconds < 1.5 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(player.currentTime().seconds >= 1.5 && player.currentTime().seconds < 2.9)
+        #expect(places() == before)
+        // Turned all the way down, one press brings the sound back.
+        player.volume = 0
+        player.isMuted = false
+        bar.toggleMuted()
+        #expect(player.volume == 1 && !player.isMuted)
+        bar.toggleMuted()
+        #expect(player.isMuted)
+
+        // The same button pauses it, and the picture is still there to play on from.
+        for _ in 0..<200 where player.rate == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        bar.playButton.performClick(nil)
+        #expect(player.rate == 0 && button.player === player)
+        #expect(places() == before)
+        // Taken away by the large view, the still comes back in the same room.
+        #expect(button.openLarge())
+        defer { WorkspacePreview.dismissActive(in: window) }
+        button.layoutSubtreeIfNeeded()
+        #expect(button.player == nil && bar.player == nil)
+        #expect(places() == before)
     }
 
     @Test @MainActor func answerImagesKeepLocalPathsAndLinkRemoteWithoutFetching() async throws {

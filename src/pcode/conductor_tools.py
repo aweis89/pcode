@@ -774,6 +774,12 @@ def build_start_session_tool(
         if worktree is True and main_repo is None:
             _release_claim()
             raise ModelRetry(f"worktree=True requires a git repository; {workspace} is not in one.")
+        if worktree is True and not await asyncio.to_thread(worktree_mod.can_branch, workspace):
+            _release_claim()
+            raise ModelRetry(
+                f"worktree=True needs a commit to start from and {main_repo} has none yet; "
+                "omit it to work in the folder itself."
+            )
         wt_arg = True if worktree is True else None
         no_wt = worktree is False
         spawn_workspace = workspace
@@ -1601,7 +1607,8 @@ class WorkspaceControlCapability(Capability):
                 name: Project directory name under `default_projects_dir`. Defaults to the
                     repository name (when cloning). Ignored for the directory when `path`
                     is given.
-                init_git: Run `git init` in a brand-new local project (default True).
+                init_git: Run `git init` in a brand-new local project, with an empty first
+                    commit so sessions can use worktrees (default True).
                 register: Add the project to Pcode.app's sidebar so it shows up as a known
                     project (default True).
                 shallow: Clone only the latest commit (`--depth 1`), for quick read-only

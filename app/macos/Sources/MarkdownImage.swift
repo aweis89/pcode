@@ -146,7 +146,19 @@ enum MarkdownImage {
         /// The reader grew it in place.
         var isExpanded = false
 
+        /// A clip's controls have their place under it from the start, so playing it moves nothing.
+        var barHeight: CGFloat {
+            guard Kind(file) == .video, extent != .unavailable else { return 0 }
+            return MediaPlayerBar.height
+        }
+
         func size(fitting width: CGFloat) -> CGSize {
+            var size = pictureSize(fitting: width)
+            size.height += barHeight
+            return size
+        }
+
+        private func pictureSize(fitting width: CGFloat) -> CGSize {
             switch extent {
             case .size(let natural):
                 if isExpanded {

@@ -312,7 +312,7 @@ async def _new_session(store: ScheduleStore, schedule: Schedule):
     )
     if not model:
         raise RunFailed("No model: set one on the schedule or a default with /model.")
-    use_worktree = schedule.worktree and worktree.main_checkout(workspace) is not None
+    use_worktree = schedule.worktree and worktree.can_branch(workspace)
     return await _boot(
         model=model,
         effort=schedule.effort or None,
