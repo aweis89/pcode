@@ -16,15 +16,31 @@ struct ChartFigure: View {
     let style: ChartStyle
     /// Bigger type in the large view.
     var isLarge = false
-    /// How wide it is drawn on a phone, which has less room for names. Nil on the Mac.
-    var phoneWidth: CGFloat?
+    /// On a phone the heading and the legend don't fit on one line.
+    var isPhone = false
+
+    /// In the transcript, whatever the data: a row must have its height before it is drawn.
+    static let height: CGFloat = 268
+
+    var body: some View {
+        // Its size is set outside, so reading it moves nothing.
+        GeometryReader { place in
+            ChartDrawing(spec: spec, style: style, isLarge: isLarge, isPhone: isPhone, room: place.size)
+        }
+    }
+}
+
+/// A chart laid out for the room it has.
+private struct ChartDrawing: View {
+    let spec: ChartSpec
+    let style: ChartStyle
+    let isLarge: Bool
+    let isPhone: Bool
+    let room: CGSize
     /// The label under the pointer, or the one tapped.
     @State private var hovered: String?
     /// The reader's text size. Always 1 on the Mac.
     @ScaledMetric private var textScale: CGFloat = 1
-
-    /// In the transcript, whatever the data: a row must have its height before it is drawn.
-    static let height: CGFloat = 268
 
     private var foreground: Color { style.foreground }
     private var secondary: Color { style.secondary }
@@ -49,9 +65,10 @@ struct ChartFigure: View {
 
     @ViewBuilder private var header: some View {
         // Heights are reserved, so pointing at a bar moves nothing.
-        if phoneWidth == nil {
+        if !isPhone {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                heading
+                // In a narrow pane the values pointed at need the whole line.
+                if hovered == nil || room.width > 560 { heading }
                 Spacer(minLength: 12)
                 legend
             }
@@ -59,7 +76,7 @@ struct ChartFigure: View {
         } else {
             // Too narrow for both on one line.
             VStack(alignment: .leading, spacing: 4) {
-                if !spec.title.isEmpty || !spec.unit.isEmpty {
+                if !spec.heading.isEmpty || !spec.unit.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 6) { heading }
                 }
                 ScrollView(.horizontal) { legend }
@@ -72,8 +89,8 @@ struct ChartFigure: View {
     }
 
     @ViewBuilder private var heading: some View {
-        if !spec.title.isEmpty {
-            Text(spec.title)
+        if !spec.heading.isEmpty {
+            Text(spec.heading)
                 .font(.system(size: size(isLarge ? 17 : 13), weight: .semibold))
                 .foregroundStyle(foreground)
                 .lineLimit(1)
@@ -87,7 +104,7 @@ struct ChartFigure: View {
     private var legend: some View {
         HStack(spacing: 12) {
             if let hovered {
-                Text(hovered).font(small.weight(.semibold)).foregroundStyle(foreground).lineLimit(1)
+                Text(shortened(hovered)).font(small.weight(.semibold)).foregroundStyle(foreground).lineLimit(1)
             }
             if spec.series.count > 1 || hovered != nil {
                 ForEach(Array(spec.series.enumerated()), id: \.offset) { index, series in
@@ -100,11 +117,19 @@ struct ChartFigure: View {
                             Text(series.values[row].map(spec.spoken) ?? "none")
                                 .font(small.weight(.medium).monospacedDigit())
                                 .foregroundStyle(foreground)
+                                .fixedSize()
                         }
                     }
                 }
             }
         }
+    }
+
+    /// `name` cut in the middle, so its values stay in sight beside it.
+    private func shortened(_ name: String) -> String {
+        let limit = max(12, Int(room.width / 3 / size(isLarge ? 8 : 7)))
+        guard name.count > limit else { return name }
+        return "\(name.prefix(limit / 2))…\(name.suffix(limit - limit / 2 - 1))"
     }
 
     /// One accent for a single series. A before beside an after recedes, so the eye goes to
@@ -135,40 +160,47 @@ struct ChartFigure: View {
         let label: String
         let series: String
         let value: Double
+        /// Which unbroken run of its series it is in, and whether it is all there is of it.
+        let run: Int
+        let isAlone: Bool
     }
 
     private var points: [Point] {
         spec.series.enumerated().flatMap { column, series in
-            spec.labels.indices.compactMap { row in
-                series.values[row].map {
-                    Point(id: column * ChartSpec.maxLabels + row, label: spec.labels[row], series: series.name, value: $0)
-                }
+            let values = series.values
+            var run = column * ChartSpec.maxLabels
+            return spec.labels.indices.compactMap { row -> Point? in
+                guard let value = values[row] else { run += 1; return nil }
+                let isAlone = (row == 0 || values[row - 1] == nil) && (row == values.count - 1 || values[row + 1] == nil)
+                return Point(
+                    id: column * ChartSpec.maxLabels + row, label: spec.labels[row], series: series.name, value: value,
+                    run: run, isAlone: isAlone)
             }
         }
     }
 
     /// Room for names along the bottom, beside the value axis.
-    private var bottomRoom: CGFloat { (phoneWidth ?? 610) - 50 }
+    private var bottomRoom: CGFloat { max(0, room.width - 50) }
 
-    /// Height for sideways rows, the least a chart has.
-    private static let rowsHeight: CGFloat = 205
+    /// Height for sideways rows, less the heading and the value axis.
+    private var rowsHeight: CGFloat { room.height - (isLarge ? 80 : 63) }
 
     /// Names too long to stand side by side read better down the left, while the rows have height for them.
     private var liesDown: Bool {
         let length = spec.labels.reduce(0) { $0 + $1.count + 3 } * 7
         let row = max(size(isLarge ? 16 : 14), CGFloat(spec.series.count) * 6)
         return spec.shape == .bar && CGFloat(length) > bottomRoom
-            && CGFloat(spec.labels.count) * row <= Self.rowsHeight
+            && CGFloat(spec.labels.count) * row <= rowsHeight
     }
 
     /// The most the names down the left may take; a longer one is cut in the middle.
-    private var nameWidth: CGFloat { phoneWidth.map { $0 * 0.4 } ?? 220 }
+    private var nameWidth: CGFloat { min(room.width * 0.4, isLarge ? 360 : 220) }
 
     /// The most names there is room for along the bottom.
     private var labelsThatFit: Int {
         let longest = spec.labels.map(\.count).max() ?? 0
         let width: CGFloat = size(isLarge ? 7 : 6) * CGFloat(longest) + 10
-        return min(12, max(2, Int(bottomRoom / width)))
+        return min(isLarge ? 24 : 12, max(2, Int(bottomRoom / width)))
     }
 
     /// Numbers along the bottom keep their distances.
@@ -180,9 +212,9 @@ struct ChartFigure: View {
 
     private var writesValues: Bool {
         guard spec.shape == .bar else { return false }
-        let bars = spec.labels.count * spec.series.count
-        if liesDown { return CGFloat(bars) * size(isLarge ? 13 : 11) <= Self.rowsHeight }
-        return bars <= (phoneWidth == nil ? 12 : 8)
+        let bars = CGFloat(spec.labels.count * spec.series.count)
+        return liesDown
+            ? bars * size(isLarge ? 13 : 11) <= rowsHeight : bars * size(isLarge ? 42 : 36) <= bottomRoom
     }
 
     @ViewBuilder private var chart: some View {
@@ -248,10 +280,11 @@ struct ChartFigure: View {
     }
 
     @ChartContentBuilder private func line<X: Plottable>(_ point: Point, x: PlottableValue<X>) -> some ChartContent {
-        LineMark(x: x, y: .value(spec.unit, point.value))
+        // A line per run: joined across a missing value, it would claim one.
+        LineMark(x: x, y: .value(spec.unit, point.value), series: .value("Run", point.run))
             .foregroundStyle(by: .value("Series", point.series))
             .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        if hovered == point.label || spec.labels.count <= 12 {
+        if hovered == point.label || point.isAlone || spec.labels.count <= 12 {
             PointMark(x: x, y: .value(spec.unit, point.value))
                 .foregroundStyle(by: .value("Series", point.series))
                 .symbolSize(hovered == point.label ? 50 : 20)

@@ -70,6 +70,14 @@ import Testing
         #expect(attribute(.foregroundColor, of: "inner", in: nested) as? NSColor == theme.secondaryForeground)
     }
 
+    @Test func inlineCodeInsideKeepsItsInk() throws {
+        let text = try #require(try rendered("> [!NOTE]\n> Edit `a.toml`.\n>\n> > not `b.toml`").first)
+        #expect(attribute(.foregroundColor, of: "a.toml", in: text) as? NSColor == theme.inlineCodeForeground)
+        #expect(attribute(.foregroundColor, of: "b.toml", in: text) as? NSColor == theme.secondaryForeground)
+        let quote = try #require(try rendered("> Edit `a.toml`.").first)
+        #expect(attribute(.foregroundColor, of: "a.toml", in: quote) as? NSColor == theme.secondaryForeground)
+    }
+
     @Test func copyLeavesTheMarkerOut() {
         let snippets = TranscriptMarkdown.copyableSnippets(
             from: "> [!NOTE]\n>\n> Restart\n> it.\n\n> [!NOTE] inline\n\n>     [!NOTE]\n>     code").snippets

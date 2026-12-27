@@ -15,9 +15,15 @@ import Testing
         #expect(spec.series.map(\.name) == ["before", "after"])
         #expect(spec.series[0].values == [220, nil])
         #expect(spec.csv == "route,before,after\n\"checkout, v2\",220,134\nsearch,,188")
+        #expect(spec.csvWithUnits.hasPrefix("route,before (ms),after (ms)\n"))
         #expect(spec.spoken(220) == "220 ms")
         let revenue = ChartSpec(shape: .bar, title: "", unit: "$M", axis: "", labels: [], series: [])
         #expect(revenue.spoken(1.2) == "$1.2M")
+        // Pointed at, a value is exact.
+        #expect(spec.spoken(123_451) == "123,451 ms" && spec.spoken(1234.567) == "1,234.567 ms")
+        #expect(spec.spoken(0.1 + 0.2) == "0.3 ms")
+        #expect(spec.heading == "p95 latency" && revenue.heading.isEmpty)
+        #expect(ChartSpec(headers: ["Test", "Duration (s)"], rows: [["a", "1"], ["b", "2"]])?.heading == "Duration")
     }
 
     @Test func whatIsNotOneStaysCode() {

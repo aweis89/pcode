@@ -30,8 +30,17 @@ enum ColumnAlignment: Equatable, Sendable {
 
     private static let placeholders: Set<String> = ["-", "–", "—", "−"]
 
+    /// Whether `text` alone names a unit figures come in: `ms`, `%`, `$M`, `tok/s`.
+    static func isUnit(_ text: String) -> Bool {
+        // "Option (B)" is a choice far more often than bytes.
+        text.uppercased() != "B" && text.range(
+            of: "^(?:[$€£¥](?:\(unit))?(?:/[a-z]{1,5})?|\(unit)|[A-Za-z]{1,6}/(?:s|sec|min|h|hr|d|day|mo|yr))$",
+            options: .regularExpression) != nil
+    }
+
+    private static let unit = #"(?:%|×|x|°[CF]?|KiB|MiB|GiB|TiB|PiB|KB|MB|GB|TB|PB|kb|mb|gb|tb|B|b|k|K|M|G|T|ns|us|µs|μs|ms|sec|min|hr|wk|mo|yr|s|m|h|d|w|y|Hz|kHz|MHz|GHz|bps|bp|pp|fps|rps|qps|ops|px|pt|dp|em|rem|ch|vh|vw)(?:/(?:ns|us|µs|μs|ms|sec|min|hr|mo|yr|s|m|h|d|w|y|px|pt|req|op|ops|B|KB|MB|GB))?"#
+
     private static let number: NSRegularExpression = {
-        let unit = #"(?:%|×|x|°[CF]?|KiB|MiB|GiB|TiB|PiB|KB|MB|GB|TB|PB|kb|mb|gb|tb|B|b|k|K|M|G|T|ns|us|µs|μs|ms|sec|min|hr|wk|mo|yr|s|m|h|d|w|y|Hz|kHz|MHz|GHz|bps|bp|pp|fps|rps|qps|ops|px|pt|dp|em|rem|ch|vh|vw)(?:/(?:ns|us|µs|μs|ms|sec|min|hr|mo|yr|s|m|h|d|w|y|px|pt|req|op|ops|B|KB|MB|GB))?"#
         let pattern = #"^(?:>=|<=|[+\-−±~≈<>≤≥])?\s*[$€£¥]?(?:\d[\d,_]*(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?(?:\s*"# + unit + #")?$"#
         // swiftlint:disable:next force_try
         return try! NSRegularExpression(pattern: pattern)

@@ -15,7 +15,7 @@ struct ChartBlock: View {
             .overlay(alignment: .topTrailing) {
                 Menu("Chart Options", systemImage: "ellipsis") {
                     Button("Open Large View", systemImage: "arrow.up.left.and.arrow.down.right") { large = spec }
-                    Button("Copy Data as CSV", systemImage: "tablecells") { UIPasteboard.general.string = spec.csv }
+                    Button("Copy Data as CSV", systemImage: "tablecells") { UIPasteboard.general.string = spec.csvWithUnits }
                     Button("Copy Source", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = "```chart\n\(source)\n```"
                     }
@@ -62,7 +62,7 @@ struct ChartSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Copy CSV") { UIPasteboard.general.string = spec.csv }
+                    Button("Copy CSV") { UIPasteboard.general.string = spec.csvWithUnits }
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
@@ -88,13 +88,10 @@ private struct PhoneChart: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        // Its height is set outside, so reading the width moves nothing.
-        GeometryReader { place in
-            ChartFigure(
-                spec: spec,
-                style: ChartStyle(foreground: .primary, secondary: .secondary, accent: .accentColor, isDark: scheme == .dark),
-                isLarge: isLarge, phoneWidth: place.size.width)
-        }
+        ChartFigure(
+            spec: spec,
+            style: ChartStyle(foreground: .primary, secondary: .secondary, accent: .accentColor, isDark: scheme == .dark),
+            isLarge: isLarge, isPhone: true)
         // A long press on its text would start selecting a label.
         .textSelection(.disabled)
     }

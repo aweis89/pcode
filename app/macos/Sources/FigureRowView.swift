@@ -185,13 +185,13 @@ private final class ChartHost: NSView, TranscriptControl {
         if let ask {
             menu.addItem(BlockMenuItem("Add to Message") {
                 let name = spec.title.isEmpty ? "the chart" : "the chart “\(spec.title)”"
-                ComposerQuote(text: "\(name)\n\(spec.csv)", origin: .reply).map(ask)
+                ComposerQuote(text: "\(name)\n\(spec.csvWithUnits)", origin: .reply).map(ask)
             })
         }
         menu.addItem(BlockMenuItem("Copy Chart") { ChartPicture.copy(spec, theme: theme) })
         menu.addItem(BlockMenuItem("Copy Data as CSV") {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(spec.csv, forType: .string)
+            NSPasteboard.general.setString(spec.csvWithUnits, forType: .string)
         })
         return menu
     }

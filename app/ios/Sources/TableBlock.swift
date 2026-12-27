@@ -8,6 +8,7 @@ struct TableBlock: View, Equatable {
     var isGrowing = false
     var offersChart = true
     @State private var chart: ChartSpec?
+    @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .subheadline) private var wrappedWidth: CGFloat = 150
 
     nonisolated static func == (a: Self, b: Self) -> Bool { a.table == b.table && a.isGrowing == b.isGrowing }
@@ -18,7 +19,8 @@ struct TableBlock: View, Equatable {
             ViewThatFits(in: .horizontal) {
                 grid(layout).fixedSize()
                 if let column = layout.wrapping { grid(layout, wrapping: column) }
-                if layout.isForComparing {
+                // At the largest text sizes a pinned column of long names would cover the figures.
+                if layout.isForComparing, !(layout.hasLongNames && textSize.isAccessibilitySize) {
                     SidewaysScroll { grid(layout, isPinned: true).fixedSize() }
                 } else {
                     records
@@ -69,13 +71,18 @@ struct TableBlock: View, Equatable {
     private func cell(
         _ text: String, _ column: Int, _ layout: TableLayout, wrapping: Int?, isPinned: Bool
     ) -> some View {
-        let words = Text(MarkdownText.inline(text)).monospacedDigit()
+        let words = Text(Self.inline(text)).monospacedDigit()
         if column == wrapping {
             words.fixedSize(horizontal: false, vertical: true)
                 .frame(minWidth: wrappedWidth, idealWidth: wrappedWidth, maxWidth: .infinity, alignment: .leading)
         } else if isPinned, column == 0 {
             // Stays while the figures scroll, so a row keeps its name.
-            words.lineLimit(1)
+            // A long one wraps, to leave room for the figures.
+            words.lineLimit(layout.hasLongNames ? 3 : 1)
+                .truncationMode(.middle)
+                // No language, so no hyphens put into file and test names.
+                .typesettingLanguage(.init(identifier: "zxx"))
+                .frame(width: layout.hasLongNames ? wrappedWidth : nil, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, 8)
                 .background(Color(.secondarySystemBackground))
@@ -93,14 +100,18 @@ struct TableBlock: View, Equatable {
             ForEach(table.rows.indices, id: \.self) { row in
                 if row > 0 { Divider() }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(MarkdownText.inline(text(row, 0))).fontWeight(.semibold)
+                    Text(Self.inline(text(row, 0))).fontWeight(.semibold)
                     ForEach(table.headers.indices.dropFirst().filter { !text(row, $0).isEmpty }, id: \.self) { column in
-                        Text("\(Text(MarkdownText.inline(table.headers[column] + ": ")).foregroundStyle(.secondary))\(Text(MarkdownText.inline(text(row, column))))")
+                        Text("\(Text(Self.inline(table.headers[column] + ": ")).foregroundStyle(.secondary))\(Text(Self.inline(text(row, column))))")
                     }
                 }
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    private static func inline(_ text: String) -> AttributedString {
+        MarkdownText.inline(text, codeFont: .footnote.monospaced())
     }
 
     private func text(_ row: Int, _ column: Int) -> String {
@@ -145,6 +156,8 @@ struct TableLayout {
     let wrapping: Int?
     /// Mostly figures, which are read down a column.
     let isForComparing: Bool
+    /// The first column's names are too long to stay on one line beside figures.
+    let hasLongNames: Bool
     let chart: ChartSpec?
 
     init(_ table: MarkdownBlock.Table) {
@@ -164,8 +177,9 @@ struct TableLayout {
                 || ColumnAlignment.isNumeric(rows.compactMap { column < $0.count ? $0[column] : nil })
         }
         // With no rows yet there are no records to show, only names.
-        isForComparing = rows.isEmpty || figures.count >= 2 && figures.count * 2 >= headers.count - 1 && lengths[0] <= 20
-            && long.isEmpty
+        isForComparing = rows.isEmpty || figures.count >= 2 && figures.count * 2 >= headers.count - 1 && lengths[0] <= 50
+            && long.allSatisfy { $0 == 0 }
+        hasLongNames = long.contains(0)
     }
 }
 
