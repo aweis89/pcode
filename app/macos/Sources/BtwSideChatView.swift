@@ -282,6 +282,15 @@ struct BtwSideChatCard: View {
                     .frame(width: composerWidth)
                     .zIndex(0)
             }
+            if !input.quotes.isEmpty {
+                ComposerQuoteList(quotes: input.quotes, accent: Color(nsColor: Self.accent)) { quote in
+                    input.quotes.removeAll { $0.id == quote.id }
+                    input.focus()
+                }
+                .frame(width: composerWidth)
+                .padding(.top, 6)
+                .zIndex(0)
+            }
             composer
                 .zIndex(1)
         }

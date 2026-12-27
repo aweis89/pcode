@@ -153,6 +153,44 @@ struct MemoryStoreTests {
         #expect(!center.showsButton(in: second))
     }
 
+    @Test func quoteSaysWhatWouldChangeAndWhetherItsSessionIsGone() throws {
+        var old = try #require(Self.entry("aaaa1111", "Old title"))
+        old.body = "Old body"
+        var change = try #require(Self.entry("bbbb2222", "New title", status: "pending"))
+        change.action = .update
+        change.body = "New body"
+        #expect(change.quote(replacing: old, scopeLabel: "pcode")?.text == """
+            Change to a memory (waiting for my approval, for pcode, id bbbb2222)
+
+            Before: Old title
+
+            Old body
+
+            After: New title
+
+            New body
+            """)
+        let gone = try #require(old.quote(replacing: nil, scopeLabel: "pcode", sourceMissing: true))
+        #expect(gone.text.hasPrefix(
+            "Memory (saved, for pcode, id aaaa1111). The session that filed it can't be opened.\n\nOld title"))
+        #expect(gone.label == "From memory")
+        // Drawn as a quote once sent, like the transcript's.
+        let parts = try #require(QuotedPrompt.parts(of: ComposerQuote.prompt("why?", about: [gone])))
+        guard parts.count == 2, case .quote(let read) = parts[1] else { Issue.record("\(parts)"); return }
+        #expect(read.origin == .memory && read.text == gone.text)
+    }
+
+    @Test func aMemoryWithoutItsSessionIsAskedAboutInItsProject() throws {
+        var entry = try #require(Self.entry("aaaa1111", "Trap", scope: .project("/work/scope")))
+        entry.sourceProject = "/work/source"
+        #expect(entry.projectFolder { _ in true } == "/work/source")
+        #expect(entry.projectFolder { $0 == "/work/scope" } == "/work/scope")
+        #expect(entry.projectFolder { _ in false } == nil)
+        entry.sourceProject = ""
+        entry.scope = .shared
+        #expect(entry.projectFolder { _ in true } == nil)
+    }
+
     @Test func failureShowsOnlyTheReason() {
         #expect(MemoryCenter.reason("noise\npcode memory: No memory 'x'.\n") == "No memory 'x'.")
     }

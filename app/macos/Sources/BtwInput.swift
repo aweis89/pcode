@@ -8,6 +8,8 @@ import Combine
 /// the side chat and switching panes.
 final class BtwInput: ObservableObject {
     @Published private(set) var hasDraft = false
+    /// What the next question here is about (`askBtw`), above the editor.
+    @Published var quotes: [ComposerQuote] = []
     /// The model and effort the pills chose for what this side chat sends next; nil
     /// keeps the thread's own (or the conversation's, for a new thread).
     @Published var targetModel: String?
@@ -38,6 +40,7 @@ final class BtwInput: ObservableObject {
     private struct SentQuestion {
         let text: String
         let target: String?
+        let quotes: [ComposerQuote]
         /// The threads there were already: opening one of these is not its answer.
         let threads: Set<String>
         let at: Date
@@ -164,6 +167,7 @@ final class BtwInput: ObservableObject {
         history.send(text)
         noteDictationSent(sent.text)
         clearText()
+        quotes.removeAll { sent.quotes.contains($0) }
     }
 
     /// The dictation log keeps what became of dictated words.
@@ -180,17 +184,20 @@ final class BtwInput: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, session.btwDrawer.isOpen, let thread = session.btwDrawer.thread?.thread else { return }
         let target = ComposerSession.btwTargetWord(model: targetModel, effort: targetEffort)
+        // Only a question takes them along; the side chat's other commands leave them.
+        let asked = ComposerSession.isBtwQuestion(text) ? quotes : []
         if thread == ComposerSession.newBtwThread {
-            if let sent = sentFirstQuestion, sent.text == text, sent.target == target,
+            if let sent = sentFirstQuestion, sent.text == text, sent.target == target, sent.quotes == asked,
                Date().timeIntervalSince(sent.at) < resendDelay { return }
             sentFirstQuestion = SentQuestion(
-                text: text, target: target,
+                text: text, target: target, quotes: asked,
                 threads: Set(ComposerSession.threads(session.asideList)), at: Date())
         }
         let (model, effort) = (targetModel, targetEffort)
-        let accepted = session.submitBtw(text, target: target, mode: sendMode) { [weak self] restored in
+        let accepted = session.submitBtw(text, about: asked, target: target, mode: sendMode) { [weak self] restored in
             guard let self, !self.hasDraft else { return }
             self.replaceText(with: restored)
+            if self.quotes.isEmpty { self.quotes = asked }
             self.targetModel = model
             self.targetEffort = effort
         }
@@ -203,6 +210,7 @@ final class BtwInput: ObservableObject {
             history.send(raw)
             noteDictationSent(text)
             clearText()
+            quotes.removeAll { asked.contains($0) }
         } else if session.btwError != nil {
             sentFirstQuestion = nil
         }
