@@ -279,7 +279,6 @@ private struct SidebarSessionList: View, Equatable {
     /// `RunningFooter.revealedRowKey`, forgotten when another session is selected.
     @State private var revealedRunningKey: String?
     @State private var heightCache = SidebarHeightCache()
-    @State private var readMove = SidebarReadMove()
 
     init(workspace: Workspace, folderDrag: SidebarFolderDragState, spaceEditor: Binding<SpaceDraft?>,
          workTarget: Binding<WorkTarget?>, onEditProjectSettings: @escaping (ProjectGroup) -> Void) {
@@ -324,7 +323,7 @@ private struct SidebarSessionList: View, Equatable {
         let sections = trayKind == nil ? [] : list.flatSections()
         let running = sections.filter { $0.kind == .running }
         let hasRunningTray = running.first.map { !$0.entries.isEmpty } == true
-        let _ = readMove.sync(sections)
+        let _ = list.readMove.sync(sections)
         SidebarFooterLayout(
             footerCustomHeight: trayOpen && customHeight > 0 ? CGFloat(customHeight) : nil
         ) {
@@ -593,15 +592,15 @@ private struct SidebarSessionList: View, Equatable {
         let facts = workspace.rowFacts
         let tray = allSections.filter { $0.kind == kind }
         let older = list.olderCount
-        // Done is what the user put away. Read fills by itself, so it keeps the open session in view.
-        let open = tray.first?.entries.first { $0.row.key == list.selectedRowKey }
-        let selected: [SidebarRowList.FlatSection] = kind == .read
-            ? open.map { [(kind: kind, liveCount: 1, entries: [$0])] } ?? [] : []
+        // Done is what the user put away. Read fills by itself, so it keeps one session in view.
+        let kept = kind == .read
+            ? list.readMove.foldedRow(of: tray.first?.entries ?? [], open: list.selectedRowKey) : nil
+        let foldedRow: [SidebarRowList.FlatSection] = kept.map { [(kind: kind, liveCount: 1, entries: [$0])] } ?? []
         return TrayFooter(
             kind: kind,
             count: (tray.first?.liveCount ?? 0) + older,
             unread: tray.reduce(0) { $0 + $1.entries.count { facts.isUnread($0.row) } },
-            arrivals: readMove.arrivals,
+            arrivals: list.readMove.arrivals,
             hasRunningTray: hasRunningTray,
             revealSignal: list.revealSelectionSignal,
             collapsed: trayCollapsed(kind),
@@ -633,10 +632,10 @@ private struct SidebarSessionList: View, Equatable {
                 .padding(.trailing, 8)
                 .padding(.bottom, 6)
             }
-        } selection: {
-            if !selected.isEmpty {
+        } foldedRow: {
+            if !foldedRow.isEmpty {
                 SidebarAgeClock { now in
-                    flatSections(selected, now: now, pagesHistory: false)
+                    flatSections(foldedRow, now: now, pagesHistory: false)
                         .padding(.leading, 6)
                         .padding(.trailing, 8)
                         .padding(.bottom, 6)
@@ -660,7 +659,6 @@ private struct SidebarSessionList: View, Equatable {
             sections: sections,
             now: now,
             pagesHistory: pagesHistory,
-            readMove: readMove,
             rowMenu: { rowMenu($0) }
         )
     }
@@ -1207,6 +1205,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             subtitle: subtitle,
             folderName: state.folderName,
             folderPath: state.folderPath,
+            model: row.savedModel,
             ageText: ageText,
             activity: state.resolution.activity,
             runningCommands: state.resolution.runningCommands,

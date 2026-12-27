@@ -126,6 +126,7 @@ final class SidebarStore: ObservableObject {
     @Published private(set) var unreadFilterSticky: String?
     /// Preserve the selected queue position without changing live status or read state.
     @Published private(set) var statusGroupSticky: SidebarStickyRow?
+    let readMove = SidebarReadMove()
     /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
     @Published private(set) var nothingUnreadSignal = 0
 

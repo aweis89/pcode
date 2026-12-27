@@ -1,15 +1,17 @@
 import SwiftUI
 
 /// Notices a row leaving Status's Unread for Read, so the list can show where it went: Read is
-/// usually folded, and the row would otherwise just be gone.
+/// usually folded, and then lists only that row, one click away until the next takes its place.
 ///
-/// A plain class updated while the list draws, like `SidebarFolderTransitionState`: a removed
+/// One per window, kept by its `SidebarStore`. A plain class updated while the list draws, like `SidebarFolderTransitionState`: a removed
 /// row's transition has to know in the same update why the row left.
 final class SidebarReadMove {
     /// The row that left in the last change to Unread.
     private(set) var key: String?
     /// How many rows have left, to pulse Read's count by.
     private(set) var arrivals = 0
+    /// The session last open in Read or last to move there.
+    private var recent: String?
     private var unread: Set<String> = []
     private var pinned: Set<String> = []
 
@@ -30,7 +32,53 @@ final class SidebarReadMove {
         pinned = nowPinned
         // Several at once is Mark All as Read or another project filter, not a row to follow.
         key = left.count == 1 ? left.first.flatMap { read.contains($0) ? $0 : nil } : nil
-        if key != nil { arrivals += 1 }
+        if let key {
+            arrivals += 1
+            recent = key
+        }
+    }
+
+    /// The one row of Read to show while it is folded: the open session, else the last one read,
+    /// else (after a launch) the newest.
+    func foldedRow(of read: [SidebarRowList.FolderRow], open: String?) -> SidebarRowList.FolderRow? {
+        if let open, let row = read.first(where: { $0.row.key == open }) {
+            recent = open
+            return row
+        }
+        return read.first { $0.row.key == recent } ?? read.first
+    }
+}
+
+/// Folded Read's one row handing over to the row that just left Unread: the old one sinks away,
+/// and the new one drops in where it was, carrying on its fall. Any other change swaps at once.
+struct SidebarReadArrivalTransition: Transition {
+    let move: SidebarReadMove
+    let key: String
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let arrives = move.key == key
+        let offset: CGFloat = switch phase {
+        case .willAppear: arrives ? -Motion.readMoveDrop : 0
+        case .identity: 0
+        case .didDisappear: move.key == nil ? 0 : Motion.readMoveDrop
+        }
+        content
+            .geometryGroup()
+            .opacity(phase == .identity || (phase == .willAppear && !arrives) ? 1 : 0)
+            .offset(y: offset)
+            .transaction(value: phase) { transaction in
+                guard transaction.animation != nil else { return }
+                switch phase {
+                case .willAppear: break
+                case .identity:
+                    transaction.animation = arrives
+                        ? .easeOut(duration: Motion.scaled(Motion.readArrivalDuration))
+                            .delay(Motion.scaled(Motion.readMoveGapDelay)) : nil
+                case .didDisappear:
+                    transaction.animation = move.key == nil
+                        ? nil : .easeOut(duration: Motion.scaled(Motion.readMoveGapDelay))
+                }
+            }
     }
 }
 
