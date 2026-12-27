@@ -43,17 +43,16 @@ class Listing:
     unreachable: list[str]
 
 
-def offer(listing: Listing, now: float | None = None) -> str:
-    """What to say of a new project's outside sessions, e.g. "3 Claude Code sessions"."""
-    oldest = (time.time() if now is None else now) - RECENT_DAYS * 86_400
-    counts = Counter(item.found.label for item in listing.sessions if item.found.updated >= oldest)
+def offer(sessions: Sequence[Listed]) -> str:
+    """Sessions counted by tool, e.g. "3 Claude Code sessions and 1 Codex session"."""
+    counts = Counter(item.found.label for item in sessions)
     return " and ".join(
         f"{count} {label} session{'s' if count != 1 else ''}" for label, count in counts.items()
     )
 
 
-async def offer_for_new_project(workspace: Path, root: Path | None = None) -> str:
-    """The offer for a project pcode has no sessions in yet, else "".
+async def recent_for_new_project(workspace: Path, root: Path | None = None) -> list[Listed]:
+    """Recent outside sessions to offer in a project pcode has none in yet, newest first.
 
     Only from tools whose sessions are files: this runs unasked at startup, and
     must not start another CLI.
@@ -67,9 +66,10 @@ async def offer_for_new_project(workspace: Path, root: Path | None = None) -> st
         return any(session_scope(info) == scope for info in saved if info.has_activity)
 
     if await asyncio.to_thread(used_here):
-        return ""
+        return []
     listing = await find(workspace, root, files_only=True)
-    return offer(listing)
+    oldest = time.time() - RECENT_DAYS * 86_400
+    return [item for item in listing.sessions if item.found.updated >= oldest]
 
 
 async def find(

@@ -30,7 +30,7 @@ enum ProviderLogo: String, CaseIterable {
         case "google", "google-cloud": self = .google
         case "grok", "xai": self = .grok
         case "ollama": self = .ollama
-        case "openai", "openai-chat", "openai-codex", "openai-responses": self = .openai
+        case "openai", "codex", "openai-chat", "openai-codex", "openai-responses": self = .openai
         case "openrouter": self = .openrouter
         default: return nil
         }

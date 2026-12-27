@@ -622,10 +622,13 @@ def test_the_offer_is_for_projects_new_to_pcode(claude, project, tmp_path):
     root = tmp_path / "sessions"
     now = datetime.now().timestamp()
     os.utime(claude.path, (now, now))
-    offered = asyncio.run(store.offer_for_new_project(project, root))
-    assert offered == "1 Claude Code session"
+    recent = asyncio.run(store.recent_for_new_project(project, root))
+    assert store.offer(recent) == "1 Claude Code session"
+    os.utime(claude.path, (now - 40 * 86_400,) * 2)
+    assert asyncio.run(store.recent_for_new_project(project, root)) == []
+    os.utime(claude.path, (now, now))
     saved_import(project, root).close()
-    assert asyncio.run(store.offer_for_new_project(project, root)) == ""
+    assert asyncio.run(store.recent_for_new_project(project, root)) == []
 
 
 def test_the_command_lists_and_imports(claude, project, tmp_path, capsys):

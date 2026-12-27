@@ -219,11 +219,13 @@ class SessionPickers:
 
     async def offer_outside_sessions(self) -> None:
         """In a project new to pcode, say that other tools have sessions to continue."""
-        from pcode.outside.store import offer_for_new_project
+        from pcode.outside.store import offer, recent_for_new_project
 
         controller = self.controller
         try:
-            found = await offer_for_new_project(controller.workspace, controller.session_dir)
+            found = offer(
+                await recent_for_new_project(controller.workspace, controller.session_dir)
+            )
         except Exception:  # Unasked for, so never worth an error on someone's first screen.
             logging.getLogger(__name__).warning("could not look for sessions", exc_info=True)
             return

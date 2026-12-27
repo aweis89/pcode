@@ -130,7 +130,7 @@ Every fork records its origin (`forked from <id>`) and nests under its parent in
 
 ### Continuing a session from another tool
 
-`/import` copies a conversation from **Claude Code, Antigravity, Grok Build or Codex** into pcode, so you can carry on with it on any model. It lists this project's sessions (worktrees included), newest first, and copies the one you pick with its prompts, answers and tool calls. The original is only read. In `/resume`, **Ctrl+O** opens the same list, and in a project you haven't used pcode in, a new session says what it finds from Claude Code and Codex.
+`/import` copies a conversation from **Claude Code, Antigravity, Grok Build or Codex** into pcode, so you can carry on with it on any model. It lists this project's sessions (worktrees included), newest first, and copies the one you pick with its prompts, answers and tool calls. The original is only read. In `/resume`, **Ctrl+O** opens the same list, and in a project you haven't used pcode in, a new session offers recent ones from Claude Code and Codex: Pcode.app lists the newest three, and one click continues a copy.
 
 Images come over as placeholders, thinking is left out, and very long tool outputs are shortened. Sessions pcode made itself are not listed, nor are scripted runs (`claude -p`, `codex exec`).
 

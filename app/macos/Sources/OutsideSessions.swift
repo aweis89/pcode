@@ -1,9 +1,10 @@
 import Foundation
 
 /// A session saved by another coding tool in this project, as `pcode import --json` lists it.
-struct OutsideSession: Decodable, Equatable {
+struct OutsideSession: Decodable, Equatable, Identifiable {
     /// `tool:id`, what `pcode import` takes.
     let ref: String
+    var id: String { ref }
     /// The tool's name, "Claude Code".
     let label: String
     let title: String
@@ -12,6 +13,13 @@ struct OutsideSession: Decodable, Equatable {
     let updated: TimeInterval
     /// The pcode session it was already copied to, or "".
     let imported: String
+
+    /// `claude`, which `ProviderLogo` knows the logo of.
+    var tool: String { String(ref.prefix { $0 != ":" }) }
+    /// "5m", or nil when the tool does not say.
+    func age(now: Date = Date()) -> String? {
+        updated > 0 ? TimeFormat.relative(Date(timeIntervalSince1970: updated), now: now) : nil
+    }
 }
 
 /// Sessions made in Claude Code, Antigravity, Grok Build and Codex, copied into pcode
@@ -29,7 +37,6 @@ enum OutsideSessions {
 
     private struct Problem: Decodable { let error: String }
     private struct Imported: Decodable { let id: String }
-    private struct Offer: Decodable { let offer: String }
 
     /// The answer is the last line: a login shell may print above it.
     static func answer<Answer: Decodable>(
@@ -55,8 +62,12 @@ enum OutsideSessions {
         }
     }
 
-    static func list(project: String, completion: @escaping (Result<Listing, Failure>) -> Void) {
-        run([], project: project, as: Listing.self, completion: completion)
+    /// Claude Code and Codex answer in about a second; the others' CLIs have to start, so
+    /// `quick` leaves them out.
+    static func list(
+        project: String, quick: Bool = false, completion: @escaping (Result<Listing, Failure>) -> Void
+    ) {
+        run(quick ? ["--files-only"] : [], project: project, as: Listing.self, completion: completion)
     }
 
     /// Copy one; succeeds with the new pcode session's ID.
@@ -68,62 +79,99 @@ enum OutsideSessions {
         }
     }
 
-    /// "3 Claude Code sessions" in a project pcode has no sessions in, else "".
-    static func offer(project: String, completion: @escaping (String) -> Void) {
-        run(["--offer"], project: project, as: Offer.self) { result in
-            completion((try? result.get())?.offer ?? "")
+    /// The pcode session for one: the copy made earlier, or a new one.
+    static func open(
+        _ session: OutsideSession, project: String, model: String,
+        completion: @escaping (Result<String, Failure>) -> Void
+    ) {
+        guard session.imported.isEmpty else { return completion(.success(session.imported)) }
+        copy(session.ref, project: project, model: model, completion: completion)
+    }
+
+    /// Recent sessions to offer in a project pcode has none in, newest first.
+    static func recent(project: String) async -> [OutsideSession] {
+        await withCheckedContinuation { done in
+            run(["--offer"], project: project, as: Listing.self) { result in
+                done.resume(returning: (try? result.get())?.sessions ?? [])
+            }
         }
     }
 
-    static func pickList(_ listing: Listing, now: Date = Date()) -> [String: Any] {
+    static let pickerTitle = "Import a session"
+
+    /// The picker's list. `isComplete` is false while the slower tools are still being asked.
+    static func pickList(
+        _ listing: Listing, isComplete: Bool = true, query: String = "", selected: String? = nil,
+        now: Date = Date()
+    ) -> [String: Any] {
         let silent = listing.unreachable.joined(separator: " and ")
-        let ages = RelativeDateTimeFormatter()
-        ages.unitsStyle = .short
         let items = listing.sessions.map { session in
-            let age = session.updated > 0
-                ? ages.localizedString(for: Date(timeIntervalSince1970: session.updated), relativeTo: now) : ""
-            return NativeCommands.pickItem(
+            NativeCommands.pickItem(
                 id: session.ref, label: session.title,
-                detail: [session.label, age, session.branch].filter { !$0.isEmpty }.joined(separator: " · "),
+                detail: [session.label, session.age(now: now) ?? "", session.branch]
+                    .filter { !$0.isEmpty }.joined(separator: " · "),
                 marker: session.imported.isEmpty ? "" : "imported",
                 search: [session.title, "\(session.label) \(session.branch)"])
         }
-        return NativeCommands.pickList(
-            title: "Import a session",
-            header: "Copies it into pcode. The original is not changed."
-                + (silent.isEmpty ? "" : " \(silent) did not answer."),
-            items: items, enterLabel: "Import")
+        let header = !isComplete ? "Looking in your other tools…"
+            : "Copies it into pcode. The original is not changed."
+                + (silent.isEmpty ? "" : " \(silent) did not answer.")
+        var list = NativeCommands.pickList(
+            title: pickerTitle, header: header,
+            empty: !isComplete ? "Looking for sessions…"
+                : listing.sessions.isEmpty ? "No sessions from your other tools in this project." : "No matches.",
+            selected: selected, items: items, enterLabel: "Import")
+        list["query"] = query
+        return list
+    }
+
+    /// A row led by its tool's logo.
+    static func rowText(_ row: TerminalPicker.Row) -> NativePickerView.RowText {
+        .init(title: row.label, subtitle: row.detail, provider: String(row.id.prefix { $0 != ":" }))
     }
 }
 
 extension NativeCommands {
     /// `/import`: pick another tool's session, copy it, and show the copy.
+    ///
+    /// The list opens at once and fills in as the tools answer, the quick ones first.
     static func importSession(context: Context) {
-        let open: (String) -> Void = { context.perform(.openImported($0)) }
-        context.toast("Looking for sessions in your other tools…")
+        let picker = TerminalPicker()
+        var sessions: [OutsideSession] = []
+        var isComplete = false
+        let pick: (String?, String?) -> Void = { ref, _ in
+            guard let session = sessions.first(where: { $0.ref == ref }) else { return }
+            context.toast("Copying from \(session.label)…")
+            OutsideSessions.open(session, project: context.workspace, model: context.state().model) { result in
+                switch result {
+                case .success(let id): context.perform(.openImported(id))
+                case .failure(let failure): context.toast(failure.message)
+                }
+            }
+        }
+        // What was typed and selected meanwhile stays as rows arrive.
+        let show: (OutsideSessions.Listing) -> Void = { listing in
+            sessions = listing.sessions
+            let selected = picker.rows.indices.contains(picker.selected) ? picker.rows[picker.selected].id : nil
+            picker.showLocal(
+                OutsideSessions.pickList(
+                    listing, isComplete: isComplete, query: picker.query, selected: selected),
+                onPick: pick)
+        }
+        show(.init(sessions: [], unreachable: []))
+        context.present(.picker(title: OutsideSessions.pickerTitle, picker))
+        OutsideSessions.list(project: context.workspace, quick: true) { result in
+            guard !picker.isStopped, !isComplete, let listing = try? result.get() else { return }
+            show(listing)
+        }
         OutsideSessions.list(project: context.workspace) { result in
+            guard !picker.isStopped else { return }
+            isComplete = true
             switch result {
+            case .success(let listing): show(listing)
             case .failure(let failure):
+                show(.init(sessions: sessions, unreachable: []))
                 context.toast(failure.message)
-            case .success(let listing):
-                guard !listing.sessions.isEmpty else {
-                    return context.toast("No sessions from Claude Code, Antigravity, Grok Build or Codex in this project.")
-                }
-                let picker = TerminalPicker()
-                picker.showLocal(OutsideSessions.pickList(listing)) { ref, _ in
-                    guard let session = listing.sessions.first(where: { $0.ref == ref }) else { return }
-                    guard session.imported.isEmpty else { return open(session.imported) }
-                    context.toast("Copying from \(session.label)…")
-                    OutsideSessions.copy(
-                        session.ref, project: context.workspace, model: context.state().model
-                    ) { copied in
-                        switch copied {
-                        case .success(let id): open(id)
-                        case .failure(let failure): context.toast(failure.message)
-                        }
-                    }
-                }
-                context.present(.picker(title: "Import a session", picker))
             }
         }
     }

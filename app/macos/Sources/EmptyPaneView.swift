@@ -22,8 +22,10 @@ extension EnvironmentValues {
 struct EmptyPaneView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var history: HistoryStore
-    /// What other coding tools left in a project new to pcode, "3 Codex sessions".
-    @State private var outside = ""
+    /// What other coding tools left in a project new to pcode.
+    @State private var outside: [OutsideSession] = []
+    @State private var outsideProgress = OutsideSessionsOffer.Progress()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = ShortcutStore.shared
     let pane: SessionPane
@@ -76,20 +78,22 @@ struct EmptyPaneView: View {
                 openIDs: workspace.openSessionIDs)
             // Too short for all of it: the recent list goes first, then the whole block.
             ViewThatFits(in: .vertical) {
-                column(recents: recents)
-                if !recents.isEmpty {
-                    column(recents: [])
+                column(recents: recents, offered: OutsideSessionsOffer.rowLimit)
+                if recents.isEmpty, outside.count > 1 {
+                    column(recents: [], offered: 1)
+                }
+                if !recents.isEmpty || !outside.isEmpty {
+                    column(recents: [], offered: 0)
                 }
                 Color.clear.frame(width: 0, height: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .task(id: isKnown ? "" : project) {
-                outside = ""
+                outside = []
                 guard !isKnown else { return }
-                let found = await withCheckedContinuation { done in
-                    OutsideSessions.offer(project: project) { done.resume(returning: $0) }
-                }
-                if !Task.isCancelled { outside = found }
+                let found = await OutsideSessions.recent(project: project)
+                guard !Task.isCancelled else { return }
+                withAnimation(Motion.disclosure(reduceMotion: reduceMotion)) { outside = found }
             }
         }
     }
@@ -108,17 +112,22 @@ struct EmptyPaneView: View {
         Color(nsColor: theme.secondaryForeground).opacity(theme.isDark ? 0.6 : 0.68)
     }
 
-    private func column(recents: [SessionInfo]) -> some View {
+    /// `offered` is how many of the other tools' sessions there is room for.
+    private func column(recents: [SessionInfo], offered: Int) -> some View {
         VStack(alignment: .leading, spacing: 22) {
             identity
             if pane.composer.state.model.isEmpty { ProviderSetupNotice() }
             if !recents.isEmpty {
                 recentList(recents)
-            } else if !outside.isEmpty {
-                row("Continue \(outside)…", age: nil) {
-                    HostRequests.runTerminalCommand("/import", session: pane.composer, client: nil)
-                }
-                .padding(.horizontal, -8)
+            } else if !outside.isEmpty, offered > 0 {
+                OutsideSessionsOffer(
+                    sessions: outside, project: workspace.projectPath(for: pane),
+                    model: pane.composer.state.model, theme: theme, limit: offered,
+                    onOpen: { workspace.openImportedSession($0) },
+                    onBrowse: {
+                        HostRequests.runTerminalCommand("/import", session: pane.composer, client: nil)
+                    },
+                    progress: $outsideProgress)
             }
             Text(Self.keyHints)
                 .font(Font(typography.snapshot.proseNSFont(scale: 0.8)))

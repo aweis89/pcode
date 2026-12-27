@@ -36,8 +36,30 @@ struct OutsideSessionsTests {
         let items = try #require(list["items"] as? [[String: Any]])
         #expect(items.map { $0["id"] as? String } == ["claude:1", "claude:2"])
         #expect(items.map { $0["marker"] as? String } == ["", "imported"])
-        #expect((items[0]["detail"] as? String)?.hasPrefix("Claude Code · ") == true)
-        #expect((items[0]["detail"] as? String)?.hasSuffix(" · main") == true)
+        #expect(items[0]["detail"] as? String == "Claude Code · 1h · main")
         #expect((list["header"] as? String)?.contains("Grok Build did not answer") == true)
+    }
+
+    @Test func aListStillFillingKeepsWhatWasTypedAndSaysSo() {
+        let list = OutsideSessions.pickList(
+            .init(sessions: [session("codex:1")], unreachable: []), isComplete: false,
+            query: "pars", selected: "codex:1")
+        #expect(list["query"] as? String == "pars")
+        #expect(list["selected"] as? String == "codex:1")
+        #expect(list["header"] as? String == "Looking in your other tools…")
+    }
+
+    @Test func theOfferNamesTheToolWhenThereIsOnlyOne() {
+        let codex = OutsideSession(
+            ref: "codex:1", label: "Codex", title: "", branch: "", updated: 0, imported: "")
+        #expect(OutsideSessionsOffer.title([session("claude:1")]) == "Continue from Claude Code")
+        #expect(OutsideSessionsOffer.title([session("claude:1"), codex]) == "Continue from another tool")
+        #expect(codex.age() == nil)
+    }
+
+    @Test func everyToolHasALogo() {
+        for tool in ["claude", "codex", "antigravity", "grok"] {
+            #expect(ProviderLogo(provider: tool) != nil, "\(tool)")
+        }
     }
 }
