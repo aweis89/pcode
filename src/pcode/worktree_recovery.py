@@ -221,10 +221,11 @@ def _recreate(main: Path, path: Path, at_tip: bool) -> tuple[wt.Worktree, list[s
     else:
         start = found.tip if known and (at_tip or not merged) else None
         created, problem = _check_out(main, path.name, start)
-        if not known:
-            # A commit that is gone is a loss; one never heard of is most likely a tidied branch.
-            say = tell_user if found.tip else lost.append
-            say(
+        if found.tip and not known:
+            tell_user(f"Its branch and its last commit, {found.tip[:12]}, are gone.")
+        elif not known:
+            # Most likely a branch someone tidied.
+            lost.append(
                 "Its branch was gone too: any commits not merged into the main branch "
                 "are not in it."
             )
