@@ -157,7 +157,7 @@ private struct StateMark: View {
         switch group {
         case .needs: hasFailed ? .red : .orange
         case .unread: .blue
-        case .running: .green
+        case .running: isLive ? .green : .secondary
         case .read: .clear
         }
     }
