@@ -377,7 +377,8 @@ struct DiffLayoutSnapshot {
         bottomPadding: CGFloat,
         wrapCodeWidth: CGFloat? = nil,
         codeFont: NSFont? = nil,
-        showsFileHeaders: Bool = true
+        showsFileHeaders: Bool = true,
+        showsFirstHunkHeader: Bool = true
     ) -> DiffLayoutSnapshot {
         guard !diffs.isEmpty else { return .empty }
 
@@ -589,7 +590,10 @@ struct DiffLayoutSnapshot {
                     }
                 }
 
-                appendRow(.hunkHeader(fileID: diff.id, hunkID: hunk.id, header: hunk.header), height: hunkHeaderHeight)
+                if hunkIndex > 0 || showsFirstHunkHeader {
+                    appendRow(
+                        .hunkHeader(fileID: diff.id, hunkID: hunk.id, header: hunk.header), height: hunkHeaderHeight)
+                }
 
                 let syntaxCtx = DiffHunkSyntaxContext(lines: hunk.lines.map(\.text), language: diff.language)
 
