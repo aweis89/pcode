@@ -450,27 +450,35 @@ def found(identity, cwd, updated) -> Found:
     return Found("grok", identity, "t", str(cwd), updated)
 
 
-def test_pcodes_own_sessions_are_left_out(project, monkeypatch):
+def test_pcodes_own_sessions_are_left_out(project, tmp_path):
+    now = datetime.now().timestamp()
+
+    def stamp(ago):
+        return datetime.fromtimestamp(now - ago, timezone.utc).isoformat()
+
+    info = SimpleNamespace(
+        workspace=str(project.resolve()), created=stamp(9_000), updated=stamp(-9_000)
+    )
+    during, before = found("during", project, now - 5_000), found("before", project, now - 20_000)
+    worker = found("worker", project / ".worktrees" / "task-0123456789ab", now - 20_000)
+    since, ours = found("since", project, now + 5_000), found("ours", project, now + 5_000)
+    own.record("grok", "ours")
+    # From before the record began, told by folder and time; from after, by ID alone.
+    listed = [during, before, worker, since, ours]
+    assert own.without_own("grok", listed, [info]) == [before, since]
+
+
+def test_listing_begins_the_record(project):
+    """So a session made in the other tool from now on is never taken for pcode's."""
+    now = datetime.now().timestamp()
     info = SimpleNamespace(
         workspace=str(project.resolve()),
-        created=datetime.fromtimestamp(1_000, timezone.utc).isoformat(),
-        updated=datetime.fromtimestamp(2_000, timezone.utc).isoformat(),
+        created=datetime.fromtimestamp(now - 9_000, timezone.utc).isoformat(),
+        updated=datetime.fromtimestamp(now + 9_000, timezone.utc).isoformat(),
     )
-    during, after = found("during", project, 1_500), found("after", project, 9_000)
-    worker = found("worker", project / ".worktrees" / "task-0123456789ab", 9_000)
-    # Nothing recorded yet: told by folder and time.
-    assert own.without_own("grok", [during, after, worker], [info]) == [after]
-    own.record("grok", "after")
-    recorded = {"after"}
-    monkeypatch.setattr(own, "_recorded", lambda tool: (recorded, 0.0))
-    # Recorded since before all of them: told by ID alone.
-    assert own.without_own("grok", [during, after, worker], [info]) == [during, worker]
-
-
-def test_a_recorded_id_is_read_back(project):
-    own.record("grok", "abc")
-    own.record("grok", "def")
-    assert own._recorded("grok")[0] == {"abc", "def"}
+    own.without_own("grok", [], [info])
+    later = found("later", project, now + 5_000)
+    assert own.without_own("grok", [later], [info]) == [later]
 
 
 def test_one_tool_failing_does_not_hide_the_others(claude, project, monkeypatch):

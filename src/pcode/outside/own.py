@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import time
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
@@ -30,26 +31,31 @@ def ledger(tool: str) -> Path:
     return state / "pcode" / f"{tool}-own-sessions.txt"
 
 
+def _begin(tool: str) -> None:
+    """Start the record, headed by when. Nothing to do if it has begun."""
+    path = ledger(tool)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(FileExistsError), path.open("x", encoding="utf-8") as file:
+        file.write(f"since {time.time()}\n")
+
+
 def record(tool: str, identity: str) -> None:
     """Note that pcode made this session. Never fails: it only tidies a list."""
     with contextlib.suppress(OSError):
-        path = ledger(tool)
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _begin(tool)
         # One short append, so sessions starting together cannot tear each other's line.
-        with path.open("a", encoding="utf-8") as file:
+        with ledger(tool).open("a", encoding="utf-8") as file:
             file.write(f"{identity}\n")
 
 
 def _recorded(tool: str) -> tuple[set[str], float]:
-    """The IDs written down, and when that began (infinity if it has not)."""
-    path = ledger(tool)
+    """The IDs written down, and when that began: now, if it had not."""
     try:
-        known = set(path.read_text(encoding="utf-8").split())
-        status = path.stat()
-    except OSError:
+        _begin(tool)
+        head, *known = ledger(tool).read_text(encoding="utf-8").splitlines()
+        return set(known), float(head.removeprefix("since "))
+    except OSError, ValueError:
         return set(), float("inf")
-    # Linux has no birth time to ask for; there the folder-and-time rule always applies.
-    return known, getattr(status, "st_birthtime", float("inf"))
 
 
 def without_own(tool: str, found: Iterable[Found], saved: Iterable[SessionInfo]) -> list[Found]:
