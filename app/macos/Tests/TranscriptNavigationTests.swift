@@ -84,4 +84,53 @@ import Testing
         // One you can scroll through needs none.
         #expect(window(turns(1)).1.transcriptDocumentView.markTicks(height: 500).isEmpty)
     }
+
+    // MARK: Quick Keys
+
+    @Test func steppingGoesFromPromptToPromptAndThenToTheEnd() throws {
+        let (_, scroll) = window(turns(6))
+        let doc = scroll.transcriptDocumentView
+        func atTop() -> String? {
+            let y = TranscriptViewport(scroll).originY + scroll.contentInsets.top + 14
+            return doc.layoutEngine.itemIndex(atY: y).map { doc.items[$0].id }
+        }
+        doc.scrollToBottomAndPin()
+        #expect(!doc.stepPrompt(1))
+        #expect(doc.stepPrompt(-1))
+        let first = try #require(atTop())
+        #expect(first.hasPrefix("p"))
+        #expect(doc.stepPrompt(-1))
+        #expect(atTop() != first && atTop()?.hasPrefix("p") == true)
+        #expect(doc.stepPrompt(1))
+        #expect(atTop() == first)
+        for _ in 0..<10 { _ = doc.stepPrompt(-1) }
+        #expect(!doc.stepPrompt(-1))
+        var steps = 0
+        while doc.stepPrompt(1), steps < 20 { steps += 1 }
+        #expect(steps < 20)
+        let viewport = TranscriptViewport(scroll)
+        #expect(abs(viewport.originY - viewport.bottomOriginY(documentHeight: doc.frame.height)) < 2)
+    }
+
+    @Test func whatAClickActsOnGetsALetter() throws {
+        let link = "See [the docs](https://example.com/docs) for more."
+        let (_, scroll) = window([
+            TranscriptItem(id: "p", payload: .prompt(label: "", text: "Hello", isSide: false)),
+            TranscriptItem(id: "t", payload: .diff(DiffPayload(
+                callID: "c", path: "a.txt", operation: "edit", patch: "@@ -0,0 +1 @@\n+a", added: 1, removed: 0,
+                isPreview: false, truncated: false, depth: 0),
+                isExpanded: false)),
+            TranscriptItem(id: "a", payload: .prose(markdown: link, referenceDefinitions: "", copyMarkdown: nil)),
+        ])
+        let doc = scroll.transcriptDocumentView
+        let targets = doc.clickTargets()
+        #expect(targets.contains { $0.title == "the docs" })
+        #expect(!targets.contains { $0.key == "p" })
+        let row = try #require(targets.first { $0.title.contains("a.txt") })
+        let before = doc.layoutEngine.totalHeight
+        row.open()
+        #expect(doc.layoutEngine.totalHeight != before)
+        // Moved, it is still the same thing to a letter already on it.
+        #expect(doc.clickTargets().contains { $0.key == row.key })
+    }
 }

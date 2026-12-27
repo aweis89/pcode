@@ -8,13 +8,16 @@ For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
 Tap `⌃` (press it and let go), then press a letter. That's the one thing to remember: a
 panel shows what every key does where you are, and you can stop looking at it once you
-know. The same letters work in Sessions, Terminal and Board, even while you're
-typing in the composer or a shell, and the cursor stays where it was.
+know. It works while you're typing in the composer or a shell too, and the cursor stays
+where it was.
 
 | Keys | Action |
 | --- | --- |
-| `⌃` then `s` / `t` / `b` / `k` | Go to **S**essions, **T**erminal, **B**rowser or the Board (**k**anban) |
-| `⌃` then `w` then the same letter | Open it alongside instead |
+| `⌃` then `f` | [Click by letter](#click-by-letter): open anything you can see in the conversation |
+| `⌃` then `[` / `]` | Previous / next prompt, then the end of the conversation |
+| `⌃` then `z` | Fold or unfold the work of the turn you're reading |
+| `⌃` then `,` / `.` | Previous / next sub-agent, and `0` for Main |
+| `⌃` then `i` then `f` / `a` / `b` / `g` | Show or hide Files, Activity, the Browser or Apps |
 | `⌃` then `j` | [Jump to a session](#jump-to-a-session) you can see |
 | `⌃` then `n` | New session in the project you're looking at, which the panel names |
 | `⌃` then `p` | New session in another project |
@@ -22,29 +25,42 @@ typing in the composer or a shell, and the cursor stays where it was.
 | `⌃` then `h` / `l` | Focus the pane to the left / right |
 | `⌃` then `1`–`9` | Move to another message editor: sessions side by side, [`/btw`](../side-questions.md), Conductor. With more than one on screen, each shows its number |
 | `⌃` then `w` | Maximize, swap, resize and close panes, or switch windows |
-| `⌃` then `g` | Go to the next unread, another session, a Space or Settings |
+| `⌃` then `g` | Go to the next question (`q`), the next or previous unread (`u`, `⇧U`), a session search (`s`), a Space or Settings |
 | `⌃` then `/` | Search everything (the command palette) |
 | `⌃` `⌃` | Back to the last session, and again to return |
 | Hold `⌃` | [Talk](composer.md#dictation) into the composer until you let go |
 
-The top of the panel is for the surface you're on. In Sessions `m` picks the model, `v`
-starts [voice dictation](composer.md#dictation), `r` reviews changes and `y` forks; in Terminal `a` opens a tab and `f` searches the output; on the Board `a` adds a task and `r` opens
-the selected card's start prompt or its changes.
+The top of the panel is for the page you're on. In Sessions `m` picks the model, `v`
+starts [voice dictation](composer.md#dictation), `r` reviews changes and `y` forks. In a
+shell `a` opens a tab and `f` searches the output.
+
+**With [extensions](sessions.md#work-side-by-side) added,** `s`, `t` and `k` go to
+Sessions, Terminal and the Board (**k**anban), and `w` then the same letter opens one
+alongside. On the Board `a` adds a task and `r` opens the selected card's start prompt or its
+changes. Until you add one, its keys, shortcuts and settings stay out of the way.
 
 A key you hold for a normal shortcut is never affected: `⌃C`, `⌃`-click and
-`⌃→` all work as before. While the panel is open, `Esc` closes it, Delete goes back a step, and the
-arrow keys and Return pick a row. Keys that resize a pane or step through tabs, pages and
-projects can be pressed again straight away without another tap.
+`⌃→` all work as before, even if you let go of `⌃` a moment before pressing the letter. While the panel is open, `Esc` closes it, Delete goes back a step, and the
+arrow keys and Return pick a row. Keys that resize a pane or step through prompts, sub-agents,
+tabs and projects can be pressed again straight away without another tap.
 
 `⌘;` and the `⌃` button in the title bar open the same panel. In **Settings > Keyboard
 Shortcuts > Quick Keys** you can tap `⌘`, `⌥` or `⇧` instead, change any key, show the
 panel sooner or later, and hide the hints.
 
-While the panel is open, the buttons it can press show their letters too: the three surfaces,
-**New Conversation**, **Conductor** and the sidebar's list.
+The `⌃` button lights up as soon as you tap. While the panel is open, the buttons it can
+press show their letters too: **New Conversation**, **Conductor**, the sidebar's list, the
+model, attachments, the microphone, sub-agents and, after `i`, the side panel's tabs.
 
 **Add your own.** Anything you bind with [`/bind`](../keybindings.md) appears under `x`: after
 `/bind f /worktree finish`, `⌃` `x` `f` finishes the current session's worktree.
+
+## Click by letter
+
+Tap `⌃` and press `f` in a session, and everything a click would act on in the conversation
+gets a letter: folded work, tool calls, diffs, links, file references and pictures. Press the
+letter to click it. The up and down arrows scroll and put letters on what comes up, and `Esc`
+cancels.
 
 ## Jump to a session
 
@@ -66,8 +82,8 @@ are left and `Esc` clears it.
 
 ## Global shortcuts
 
-Settings › Keyboard Shortcuts › Global lets you give Sessions, Board,
-and Terminal each a shortcut that works from any app. Press it and Pcode comes to the
+Settings › Keyboard Shortcuts › Global lets you give Sessions, and Board or
+Terminal once added, each a shortcut that works from any app. Press it and Pcode comes to the
 front on that surface. None of those are set by default. Each needs two of `⌘`, `⌥` and
 `⌃`, so it can't take over a standard key like `⌘C`. A global shortcut beats the
 same keys in every other app; Settings warns you if macOS refuses one because
@@ -109,11 +125,12 @@ first use of the gesture.
 | `⌥⌘S` | Toggle sidebar auto-hide |
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
-| `⌥⌘1` / `⌥⌘2` | Open inspector to **Files** or **Activity** |
+| `⌥⌘1` / `⌥⌘2` / `⌥⌘3` | Show or hide **Files**, **Activity** or, while the agent has some open, **Apps** |
+| `⌥⌘[` / `⌥⌘]` | Previous / next sub-agent, including Main |
 | `⌥⌘L` | Show or hide the session's [browser](browser.md) |
 | `⌃⌥Tab` | Return to the previous Space (Control-Option-Tab) |
-| `⌃⌘1`, `⌃⌘3`, `⌃⌘4` | Switch surfaces: Sessions, Board, or Terminal |
-| `⌃⌥⌘1`, `⌃⌥⌘3`, `⌃⌥⌘4` | Split with Sessions, Board, or Terminal |
+| `⌃⌘1`, `⌃⌘3`, `⌃⌘4` | Switch pages: Sessions, Board, or Terminal (once added) |
+| `⌃⌥⌘1`, `⌃⌥⌘3`, `⌃⌥⌘4` | Split with Sessions, Board, or Terminal (once added) |
 | `⌃⌘[` / `⌃⌘]` | Focus the pane to the left / right |
 | `⌃⌥⌘[` / `⌃⌥⌘]` | Move the focused session left / right in a session split |
 | `⌃⌥⌘R` | Rotate a session split: every session moves one place right |

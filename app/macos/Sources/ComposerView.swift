@@ -700,12 +700,18 @@ struct NativeSessionPaneContent: View {
         return .session
     }
 
+    /// The window whose Quick Keys press this composer's controls: only the selected session's.
+    private var quickKeysWorkspace: Workspace? {
+        guard interactive, !session.isConductor, let workspace, workspace.selectedPane === pane else { return nil }
+        return workspace
+    }
+
     /// The attachment menu.
     @ViewBuilder
     private func leadingControls(inlineAgents: Bool) -> some View {
         if interactive {
             HStack(spacing: 0) {
-                messageMenu
+                messageMenu.quickCornerBadge(.app(.insertFile), in: quickKeysWorkspace)
                 if inlineAgents {
                     ComposerAgentsButton(
                         pane: pane, session: session, agentsStore: pane.agentsStore, interactive: true,
@@ -724,6 +730,7 @@ struct NativeSessionPaneContent: View {
             }
             if showsMic {
                 DictationMicButton(session: session, scale: controlScale, interactive: interactive)
+                    .quickCornerBadge(.app(.dictate), in: quickKeysWorkspace)
             }
             actionButton
         }
@@ -823,12 +830,13 @@ struct NativeSessionPaneContent: View {
             }
         }
         if let modelControls {
-            modelControls.layoutPriority(1)
+            modelControls.quickCornerBadge(.app(.modelPicker), in: quickKeysWorkspace).layoutPriority(1)
         }
         if !session.isConductor {
             ComposerAgentsButton(
                 pane: pane, session: session, agentsStore: pane.agentsStore, interactive: interactive,
                 canSwitchAgents: canSwitchAgents, accent: theme.accent, isDark: theme.isDark, workspace: workspace)
+                .quickCornerBadge(.app(.nextAgent), in: pane.agentsStore.agents.isEmpty ? nil : quickKeysWorkspace)
             if !hasTitleControls {
                 StripDensityReader { sandboxButton(iconOnly: !$0.showsLabels) }
             }

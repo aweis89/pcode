@@ -84,6 +84,8 @@ struct QuickState: Equatable {
     var repeating = false
     /// Letters are on the sidebar's rows and the next one opens a row.
     var jumping = false
+    /// Letters are on what can be clicked in the transcript.
+    var clicking = false
     /// Bumped on a key that does nothing here, which shakes the panel.
     var misses = 0
 }
@@ -104,16 +106,24 @@ final class QuickKeys: ObservableObject {
     /// The letters on the sidebar's rows.
     let jump = QuickJump()
 
+    /// The letters in the transcript.
+    @Published private(set) var click = QuickClick()
+
     /// How long a repeatable command waits for its next press.
     static let repeatWindow: TimeInterval = 0.9
 
     private let store: QuickKeysStore
     private var tap: ModifierTap
+    /// Shorter while holding the same key starts something sooner; whoever does that sets it.
+    var longestTap = ModifierTap.longestTap
     private var monitor: Any?
     private var observers: [NSObjectProtocol] = []
     private var subscriptions: Set<AnyCancellable> = []
     private var showTimer: DispatchWorkItem?
     private var repeatTimer: DispatchWorkItem?
+    private var clickTimer: Timer?
+    /// When the tap that began this ended, for telling a letter that only just missed it.
+    private var tappedAt: TimeInterval?
     /// When a click last put the panel away: the title bar button's own press does.
     private var dismissedByClickAt: TimeInterval = -1
     /// Keys taken here, whose key-up and repeats must not reach the app either.
@@ -135,7 +145,11 @@ final class QuickKeys: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [
             .keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
         ]) { event in
-            MainActor.assumeIsolated { QuickKeys.shared.intercept(event) ? nil : event }
+            MainActor.assumeIsolated {
+                let keys = QuickKeys.shared
+                if let chord = keys.lateChord(event) { return chord }
+                return keys.intercept(event) ? nil : event
+            }
         }
         for name in [NSWindow.didResignKeyNotification, NSApplication.didResignActiveNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
@@ -151,6 +165,29 @@ final class QuickKeys: ObservableObject {
         }
     }
 
+    /// Typing ⌃C fast, the ⌃ can come up just before the C goes down. Nobody taps, lets go and
+    /// reaches for another key this fast, so it was the shortcut.
+    static let rollover: TimeInterval = 0.035
+
+    func tapEnded(at time: TimeInterval) { tappedAt = state == nil ? nil : time }
+
+    /// `event` as the shortcut it was meant to be, once Quick Keys has stepped aside for it.
+    func lateChord(_ event: NSEvent) -> NSEvent? {
+        guard event.type == .keyDown, !event.isARepeat, let tappedAt, let current = state, current.path.isEmpty,
+              event.timestamp - tappedAt < Self.rollover,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+              case .character? = Self.key(of: event) else { return nil }
+        let flags = event.modifierFlags.union(store.trigger.flag)
+        guard let chord = NSEvent.keyEvent(
+            with: .keyDown, location: event.locationInWindow, modifierFlags: flags, timestamp: event.timestamp,
+            windowNumber: event.windowNumber, context: nil,
+            characters: event.characters(byApplyingModifiers: store.trigger.flag) ?? "",
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "", isARepeat: false,
+            keyCode: event.keyCode) else { return nil }
+        end()
+        return chord
+    }
+
     // MARK: Events
 
     /// Handles `event`; true means nothing else should see it. `target` names the window
@@ -159,11 +196,14 @@ final class QuickKeys: ObservableObject {
         let window = target ?? event.window ?? NSApp.keyWindow
         switch event.type {
         case .flagsChanged:
-            let held = tap.flagsChanged(keyCode: event.keyCode, flags: event.modifierFlags, at: event.timestamp)
+            let held = tap.flagsChanged(
+                keyCode: event.keyCode, flags: event.modifierFlags, at: event.timestamp,
+                longest: longestTap)
             // macOS keeps some shortcuts to itself (⌃→ switches desktops), so the app sees
             // only the modifier. Ask the system whether a key went down in the meantime.
             if let held, target != nil || !Self.keyPressed(within: held) {
                 trigger(in: QuickKeys.workspace(for: window))
+                tapEnded(at: event.timestamp)
             }
             return false
         case .keyDown:
@@ -175,6 +215,8 @@ final class QuickKeys: ObservableObject {
             // A flick coasts on after the fingers lift; that isn't scrolling with the key held.
             if event.momentumPhase.isEmpty { tap.cancel() }
             if state?.jumping == true { jump.scrolled(by: event) }
+            // The letters would be left behind; ⌃ f again letters what is there now.
+            if state?.clicking == true { end() }
             return false
         default:
             tap.cancel()
@@ -207,7 +249,7 @@ final class QuickKeys: ObservableObject {
     private func keyDown(_ event: NSEvent, window: NSWindow?) -> Bool {
         if event.isARepeat {
             // Held arrows keep paging; a held letter must not pick a second row.
-            let paging = state?.jumping == true && [125, 126].contains(event.keyCode)
+            let paging = (state?.jumping == true || state?.clicking == true) && [125, 126].contains(event.keyCode)
             if swallowed.contains(event.keyCode), state?.repeating != true, !paging { return true }
         } else {
             swallowed.remove(event.keyCode)
@@ -267,7 +309,8 @@ final class QuickKeys: ObservableObject {
     /// the last session; deeper in, or after a wrong key, it starts over.
     func trigger(in target: Workspace?) {
         guard let target, target.canStartQuickKeys else { return end() }
-        if let state, workspace === target, state.path.isEmpty, state.misses == 0, !state.repeating, !state.jumping {
+        if let state, workspace === target, state.path.isEmpty, state.misses == 0, !state.repeating, !state.jumping,
+           !state.clicking {
             end()
             perform(.quick(.lastSession), in: target)
         } else {
@@ -297,8 +340,12 @@ final class QuickKeys: ObservableObject {
     func end() {
         showTimer?.cancel()
         repeatTimer?.cancel()
+        clickTimer?.invalidate()
         showTimer = nil
         repeatTimer = nil
+        clickTimer = nil
+        tappedAt = nil
+        if !click.isEmpty { click = QuickClick() }
         let jumped = state?.jumping == true ? workspace : nil
         jump.end()
         if state != nil { state = nil }
@@ -350,6 +397,53 @@ final class QuickKeys: ObservableObject {
         state?.misses += 1
     }
 
+    /// Put a letter on everything in the transcript a click would act on.
+    /// After `paging`, a page of plain prose may have none, and the next one some again.
+    func startClicking(in target: Workspace, paging: Bool = false) {
+        end()
+        let found = QuickClick(in: target.window)
+        guard paging || !found.isEmpty else { return NSSound.beep() }
+        workspace = target
+        click = found
+        state = QuickState(surface: target.quickSurface, clicking: true)
+        found.announce(in: target.window)
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.followClicks() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        clickTimer = timer
+    }
+
+    private func followClicks() {
+        guard state?.clicking == true else { return }
+        var next = click
+        next.follow()
+        if next.tags != click.tags { click = next }
+    }
+
+    private func pressClick(_ key: Key, in workspace: Workspace) {
+        switch key {
+        case .escape: return end()
+        case .delete:
+            if !click.delete() { begin(in: workspace, immediately: true) }
+            return
+        case .up, .down:
+            if workspace.quickTranscript?.page(down: key == .down) == true {
+                return startClicking(in: workspace, paging: true)
+            }
+        case .character(let character):
+            switch click.press(character) {
+            case .waiting: return
+            case .open(let open):
+                end()
+                return open()
+            case .miss: break
+            }
+        case .left, .right, .enter, .other: break
+        }
+        state?.misses += 1
+    }
+
     /// A plain key while listening. False hands it to the app after all.
     func press(_ key: Key) -> Bool {
         guard let current = state, let workspace else { return false }
@@ -366,6 +460,10 @@ final class QuickKeys: ObservableObject {
         }
         if current.jumping {
             pressJump(key, in: workspace)
+            return true
+        }
+        if current.clicking {
+            pressClick(key, in: workspace)
             return true
         }
         let menu = workspace.quickMenu(after: current.path, surface: current.surface, map: store.map)

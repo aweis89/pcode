@@ -8,6 +8,8 @@ struct ShortcutsSettingsPane: View {
 
     @ObservedObject private var store = ShortcutStore.shared
     @ObservedObject private var globals = GlobalHotkeys.shared
+    /// Adding or removing one changes which shortcuts there are.
+    @ObservedObject private var extensions = ExtensionStore.shared
     /// The recorder that is listening, if any.
     @State private var recording: Recorder?
     @State private var filter = Filter.all
@@ -103,11 +105,11 @@ struct ShortcutsSettingsPane: View {
     }
 
     private var visibleGlobals: [GlobalAction] {
-        filter == .conflicts ? warnings.flaggedGlobals : GlobalAction.allCases
+        filter == .conflicts ? warnings.flaggedGlobals : GlobalAction.allCases.filter(\.isOffered)
     }
 
     private var visibleActions: [ShortcutAction] {
-        filter == .conflicts ? warnings.flaggedActions : ShortcutAction.allCases
+        filter == .conflicts ? warnings.flaggedActions : ShortcutAction.allCases.filter(\.isOffered)
     }
 
     /// Shown in place of the rows when the Conflicts filter has nothing to list.
@@ -235,7 +237,7 @@ struct ShortcutWarnings {
         }
         // The matching Show action does the same thing, so sharing its keys is fine.
         let actions = ShortcutAction.allCases.filter {
-            $0 != global.inAppAction && store.shortcut(for: $0) == hotkey.shortcut
+            $0.isOffered && $0 != global.inAppAction && store.shortcut(for: $0) == hotkey.shortcut
         }
         if !actions.isEmpty {
             return "Replaces " + actions.map(\.title).joined(separator: ", ") + " in Pcode"
@@ -247,13 +249,13 @@ struct ShortcutWarnings {
     }
 
     func warning(for action: ShortcutAction) -> String? {
-        let clashes = store.conflicts(for: action)
+        let clashes = store.conflicts(for: action).filter(\.isOffered)
         if !clashes.isEmpty {
             return "Also used by " + clashes.map(\.title).joined(separator: ", ")
         }
         guard let shortcut = store.shortcut(for: action) else { return nil }
         if let global = GlobalAction.allCases.first(where: {
-            $0.inAppAction != action && globals.hotkey(for: $0)?.shortcut == shortcut
+            $0.isOffered && $0.inAppAction != action && globals.hotkey(for: $0)?.shortcut == shortcut
         }) {
             return "Taken by the global \(global.title) shortcut"
         }
@@ -264,11 +266,11 @@ struct ShortcutWarnings {
     }
 
     var flaggedGlobals: [GlobalAction] {
-        includesGlobals ? GlobalAction.allCases.filter { warning(for: $0) != nil } : []
+        includesGlobals ? GlobalAction.allCases.filter { $0.isOffered && warning(for: $0) != nil } : []
     }
 
     var flaggedActions: [ShortcutAction] {
-        ShortcutAction.allCases.filter { warning(for: $0) != nil }
+        ShortcutAction.allCases.filter { $0.isOffered && warning(for: $0) != nil }
     }
 
     var count: Int { flaggedGlobals.count + flaggedActions.count }

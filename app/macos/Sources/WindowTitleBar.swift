@@ -1299,6 +1299,7 @@ private struct ActiveSessionTitleContent: View {
         return HStack(spacing: 6) {
             if placement == .titleBar {
                 ModelEffortControls(pane: pane, session: session)
+                    .quickCornerBadge(.app(.modelPicker), in: workspace)
                     .layoutPriority(1)
             }
             SessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer, showsSide: placement.showsSideInTitleBar(hasTitleControls: true))

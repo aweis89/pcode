@@ -258,6 +258,8 @@ extension Workspace {
             let partner = spaceLayout.reopen(
                 boardEnabled: TaskBoardVisibility.shared.enabled,
                 fallback: tabs().first { $0 != .sessions } ?? .terminal)
+            // With no extension added there is no page to put beside Sessions.
+            guard tabs().contains(partner) else { return NSSound.beep() }
             splitWith(partner, onLeft: spaceLayout.reopenOnLeft)
         }
     }

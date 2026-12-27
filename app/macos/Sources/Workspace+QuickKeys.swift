@@ -51,9 +51,10 @@ extension Workspace {
         menu.subject = card?.title
         menu.local = items(after: path, in: .surface(surface), map: map, card: card)
         let shared = items(after: path, in: .workspace, map: map, card: nil)
-        // The four surfaces lead, whether that means show or open alongside.
-        menu.surfaces = shared.filter { Self.isSurface($0, alongside: path == "w") }
-        menu.shared = shared.filter { !Self.isSurface($0, alongside: path == "w") }
+        // With pages to switch between they lead, whether that means show or open alongside.
+        let pages = shared.filter { Self.isSurface($0, alongside: path == "w") }
+        menu.surfaces = pages.count > 1 ? pages : []
+        menu.shared = pages.count > 1 ? shared.filter { !pages.contains($0) } : shared
         switch path {
         case "":
             menu.shared.insert(.init(key: "/", title: "Search everything", target: .search), at: min(2, menu.shared.count))
@@ -84,6 +85,7 @@ extension Workspace {
         after path: String, in scope: QuickScope, map: QuickKeyMap, card: BoardCard?
     ) -> [QuickItem] {
         let commands = map.bindings(after: path, in: scope).compactMap { binding -> QuickItem? in
+            guard offers(binding.command) else { return nil }
             let enabled = canPerformQuick(binding.command, card: card)
             // Dimmed says "not right now"; with nothing split there is nothing to learn from
             // a list of pane keys, so those wait until they mean something.
@@ -98,6 +100,17 @@ extension Workspace {
             return QuickItem(key: String(group.keys.suffix(1)), title: group.title, target: .group(group.keys))
         }
         return commands + groups
+    }
+
+    /// A page is only offered once its extension is added or it is open, and Sessions once
+    /// there is somewhere to come back from.
+    private func offers(_ command: QuickCommand) -> Bool {
+        guard case .app(let action) = command else { return true }
+        switch action {
+        case .showSessions: return tabs().count > 1 || quickSurface != .sessions
+        case .splitSessions: return tabs().count > 1
+        default: return action.pageExtension == nil || canPerform(action)
+        }
     }
 
     /// The binding's title, or a truer one for the state it would act on.
@@ -160,7 +173,9 @@ extension Workspace {
         case .equalPanes, .widerPane, .narrowerPane: return spaceLayout.isSplit
         case .nextWindow: return Self.quickWindows.count > 1
         case .previousSpace: return spaceStore.spaces.count > 1
-        case .sideChat: return selectedPane != nil
+        case .sideChat, .clickByLetter, .previousPrompt, .nextPrompt, .foldWork: return selectedPane != nil
+        case .mainAgent: return selectedPane?.switchableAgents.isVisible == true
+        case .nextQuestion: return !questionRows.isEmpty
         case .closeTerminalTab, .findInTerminal: return shells > 0
         case .nextTerminalTab, .previousTerminalTab: return shells > 1
         case .boardRun: return card.map(canRunBoardCard) ?? false
@@ -227,6 +242,12 @@ extension Workspace {
         case .previousSpace: switchToPreviousSpace()
 
         case .sideChat: selectedPane?.composer.toggleBtw()
+        case .nextQuestion: selectNextQuestion()
+        case .clickByLetter: QuickKeys.shared.startClicking(in: self)
+        case .previousPrompt: stepPrompt(-1)
+        case .nextPrompt: stepPrompt(1)
+        case .foldWork: if quickTranscript?.toggleWorkInView() != true { NSSound.beep() }
+        case .mainAgent: selectedPane?.showActiveAgent(ActiveAgents.mainID)
 
         case .newTerminalTab:
             newTerminalTab()
@@ -298,6 +319,39 @@ extension Workspace {
         case .status, .project, .none: return sidebarList.rows
         }
         return sidebarList.flatSections().filter { $0.kind != skipped }.flatMap { $0.entries.map(\.row) }
+    }
+
+    /// Sessions waiting for an answer or an approval.
+    private var questionRows: [SidebarRow] {
+        let facts = rowFacts
+        return sidebarList.rows.filter { facts.activity(for: $0) == .waiting }
+    }
+
+    private func selectNextQuestion() {
+        let waiting = questionRows
+        guard let key = Unread.neighbour(
+            in: sidebarList.rows.map(\.key), unread: Set(waiting.map(\.key)),
+            current: sidebarList.selectedRowKey, forward: true),
+            let row = waiting.first(where: { $0.key == key }) else { return NSSound.beep() }
+        choose(row)
+    }
+
+    /// The transcript the session keys act on: the selected session's, or the worker's or side
+    /// thread's lying over it.
+    var quickTranscript: TranscriptDocumentView? {
+        guard let content = window?.contentView else { return nil }
+        let shown = TranscriptDocumentView.reachable(in: content)
+        let own = selectedPane?.transcriptScrollView?.transcriptDocumentView
+        if let own, shown.contains(where: { $0 === own }) { return own }
+        // Side by side, the one in the column that has the keyboard.
+        guard let place = own?.enclosingScrollView.map({ $0.convert($0.bounds, to: nil) }) else { return shown.first }
+        return shown.first { view in
+            view.enclosingScrollView.map { $0.convert($0.bounds, to: nil).intersects(place) } == true
+        }
+    }
+
+    private func stepPrompt(_ offset: Int) {
+        if quickTranscript?.stepPrompt(offset) != true { NSSound.beep() }
     }
 
     private func stepSession(_ offset: Int) {

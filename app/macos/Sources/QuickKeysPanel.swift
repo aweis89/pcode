@@ -55,6 +55,9 @@ struct QuickKeysOverlay: View {
                 if let state, state.visible, state.path.isEmpty {
                     QuickEditorTags(tags: keys.editors.tags).transition(.opacity)
                 }
+                if let state, state.clicking {
+                    QuickClickTags(tags: keys.click.tags, typed: keys.click.typed)
+                }
                 if let state, state.visible {
                     QuickKeysPanel(
                         state: state, menu: menu(state), store: store, workspace: workspace,
@@ -73,6 +76,13 @@ struct QuickKeysOverlay: View {
                         .modifier(QuickShake(phase: reduceMotion ? 0 : CGFloat(state.misses)))
                         .animation(reduceMotion ? nil : .linear(duration: 0.28), value: state.misses)
                         .padding(.top, top)
+                        .transition(.opacity)
+                } else if let state, state.clicking {
+                    // Just above the composer, where it covers the fewest letters.
+                    QuickHintPill(hints: [("A–Z", "Click"), ("↑↓", "Scroll"), ("esc", "Cancel")])
+                        .modifier(QuickShake(phase: reduceMotion ? 0 : CGFloat(state.misses)))
+                        .animation(reduceMotion ? nil : .linear(duration: 0.28), value: state.misses)
+                        .padding(.top, max(56, proxy.size.height - 150))
                         .transition(.opacity)
                 }
             }
@@ -202,7 +212,7 @@ private struct QuickKeysPanel: View {
     }
 
     private var subtitle: String? {
-        if alongside {
+        if alongside, !menu.surfaces.isEmpty {
             return "Open beside \(workspace.spaceLayout.focused.rawValue.capitalized)"
                 + (workspace.spaceLayout.isSplit ? ", or arrange what's here" : "")
         }
@@ -451,7 +461,9 @@ struct QuickBadge: View {
     private var key: String? {
         guard let state = keys.state, state.visible, keys.workspace.map(ObjectIdentifier.init) == workspaceID,
               let wanted = state.path == "w" ? alongside : command else { return nil }
-        return store.map.bindings(after: state.path, in: .workspace).first { $0.command == wanted }
+        return [QuickScope.workspace, .surface(state.surface)].lazy
+            .flatMap { store.map.bindings(after: state.path, in: $0) }
+            .first { $0.command == wanted }
             .map { String(store.map.keys(for: $0).suffix(1)) }
     }
 
@@ -484,6 +496,16 @@ extension View {
                 .alignmentGuide(.trailing) { $0[.leading] - 7 }
         }
     }
+
+    /// Put `command`'s key on the corner of a control with others close beside it. No workspace
+    /// for a control the key wouldn't press, such as another column's.
+    func quickCornerBadge(_ command: QuickCommand, in workspace: Workspace?) -> some View {
+        overlay(alignment: .topTrailing) {
+            if let workspace {
+                QuickBadge(workspace: workspace, command: command).fixedSize().offset(x: 3, y: -5)
+            }
+        }
+    }
 }
 
 /// The title bar's way in: the trigger itself, so seeing the button teaches the key.
@@ -492,6 +514,10 @@ struct QuickKeysButton: View {
     let workspace: Workspace
     @ObservedObject private var store = QuickKeysStore.shared
     @ObservedObject private var shortcuts = ShortcutStore.shared
+    @ObservedObject private var keys = QuickKeys.shared
+
+    /// Lit from the tap itself, before the panel: the next letter is already taken.
+    private var listening: Bool { keys.state != nil && keys.workspace === workspace }
 
     private var help: String {
         let ways = [
@@ -507,13 +533,13 @@ struct QuickKeysButton: View {
                 if store.trigger == .off {
                     Image(systemName: "keyboard").font(ChromeStyle.titleBarIconFont)
                 } else {
-                    QuickKeycap(key: store.trigger.symbol, size: .small)
+                    QuickKeycap(key: store.trigger.symbol, size: .small, highlighted: listening)
                 }
             }
             .frame(width: WindowTitleBarMetrics.toggleWidth, height: ChromeStyle.titleBarControlHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(TitleBarButtonStyle(active: false))
+        .buttonStyle(TitleBarButtonStyle(active: listening))
         .help(help)
         .accessibilityLabel("Quick Keys")
     }

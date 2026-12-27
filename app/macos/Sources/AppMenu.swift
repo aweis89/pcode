@@ -43,6 +43,9 @@ final class TerminalMenu: NSObject, NSMenuItemValidation {
                 item.state = .off
                 return false
             }
+            let offered = workspace.canPerform(.showTerminal)
+            item.isHidden = !offered
+            guard offered else { return false }
             if item.action == #selector(splitTerminal(_:)) {
                 let validation = Self.splitTerminalValidation(for: workspace.spaceLayout)
                 item.state = validation.state
