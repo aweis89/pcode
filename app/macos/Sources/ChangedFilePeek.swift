@@ -8,8 +8,8 @@ import SwiftUI
 enum ChangedFilePlacement {
     enum Side: Equatable { case right, left, below, above }
 
-    /// Room for about 70 columns: the right side is taken without looking further.
-    static let comfortableWidth: CGFloat = 640
+    /// Room for about 60 columns: the right side is taken without looking further.
+    static let comfortableWidth: CGFloat = 560
     /// Narrower than this beside the list, the diff goes under or over it instead.
     static let minimumWidth: CGFloat = 340
     static let gap = FloatingCard.gap
@@ -22,11 +22,12 @@ enum ChangedFilePlacement {
         return list.minY - bounds.minY >= bounds.maxY - list.maxY ? .below : .above
     }
 
-    /// The most room a diff can take on `side` without covering the list.
+    /// The most room a diff can take on `side` without covering the list, or growing up past
+    /// its top when beside it.
     static func room(on side: Side, list: CGRect, bounds: CGRect) -> CGSize {
         switch side {
-        case .right: CGSize(width: bounds.maxX - list.maxX - gap, height: bounds.height)
-        case .left: CGSize(width: list.minX - gap - bounds.minX, height: bounds.height)
+        case .right: CGSize(width: bounds.maxX - list.maxX - gap, height: list.maxY - bounds.minY)
+        case .left: CGSize(width: list.minX - gap - bounds.minX, height: list.maxY - bounds.minY)
         case .below: CGSize(width: bounds.width, height: list.minY - gap - bounds.minY)
         case .above: CGSize(width: bounds.width, height: bounds.maxY - list.maxY - gap)
         }
@@ -191,9 +192,6 @@ final class ChangedFilePeek: ObservableObject {
     static let refreshInterval: TimeInterval = 0.5
     private(set) var panel: ChangedFilePanel?
     private var side = ChangedFilePlacement.Side.right
-    /// The widest diff shown while the card has been up: it grows for a file but doesn't
-    /// shrink back, so going down the list doesn't make its edge jump.
-    private var width: CGFloat = 0
     /// Replaced in tests.
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
 
@@ -327,12 +325,14 @@ final class ChangedFilePeek: ObservableObject {
 
     private func show(_ diff: FileDiff, beside list: FloatingPanel, isUpdate: Bool = false) -> Bool {
         guard let theme, let anchor, let screen = list.screen ?? NSScreen.main else { return false }
-        let bounds = screen.visibleFrame.insetBy(dx: FloatingCard.screenMargin, dy: FloatingCard.screenMargin)
+        // Inside the app's window: a glance at a file has no business over other apps.
+        let window = list.parent?.frame ?? screen.visibleFrame
+        let bounds = window.intersection(screen.visibleFrame)
+            .insetBy(dx: FloatingCard.screenMargin, dy: FloatingCard.screenMargin)
         let card = list.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)
         let wasShown = panel?.shownFrame != nil
         if !wasShown {
             side = ChangedFilePlacement.side(list: card, bounds: bounds)
-            width = 0
         }
         let panel = panel ?? ChangedFilePanel()
         self.panel = panel
@@ -342,9 +342,9 @@ final class ChangedFilePeek: ObservableObject {
         listFrame = list.frame
         rowsOffset = Self.rowsOffset(of: anchor, in: list)
         let size = panel.peek.configure(
-            diff: diff, keepsScroll: isUpdate, minWidth: width, maxWidth: room.width, maxHeight: room.height,
+            diff: diff, keepsScroll: isUpdate, maxWidth: room.width,
+            maxHeight: min(room.height, RowPeekView.maxDiffHeight(in: bounds.height)),
             typography: Typography.shared.snapshot, theme: theme)
-        width = size.width
         panel.show(
             ChangedFilePlacement.frame(size: size, side: side, list: card, bounds: bounds), over: list, fades: !wasShown, isUpdate: isUpdate)
         return true
