@@ -19,6 +19,7 @@ from pcode.outside.readers import (
     LABELS,
     OutsideError,
     claude_answer,
+    claude_opens_in,
     newer_turns,
     session_file,
 )
@@ -121,7 +122,7 @@ class OutsideSessions:
             last, branched = await self._add(turns, label, shared["node"])
             saved = self.saved
             saved.info.outside = link(
-                shared["tool"], shared["id"], turns[-1].key, last, imported=shared["imported"]
+                shared["tool"], shared["id"], turns[-1].key, last, shared["source"]
             )
             saved.save_info()
         controller.branch_changed()
@@ -144,7 +145,12 @@ class OutsideSessions:
             raise ValueError(runtime.recovery_blocked)
         session, tip = runtime.session, runtime.tree.active
         history = await session.history_at(after)
-        last = await write_turns(session, turns, label=label, parent=after, history=history)
+        try:
+            last = await write_turns(session, turns, label=label, parent=after, history=history)
+        except BaseException:
+            # What was written stays as a branch; the conversation goes on from where it was.
+            await runtime.navigate(tip)
+            raise
         runtime.turns += len(turns)
         session.info.turns = runtime.turns
         branched = tip != after
@@ -159,15 +165,35 @@ class OutsideSessions:
         self._require_idle("/open-in-claude")
         cwd = str(self.controller.workspace)
         shared = self.link
-        if shared and shared["tool"] == "claude" and shared["node"] == saved.tree.active:
+        if (
+            shared
+            and shared["tool"] == "claude"
+            and shared["node"] == saved.tree.active
+            and await asyncio.to_thread(claude_opens_in, shared["id"], cwd)
+        ):
             identity = shared["id"]  # It has all of this already.
         else:
+            await self._require_caught_up()
             identity = await self._fork_for_claude(cwd)
         # The session is in this process's Claude profile. Pcode.app runs the command in a
         # shell of its own, which may be set to another, or set to one when this has none.
         profile = os.environ.get("CLAUDE_CONFIG_DIR")
         setting = f"CLAUDE_CONFIG_DIR={shlex.quote(profile)}" if profile else "-u CLAUDE_CONFIG_DIR"
         return {"command": f"env {setting} claude --resume {identity}", "directory": cwd}
+
+    async def _require_caught_up(self) -> None:
+        """Refuse to share with a new session while the last one has turns not yet here."""
+        if (shared := self.link) is None:
+            return
+        try:
+            turns = await self._newer()
+        except OutsideError:
+            return  # Gone or rewound: there is nothing left to bring over.
+        if turns:
+            raise ValueError(
+                f"{turn_count(len(turns))} in {LABELS[shared['tool']]} would be left behind. "
+                "/catch-up first, then try again."
+            )
 
     async def _fork_for_claude(self, cwd: str) -> str:
         """A Claude Code session of its own holding this conversation; its ID."""
@@ -184,7 +210,7 @@ class OutsideSessions:
         if answer is None:
             raise ValueError(
                 "Claude Code can only open a conversation whose last answer came from a "
-                "claude: model. Switch with /model, send one message, then try again."
+                "claude: model in this folder. Send one message on one, then try again."
             )
         source, upto = answer
         title = saved.info.name or saved.info.title
@@ -197,7 +223,9 @@ class OutsideSessions:
             identity, seen = await asyncio.to_thread(fork)
         except (OSError, ValueError, IndexError) as error:
             raise ValueError(f"Could not prepare the session for Claude Code: {error}") from error
-        saved.info.outside = link("claude", identity, seen, node, imported=False)
+        saved.info.outside = link(
+            "claude", identity, seen, node, (self.link or {}).get("source", "")
+        )
         saved.save_info()
         return identity
 

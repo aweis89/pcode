@@ -36,6 +36,10 @@ class Call:
     # Whether `name` is one of pcode's tools (see `translated`).
     known: bool = False
 
+    @property
+    def answered(self) -> bool:
+        return self.output != NO_RESULT
+
 
 @dataclass
 class Turn:
@@ -125,12 +129,14 @@ def translated(name: str, args: dict, identity: str) -> Call:
     """
     # pcode's own tools, in a session that went from here to Claude Code and back.
     if name.startswith("mcp__pcode__"):
-        return Call(name.removeprefix("mcp__pcode__"), args, identity, known=True)
-    if name in _TOOLS:
+        ours, kept = name.removeprefix("mcp__pcode__"), args
+    elif name in _TOOLS:
         ours, names = _TOOLS[name]
         kept = {names[key]: value for key, value in args.items() if key in names}
-        if all(isinstance(kept.get(key), str) for key in _REQUIRED.get(ours, ())):
-            return Call(ours, kept, identity, known=True)
+    else:
+        return Call(name, args, identity)
+    if all(isinstance(kept.get(key), str) for key in _REQUIRED.get(ours, ())):
+        return Call(ours, kept, identity, known=True)
     return Call(name, args, identity)
 
 

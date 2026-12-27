@@ -128,6 +128,38 @@ def test_a_claude_session_rewound_past_the_copy_says_so(claude):
         readers.claude_turns(CLAUDE_ID, seen)
 
 
+def test_a_compacted_claude_session_is_read_whole(claude):
+    seen = claude.last
+    claude.user("Before the compaction")
+    before = claude.said("Done before.")
+    claude.last = None
+    claude.add("system", subtype="compact_boundary", logicalParentUuid=before)
+    claude.user("Summary of it all", isCompactSummary=True)
+    claude.user("After it")
+    claude.said("Done after.")
+    prompts = ["Fix the parser", "Before the compaction", "After it"]
+    assert [turn.prompt for turn in readers.claude_turns(CLAUDE_ID)] == prompts
+    assert [turn.prompt for turn in readers.claude_turns(CLAUDE_ID, seen)] == prompts[1:]
+
+
+def test_a_claude_call_still_running_comes_over_with_its_result(claude):
+    claude.user("Run both")
+    seen = claude.said("Running.")
+    for name in ("a", "b"):
+        claude.assistant(
+            {"type": "tool_use", "id": name, "name": "Bash", "input": {"command": name}}
+        )
+    claude.user([{"type": "tool_result", "tool_use_id": "b", "content": "out b"}])
+    turn = readers.claude_turns(CLAUDE_ID)[-1]
+    assert turn.key == seen and turn.steps == [Say("Running.")]
+    claude.user([{"type": "tool_result", "tool_use_id": "a", "content": "out a"}])
+    (rest,) = readers.claude_turns(CLAUDE_ID, seen)
+    assert [(call.args["command"], call.output) for call in rest.steps] == [
+        ("a", "out a"),
+        ("b", "out b"),
+    ]
+
+
 @pytest.mark.parametrize("identity", ["../../etc/passwd", "*", ""])
 def test_an_id_cannot_name_another_file(claude, identity):
     assert readers.claude_file(identity) is None and readers.codex_file(identity) is None
@@ -187,6 +219,54 @@ def test_codex_sessions_are_listed_and_read(project, tmp_path, compress):
     shell, patch, said = turn.steps
     assert (shell.name, shell.args, shell.output) == ("shell", {"command": "ls"}, "a.py")
     assert not patch.known and said == Say("There is a.py.")
+
+
+def codex_file(home: Path) -> Path:
+    return next((home / "sessions").glob("**/*.jsonl"))
+
+
+def test_codex_keeps_markup_the_user_typed_and_drops_rewound_turns(project, tmp_path):
+    write_codex(tmp_path / "codex", project)
+
+    def said(role, text):
+        content = [{"type": "text", "text": text}]
+        payload = {"type": "message", "role": role, "content": content}
+        return {"type": "response_item", "payload": payload}
+
+    rows = [
+        said("user", "Dropped"),
+        said("assistant", "Never mind"),
+        {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}},
+        said("user", "<div class='x'> why is this broken?"),
+    ]
+    with codex_file(tmp_path / "codex").open("a") as file:
+        file.writelines(json.dumps(row) + "\n" for row in rows)
+    prompts = [turn.prompt for turn in readers.codex_conversation(CODEX_ID).turns]
+    assert prompts == ["List the files", "<div class='x'> why is this broken?"]
+
+
+def test_one_malformed_codex_file_does_not_hide_the_others(project, tmp_path):
+    write_codex(tmp_path / "codex", project)
+    bad = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": 5}}
+    good = codex_file(tmp_path / "codex")
+    good.with_name("rollout-bad.jsonl").write_text(json.dumps(bad) + "\n")
+    assert len(asyncio.run(store.find(project)).sessions) == 1
+
+
+def test_a_turn_copied_midway_goes_on_when_catching_up():
+    def turns(*steps):
+        made = [Turn("One", steps=[Say("1")]), Turn("Two", steps=list(steps))]
+        readers._number(made)
+        return made
+
+    running = Call("shell", {"command": "ls"}, "1", known=True)
+    early = turns(Say("a"), running)
+    assert early[-1].steps == [Say("a")]
+    late = turns(Say("a"), Call("shell", {"command": "ls"}, "1", "out", known=True), Say("b"))
+    (rest,) = readers._after(late, early[-1].key, "Codex")
+    assert [type(step) for step in rest.steps] == [Call, Say]
+    assert readers._after(late, late[-1].key, "Codex") == []
+    assert readers._after(late, "7:abc:1", "Codex") is None
 
 
 @pytest.mark.parametrize("source", ["exec", {"subagent": "review"}])
@@ -254,6 +334,7 @@ def test_a_turn_without_an_answer_still_ends_on_a_response():
 
 def test_a_call_missing_what_pcode_requires_is_not_passed_off_as_pcodes():
     assert not translated("Edit", {"file_path": "/a"}, "1").known
+    assert not translated("mcp__pcode__shell", {}, "1").known
     assert translated("mcp__pcode__shell", {"command": "ls"}, "1") == Call(
         "shell", {"command": "ls"}, "1", known=True
     )
@@ -353,6 +434,45 @@ def test_catching_up_adds_only_what_is_new(claude, project, tmp_path):
     session.close()
 
 
+def test_a_failed_catch_up_leaves_the_conversation_where_it_was(
+    claude, project, tmp_path, monkeypatch
+):
+    session = saved_import(project, tmp_path / "sessions")
+    controller = controller_for(session, project)
+    tip, shared = session.tree.active, dict(session.info.outside)
+    for prompt in ("One", "Two"):
+        claude.user(prompt)
+        claude.said("OK")
+    save = session.store.save_snapshot
+    monkeypatch.setattr(
+        session.store, "save_snapshot", AsyncMock(side_effect=[None, OSError("disk full")])
+    )
+    with pytest.raises(OSError):
+        asyncio.run(controller.outside.catch_up(""))
+    assert session.tree.active == tip and session.info.outside == shared
+    monkeypatch.setattr(session.store, "save_snapshot", save)
+    asyncio.run(controller.outside.catch_up(""))
+    assert len(session.tree.path(session.tree.active)) == 3
+    session.close()
+
+
+def test_opening_again_waits_until_the_last_visit_is_caught_up(claude, project, tmp_path):
+    session = saved_import(project, tmp_path / "sessions")
+    controller = controller_for(session, project)
+    first = session.tree.active
+    asyncio.run(
+        store.write_turns(
+            session, [Turn("Ours", steps=[Say("Yes")])], label="x", parent=first, history=[]
+        )
+    )
+    claude.user("Theirs")
+    claude.said("OK")
+    with pytest.raises(ValueError, match="left behind"):
+        asyncio.run(controller.outside.open_in_claude())
+    assert session.info.outside["id"] == CLAUDE_ID
+    session.close()
+
+
 def test_catching_up_after_both_moved_on_makes_a_branch(claude, project, tmp_path):
     session = saved_import(project, tmp_path / "sessions")
     controller = controller_for(session, project)
@@ -411,6 +531,9 @@ def test_opening_an_untouched_import_reopens_the_original(claude, project, tmp_p
     opened = asyncio.run(controller.outside.open_in_claude())
     home = tmp_path / "claude"
     assert opened["command"] == f"env CLAUDE_CONFIG_DIR={home} claude --resume {CLAUDE_ID}"
+    # The default profile, which has no variable to name it.
+    (tmp_path / ".claude").symlink_to(home)
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     opened = asyncio.run(controller.outside.open_in_claude())
     assert opened["command"] == f"env -u CLAUDE_CONFIG_DIR claude --resume {CLAUDE_ID}"

@@ -143,6 +143,14 @@ def claude_answer(message_id: str, cwd: str) -> tuple[str, str] | None:
     return None
 
 
+def claude_opens_in(identity: str, cwd: str) -> bool:
+    """Whether `claude --resume` run in `cwd` finds this session."""
+    from claude_agent_sdk import project_key_for_directory
+
+    path = claude_file(identity)
+    return path is not None and path.parent.name == project_key_for_directory(cwd)
+
+
 def _claude_entrypoint(path: Path) -> str:
     """What started the session: "cli", "claude-desktop", "sdk-py"…"""
     with path.open(encoding="utf-8", errors="replace") as file:
@@ -207,11 +215,17 @@ def _block_text(content: object) -> str:
     )
 
 
-def _claude_messages(identity: str, path: Path) -> list[dict]:
-    """The session's messages in order, with prompts typed while it was working.
+def _tool_blocks(row: dict, kind: str) -> list[dict]:
+    content = _dict(row.get("message")).get("content")
+    return [b for b in content if _dict(b).get("type") == kind] if isinstance(content, list) else []
 
-    The SDK follows the live branch through rewinds and parallel tool calls. It
-    leaves out a message queued mid-turn, which is an `attachment` row.
+
+def _claude_messages(identity: str, path: Path) -> list[dict]:
+    """The session's messages in order, whole.
+
+    The SDK picks the live branch among rewinds, but stops at a compaction and
+    leaves out a message typed while Claude was working (an `attachment` row).
+    From the message it ends on, this follows the conversation to its start.
     """
     from claude_agent_sdk import get_session_messages
 
@@ -219,39 +233,72 @@ def _claude_messages(identity: str, path: Path) -> list[dict]:
     if not messages:
         return []
     with path.open(encoding="utf-8", errors="replace") as file:
-        by_id = {row["uuid"]: row for row in _json_lines(file) if row.get("uuid")}
-    places = {uuid: place for place, uuid in enumerate(by_id)}
-    chain: set[str] = set()
-    cursor = messages[-1].uuid
-    while cursor and cursor not in chain:
-        chain.add(cursor)
-        cursor = _dict(by_id.get(cursor)).get("parentUuid")
-    rows = [
-        {
-            "uuid": message.uuid,
-            "type": message.type,
-            "content": _dict(message.message).get("content"),
-            "time": _dict(by_id.get(message.uuid)).get("timestamp") or "",
-        }
-        for message in messages
-    ]
-    queued = [
-        {
-            "uuid": uuid,
-            "type": "user",
-            "content": row["attachment"].get("prompt"),
-            "time": row.get("timestamp") or "",
-        }
-        for uuid, row in by_id.items()
-        if uuid in chain
-        and row.get("type") == "attachment"
-        and _dict(row.get("attachment")).get("type") == "queued_command"
-        and row["attachment"].get("commandMode") == "prompt"
-    ]
-    if not queued:
-        return rows
-    last = len(places)
-    return sorted([*rows, *queued], key=lambda row: places.get(row["uuid"], last))
+        rows = {row["uuid"]: row for row in _json_lines(file) if row.get("uuid")}
+    kept = {message.uuid for message in messages}
+    cursor, seen = messages[-1].uuid, set()
+    while cursor and cursor not in seen:
+        seen.add(cursor)
+        row = _dict(rows.get(cursor))
+        # A compaction starts a new chain, and names what came before it here.
+        cursor = row.get("parentUuid") or row.get("logicalParentUuid")
+    kept |= seen
+    # Tools run in parallel are rows beside the chain: the same answer's other calls,
+    # and the results of any of them.
+    answers = {_dict(rows[u].get("message")).get("id") for u in seen if u in rows} - {None}
+    kept |= {u for u, row in rows.items() if _dict(row.get("message")).get("id") in answers}
+    called = {
+        block.get("id") for u in kept if u in rows for block in _tool_blocks(rows[u], "tool_use")
+    }
+    found = []
+    for uuid, row in rows.items():
+        results = {block.get("tool_use_id") for block in _tool_blocks(row, "tool_result")}
+        if row.get("isSidechain") or (uuid not in kept and not results & called):
+            continue
+        attachment = _dict(row.get("attachment"))
+        if row.get("type") in {"user", "assistant"}:
+            # The summary stands for messages that are all still here.
+            if row.get("isMeta") or row.get("isCompactSummary"):
+                continue
+            kind, content = row["type"], _dict(row.get("message")).get("content")
+        elif (
+            attachment.get("type") == "queued_command" and attachment.get("commandMode") == "prompt"
+        ):
+            kind, content = "user", attachment.get("prompt")
+        else:
+            continue
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        blocks = [_dict(block) for block in content] if isinstance(content, list) else []
+        found.append(
+            {"uuid": uuid, "type": kind, "blocks": blocks, "time": str(row.get("timestamp") or "")}
+        )
+    return found
+
+
+def _settled_rows(rows: list[dict]) -> list[dict]:
+    """`rows` up to a call at the end that has no result yet: it is still running.
+
+    What follows then comes over, whole, when catching up.
+    """
+    last = max(
+        (i for i, row in enumerate(rows) if row["type"] == "user" and _claude_text(row["blocks"])),
+        default=0,
+    )
+    while True:
+        done = {block.get("tool_use_id") for row in rows for block in row["blocks"]}
+        place = next(
+            (
+                i
+                for i, row in enumerate(rows[last:], last)
+                if any(
+                    b.get("type") == "tool_use" and b.get("id") not in done for b in row["blocks"]
+                )
+            ),
+            None,
+        )
+        if place is None:
+            return rows
+        rows = rows[:place]
 
 
 def claude_turns(identity: str, after: str = "") -> list[Turn]:
@@ -270,16 +317,14 @@ def claude_turns(identity: str, after: str = "") -> list[Turn]:
         if place is None:
             raise OutsideError(
                 "The Claude Code session was rewound past what pcode copied. "
-                "Import it again to get it as it is now."
+                f"For a fresh copy, run `pcode import claude:{identity}` in a terminal."
             )
         rows = rows[place + 1 :]
+    rows = _settled_rows(rows)
     turns: list[Turn] = []
     calls: dict[str, Call] = {}
     for row in rows:
-        content = row["content"]
-        if isinstance(content, str):
-            content = [{"type": "text", "text": content}]
-        blocks = [_dict(block) for block in content or []]
+        blocks = row["blocks"]
         if row["type"] == "user":
             for block in blocks:
                 if block.get("type") != "tool_result":
@@ -294,10 +339,7 @@ def claude_turns(identity: str, after: str = "") -> list[Turn]:
                 if not after:
                     continue  # An answer to something that is not in the file.
                 turns.append(Turn("(The last turn went on in Claude Code.)", time=row["time"]))
-            for block in (
-                [{"type": "text", "text": content}] if isinstance(content, str) else blocks
-            ):
-                block = _dict(block)
+            for block in blocks:
                 if block.get("type") == "text" and str(block.get("text") or "").strip():
                     turns[-1].steps.append(Say(str(block["text"])))
                 elif block.get("type") == "tool_use":
@@ -322,8 +364,13 @@ def claude_conversation(identity: str) -> Conversation:
 
 # --- Codex ---
 
-# Context Codex sends as if the user had: `<environment_context>`, instructions files…
-_CODEX_CONTEXT = re.compile(r"\s*(?:<[a-zA-Z_][\w-]*[ >]|# AGENTS\.md instructions)")
+# Context Codex sends as if the user had: `<environment_context>…</environment_context>`,
+# instructions files. Its tags are snake_case; markup a user pastes is not.
+_CODEX_CONTEXT = re.compile(
+    r"\s*(?:<(\w+_\w+|skill|INSTRUCTIONS)>.*</\1>\s*$|# AGENTS\.md instructions)", re.DOTALL
+)
+# What reading a file whose rows are not the shape expected can raise.
+_MALFORMED = (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError)
 # How many of the newest Codex sessions to open when looking for a project's.
 CODEX_SCAN = 300
 
@@ -390,7 +437,7 @@ def codex_sessions(workspace: Path) -> list[Found]:
     found = []
     for path in _codex_files()[:CODEX_SCAN]:
         # Damaged or half-written: the others are still worth listing.
-        with contextlib.suppress(OSError, EOFError, _zstd_error()):
+        with contextlib.suppress(*_MALFORMED, _zstd_error()):
             meta, prompt = _codex_head(path)
             # `exec` is a script's, and a dict is a sub-agent's.
             if not prompt or meta.get("source") == "exec" or isinstance(meta.get("source"), dict):
@@ -458,6 +505,10 @@ def codex_conversation(identity: str) -> Conversation:
                 kind = payload.get("type")
                 if row.get("type") == "session_meta" and not meta:
                     meta = payload
+                # A rewind leaves the turns it dropped in the file.
+                if row.get("type") == "event_msg" and kind == "thread_rolled_back":
+                    if dropped := int(payload.get("num_turns") or 0):
+                        del turns[-dropped:]
                 if row.get("type") != "response_item":
                     continue
                 if prompt := _codex_prompt(row):
@@ -478,7 +529,7 @@ def codex_conversation(identity: str) -> Conversation:
                             call.failed = output.get("success") is False
                             output = output.get("content")
                         call.output = clipped(_block_text(output))
-    except (OSError, EOFError, _zstd_error()) as error:
+    except (*_MALFORMED, _zstd_error()) as error:
         raise OutsideError(f"Could not read that Codex session: {error}") from error
     _number(turns)
     return Conversation(_title(turns[0].prompt) if turns else "", str(meta.get("cwd") or ""), turns)
@@ -618,10 +669,31 @@ def acp_turns(updates: list[dict]) -> list[Turn]:
 
 
 def _number(turns: list[Turn]) -> None:
-    """Key turns by place and prompt, for a tool whose sessions only ever grow."""
+    """Key turns by place, prompt and length, for a tool whose sessions only ever grow.
+
+    A call at the end with no result yet is still running: it is left for later.
+    """
+    if turns:
+        steps = turns[-1].steps
+        running = (i for i, s in enumerate(steps) if isinstance(s, Call) and not s.answered)
+        del steps[next(running, len(steps)) :]
     for index, turn in enumerate(turns):
         digest = hashlib.sha256(turn.prompt.encode()).hexdigest()[:16]
-        turn.key = f"{index}:{digest}"
+        turn.key = f"{index}:{digest}:{len(turn.steps)}"
+
+
+def _after(turns: list[Turn], seen: str, label: str) -> list[Turn] | None:
+    """What came after the turn keyed `seen`, or None if it is not there."""
+    known, _, length = seen.rpartition(":")
+    place = next((i for i, t in enumerate(turns) if t.key.rpartition(":")[0] == known), None)
+    if place is None:
+        return None
+    newer = turns[place + 1 :]
+    turn = turns[place]
+    if more := turn.steps[int(length) :]:
+        # It was still being answered when it was copied.
+        newer.insert(0, Turn(f"(The last turn went on in {label}.)", turn.key, turn.time, more))
+    return newer
 
 
 def available(tool: str) -> bool:
@@ -661,13 +733,13 @@ async def newer_turns(tool: str, identity: str, seen: str, workspace: Path) -> l
     if tool == "claude":
         return await asyncio.to_thread(claude_turns, identity, seen)
     turns = (await conversation(tool, identity, workspace)).turns
-    place = next((i for i, turn in enumerate(turns) if turn.key == seen), None)
-    if place is None:
+    newer = _after(turns, seen, LABELS[tool])
+    if newer is None:
         raise OutsideError(
             f"The {LABELS[tool]} session no longer matches what pcode copied, as after a "
-            "rewind or compaction. Import it again to get it as it is now."
+            f"rewind. For a fresh copy, run `pcode import {tool}:{identity}` in a terminal."
         )
-    return turns[place + 1 :]
+    return newer
 
 
 def session_file(tool: str, identity: str) -> Path | None:

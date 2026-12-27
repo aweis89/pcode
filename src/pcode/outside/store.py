@@ -103,10 +103,14 @@ def _listing(workspace: Path, saved: list[SessionInfo], replies: dict[str, Any])
         return scopes[folder]
 
     copies = {
-        (info.outside.get("tool"), info.outside.get("id")): info.id
+        info.outside["source"]: info.id
         for info in saved
-        # A fork keeps its source's link; the source is the copy to open.
-        if info.outside and info.outside.get("imported") and not info.forked_from
+        # A fork keeps its source's link; the source is the copy to open. An archived
+        # copy was put away, so picking its original makes a new one.
+        if info.outside
+        and info.outside.get("source")
+        and not info.forked_from
+        and not info.archived_at
     }
     listed: list[Listed] = []
     unreachable: list[str] = []
@@ -118,7 +122,7 @@ def _listing(workspace: Path, saved: list[SessionInfo], replies: dict[str, Any])
         sessions = [session for session in reply if here(session.cwd)]
         if tool in {"antigravity", "grok"}:
             sessions = without_own(tool, sessions, saved)
-        listed += [Listed(found, copies.get((tool, found.id), "")) for found in sessions]
+        listed += [Listed(found, copies.get(found.ref, "")) for found in sessions]
     listed.sort(key=lambda item: item.found.updated, reverse=True)
     return Listing(listed, unreachable)
 
@@ -145,9 +149,14 @@ async def write_turns(
     """
     from pydantic_ai_harness.step_persistence import ContinuableSnapshot
 
+    # All of it first: a turn that can't be converted must not leave the ones before it.
+    made = [
+        (turn, run_id, messages, rows(turn, run_id))
+        for turn, messages in zip(turns, model_messages(turns, label), strict=True)
+        for run_id in [str(uuid4())]
+    ]
     so_far = list(history)
-    for turn, messages in zip(turns, model_messages(turns, label), strict=True):
-        run_id = str(uuid4())
+    for turn, run_id, messages, events in made:
         so_far += messages
         await session.store.save_snapshot(
             ContinuableSnapshot(
@@ -167,7 +176,7 @@ async def write_turns(
             request="",
             **stamp,
         )
-        for event in rows(turn, run_id):
+        for event in events:
             session.event(event, run_id=run_id)
         session.append("turn_completed", run_id=run_id, **stamp)
         parent = run_id
@@ -176,13 +185,14 @@ async def write_turns(
     return parent
 
 
-def link(tool: str, identity: str, seen: str, node: str | None, *, imported: bool) -> dict:
+def link(tool: str, identity: str, seen: str, node: str | None, source: str = "") -> dict:
     """What a session remembers of the outside one it shares a conversation with.
 
     `seen` is the last outside turn it holds, and `node` the pcode turn that was
-    then the latest. `imported` tells a copy from a session opened in Claude Code.
+    then the latest. `source` is the reference it was imported from, "" for a
+    session begun here; it outlasts a link to another session.
     """
-    return {"tool": tool, "id": identity, "seen": seen, "node": node, "imported": imported}
+    return {"tool": tool, "id": identity, "seen": seen, "node": node, "source": source}
 
 
 async def import_session(ref: str, workspace: Path, model: str, root: Path | None = None) -> str:
@@ -201,7 +211,7 @@ async def import_session(ref: str, workspace: Path, model: str, root: Path | Non
         session.info.title = source.title or None
         session.info.turns = len(source.turns)
         session.info.status = "complete"
-        session.info.outside = link(tool, identity, source.turns[-1].key, last, imported=True)
+        session.info.outside = link(tool, identity, source.turns[-1].key, last, ref)
         session.save_info()
     except BaseException:
         session.close()

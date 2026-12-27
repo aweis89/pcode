@@ -1704,6 +1704,7 @@ class AcpModel(Model):
                         {"sessionId": stamp[0], "cwd": cwd, "mcpServers": servers},
                     )
                     result = {**result, "sessionId": stamp[0]}
+                    record_own(self.system, stamp[0])  # Made before there was a record.
             replay = result is None
             if result is None:
                 params: dict[str, Any] = {"cwd": cwd, "mcpServers": servers}
