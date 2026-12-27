@@ -1,6 +1,6 @@
 import Foundation
 
-/// A running session, as `pcode mobile` lists it (`src/pcode/mobile.py`).
+/// A session, as `pcode mobile` lists it (`src/pcode/mobile_sessions.py`).
 struct Session: Decodable, Identifiable, Hashable {
     let id: String
     let title: String
@@ -9,10 +9,31 @@ struct Session: Decodable, Identifiable, Hashable {
     let state: String
     let unseen: Bool
     let updated: Double
+    /// Its running host, the name it was opened by if it was new then. Empty when stopped.
+    var host: String?
+    /// `needs`, `unread`, `running` or `read`. Nil from a pcode that lists running ones only.
+    var group: String?
+    /// Changes with each turn, so it says which one this phone has seen.
+    var mark: String?
 
+    func isNamed(_ name: String) -> Bool { id == name || host == name }
     /// The model without its provider: `claude:claude-opus` is `claude-opus`.
     var shortModel: String { model.split(separator: ":").last.map(String.init) ?? model }
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
+}
+
+/// A section of the session list, in the order they are shown: what the Mac's Status view has.
+enum SessionGroup: CaseIterable {
+    case needs, unread, running, read
+
+    var title: String {
+        switch self {
+        case .needs: "Needs You"
+        case .unread: "Unread"
+        case .running: "Running"
+        case .read: "Read"
+        }
+    }
 }
 
 /// A folder on the Mac where a session can start.

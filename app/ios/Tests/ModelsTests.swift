@@ -77,6 +77,20 @@ struct ModelsTests {
                             efforts: ["low", "default"]))
     }
 
+    @Test func aSessionIsKnownByItsIDAndItsHosts() throws {
+        guard case .sessions(let sessions) = try decode("""
+            {"type": "sessions", "sessions": [
+             {"id": "s1", "host": "aaaa1111", "title": "t", "project": "p", "model": "m",
+              "state": "idle", "group": "read", "mark": "2:complete", "unseen": false, "updated": 1},
+             {"id": "s2", "title": "t", "project": "p", "model": "m",
+              "state": "idle", "unseen": true, "updated": 1}]}
+            """) else { throw CancellationError() }
+        #expect(sessions[0].isNamed("s1") && sessions[0].isNamed("aaaa1111"))
+        #expect(!sessions[0].isNamed("s2"))
+        // An older pcode says neither.
+        #expect(sessions[1].group == nil && sessions[1].mark == nil)
+    }
+
     @Test func modelNamesAreShortened() {
         #expect(ModelName.short("claude:claude-opus-5-6") == "opus-5-6")
         #expect(ModelName.short("grok:claude-haiku-5-5") == "haiku-5-5")

@@ -8,18 +8,19 @@ struct Composer: View {
     let hasEnded: Bool
     /// What it runs on, once known.
     let choice: ModelChoice?
+    @Binding var isPicking: Bool
 
     @Environment(Gateway.self) private var gateway
     @State private var isSending = false
 
     private var problem: String? {
-        get { gateway.problems[session] }
-        nonmutating set { gateway.problems[session] = newValue }
+        get { gateway.problems[gateway.key(session)] }
+        nonmutating set { gateway.problems[gateway.key(session)] = newValue }
     }
 
     private var draft: String {
-        get { gateway.drafts[session] ?? "" }
-        nonmutating set { gateway.drafts[session] = newValue }
+        get { gateway.drafts[gateway.key(session)] ?? "" }
+        nonmutating set { gateway.drafts[gateway.key(session)] = newValue }
     }
 
     private var isEmpty: Bool {
@@ -42,7 +43,7 @@ struct Composer: View {
                     .accessibilityIdentifier("message")
                 HStack(spacing: 10) {
                     if let choice, !hasEnded {
-                        ModelPill(choice: choice, onChange: change)
+                        ModelPill(choice: choice, isPicking: $isPicking)
                     }
                     Spacer(minLength: 0)
                     // On the buttons alone: the pill's sheet would inherit the font too.
@@ -68,12 +69,6 @@ struct Composer: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
-    }
-
-    /// Send only what differs: the model as it is would drop a team it came from.
-    private func change(to new: ModelChoice) async -> String? {
-        await gateway.tune(session, to: ModelChoice(
-            model: new.model == choice?.model ? "" : new.model, effort: new.effort))
     }
 
     private func send() {

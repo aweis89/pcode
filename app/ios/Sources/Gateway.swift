@@ -33,6 +33,9 @@ final class Gateway {
     /// Why the last message or stop failed, by session.
     var problems: [String: String] = [:]
 
+    /// The turn last seen on this phone (`Session.mark`), by session.
+    private var seen = UserDefaults.standard.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
+
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     /// Requests the Mac has not answered yet, by tag.
@@ -71,7 +74,34 @@ final class Gateway {
 
     func open(_ session: String) {
         if transcript?.session != session { transcript = Transcript(session: session) }
+        markRead(session)
         send(["type": "open", "session": session])
+    }
+
+    /// Which section `session` is in, given what was read here.
+    func group(of session: Session) -> SessionGroup {
+        let isSeen = session.mark != nil && seen[session.id] == session.mark
+        switch session.group {
+        case "needs": return session.state == "failed" && isSeen ? .read : .needs
+        case "running": return .running
+        case "unread": return isSeen ? .read : .unread
+        case "read": return .read
+        default:
+            if session.state == "waiting" { return .needs }
+            if session.state == "working" || session.state == "starting" { return .running }
+            return session.unseen ? .unread : .read
+        }
+    }
+
+    /// What `drafts` and `problems` know the session named `name` by.
+    func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
+
+    private func markRead(_ name: String) {
+        guard let session = sessions.first(where: { $0.isNamed(name) }), let mark = session.mark,
+              seen[session.id] != mark else { return }
+        seen[session.id] = mark
+        if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
+        UserDefaults.standard.set(seen, forKey: "seenTurns")
     }
 
     func close(_ session: String) {
@@ -166,6 +196,14 @@ final class Gateway {
             if let session = transcript?.session { open(session) }
         case .sessions(let sessions):
             self.sessions = sessions
+            // One opened as it started went by its host, and now has an ID of its own.
+            for session in sessions {
+                guard let host = session.host, host != session.id else { continue }
+                if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
+                if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
+            }
+            // Read as it arrives, while it is on screen.
+            if let open = transcript?.session { markRead(open) }
         case .projects(let projects):
             self.projects = projects
         case .models(let models, let efforts):

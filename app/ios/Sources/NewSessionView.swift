@@ -9,6 +9,7 @@ struct NewSessionView: View {
     @State private var project = ""
     @State private var text = ""
     @State private var choice = ModelChoice()
+    @State private var isPicking = false
     @State private var isStarting = false
     @State private var problem: String?
 
@@ -31,10 +32,7 @@ struct NewSessionView: View {
                 }
                 .pickerStyle(.navigationLink)
                 if !gateway.models.isEmpty {
-                    ModelPill(title: "Model", choice: choice) { new in
-                        choice = new
-                        return nil
-                    }
+                    ModelPill(title: "Model", choice: choice, isPicking: $isPicking)
                 }
                 Section {
                     TextField("What should it do?", text: $text, axis: .vertical)
@@ -62,6 +60,10 @@ struct NewSessionView: View {
                 }
             }
         }
+        .modelPicker(isPresented: $isPicking, choice: choice) { new in
+            choice = new
+            return nil
+        }
         // A swipe would lose what was typed.
         .interactiveDismissDisabled(isStarting || !text.isEmpty)
         .onAppear { if project.isEmpty { project = gateway.projects.first?.path ?? "" } }
@@ -77,8 +79,8 @@ struct NewSessionView: View {
                 problem = error
                 // It is running, only without the message: show it, and keep the text.
                 guard let session = reply.session else { return }
-                gateway.drafts[session] = text
-                gateway.problems[session] = error
+                gateway.drafts[gateway.key(session)] = text
+                gateway.problems[gateway.key(session)] = error
                 onStart(session)
             } else if let session = reply.session {
                 onStart(session)

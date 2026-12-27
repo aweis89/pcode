@@ -1,7 +1,7 @@
 # iPhone app
 
-Status: first step (2026-12-26). It lists the running sessions and follows one
-live, sends it messages, stops it and starts new ones, on any computer it was told
+Status (2026-12-27): it lists every session in the Status view's groups, follows one
+live, changes its model and effort, sends it messages, stops it and starts new ones, on any computer it was told
 about, in the simulator or on an iPhone.
 
 ```
@@ -71,6 +71,11 @@ CoreDeviceService process is stale: kill it by PID and it comes back on its own.
   profile, model and worktree setting. A project whose launch code is not trusted yet
   has to be opened on the Mac first. The phone picks from projects with saved
   sessions; it cannot name another folder.
+- **The list has the Mac's Status groups, without its read marks.** Those (and To Do's
+  done marks and pins) are Pcode.app's own settings, so the phone remembers which turn
+  it has seen of each session instead (`mark`).
+- **A stopped session is shown from its journal** and starts again only when it is
+  sent something. A look starts nothing.
 - **`pcode mobile` keeps the sessions a phone uses running** for an hour after it
   last opened or messaged them. A host with no terminal stops 15 seconds after its
   answer, before anyone looks at the phone again.
@@ -93,5 +98,4 @@ CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 3. Push notifications (needs a paid developer account).
 4. A stop that does nothing once the turn is over: tapped just too late, it now
    cancels a side question running beside it, as Ctrl+C does.
-5. Sessions whose host has stopped, choosing a new session's model, earlier history,
-   tables, diffs.
+5. Earlier history, tables, diffs.

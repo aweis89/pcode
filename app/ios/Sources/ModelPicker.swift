@@ -41,16 +41,16 @@ enum ModelName {
     }
 }
 
-/// The button that shows the model and effort, and opens their picker.
+/// The button that shows the model and effort, and opens their picker. The picker is its
+/// screen's sheet (`modelPicker`): one on a button in a row that changes as a turn ends
+/// may never show, and leaves the button dead.
 struct ModelPill: View {
     /// What to call it as a form's row, which then opens the picker wherever it is tapped.
     var title: String?
     let choice: ModelChoice
-    /// Changes one of the two; nil once done, else why not.
-    let onChange: (ModelChoice) async -> String?
+    @Binding var isPicking: Bool
 
     @Environment(Gateway.self) private var gateway
-    @State private var isPicking = false
 
     var body: some View {
         Button { isPicking = true } label: {
@@ -68,10 +68,6 @@ struct ModelPill: View {
         .buttonStyle(.plain)
         .disabled(gateway.models.isEmpty)
         .accessibilityIdentifier("model")
-        .sheet(isPresented: $isPicking) {
-            ModelPicker(choice: choice, onChange: onChange)
-                .presentationDetents([.medium, .large])
-        }
     }
 
     private var pill: some View {
@@ -91,8 +87,22 @@ struct ModelPill: View {
     }
 }
 
+extension View {
+    /// The picker a `ModelPill` on this screen opens.
+    func modelPicker(
+        isPresented: Binding<Bool>, choice: ModelChoice,
+        onChange: @escaping (ModelChoice) async -> String?
+    ) -> some View {
+        sheet(isPresented: isPresented) {
+            ModelPicker(choice: choice, onChange: onChange)
+                .presentationDetents([.medium, .large])
+        }
+    }
+}
+
 private struct ModelPicker: View {
     let choice: ModelChoice
+    /// Changes one of the two; nil once done, else why not.
     let onChange: (ModelChoice) async -> String?
 
     @Environment(Gateway.self) private var gateway

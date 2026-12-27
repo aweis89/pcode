@@ -14,7 +14,8 @@ It listens on loopback and every connection needs the token in `token_path()`.
 Messages are one JSON object per frame. From the server:
 
     {"type": "hello", "version": 2}
-    {"type": "sessions", "sessions": [{"id", "title", "project", "state", ...}]}
+    {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
+                                                        # `pcode.mobile_sessions`
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
     {"type": "rows", "session": id, "rows": [...]}      # new rows, or changed ones by id
     {"type": "status", "session": id, "working": bool, "queued": [str]}
@@ -37,6 +38,9 @@ From the app:
                                                         # "model" and "effort" are optional
     {"type": "tune", "session": id, "tag": str, "model": str, "effort": str}
                                                         # either may be left out
+
+A session is named by its own ID or its host's. One that is not running is shown from
+its journal, and a message (or another model) starts it again.
 
 A message sent while the session works joins the running turn, as Enter does on
 the Mac; `queued` lists it until then.
@@ -62,12 +66,15 @@ from websockets.exceptions import ConnectionClosed
 
 from pcode.host_protocol import LINE_LIMIT, HostEntry, dumps, list_hosts, read_message, socket_path
 from pcode.host_protocol import _alive as alive
+from pcode.mobile_sessions import Found, SessionIndex
 
 logger = logging.getLogger(__name__)
 
 VERSION = 2
 DEFAULT_PORT = 8790
 SESSION_POLL_SECONDS = 2.0
+# How soon an open session that started or stopped elsewhere is noticed.
+FOLLOW_SECONDS = 1.0
 # Streamed text is merged for this long, so a fast reply is a few frames a second.
 FLUSH_SECONDS = 0.1
 # The newest rows a phone gets on opening a session.
@@ -103,18 +110,6 @@ def load_token() -> str:
     with os.fdopen(descriptor, "w") as file:
         file.write(token)
     return token
-
-
-def session_row(entry: HostEntry) -> dict:
-    return {
-        "id": entry.id,
-        "title": entry.label(),
-        "project": Path(entry.workspace).name,
-        "model": entry.model,
-        "state": "waiting" if entry.waiting_for_user else entry.state,
-        "unseen": entry.unseen,
-        "updated": entry.updated,
-    }
 
 
 def list_projects() -> list[dict]:
@@ -200,15 +195,15 @@ class StartError(Exception):
     """Why a session could not be started, for the phone to show."""
 
 
-async def _spawn_session(project: str, model: str = "") -> dict:
-    """Start a host in `project` as a new pane in Pcode.app would; what it printed.
+async def _spawn_host(folder: Path, *options: str) -> dict:
+    """Start a host from `folder` as a pane in Pcode.app would; what it printed.
 
     In a process of its own: a project's profile and settings are applied to the
     whole process, and this one serves every project.
     """
     from pcode.remote import workspace_env
 
-    env, problem = await asyncio.to_thread(workspace_env, Path(project))
+    env, problem = await asyncio.to_thread(workspace_env, folder)
     if problem:
         # Without it the session would run on this process's keys and tokens.
         raise StartError(f"This project's environment did not load: {problem}")
@@ -220,11 +215,9 @@ async def _spawn_session(project: str, model: str = "") -> dict:
             "pcode.cli",
             "--host",
             "--spawn-only",
-            "--workspace",
-            project,
-            *(("--model", model) if model else ()),
+            *options,
         ),
-        cwd=project,
+        cwd=folder,
         env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
@@ -245,6 +238,8 @@ async def _spawn_session(project: str, model: str = "") -> dict:
             "This project runs its own code when a session starts, and you have not trusted "
             "it yet. Open a session in it on your Mac and answer the question there first."
         )
+    if missing := reply.get("missing_project"):
+        raise StartError(f"This session's project folder {missing} is no longer on your Mac.")
     if error := reply.get("error"):
         raise StartError(error)
     return reply
@@ -252,10 +247,26 @@ async def _spawn_session(project: str, model: str = "") -> dict:
 
 async def start_session(project: str, model: str = "") -> HostEntry:
     """A new session in `project`, once it has finished starting."""
+    options = ("--model", model) if model else ()
+    return await _started(await _spawn_host(Path(project), "--workspace", project, *options))
+
+
+async def resume_session(found: Found) -> HostEntry:
+    """A saved session running again, once it has finished starting."""
+    from pcode.sessions import is_open
+
+    if await asyncio.to_thread(is_open, found.directory):
+        raise StartError("This session is open in a terminal on your Mac. Continue it there.")
+    folders = Path(found.info.workspace), Path(found.info.project or found.info.workspace)
+    folder = next((folder for folder in folders if folder.is_dir()), Path.home())
+    return await _started(await _spawn_host(folder, "--continue", found.info.id))
+
+
+async def _started(spawned: dict) -> HostEntry:
+    """The host `_spawn_host` started, once it can take a message."""
     from pcode.remote import HostError, request_host, stop_entry
     from pcode.rpc import RemoteError
 
-    spawned = await _spawn_session(project, model)
     deadline = time.monotonic() + START_SECONDS
     listed = False
     while time.monotonic() < deadline:
@@ -484,8 +495,9 @@ class Transcript:
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
-    def __init__(self, socket, keeper: _Keeper) -> None:
+    def __init__(self, socket, keeper: _Keeper, index: SessionIndex) -> None:
         self.socket = socket
+        self._index = index
         self._keeper = keeper
         self._following: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
@@ -593,16 +605,19 @@ class _Connection:
         await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
     async def _act(self, message: dict) -> str:
-        """Send or stop, and why it failed ("" if it did not)."""
+        """Send, stop or change the model, and why it failed ("" if it did not)."""
         from pcode.gateway import send_nowait
         from pcode.remote import HostError, request_host
         from pcode.rpc import RemoteError
 
-        entries = await asyncio.to_thread(list_hosts)
-        entry = next((entry for entry in entries if entry.id == message.get("session")), None)
-        if entry is None:
-            return "This session isn't running any more."
+        found = await asyncio.to_thread(self._index.find, str(message.get("session", "")))
+        entry = found.entry
         try:
+            if entry is None:
+                if found.info is None or message["type"] == "stop":
+                    return "This session isn't running any more."
+                entry = await resume_session(found)
+                self._keeper.keep(entry)
             if message["type"] == "stop":
                 await request_host(entry, "cancel")
             elif message["type"] == "tune":
@@ -620,7 +635,7 @@ class _Connection:
                     return f"{error} Your message may still arrive, so check before resending."
             else:
                 return "There was nothing to send."
-        except (HostError, RemoteError) as error:
+        except (HostError, RemoteError, StartError) as error:
             return str(error)
         except OSError:
             return "This session could not be reached."
@@ -635,35 +650,63 @@ class _Connection:
     async def _watch_sessions(self) -> None:
         sent = None
         while True:
-            rows = [session_row(entry) for entry in await asyncio.to_thread(list_hosts)]
+            rows = await asyncio.to_thread(self._index.rows)
             if rows != sent:
                 await self.send(type="sessions", sessions=rows)
                 sent = rows
             await asyncio.sleep(SESSION_POLL_SECONDS)
 
     async def _follow(self, identity: str) -> None:
-        """Send session `identity`'s transcript, then what changes, until its host goes."""
-        message = "This session isn't running any more."
-        # Only a listed id becomes a path.
-        entries = await asyncio.to_thread(list_hosts)
-        if entry := next((entry for entry in entries if entry.id == identity), None):
-            self._keeper.keep(entry)
-            try:
-                message = await self._observe(identity) or message
-            except OSError:
-                pass
-            except ConnectionClosed:
-                raise
-            except Exception:
-                # Reconnecting would only fail on the same conversation again.
-                logger.exception("Could not follow session %s", identity)
-                message = "pcode could not show this session."
+        """Send session `identity`'s transcript, then what changes, for as long as it is
+        open: from its host while it has one, else from its journal."""
+        message, shown = "", False
+        try:
+            while not message:
+                found = await asyncio.to_thread(self._index.find, identity)
+                if found.entry is not None:
+                    self._keeper.keep(found.entry)
+                    # Its socket comes after its entry, and goes before it.
+                    with contextlib.suppress(OSError):
+                        message = await self._observe(identity, found.entry)
+                        shown = False
+                elif found.info is None:
+                    message = "This session isn't running any more."
+                elif not shown:
+                    await self._send_saved(identity, found)
+                    shown = True
+                if not message:
+                    await asyncio.sleep(FOLLOW_SECONDS)
+        except ConnectionClosed:
+            raise
+        except Exception:
+            # Reconnecting would only fail on the same conversation again.
+            logger.exception("Could not follow session %s", identity)
+            message = "pcode could not show this session."
         await self.send(type="ended", session=identity, message=message)
 
-    async def _observe(self, identity: str) -> str:
+    async def _send_saved(self, identity: str, found: Found) -> None:
+        """The conversation of a session that is not running, as one that waits."""
+        from pcode.host import observer_history
+        from pcode.sessions import SessionJournal
+
+        def read() -> Transcript:
+            transcript = Transcript()
+            transcript.load(observer_history(SessionJournal.read(found.directory)))
+            return transcript
+
+        await self._send_transcript(identity, await asyncio.to_thread(read))
+        await self.send(type="status", session=identity, working=False, queued=[])
+        state = {"model": found.info.model, "team": found.info.team, "auto": found.info.auto}
+        await self.send(
+            type="model",
+            session=identity,
+            **model_message({**state, "effort": found.info.effort or ""}),
+        )
+
+    async def _observe(self, identity: str, entry: HostEntry) -> str:
         from pcode.host import TRANSCRIPT_OBSERVER_VERSION
 
-        path = str(socket_path(identity))
+        path = str(socket_path(entry.id))
         reader, writer = await asyncio.open_unix_connection(path, limit=LINE_LIMIT)
         flusher = None
         try:
@@ -684,7 +727,7 @@ class _Connection:
             )
             await self.send(type="status", session=identity, working=working, queued=queued)
             await self.send(type="model", session=identity, **model_message(welcome))
-            flusher = self._spawn(self._flush(identity, transcript))
+            flusher = self._spawn(self._flush(identity, entry, transcript))
             while (message := await read_message(reader)) is not None:
                 if message.get("type") != "notify":
                     continue
@@ -718,10 +761,10 @@ class _Connection:
         if rows := transcript.take_changed():
             await self.send(type="rows", session=identity, rows=rows)
 
-    async def _flush(self, identity: str, transcript: Transcript) -> None:
+    async def _flush(self, identity: str, entry: HostEntry, transcript: Transcript) -> None:
         while True:
             await asyncio.sleep(FLUSH_SECONDS)
-            self._keeper.renew(identity)
+            self._keeper.renew(entry.id)
             await self._send_changed(identity, transcript)
 
 
@@ -738,11 +781,11 @@ async def listen(token: str, port: int = DEFAULT_PORT):
             return connection.respond(HTTPStatus.UNAUTHORIZED, "Wrong or missing token.\n")
         return None
 
-    keeper = _Keeper()
+    keeper, index = _Keeper(), SessionIndex()
 
     async def handle(socket) -> None:
         with contextlib.suppress(ConnectionClosed):
-            await _Connection(socket, keeper).run()
+            await _Connection(socket, keeper, index).run()
 
     # `origins=[None]` refuses web pages: a browser always says where it is from.
     options = {"process_request": authorize, "origins": [None]}
