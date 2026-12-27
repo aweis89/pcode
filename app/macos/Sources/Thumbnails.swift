@@ -222,24 +222,29 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     private static let smallest = CGSize(width: 56, height: 28)
     /// A picture that can't be read.
     private static let unknown = CGSize(width: 160, height: 100)
+    private struct Place: Hashable {
+        let file: URL
+        let owner: String
+    }
     /// Kept for as long as the app runs, also for a file that couldn't be read: a row must not
-    /// change height because its picture was cleaned up or its disk woke up.
-    private static var sizes: [URL: CGSize] = [:]
+    /// change height because its picture was rewritten or cleaned up or its disk woke up. A
+    /// later row showing the same path measures it afresh.
+    private static var sizes: [Place: CGSize] = [:]
 
-    /// Each picture at full size, in points.
-    private static func full(_ files: [URL]) -> [CGSize] {
-        let new = files.filter { sizes[$0] == nil }
+    /// Each picture at full size, in points, as `owner` first showed it.
+    private static func full(_ files: [URL], in owner: String) -> [CGSize] {
+        let new = files.filter { sizes[Place(file: $0, owner: owner)] == nil }
         if !new.isEmpty {
             for (file, pixels) in zip(new, MarkdownImage.pixelSizes(new)) {
-                sizes[file] = pixels.map(ThumbnailView.fullSize) ?? unknown
+                sizes[Place(file: file, owner: owner)] = pixels.map(ThumbnailView.fullSize) ?? unknown
             }
         }
-        return files.map { sizes[$0] ?? unknown }
+        return files.map { sizes[Place(file: $0, owner: owner)] ?? unknown }
     }
 
     /// Each picture at its own shape, as large as fits `most` without enlarging it.
-    static func fitting(_ files: [URL], in most: CGSize) -> [CGSize] {
-        full(files).map { full in
+    static func fitting(_ files: [URL], of owner: String, in most: CGSize) -> [CGSize] {
+        full(files, in: owner).map { full in
             let scale = min(1, most.width / full.width, most.height / full.height)
             // A long page would be a sliver at its own shape; it is cut off at the bottom instead.
             let narrowest = full.height > full.width ? min(full.width, most.height * 0.4) : 0
@@ -250,8 +255,8 @@ final class ThumbnailView: NSView, NSDraggingSource, TranscriptControl {
     }
 
     /// One picture by itself.
-    static func alone(_ file: URL, width: CGFloat) -> CGSize {
-        fitting([file], in: CGSize(width: min(width, largest.width), height: largest.height))[0]
+    static func alone(_ file: URL, of owner: String, width: CGFloat) -> CGSize {
+        fitting([file], of: owner, in: CGSize(width: min(width, largest.width), height: largest.height))[0]
     }
 }
 
@@ -267,12 +272,12 @@ final class ThumbnailGrid: NSView {
 
     override var isFlipped: Bool { true }
 
-    static func size(_ files: [URL], width: CGFloat) -> CGSize {
-        frames(files, width: width).reduce(CGRect.zero) { $0.union($1) }.size
+    static func size(_ files: [URL], row: String, width: CGFloat) -> CGSize {
+        frames(files, row: row, width: width).reduce(CGRect.zero) { $0.union($1) }.size
     }
 
-    private static func frames(_ files: [URL], width: CGFloat) -> [CGRect] {
-        if files.count == 1 { return [CGRect(origin: .zero, size: ThumbnailSize.alone(files[0], width: width))] }
+    private static func frames(_ files: [URL], row owner: String, width: CGFloat) -> [CGRect] {
+        if files.count == 1 { return [CGRect(origin: .zero, size: ThumbnailSize.alone(files[0], of: owner, width: width))] }
         var frames: [CGRect] = []
         var row: [CGRect] = []
         /// Centre a finished row's tiles on each other and return where the next one starts.
@@ -282,7 +287,8 @@ final class ThumbnailGrid: NSView {
             defer { row = [] }
             return (row.map(\.maxY).max() ?? 0) + gap
         }
-        for size in ThumbnailSize.fitting(files, in: CGSize(width: min(width, most.width), height: most.height)) {
+        let most = CGSize(width: min(width, most.width), height: most.height)
+        for size in ThumbnailSize.fitting(files, of: owner, in: most) {
             var origin = row.last.map { CGPoint(x: $0.maxX + gap, y: $0.minY) } ?? .zero
             if !row.isEmpty, origin.x + size.width > width { origin = CGPoint(x: 0, y: endRow()) }
             row.append(CGRect(origin: origin, size: size))
@@ -291,13 +297,13 @@ final class ThumbnailGrid: NSView {
         return frames
     }
 
-    func show(_ files: [URL], width: CGFloat, ask: ((ComposerQuote) -> Void)?) {
+    func show(_ files: [URL], row: String, width: CGFloat, ask: ((ComposerQuote) -> Void)?) {
         if thumbnails.map(\.file) != files {
             thumbnails.forEach { $0.removeFromSuperview() }
             thumbnails = files.enumerated().map { ThumbnailView(file: $1, label: "Image \($0 + 1)") }
             thumbnails.forEach(addSubview)
         }
-        for (view, frame) in zip(thumbnails, Self.frames(files, width: width)) {
+        for (view, frame) in zip(thumbnails, Self.frames(files, row: row, width: width)) {
             view.files = files
             view.ask = ask
             view.frame = frame
@@ -371,7 +377,7 @@ final class RowPictures: NSView {
             card.addSubview(made)
             view = made
         }
-        let size = ThumbnailSize.alone(file, width: width)
+        let size = ThumbnailSize.alone(file, of: "card", width: width)
         view?.frame = CGRect(origin: origin, size: size)
         return size.height + Self.bottomPad
     }

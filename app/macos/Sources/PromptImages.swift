@@ -207,12 +207,20 @@ struct ComposerImageStrip: View {
         return session.draftImages.filter { seen.insert($0.number).inserted }
     }
 
+    /// A file rewritten since it was last attached has a new shape.
+    private static func version(_ file: URL) -> String {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+        return "draft \((attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+    }
+
     private func tile(_ reference: PromptImages.Reference, among files: [URL]) -> some View {
         Thumbnail(
             file: reference.file, files: files, label: reference.label,
             ask: { session.addQuote($0) })
             .frame(
-                width: ThumbnailSize.fitting([reference.file], in: CGSize(width: Self.maxWidth, height: Self.height))[0].width,
+                width: ThumbnailSize.fitting(
+                    [reference.file], of: Self.version(reference.file),
+                    in: CGSize(width: Self.maxWidth, height: Self.height))[0].width,
                 height: Self.height)
             .overlay(alignment: .bottomLeading) {
                 Text("\(reference.number)")

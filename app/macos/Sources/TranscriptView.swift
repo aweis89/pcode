@@ -5255,6 +5255,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 bandColumn: bandColumn,
                 promptText: item.promptSource == "event_group" ? "" : text,
                 images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
+                rowID: item.id,
                 showsImages: !attributedCache.isMeasuringOffscreen,
                 onAskAbout: onAskAbout,
                 turnActions: actions,

@@ -158,7 +158,7 @@ import Testing
     @Test func aThumbnailHasTheShapeOfItsPicture() throws {
         func size(_ width: Int, _ height: Int, in space: CGFloat = 600) throws -> CGSize {
             let file = URL(fileURLWithPath: try png("\(width)x\(height).png", width: width, height: height))
-            return ThumbnailGrid.size([file], width: space)
+            return ThumbnailGrid.size([file], row: "p", width: space)
         }
         defer { try? FileManager.default.removeItem(at: folder) }
         #expect(try size(1520, 176) == CGSize(width: 520, height: 60))
@@ -180,15 +180,28 @@ import Testing
         #expect(rect(360, 120, in: CGSize(width: 27, height: 18), fills: true).height == 18)
     }
 
+    /// `/tmp/shot.png`, written again and again: a row keeps its height, and a new one fits the new picture.
+    @Test func aRewrittenPictureChangesOnlyLaterRows() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func size(_ row: String) -> CGSize {
+            ThumbnailGrid.size([folder.appendingPathComponent("shot.png")], row: row, width: 600)
+        }
+        _ = try png("shot.png", width: 1520, height: 176)
+        #expect(size("first") == CGSize(width: 520, height: 60))
+        _ = try png("shot.png", width: 2000, height: 1400)
+        #expect(size("first") == CGSize(width: 520, height: 60))
+        #expect(size("second") == CGSize(width: 343, height: 240))
+    }
+
     @Test func severalPicturesWrapInRows() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let files = try (1...4).map { URL(fileURLWithPath: try png("wide\($0).png", width: 800, height: 400)) }
-        #expect(ThumbnailGrid.size(files, width: 600) == CGSize(width: 592, height: 200))
-        #expect(ThumbnailGrid.size(files, width: 100) == CGSize(width: 100, height: 224))
+        #expect(ThumbnailGrid.size(files, row: "p", width: 600) == CGSize(width: 592, height: 200))
+        #expect(ThumbnailGrid.size(files, row: "p", width: 100) == CGSize(width: 100, height: 224))
         // A strip beside a taller picture is centred on it, with no box around it.
         let strip = URL(fileURLWithPath: try png("strip.png", width: 1600, height: 200))
         let grid = ThumbnailGrid()
-        grid.show([strip, files[0]], width: 600, ask: nil)
+        grid.show([strip, files[0]], row: "p", width: 600, ask: nil)
         #expect(grid.thumbnails.map(\.frame) == [
             CGRect(x: 0, y: 33, width: 240, height: 30), CGRect(x: 248, y: 0, width: 192, height: 96),
         ])
