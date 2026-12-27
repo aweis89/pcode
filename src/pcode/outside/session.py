@@ -1,0 +1,185 @@
+"""A session shared with another tool: opening it in Claude Code, and catching up after.
+
+`OutsideSessions` is a collaborator of `SessionController`, which holds one as
+`controller.outside`. It adds turns to the conversation only when the user asks;
+on its own it only says that there are some.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import shlex
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from pcode.outside.readers import (
+    LABELS,
+    OutsideError,
+    claude_answer,
+    newer_turns,
+    session_file,
+)
+from pcode.outside.store import link
+
+if TYPE_CHECKING:
+    from pcode.controller import SessionController
+
+logger = logging.getLogger(__name__)
+
+# How often an idle session looks whether the other tool's file changed.
+CHECK_SECONDS = 5.0
+
+
+def turn_count(count: int) -> str:
+    return "1 new turn" if count == 1 else f"{count} new turns"
+
+
+class OutsideSessions:
+    def __init__(self, controller: SessionController) -> None:
+        self.controller = controller
+        self._checked = 0.0
+        # The link being watched, its file, and that file's time when last read.
+        self._watching: dict | None = None
+        self._file: Path | None = None
+        self._read = 0.0
+        # Whether this link's new turns were already announced.
+        self._told = False
+
+    @property
+    def saved(self):
+        return getattr(self.controller.runtime, "session", None)
+
+    @property
+    def link(self) -> dict | None:
+        return self.saved.info.outside if self.saved is not None else None
+
+    def _require_idle(self, name: str) -> None:
+        if self.controller.activity.busy or self.controller.activity.queued_prompts:
+            raise ValueError(f"{name} is unavailable while working. Cancel or wait, then retry.")
+
+    async def _newer(self) -> list:
+        shared = self.link
+        assert shared is not None
+        return await newer_turns(
+            shared["tool"], shared["id"], shared["seen"], self.controller.workspace
+        )
+
+    async def check(self) -> None:
+        """Say so, once, when the other tool has added turns. Never raises."""
+        now = time.monotonic()
+        shared = self.link
+        if shared is None or now - self._checked < CHECK_SECONDS:
+            return
+        self._checked = now
+        try:
+            if shared != self._watching:
+                self._watching, self._read, self._told = shared, 0.0, False
+                self._file = await asyncio.to_thread(session_file, shared["tool"], shared["id"])
+            if self._told or self._file is None:
+                return
+            changed = self._file.stat().st_mtime
+            # Left alone for a moment, so a turn still being answered isn't announced.
+            if changed == self._read or time.time() - changed < CHECK_SECONDS:
+                return
+            self._read = changed
+            turns = await self._newer()
+        except OutsideError, OSError:
+            return  # /catch-up says why, when asked.
+        except Exception:
+            logger.warning("could not check %s for new turns", shared["tool"], exc_info=True)
+            return
+        if turns and self.link == shared:
+            self._told = True
+            self.controller.view.note(
+                f"{turn_count(len(turns))} in {LABELS[shared['tool']]}. /catch-up brings them here."
+            )
+
+    async def catch_up(self, argument: str) -> None:
+        """`/catch-up`: add what was said in the other tool since this copy was made."""
+        if argument:
+            raise ValueError("/catch-up takes no arguments.")
+        shared = self.link
+        if shared is None:
+            raise ValueError(
+                "This session isn't shared with another tool. /import copies one from "
+                "Claude Code, Antigravity, Grok Build or Codex; /open-in-claude shares this one."
+            )
+        self._require_idle("/catch-up")
+        label = LABELS[shared["tool"]]
+        controller = self.controller
+        with controller.changing_branch():
+            with controller.activity.waiting(f"Reading the {label} session"):
+                turns = await self._newer()
+            if not turns:
+                controller.view.flash(f"Nothing new in {label}.")
+                return
+            last, branched = await controller.runtime.add_outside_turns(
+                turns, label=label, after=shared["node"]
+            )
+            saved = self.saved
+            saved.info.outside = link(
+                shared["tool"], shared["id"], turns[-1].key, last, imported=shared["imported"]
+            )
+            saved.save_info()
+        controller.branch_changed()
+        if branched:
+            controller.view.note(
+                f"This session had moved on since, so {turn_count(len(turns))} from {label} "
+                "went on a branch of their own. /tree switches to it."
+            )
+        else:
+            controller.view.note(f"Added {turn_count(len(turns))} from {label}.")
+
+    async def open_in_claude(self) -> dict[str, str]:
+        """Fork this conversation for Claude Code: the command that opens it, and where."""
+        from claude_agent_sdk import fork_session, get_session_messages
+
+        saved = self.saved
+        if saved is None or not saved.tree.active:
+            raise ValueError("Nothing to open yet: send a message first.")
+        self._require_idle("/open-in-claude")
+        cwd = str(self.controller.workspace)
+        history = self.controller.runtime.history
+        last = history[-1] if history else None
+        answer = None
+        # Another provider's answer is in no Claude Code session.
+        if getattr(last, "provider_name", None) == "claude" and last.provider_response_id:
+            answer = await asyncio.to_thread(claude_answer, last.provider_response_id, cwd)
+        if answer is None:
+            raise ValueError(
+                "Claude Code can only open a conversation whose last answer came from a "
+                "claude: model. Switch with /model, send one message, then try again."
+            )
+        title = saved.info.name or saved.info.title
+
+        def fork() -> tuple[str, str]:
+            source, upto = answer
+            made = fork_session(
+                source, directory=cwd, up_to_message_id=upto, title=title
+            ).session_id
+            return made, get_session_messages(made)[-1].uuid
+
+        try:
+            identity, seen = await asyncio.to_thread(fork)
+        except (OSError, ValueError, IndexError) as error:
+            raise ValueError(f"Could not prepare the session for Claude Code: {error}") from error
+        saved.info.outside = link("claude", identity, seen, saved.tree.active, imported=False)
+        saved.save_info()
+        command = f"claude --resume {identity}"
+        if profile := os.environ.get("CLAUDE_CONFIG_DIR"):
+            command = f"CLAUDE_CONFIG_DIR={shlex.quote(profile)} {command}"
+        return {"command": command, "directory": cwd}
+
+    async def open_in_claude_command(self, argument: str) -> None:
+        """`/open-in-claude` in a terminal, which shows the command to run."""
+        if argument:
+            raise ValueError("/open-in-claude takes no arguments.")
+        opened = await self.open_in_claude()
+        self.controller.view.note(
+            "Open this conversation in Claude Code with:\n"
+            f"cd {shlex.quote(opened['directory'])} && {opened['command']}\n"
+            "Back here, /catch-up brings over what you did there."
+        )

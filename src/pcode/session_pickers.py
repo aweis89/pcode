@@ -8,6 +8,7 @@ is the terminal's, reached through `SessionActions`.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -127,11 +128,13 @@ class SessionPickers:
 
         with self.activity.waiting("Loading saved sessions"):
             records, scopes, any_here = await asyncio.to_thread(load)
-        from pcode.session_ui import SessionBrowser
+        from pcode.session_ui import OTHER_TOOLS, SessionBrowser
         from pcode.sessions import session_root
 
         if not any_here:
-            self.transcript.flash("No saved sessions for this workspace.")
+            self.transcript.flash(
+                "No saved sessions for this workspace. /import copies one from another tool."
+            )
             return
         active_id = self.actions.active_session_id()
         async with self.popups.open(title="Sessions") as surface:
@@ -149,9 +152,77 @@ class SessionPickers:
                 style=session.app.style,
             )
             identity = await browser.run()
-        if identity is None:
+        if identity == OTHER_TOOLS:
+            await self.choose_outside_session()
+        elif identity is not None:
+            await self.actions.open_saved_session(identity, active_id)
+
+    async def choose_outside_session(self) -> None:
+        """Pick another tool's session, copy it here, and show the copy (`pcode.outside`)."""
+        from pcode.outside.cli import age
+        from pcode.outside.store import find, import_session
+        from pcode.pick_ui import PickItem
+
+        session = self._prompt()
+        controller = self.controller
+        with self.activity.waiting("Looking for sessions in your other tools"):
+            listing = await find(controller.workspace, controller.session_dir)
+        silent = " and ".join(listing.unreachable)
+        if not listing.sessions:
+            self.transcript.flash(
+                "No sessions from Claude Code, Antigravity, Grok Build or Codex in this project."
+                + (f" {silent} did not answer." if silent else "")
+            )
             return
-        await self.actions.open_saved_session(identity, active_id)
+        found = {item.found.ref: item for item in listing.sessions}
+        items = [
+            PickItem(
+                ref,
+                item.found.title,
+                detail=" · ".join(
+                    filter(None, (item.found.label, age(item.found.updated), item.found.branch))
+                ),
+                marker="imported" if item.imported else "",
+                search=f"{item.found.title}\n{item.found.label} {item.found.branch}",
+            )
+            for ref, item in found.items()
+        ]
+        try:
+            async with self.popups.open(
+                layout="sheet", title="Import a session", pick=True
+            ) as surface:
+                picked = await surface.pick(
+                    items,
+                    title="Import a session",
+                    header="Copies it into pcode. The original is not changed."
+                    + (f" {silent} did not answer." if silent else ""),
+                    style=session.app.style,
+                )
+        except PopupSuperseded:
+            return
+        if picked is None:
+            return
+        chosen = found[picked.id]
+        identity = chosen.imported
+        if not identity:
+            with self.activity.waiting(f"Copying from {chosen.found.label}"):
+                identity = await import_session(
+                    picked.id, controller.workspace, controller.model, controller.session_dir
+                )
+        await self.actions.open_saved_session(identity, self.actions.active_session_id())
+
+    async def offer_outside_sessions(self) -> None:
+        """In a project new to pcode, say that other tools have sessions to continue."""
+        from pcode.outside.store import offer_for_new_project
+
+        controller = self.controller
+        try:
+            found = await offer_for_new_project(controller.workspace, controller.session_dir)
+        except Exception:  # Unasked for, so never worth an error on someone's first screen.
+            logging.getLogger(__name__).warning("could not look for sessions", exc_info=True)
+            return
+        if found:
+            self.transcript.retained_note(f"Found {found} here. /import continues one in pcode.")
 
     async def show_session_info(self) -> None:
         from pcode.session_ui import session_info_dialog

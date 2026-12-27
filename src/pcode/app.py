@@ -1372,6 +1372,12 @@ class PreviewApp:
                 group="Session",
             ),
             Command(
+                "/import",
+                "Continue a Claude Code, Antigravity, Grok Build or Codex session here",
+                self.import_session,
+                group="Session",
+            ),
+            Command(
                 "/todo",
                 "Add a backlog task, or browse the task board: start, open, edit, finish",
                 self.todo,
@@ -1421,6 +1427,9 @@ class PreviewApp:
 
     def select_session(self, argument: str) -> None:
         self.run_next(self.session_pickers.choose_session)
+
+    def import_session(self, argument: str) -> None:
+        self.run_next(self.session_pickers.choose_outside_session)
 
     def todo(self, argument: str) -> None:
         """`/todo TEXT` adds to Backlog immediately; bare `/todo` opens the task board picker."""
@@ -2039,7 +2048,8 @@ class PreviewApp:
                 else "Connecting to session"
             )
             self.activity.begin_startup(label)
-            run(self._connect_first_host(preserve_welcome=fresh_launch))
+            starting = self._connect_first_host(preserve_welcome=fresh_launch)
+            run(self._start_then_offer(starting) if fresh_launch else starting)
             return
         if self._startup_pending:
             self.activity.begin_startup("Resuming session" if self.resuming else "Starting pcode")
@@ -2047,7 +2057,13 @@ class PreviewApp:
             # Preview mode has no backend wait: run just the brief settle sweep.
             self.activity.finish_startup(ok=True)
         self.connection.run_controller(self.controller)
-        run(self._initialize())
+        run(self._start_then_offer(self._initialize()) if fresh_launch else self._initialize())
+
+    async def _start_then_offer(self, starting: Awaitable[None]) -> None:
+        """Start a new session, then offer other tools' sessions if the project is new here."""
+        await starting
+        if self.model and self._startup_error is None:
+            await self.session_pickers.offer_outside_sessions()
 
     async def _connect_first_host(self, *, preserve_welcome: bool) -> None:
         try:

@@ -73,6 +73,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
 from pcode.acp_backend import AcpBackend
+from pcode.outside.own import record as record_own
 from pcode.review_policy import known_instruction
 from pcode.secret_redaction import redact_value
 from pcode.steering import steering_pending
@@ -1718,6 +1719,7 @@ class AcpModel(Model):
                 ):
                     params["_meta"] = meta
                 result = await connection.request("session/new", params)
+                record_own(self.system, result["sessionId"])
             _remember_models(result, self.system)
             session_id = result["sessionId"]
             config_source = result
