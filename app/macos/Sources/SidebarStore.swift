@@ -557,33 +557,6 @@ final class SidebarStore: ObservableObject {
             .first { $0.kind == .running }?.entries.map(\.row) ?? []
     }
 
-    /// A listed session's fork family. Nil in Projects, whose folders draw it as one tree.
-    func forkLink(forSession id: String) -> SidebarForkLink? {
-        let facts = rowFacts()
-        // Most sessions have no family, and this is asked on every update of a Peek card.
-        guard facts.forkedFrom(sessionID: id)?.isEmpty == false
-            || facts.panes.contains(where: { $0.forkedFrom == id })
-            || facts.hosts.values.contains(where: { $0.forkedFrom == id })
-            || facts.historyByID.values.contains(where: { $0.forkedFrom == id }) else { return nil }
-        let families: SidebarForkFamilies
-        if unreadFilterOn {
-            families = SidebarForkFamilies([(nil, unreadFilterRows)], facts: facts)
-        } else {
-            switch groupMode {
-            case .project: return nil
-            case .none: families = SidebarForkFamilies([(nil, ungroupedRows)], facts: facts)
-            case .status, .todo: families = forkFamilies(flatSections())
-            }
-        }
-        return families.link(forSession: id)
-    }
-
-    /// How the forks in `sections`, all of this view's, relate.
-    func forkFamilies(_ sections: [SidebarRowList.FlatSection]) -> SidebarForkFamilies {
-        SidebarForkFamilies(
-            sections.map { ($0.kind, $0.entries) }, facts: rowFacts(), selectedKey: selectedRowKey)
-    }
-
     /// Visual display items for `group` as this window lays it out. `collapsedParents`
     /// overrides the forks collapsed here, and then lists quiet forks in full.
     func folderDisplayItems(

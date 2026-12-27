@@ -72,7 +72,7 @@ final class Workspace: ObservableObject {
     @MainActor lazy var everyoneMessage = EveryoneMessage()
     @MainActor lazy var failedOffer = FailedSessionsOffer()
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
-    @MainActor lazy var forkSpotlight = ForkSpotlight()
+    @MainActor lazy var forkTree = ForkTreePresenter(workspace: self)
     /// The saved sessions a split is waiting on while their old hosts exit.
     var pendingSplit = Set<String>()
 
@@ -439,7 +439,6 @@ final class Workspace: ObservableObject {
         sidebarList.unreadCount = { [weak self] in self?.unreadCount ?? 0 }
         sidebarList.rowsWillMove = { [weak self] in
             self?.peek.clearHoverAndUnpinned()
-            MainActor.assumeIsolated { self?.forkSpotlight.clear() }
         }
         // Other views still observe the whole workspace.
         sidebarList.objectWillChange.sink { [weak self] _ in
@@ -3716,7 +3715,9 @@ final class Workspace: ObservableObject {
             activityTracker: history.activityTracker,
             doneMarks: history.doneMarks,
             doneAfterDays: history.doneAfterDays,
-            dismissedWarnings: resources.readState.dismissedWarnings)
+            dismissedWarnings: resources.readState.dismissedWarnings,
+            savedForks: history.savedForks,
+            starredIDs: history.starredSessionIDs)
     }
 
     /// Clear or restore a session's error state (context menu or inline Dismiss button).
@@ -3820,7 +3821,7 @@ final class Workspace: ObservableObject {
         }
     }
 
-    /// Go from a sidebar row to the session it was forked from, or to one of its forks.
+    /// Show another session of a fork family, and its row in the sidebar.
     func openForkRelative(_ sessionID: String) {
         sidebarList.revealWhenSelected(sessionID)
         if let row = sidebarList.rows.first(where: { $0.sessionID == sessionID }) {

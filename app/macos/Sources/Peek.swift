@@ -2288,7 +2288,6 @@ struct PeekOverlay: View {
                     pane: pane, workspace: workspace, inPeek: true, showsWords: showsWords,
                     onShow: { peek.engage() })
             }
-            forkFamily(of: target)
             paneView
         }
     }
@@ -2314,15 +2313,6 @@ struct PeekOverlay: View {
         .environment(\.colorScheme, transcriptColorScheme)
     }
 
-    @ViewBuilder private func forkFamily(of target: PeekTarget) -> some View {
-        if let id = target.sessionID, !id.isEmpty {
-            PeekForkFamily(
-                sessionID: id, workspace: workspace, list: workspace.sidebarList, resources: workspace.resources)
-                .background(surfaceColors.background)
-                .environment(\.colorScheme, transcriptColorScheme)
-        }
-    }
-
     private func transcriptPeekView(target: PeekTarget) -> some View {
         let model = peek.shownSeed?.model ?? ""
         return floatingCard {
@@ -2345,7 +2335,6 @@ struct PeekOverlay: View {
                     }
                     // Outside the session's colours, as a live card's header is.
                     .pcodePalette()
-                    forkFamily(of: target)
                 },
                 onForkFromTurn: { turnID, turnNumber, excerpt in
                     onForkFromTurn(target, turnID, turnNumber, excerpt)

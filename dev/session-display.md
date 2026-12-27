@@ -62,6 +62,16 @@ Peek has the changes in its header too, and its card holds the question, the ans
 
 The plan is not part of the result. It is how the work was done, it is the model's claim, and the strip's meter keeps it one click away.
 
+### The fork family hangs from the session's name
+
+A session with fork relatives has a button beside its name that opens the whole family as a tree (`ForkTreeCard.swift`, `ForkFamily.swift`). It is about the session, so it can't depend on the sidebar's view, filter or folds: it reads every saved session, archived ones included.
+
+- **It stays open while you switch sessions with it**, and in one place, since the title's button moves with the length of the name. That is why one presenter per window owns it and not the button.
+- **Typing goes to the session** and closes it. Arrows and Return stay in the tree.
+- **The number is the size of the family** and doesn't change with status. A dot over the corner says a relative is running or needs you, and takes no width.
+
+A strip above the transcript (costs height, shows no siblings), a side panel tab (displaces Files for what is mostly a pair) and `/tree` (turns within one session) were considered and dropped.
+
 ### Changes sit with the session's name
 
 The line counts, then the pull request's or merge's status, are one item in the title bar right after the project and its branch: that is the branch they are about. The group starts at the content card's left edge, so it doesn't drift as the title changes; in a window too narrow for that it moves toward the arrows before the names are shortened. Next to the panel tabs was considered and dropped: it reads as part of the Files control, and that end is already full. They build up while the session works and stay in the same spot when it ends. Two earlier places were dropped: under the answer, which can't be seen during the work, and the transcript's left margin, which repeated the title bar's counts and had no room in narrow panes.

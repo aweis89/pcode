@@ -15,6 +15,8 @@ struct SidebarRowFacts {
     var doneMarks: [String: DoneMark] = [:]
     var doneAfterDays = SessionDone.defaultQuietDays
     var dismissedWarnings: [String: String] = [:]
+    var savedForks = SavedForks()
+    var starredIDs: Set<String> = []
 
     func info(for pane: SessionPane) -> SessionInfo? {
         pane.sessionID.flatMap { historyByID[$0] }

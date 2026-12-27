@@ -733,6 +733,9 @@ struct FloatingCardOptions: Equatable {
     /// Opened by the pointer resting on its control: it leaves the keyboard where it is and
     /// closes once the pointer has left both. A click on the control pins it open.
     var hover = false
+    /// Stays open while the window behind it changes what it shows. Typing goes to the
+    /// window, and closes the card.
+    var staysWhileWorking = false
 }
 
 extension View {
@@ -914,6 +917,11 @@ final class FloatingPanel: NSPanel {
             }
             return
         }
+        if event.type == .keyDown, controller?.options.staysWhileWorking == true, event.isTyping, let parent {
+            controller?.close(animated: true, notify: true)
+            parent.sendEvent(event)
+            return
+        }
         super.sendEvent(event)
     }
 
@@ -956,6 +964,16 @@ final class FloatingPanel: NSPanel {
 
     override func cancelOperation(_ sender: Any?) {
         controller?.close(animated: true, notify: true)
+    }
+}
+
+private extension NSEvent {
+    /// A key that writes something, rather than one that moves, picks or runs a shortcut.
+    var isTyping: Bool {
+        guard modifierFlags.isDisjoint(with: [.command, .control]),
+              let scalar = characters?.unicodeScalars.first else { return false }
+        // AppKit's arrows and function keys are in this private range.
+        return scalar.value >= 0x20 && scalar.value != 0x7F && !(0xF700...0xF8FF).contains(scalar.value)
     }
 }
 
@@ -1336,6 +1354,8 @@ final class FloatingCardController: ObservableObject {
                     guard !MenuTracking.shared.isMenuOpen else { return }
                     guard let key = NSApp.keyWindow, key !== panel,
                           !self.isOwned(key), key.level != .popUpMenu else { return }
+                    // The session it just opened took the keyboard, not the user.
+                    if self.options.staysWhileWorking, key === panel.parent { return panel.makeKey() }
                     self.close(animated: true, notify: true)
                 }
             })

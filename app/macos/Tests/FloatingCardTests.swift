@@ -387,6 +387,41 @@ struct FloatingCardTests {
         controller.close(animated: false, notify: false)
     }
 
+    /// Typing is for the session behind a card that stays while the user works, and ends it.
+    @MainActor
+    @Test func typingLeavesACardThatStaysWhileWorking() async throws {
+        final class Typed: NSView {
+            var text = ""
+            override var acceptsFirstResponder: Bool { true }
+            override func keyDown(with event: NSEvent) { text += event.characters ?? "" }
+        }
+        func key(_ characters: String, _ code: UInt16, _ panel: NSWindow) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
+                keyCode: code))
+        }
+        for stays in [true, false] {
+            let (window, anchor) = makeHostWindow()
+            defer { window.orderOut(nil) }
+            let typed = Typed(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+            window.contentView?.addSubview(typed)
+            window.makeFirstResponder(typed)
+            let controller = FloatingCardController()
+            controller.anchor = anchor
+            controller.options = FloatingCardOptions(staysWhileWorking: stays)
+            controller.update(content: AnyView(Text("Card").frame(width: 160, height: 60)))
+            await drainMainQueue()
+            let panel = try #require(controller.panelForTesting)
+            panel.sendEvent(try key("\u{F701}", 125, panel))
+            #expect(controller.isOpen, "an arrow moves in the card")
+            panel.sendEvent(try key("h", 4, panel))
+            #expect(controller.isOpen != stays)
+            #expect(typed.text == (stays ? "h" : ""))
+            controller.close(animated: false, notify: false)
+        }
+    }
+
     @MainActor
     @Test func hoverCardFollowsThePointerUntilAClickPinsIt() async throws {
         let (window, anchor) = makeHostWindow()

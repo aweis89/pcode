@@ -134,7 +134,6 @@ struct SidebarView: View {
             // A row archived or scrolled away under the pointer never reports its exit.
             if !$0 {
                 workspace.columnSpotlight.clear(.hovered)
-                workspace.forkSpotlight.clear()
             }
         }
         .overlay(
@@ -554,7 +553,7 @@ private struct SidebarSessionList: View, Equatable {
                 .padding(.leading, 8)
                 .padding(.vertical, 4)
         }
-        flatSections(shown, of: sections, now: now)
+        flatSections(shown, now: now)
     }
 
     /// The running sessions, anchored above Done or Read: they need nothing from the user, and
@@ -575,7 +574,7 @@ private struct SidebarSessionList: View, Equatable {
         ) {
             SidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
-                    flatSections(running, of: allSections, now: now)
+                    flatSections(running, now: now)
                 }
                 .padding(.leading, 6)
                 .padding(.trailing, 8)
@@ -625,7 +624,7 @@ private struct SidebarSessionList: View, Equatable {
                             .padding(.leading, 8)
                             .padding(.vertical, 4)
                     }
-                    flatSections(tray, of: allSections, now: now)
+                    flatSections(tray, now: now)
                     if archived > 0 {
                         ArchivedSessionsFooter(count: archived) { workspace.presentArchivedSessions() }
                     }
@@ -637,7 +636,7 @@ private struct SidebarSessionList: View, Equatable {
         } selection: {
             if !selected.isEmpty {
                 SidebarAgeClock { now in
-                    flatSections(selected, of: allSections, now: now, pagesHistory: false)
+                    flatSections(selected, now: now, pagesHistory: false)
                         .padding(.leading, 6)
                         .padding(.trailing, 8)
                         .padding(.bottom, 6)
@@ -648,7 +647,6 @@ private struct SidebarSessionList: View, Equatable {
 
     private func flatSections(
         _ sections: [SidebarRowList.FlatSection],
-        of allSections: [SidebarRowList.FlatSection],
         now: Date,
         pagesHistory: Bool = true
     ) -> some View {
@@ -660,7 +658,6 @@ private struct SidebarSessionList: View, Equatable {
             pendingSelection: workspace.pendingSelection,
             paneTitles: workspace.paneTitles,
             sections: sections,
-            allSections: allSections,
             now: now,
             pagesHistory: pagesHistory,
             readMove: readMove,
@@ -1076,19 +1073,6 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             open: { workspace.choose(row) }, alongside: { workspace.openAlongside(row) })
     }
 
-    /// Fork relatives light up wherever they are in the list.
-    private func pointOutFamily(_ hovering: Bool) {
-        if !hovering {
-            // Whether or not it still has relatives.
-            if let id = state.sessionID { workspace.forkSpotlight.hide(from: id) }
-        } else if let link = state.forkLink {
-            workspace.forkSpotlight.show(Set(link.others.map(\.id)), from: link.id)
-        } else {
-            // The row that lit them may have gone without reporting its exit.
-            workspace.forkSpotlight.clear()
-        }
-    }
-
     private var reviewButton: SidebarReviewButton? {
         guard let badge = state.review, let id = state.sessionID else { return nil }
         return SidebarReviewButton(badge: badge, compact: props.forkEntry?.isNested == true) {
@@ -1113,17 +1097,19 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             .pickerStyle(.menu)
             Divider()
         }
-        if let family = state.forkLink?.family {
-            Menu {
-                SidebarForkMenuItems(members: family, currentID: state.sessionID, open: workspace.openForkRelative)
-            } label: {
-                Label("Fork Family", systemImage: "arrow.triangle.branch")
+        if state.forkMark != nil, let id = state.sessionID {
+            Button { workspace.forkTree.toggle(for: id, from: nil, atPointer: true) } label: {
+                Label("Show Fork Family", systemImage: ForkTree.symbol)
             }
         }
         if !state.isSelected {
             OpenAlongsideMenuItem(workspace: workspace, row: row)
         }
         menu(row)
+    }
+
+    private func showForks(from button: NSView?) {
+        if let id = state.sessionID { workspace.forkTree.toggle(for: id, from: button, alignment: .leading) }
     }
 
     private func markDone() {
@@ -1172,9 +1158,8 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             forkEntry: props.forkEntry,
             flatSection: state.flatSection,
             titleDetail: state.titleDetail,
-            forkLink: state.forkLink,
-            onOpenFork: workspace.openForkRelative,
-            forkSpotlight: workspace.forkSpotlight,
+            forkMark: state.forkMark,
+            onShowForks: showForks,
             onSelect: clicked,
             onOpenSandbox: { workspace.showPanel(.gui, of: pane) },
             // Read the id on click: closures aren't compared by the row's `==`.
@@ -1185,7 +1170,6 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             doneAction: state.doneAction,
             onDone: markDone,
             onHoverChange: { hovering in
-                pointOutFamily(hovering)
                 // On screen already, so there is nothing to Peek at: point out its column instead.
                 let inSplit = workspace.hasSessionPlace(pane.id)
                 if !hovering {
@@ -1240,9 +1224,8 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             forkEntry: props.forkEntry,
             flatSection: state.flatSection,
             titleDetail: state.titleDetail,
-            forkLink: state.forkLink,
-            onOpenFork: workspace.openForkRelative,
-            forkSpotlight: workspace.forkSpotlight,
+            forkMark: state.forkMark,
+            onShowForks: showForks,
             onSelect: onSelect,
             onTogglePin: onTogglePin,
             onToggleForkCollapse: onToggleForkCollapse,
@@ -1252,7 +1235,6 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             doneAction: state.doneAction,
             onDone: markDone,
             onHoverChange: { hovering in
-                pointOutFamily(hovering)
                 if hovering { workspace.columnSpotlight.clear(.hovered) }
                 workspace.peek.rowHoverChanged(peekTarget(), hovering: hovering)
             }

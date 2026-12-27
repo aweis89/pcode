@@ -36,9 +36,6 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
     /// Re-resolves the short-id map when a pane is retitled (`SidebarTitleDetail`).
     @ObservedObject var paneTitles: PaneTitleSignal
     let sections: [SidebarRowList.FlatSection]
-    /// Every section of the view, including those drawn elsewhere (To Do's trays): forks link
-    /// across them. Related here, not by the parent view, so a retitled session's links follow.
-    let allSections: [SidebarRowList.FlatSection]
     let now: Date
     /// Off for a lone row of a folded tray.
     var pagesHistory = true
@@ -101,18 +98,13 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
             move: readMove, key: entries.count == 1 ? entries[0].row.key : nil, fadesOtherwise: fades))
     }
 
-    /// No spacing of its own: a fork's connector has to reach the row above.
     private func rows(
         _ entries: [SidebarRowList.FolderRow], in kind: SidebarFlatSectionKind,
-        families: SidebarForkFamilies, selected: UUID?,
+        families: ForkFamilies, selected: UUID?,
         titleDetails: [String: String]
     ) -> some View {
-        let nested = families.nested(entries)
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(nested.enumerated()), id: \.element.entry.row.id) { index, item in
-                let entry = item.entry
-                let isNested = item.nesting?.isNested == true
-                let endsFamilyAbove = index > 0 && nested[index - 1].nesting?.endsFamily == true
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(entries, id: \.row.id) { entry in
                 SidebarRowView(
                     workspace: workspace,
                     props: .make(
@@ -123,17 +115,14 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                         now: now,
                         folderName: entry.folder,
                         folderPath: entry.folderPath,
-                        forkEntry: item.nesting,
                         flatSection: kind,
                         doneAction: list.rowButton(for: entry.row),
                         titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] },
-                        forkLink: families.link(for: entry.row)
+                        forkMark: families.mark(for: entry.row.sessionID)
                     ),
                     menu: rowMenu
                 )
                 .equatable()
-                .padding(.top, index == 0 || isNested ? 0
-                    : endsFamilyAbove ? SidebarForkTree.familyBottomSpacing : 2)
                 .matchedGeometryEffect(id: entry.row.key, in: sessionMoves, properties: .position)
                 .transition(kind == .unread
                     ? AnyTransition(SidebarReadMoveTransition(move: readMove, key: entry.row.key)) : .identity)
@@ -144,7 +133,7 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
     var body: some View {
         let selected = workspace.selected
         let selectedKey = list.selectedRowKey
-        let families = list.forkFamilies(allSections)
+        let families = ForkFamilies(workspace.rowFacts)
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
         let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo)]
@@ -243,9 +232,7 @@ struct CrossFolderRowsView<RowMenu: View>: View {
         let selected = workspace.selected
         let titleDetails = SidebarTitleDetail.details(
             rows, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
-        // Sorted by time, so forks stay where they are and link to their relatives.
-        let families = SidebarForkFamilies(
-            [(nil, rows)], facts: workspace.rowFacts, selectedKey: list.selectedRowKey)
+        let families = ForkFamilies(workspace.rowFacts)
         VStack(alignment: .leading, spacing: 2) {
             ForEach(rows, id: \.row.id) { entry in
                 SidebarRowView(
@@ -260,7 +247,7 @@ struct CrossFolderRowsView<RowMenu: View>: View {
                         folderPath: entry.folderPath,
                         doneAction: list.rowButton(for: entry.row),
                         titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] },
-                        forkLink: families.link(for: entry.row)
+                        forkMark: families.mark(for: entry.row.sessionID)
                     ),
                     menu: rowMenu
                 )

@@ -1,0 +1,364 @@
+import AppKit
+import SwiftUI
+
+enum ForkTree {
+    /// Not the git branch's glyph, which is in the title bar already.
+    static let symbol = "arrow.branch"
+    static let name = "Fork Family"
+}
+
+/// Shows a fork family's tree, the same one from every button that opens it.
+///
+/// It stays open and in place while the user goes from session to session with it, so it can't
+/// belong to the button it was opened from: that one goes with its session, and the title bar's
+/// moves with the length of the session's name.
+@MainActor
+final class ForkTreePresenter {
+    private unowned let workspace: Workspace
+    private let controller = FloatingCardController()
+    /// Holds the place of the button it was opened from.
+    private var anchor: FloatingAnchorView?
+    private var buttons: [String: WeakView] = [:]
+    /// The click that closed the tree, and whose tree: if it is on a button for the same
+    /// family, the button must not open it again.
+    private var closing: (event: Int, family: ForkFamily)?
+    private(set) var family: ForkFamily?
+
+    private static let titleBottom: CGFloat = 36
+
+    private struct WeakView { weak var view: NSView? }
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        controller.onDismiss = { [weak self] in self?.dismissed() }
+    }
+
+    var isOpen: Bool { controller.isOpen }
+
+    /// A title's button, for the keyboard shortcut to open the tree from.
+    func register(_ view: NSView, for sessionID: String) {
+        buttons = buttons.filter { $0.value.view != nil }
+        buttons[sessionID] = WeakView(view: view)
+    }
+
+    func toggleForSelection() {
+        guard let id = workspace.selectedPane?.sessionID else { return }
+        let button = buttons[id]?.view
+        toggle(for: id, from: button?.window == nil ? nil : button)
+    }
+
+    /// `view` is the button. Without one the tree opens at the pointer, or at the top of the window.
+    func toggle(
+        for sessionID: String, from view: NSView?, atPointer: Bool = false,
+        alignment: FloatingPlacement.Alignment = .center
+    ) {
+        let wasOpenHere = isOpen && family?.contains(sessionID) == true
+        if let closing, let event = NSApp.currentEvent, event.type == .leftMouseUp,
+           event.eventNumber == closing.event, closing.family.contains(sessionID) {
+            self.closing = nil
+            return
+        }
+        closing = nil
+        close()
+        guard !wasOpenHere, let family = ForkFamilies(workspace.rowFacts).family(of: sessionID),
+              let window = view?.window ?? workspace.window, let content = window.contentView else { return }
+        workspace.peek.clearHoverAndUnpinned()
+        self.family = family
+        let anchor = FloatingAnchorView(frame: {
+            if let view { return content.convert(view.bounds, from: view) }
+            let point = atPointer ? content.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                : CGPoint(x: content.bounds.midX, y: content.isFlipped ? Self.titleBottom : content.bounds.maxY - Self.titleBottom)
+            return CGRect(origin: point, size: CGSize(width: 1, height: 1))
+        }())
+        anchor.autoresizingMask = content.isFlipped ? .maxYMargin : .minYMargin
+        content.addSubview(anchor)
+        self.anchor = anchor
+        controller.anchor = anchor
+        controller.options = FloatingCardOptions(edge: .below, alignment: alignment, staysWhileWorking: true)
+        controller.update(content: AnyView(ForkTreeCard(
+            workspace: workspace, resources: workspace.resources, sessionID: sessionID,
+            changed: { [weak self] in self?.family = $0 }, close: { [weak self] in self?.close() })))
+    }
+
+    func close() {
+        controller.update(content: nil)
+        cleanUp()
+    }
+
+    private func dismissed() {
+        if let family, let event = NSApp.currentEvent, event.type == .leftMouseDown {
+            closing = (event.eventNumber, family)
+        }
+        cleanUp()
+    }
+
+    private func cleanUp() {
+        anchor?.removeFromSuperview()
+        anchor = nil
+        family = nil
+    }
+}
+
+/// Opens a session's fork family from beside its title. Nothing for a session without one.
+struct ForkTreeButton: View {
+    @ObservedObject var workspace: Workspace
+    /// The relatives' activity comes from these.
+    @ObservedObject var resources: Workspace.Resources
+    @ObservedObject var pane: SessionPane
+    @State private var hovered = false
+    @State private var anchor = ForkTreeAnchor.Holder()
+
+    var body: some View {
+        if let id = pane.sessionID, let family = ForkFamilies(workspace.rowFacts).family(of: id) {
+            Button {
+                if pane.id != workspace.selected { workspace.focusSessionColumn(pane) }
+                workspace.forkTree.toggle(for: id, from: anchor.view)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: ForkTree.symbol).font(.system(size: 10.5, weight: .medium))
+                    Text("\(family.count)")
+                        .font(.system(size: 11, weight: .medium, design: .rounded)).monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 5)
+                .frame(height: 20)
+                .background {
+                    RoundedRectangle(cornerRadius: ChromeStyle.titleBarCornerRadius, style: .continuous)
+                        .fill(Color.primary.opacity(hovered ? 0.1 : 0.05))
+                }
+                .overlay(alignment: .topTrailing) { dot(family.activity(besides: id)) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .fixedSize()
+            .onHover { hovered = $0 }
+            .background(ForkTreeAnchor(holder: anchor) { workspace.forkTree.register($0, for: id) })
+            .help(ShortcutStore.shared.help(help(family, id), .showForks))
+            .accessibilityLabel(ForkTree.name)
+            .accessibilityValue(help(family, id))
+        }
+    }
+
+    private func help(_ family: ForkFamily, _ id: String) -> String {
+        let status = switch family.activity(besides: id) {
+        case .waiting: ", one needs you"
+        case .running: ", one is running"
+        default: ""
+        }
+        return "Fork family: \(family.count) sessions\(status)"
+    }
+
+    /// Over the button's corner, so it takes no width as relatives start and finish.
+    @ViewBuilder private func dot(_ activity: SessionPane.Activity) -> some View {
+        if activity == .waiting || activity == .running {
+            Circle()
+                .fill(activity == .waiting ? Color.pcodeAttention : Color.accentColor)
+                .frame(width: 5, height: 5)
+                .offset(x: 1, y: -1)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The AppKit view behind a button, for the tree to hang from.
+struct ForkTreeAnchor: NSViewRepresentable {
+    final class Holder { weak var view: NSView? }
+
+    let holder: Holder
+    var register: (NSView) -> Void = { _ in }
+
+    private final class Marker: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> NSView { Marker() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        holder.view = view
+        register(view)
+    }
+}
+
+/// The tree: every session of the family, whatever the sidebar shows. Opening one leaves it up.
+struct ForkTreeCard: View {
+    @ObservedObject var workspace: Workspace
+    /// Activity and titles come from these.
+    @ObservedObject var resources: Workspace.Resources
+    /// The one it was opened for.
+    let sessionID: String
+    let changed: (ForkFamily) -> Void
+    let close: () -> Void
+
+    @State private var focused: Int?
+    @State private var pointer = CardPointer()
+
+    static let width: CGFloat = 340
+    private static let rowHeight: CGFloat = 26
+    private static let maxRows = 12
+
+    var body: some View {
+        let family = ForkFamilies(workspace.rowFacts).family(of: sessionID)
+        let members = family?.members ?? []
+        let current = workspace.selectedPane?.sessionID
+        VStack(alignment: .leading, spacing: 6) {
+            CardHeader(icon: ForkTree.symbol, title: ForkTree.name) { EmptyView() }
+            CardDivider()
+            ScrollViewReader { scroll in
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
+                            Row(
+                                workspace: workspace, member: member, isCurrent: member.id == current,
+                                highlighted: focused == index, open: { open(member) })
+                                .frame(height: Self.rowHeight)
+                                .id(member.id)
+                                .onContinuousHover { phase in
+                                    if case .active = phase, pointer.moved(to: NSEvent.mouseLocation) { focused = index }
+                                }
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: CGFloat(min(max(members.count, 1), Self.maxRows)) * Self.rowHeight)
+                .onChange(of: focused) { _, index in
+                    if let index, members.indices.contains(index) { scroll.scrollTo(members[index].id) }
+                }
+            }
+        }
+        .padding(FloatingCard.padding)
+        .frame(width: Self.width)
+        .cardMenuKeyboard(
+            count: members.count, focused: $focused, start: members.firstIndex { $0.id == current },
+            onAccept: { if members.indices.contains($0) { open(members[$0]) } })
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(ForkTree.name)
+        .onAppear { pointer.reset(to: NSEvent.mouseLocation) }
+        .onChange(of: family) { _, family in
+            if let family { changed(family) } else { close() }
+        }
+        // Gone to some other session, so the tree is about nothing on screen. A session
+        // that is just starting has no id yet.
+        .onChange(of: current) { _, current in
+            if let current, family?.contains(current) == false { close() }
+        }
+    }
+
+    private func open(_ member: ForkFamily.Member) {
+        guard member.canOpen else { return }
+        if NSEvent.modifierFlags.contains(.command), let info = resources.sessionHistory.historyByID[member.id] {
+            let row = workspace.panes.first { $0.sessionID == member.id }.map(SidebarRow.pane) ?? .recent(info)
+            workspace.openAlongside(row)
+        } else {
+            workspace.openForkRelative(member.id)
+        }
+    }
+
+    private struct Row: View {
+        let workspace: Workspace
+        let member: ForkFamily.Member
+        let isCurrent: Bool
+        let highlighted: Bool
+        let open: () -> Void
+        @Environment(\.pcodeCardStyle) private var style
+
+        var body: some View {
+            HStack(spacing: 10) {
+                Button(action: open) { label }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .accessibilityLabel([member.title, isCurrent ? "viewing" : nil, member.status]
+                        .compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                if member.presence == .archived, let info = workspace.rowFacts.savedForks.archived[member.id] {
+                    Button("Restore") { workspace.restore(info: info) }
+                        .buttonStyle(.plain)
+                        .cardFont(.detail)
+                        .foregroundStyle(.secondary)
+                        .help("Put this session back in the sidebar")
+                }
+            }
+            .padding(.trailing, 8)
+            .background {
+                if highlighted, member.canOpen {
+                    RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
+                        .fill(style?.palette.selection.color ?? Color.accentColor.opacity(0.2))
+                }
+            }
+        }
+
+        private var label: some View {
+            HStack(spacing: 6) {
+                if member.layout.isNested {
+                    SidebarForkRail(
+                        depth: member.layout.depth, isFirstSibling: member.layout.isFirstSibling,
+                        isLastSibling: member.layout.isLastSibling,
+                        ancestorHasMoreSiblings: member.layout.ancestorHasMoreSiblings, topInset: 0)
+                }
+                mark.frame(width: 12, height: 12)
+                Text(member.title)
+                    .cardFont(.body, weight: isCurrent ? .semibold : .regular)
+                    .foregroundStyle(member.canOpen ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(member.title)
+                Spacer(minLength: 8)
+                Group {
+                    if let status = member.status {
+                        Text(status)
+                    } else if let date = member.lastActive {
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            Text(TimeFormat.relative(date, now: context.date) ?? "")
+                        }
+                    }
+                }
+                .cardFont(.detail)
+                .foregroundStyle(member.needsUser ? AnyShapeStyle(Color.pcodeAttention) : AnyShapeStyle(.secondary))
+                .fixedSize()
+                // Its place is Restore's in an archived row.
+                if member.presence != .archived { CardCheckmark().opacity(isCurrent ? 1 : 0) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+
+        @ViewBuilder private var mark: some View {
+            if member.activity != .idle {
+                ActivityIndicator(activity: member.activity, compact: true)
+            } else if member.isUnread {
+                UnreadDot()
+            } else {
+                Circle().strokeBorder(.tertiary, lineWidth: 1).frame(width: 6, height: 6)
+            }
+        }
+    }
+}
+
+/// On a sidebar row outside Projects, whose folders draw the tree themselves.
+struct ForkMarkButton: View {
+    let mark: ForkMark
+    let compact: Bool
+    let open: (NSView?) -> Void
+    @State private var hovered = false
+    @State private var anchor = ForkTreeAnchor.Holder()
+
+    var body: some View {
+        Button { open(anchor.view) } label: {
+            Image(systemName: ForkTree.symbol)
+                .font(.system(size: compact ? 8 : 9, weight: .medium))
+                .foregroundStyle(Color.primary.opacity(hovered ? 0.95 : 0.7))
+                .frame(width: compact ? 15 : 16, height: compact ? 13 : 15)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(hovered ? 0.12 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovered = $0 }
+        .background(ForkTreeAnchor(holder: anchor))
+        .help([mark.parentTitle.map { "Forked from \($0)" }, "Show fork family"]
+            .compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityLabel("Show Fork Family")
+    }
+}

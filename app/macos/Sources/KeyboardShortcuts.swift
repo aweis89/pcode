@@ -104,6 +104,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case openProject
     case findSession
     case forkSession
+    case showForks
     case quickAddTask
     case reviewChanges
     case openInEditor
@@ -161,7 +162,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
 
     var group: Group {
         switch self {
-        case .openProject, .findSession, .forkSession, .quickAddTask, .reviewChanges, .openInEditor, .quickOpenFile,
+        case .openProject, .findSession, .forkSession, .showForks, .quickAddTask, .reviewChanges, .openInEditor, .quickOpenFile,
              .navigateBack, .navigateForward:
             .sessions
         case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile, .dictate:
@@ -184,6 +185,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .openProject: "Open or add project"
         case .findSession: "Find session"
         case .forkSession: "Fork session"
+        case .showForks: "Show forks"
         case .quickAddTask: "New task"
         case .reviewChanges: "Review session work"
         case .openInEditor: "Open in external editor"
@@ -233,6 +235,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .openProject: Shortcut("n", [.command, .shift])
         case .findSession: Shortcut("o", [.command, .shift])
         case .forkSession: Shortcut("b", [.command, .shift])
+        case .showForks: Shortcut("b", [.command, .control])
         case .quickAddTask: Shortcut("t", [.command, .shift])
         case .reviewChanges: Shortcut("r", [.command, .control])
         case .openInEditor: Shortcut("o", .command)

@@ -278,17 +278,16 @@ Press `⇧⌘B` (or pick **Fork Session…** from a row's menu) to branch a conv
 
 In a git repository with commits, the fork automatically starts in a new git worktree branched from the current commit, leaving uncommitted changes behind. In a non-git folder, the fork shares the directory.
 
-In the sidebar, forks sit directly under the session they came from:
+A session with forks, or forked from another, has a **fork button** beside its name in the title bar, with the number of sessions in its family. Click it, or press `⌃⌘B`, to see them all as a tree with what each one is doing: archived ones too, whatever the sidebar is showing. A dot on the button means another session in the family is running, or needs you if it is orange.
 
-- **Projects** collapses idle forks to keep the list short.
-- **To Do** and **Status** put every session in the section its own status calls for, and nest a fork under its parent when both are in the same one. A branch mark on a row means part of its family is elsewhere, such as a running fork of a pinned session. Its number counts the unfinished forks elsewhere.
-- **Recent** and **Unread Only** stay in time order and use the same mark. They have no Done section, so its number counts every fork listed.
+Click a session in the tree to go to it. The tree stays open, so you can step through several forks and compare them; `↑`, `↓` and `Return` do the same from the keyboard. `⌘`-click opens one alongside. Start typing, click elsewhere or press `Esc` to close it.
 
-Hover a session to light up its relatives' rows. If they aren't all in one place, its [Peek card](#peek-and-quick-reply-without-switching-sessions) starts with the family as a tree, with what each session is doing. The mark and the tree cover the sessions in the current view, so **Unread Only** leaves out running forks you have already read. Click one to open it. A session that is already on screen has no Peek card, so point at its mark to read the tree or click the mark to go to a relative.
+In the sidebar:
+
+- **Projects** draws forks as a tree, directly under the session they came from, and collapses idle ones to keep the list short.
+- Every other view keeps its own order, by status or by time. A fork icon on a row opens the same tree, as does **Show Fork Family** in its right-click menu.
 
 A fork starts out with its parent's title, and gets one of its own from the first message you send it.
-
-Marks related to the session you're viewing are tinted. Right-click any of these rows and choose **Fork Family** to see every related session and what it's doing.
 
 For coordinating multiple parallel agents, see [working with many agents](agents.md) and [forking a session on purpose](../sessions.md#forking-a-session-on-purpose).
 

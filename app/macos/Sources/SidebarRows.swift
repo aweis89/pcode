@@ -289,9 +289,8 @@ struct PaneRow<Actions: View>: View {
     var forkEntry: SidebarForkTree.Entry? = nil
     var flatSection: SidebarFlatSectionKind? = nil
     var titleDetail: String? = nil
-    var forkLink: SidebarForkLink? = nil
-    var onOpenFork: ((String) -> Void)? = nil
-    var forkSpotlight: ForkSpotlight? = nil
+    var forkMark: ForkMark? = nil
+    var onShowForks: ((NSView?) -> Void)? = nil
     var onSelect: () -> Void
     var onOpenSandbox: (() -> Void)? = nil
     var onTogglePin: (() -> Void)? = nil
@@ -351,9 +350,8 @@ struct PaneRow<Actions: View>: View {
                 forkEntry: forkEntry,
                 flatSection: flatSection,
                 titleDetail: titleDetail,
-                forkLink: forkLink,
-                onOpenFork: onOpenFork,
-                forkSpotlight: forkSpotlight,
+                forkMark: forkMark,
+                onShowForks: onShowForks,
                 onSelect: onSelect,
                 onTogglePin: onTogglePin,
                 onToggleForkCollapse: onToggleForkCollapse,
@@ -456,10 +454,9 @@ struct SessionRow<Actions: View>: View {
     /// Short id telling apart an untitled row or one whose title another row shares
     /// (`SidebarTitleDetail`): after the project in Status/Recent, else after the title.
     var titleDetail: String? = nil
-    /// The row's fork family, marked when part of it is elsewhere in the list.
-    var forkLink: SidebarForkLink? = nil
-    var onOpenFork: ((String) -> Void)? = nil
-    var forkSpotlight: ForkSpotlight? = nil
+    /// Set when the session has fork relatives.
+    var forkMark: ForkMark? = nil
+    var onShowForks: ((NSView?) -> Void)? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
@@ -536,9 +533,8 @@ struct SessionRow<Actions: View>: View {
             isPinned: isPinned, activity: activity, runningCommands: runningCommands)
     }
 
-    /// Said of nested rows too: a fork can sit under a grandparent while its parent is elsewhere.
     private var forkOrigin: String? {
-        forkLink?.parent.map { "Forked from \($0.title)" }
+        forkMark?.parentTitle.map { "Forked from \($0)" }
     }
 
     private var forkHelpText: String {
@@ -580,13 +576,8 @@ struct SessionRow<Actions: View>: View {
                 )
             }
         }
-        if let forkLink, let onOpenFork {
-            if let parent = forkLink.parent {
-                Button("Open Parent \(parent.title)", action: { onOpenFork(parent.id) })
-            }
-            ForEach(forkLink.forks) { fork in
-                Button("Open Fork \(fork.title)", action: { onOpenFork(fork.id) })
-            }
+        if forkMark != nil, let onShowForks {
+            Button("Show Fork Family") { onShowForks(nil) }
         }
         if SidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
            let onMarkRead
@@ -857,10 +848,6 @@ struct SessionRow<Actions: View>: View {
                     .animation(nil, value: isSelected)
                     .animation(nil, value: hovering)
                     .animation(nil, value: showsPeekOutline)
-                if let forkLink, let forkSpotlight {
-                    ForkSpotlightWash(
-                        spotlight: forkSpotlight, sessionID: forkLink.id, cornerRadius: isNested ? 5 : 7)
-                }
                 // A leading accent tick makes the selection findable at a glance
                 // without the saturated fill the calm palette avoids.
                 if isSelected {
@@ -1015,7 +1002,7 @@ struct SessionRow<Actions: View>: View {
 
     /// At rest these sit beside a folder row's title, or below it for Status and Recent.
     @ViewBuilder private func restingTrailingControls(compact: Bool) -> some View {
-        forkMark(compact: compact, mountsMenu: false)
+        forkButton(compact: compact)
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
             case .manual(let count, true):
@@ -1068,7 +1055,7 @@ struct SessionRow<Actions: View>: View {
     /// compact pin toggle, and the … session menu.
     @ViewBuilder private func hoverTrailingControls(compact: Bool) -> some View {
         HStack(spacing: compact ? 2 : 3) {
-            forkMark(compact: compact, mountsMenu: true)
+            forkButton(compact: compact)
             if let entry = forkEntry, let onToggleForkCollapse {
                 switch entry.collapseControl {
                 case .none:
@@ -1175,10 +1162,10 @@ struct SessionRow<Actions: View>: View {
         }
     }
 
-    @ViewBuilder private func forkMark(compact: Bool, mountsMenu: Bool) -> some View {
-        if let forkLink, forkLink.isApart, let onOpenFork {
-            SidebarForkMark(
-                link: forkLink, compact: compact, mountsMenu: mountsMenu, open: onOpenFork)
+    /// A folder shows its families as trees; everywhere else rows stand on their own.
+    @ViewBuilder private func forkButton(compact: Bool) -> some View {
+        if let forkMark, forkEntry == nil, let onShowForks {
+            ForkMarkButton(mark: forkMark, compact: compact, open: onShowForks)
         }
     }
 

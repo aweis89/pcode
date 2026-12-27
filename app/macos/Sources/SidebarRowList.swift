@@ -62,7 +62,7 @@ enum SidebarRowList {
         _ groups: [ProjectGroup], facts: SidebarRowFacts, sticky: SidebarStickyRow?
     ) -> [FlatSection] {
         let (entries, candidates) = candidates(groups, facts: facts)
-        return sections(SidebarGrouping.flatSections(candidates, sticky: sticky), of: entries, facts: facts)
+        return sections(SidebarGrouping.flatSections(candidates, sticky: sticky), of: entries)
     }
 
     /// The To Do view's sections. The selected row moves like any other.
@@ -76,17 +76,14 @@ enum SidebarRowList {
                   facts.isDone(row, activity: candidate.activity, isPinned: candidate.isStarred, now: now) else { continue }
             candidates[index].doneDate = facts.doneDate(for: row)
         }
-        return sections(SidebarGrouping.todoSections(candidates), of: entries, facts: facts)
+        return sections(SidebarGrouping.todoSections(candidates), of: entries)
     }
 
-    /// The sections' rows, with forks under their parent where both are in the same one.
     private static func sections(
-        _ sections: [SidebarGrouping.FlatSection<Int>], of entries: [FolderRow], facts: SidebarRowFacts
+        _ sections: [SidebarGrouping.FlatSection<Int>], of entries: [FolderRow]
     ) -> [FlatSection] {
-        let rows = sections.map { section in section.ids.map { entries[$0] } }
-        let families = SidebarForkFamilies(zip(sections, rows).map { ($0.kind, $1) }, facts: facts, links: false)
-        return zip(sections, rows).map { section, rows in
-            (kind: section.kind, liveCount: section.liveCount, entries: families.nested(rows).map(\.entry))
+        sections.map { section in
+            (kind: section.kind, liveCount: section.liveCount, entries: section.ids.map { entries[$0] })
         }
     }
 

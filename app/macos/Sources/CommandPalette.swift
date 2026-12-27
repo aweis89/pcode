@@ -85,6 +85,7 @@ struct CommandPalette: Equatable {
                 case .openProject: return "folder.badge.plus"
                 case .findSession: return "text.magnifyingglass"
                 case .forkSession: return "arrow.triangle.branch"
+                case .showForks: return ForkTree.symbol
                 case .quickAddTask: return "plus.rectangle.on.rectangle"
                 case .reviewChanges: return "eye"
                 case .openInEditor: return "arrow.up.forward.app"
@@ -134,6 +135,7 @@ struct CommandPalette: Equatable {
                 case .findSession: words += ["history", "transcript", "find"]
                 case .openProject: words += ["folder", "directory", "workspace", "new", "create"]
                 case .conversationTree: words += ["tree", "branch", "rewind"]
+                case .showForks: words += ["tree", "family", "parent", "related", "sessions"]
                 case .toggleShell: words += ["terminal", "drawer"]
                 case .usage: words += ["limits", "quota", "rate"]
                 case .modelPicker: words += ["model", "provider"]
@@ -429,6 +431,8 @@ extension Workspace {
             return sessionSplit.neighbour(-1) != nil && spaceLayout.visible.contains(.sessions)
         case .moveSplitRight:
             return sessionSplit.neighbour(1) != nil && spaceLayout.visible.contains(.sessions)
+        case .showForks:
+            return !showingDirectoryPicker && ForkFamilies(rowFacts).mark(for: selectedPane?.sessionID) != nil
         case .conversationTree, .quickOpenFile:
             return selectedPane != nil && !showingDirectoryPicker
         case .insertFile, .dictate:
@@ -453,6 +457,7 @@ extension Workspace {
         case .openProject: openDirectoryPicker()
         case .findSession: beginSessionSearch()
         case .forkSession: presentForkSheetForSelectedPane()
+        case .showForks: forkTree.toggleForSelection()
         case .quickAddTask: openQuickAddTask()
         case .reviewChanges:
             if let pane = selectedPane, let id = pane.sessionID, inspectInProgress(pane, sessionID: id) { return }

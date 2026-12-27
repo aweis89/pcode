@@ -439,6 +439,7 @@ private struct FolderRowsView<RowMenu: View>: View {
             },
             workspace: workspace, row: { $0 }, project: { _ in group.abbreviatedPath })
         let scrollAnchors = Self.firstRowIndexes(renderItems)
+        let families = ForkFamilies(workspace.rowFacts)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
                 let prevEndsFamily: Bool = {
@@ -483,7 +484,8 @@ private struct FolderRowsView<RowMenu: View>: View {
                             folderPath: group.abbreviatedPath,
                             forkEntry: entry,
                             doneAction: list.doneAction(for: entry.row),
-                            titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
+                            titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] },
+                            forkMark: families.mark(for: entry.row.sessionID)
                         ),
                         onToggleForkCollapse: toggleAction,
                         // Only the first copy of a duplicated row carries the scroll marker.

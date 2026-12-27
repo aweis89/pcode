@@ -59,14 +59,18 @@ final class HistoryStore: ObservableObject {
         didSet {
             stableSessionOrder.invalidateHistory()
             historyByID = Dictionary(allHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            savedForks = SavedForks(listed: allHistory, archived: archivedHistory)
             activeDiskGeneration &+= 1
             allHistoryChanged.send()
         }
     }
     private(set) var historyByID: [String: SessionInfo] = [:]
     /// Archived sessions (`archived_at` in `session.json`), newest first: the
-    /// Archived Sessions sheet lists them; nothing else in the app does.
-    @Published private(set) var archivedHistory: [SessionInfo] = []
+    /// Archived Sessions sheet lists them, and a fork family's tree its own.
+    @Published private(set) var archivedHistory: [SessionInfo] = [] {
+        didSet { savedForks = SavedForks(listed: allHistory, archived: archivedHistory) }
+    }
+    private(set) var savedForks = SavedForks()
     /// Sessions a live host held at the last history load.
     private(set) var hostedAtLastLoad: Set<String> = []
     /// Sessions whose `session.json` says `"running"` without a live host, where `.lock`

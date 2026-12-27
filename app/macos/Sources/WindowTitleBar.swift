@@ -1271,8 +1271,11 @@ private struct ActiveSessionTitleContent: View {
                 .foregroundStyle(.primary.opacity(0.92))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                // The name still drags the window.
+                .allowsHitTesting(false)
+            ForkTreeButton(workspace: workspace, resources: workspace.resources, pane: pane)
+                .layoutPriority(1)
         }
-        .allowsHitTesting(false)
     }
 
     /// For a session with no controls of its own up here.
