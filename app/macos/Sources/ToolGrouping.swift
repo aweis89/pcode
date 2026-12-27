@@ -927,6 +927,8 @@ enum ToolGrouper {
             return ("web_search", "web search", "web searches")
         case "get_page", "fetch_url":
             return ("fetch", "fetch", "fetches")
+        case "load_capability":
+            return ("capability", "capability", "capabilities")
         case "search_tools":
             return ("tool_search", "tool search", "tool searches")
         default:

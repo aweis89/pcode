@@ -34,6 +34,7 @@ from pcode.antigravity_tools import LoadBridgedCapabilities
 from pcode.background_delegation import BackgroundDelegation
 from pcode.cache_settings import ProviderCacheSettings, model_settings
 from pcode.cache_warnings import CacheBustReporting
+from pcode.capability_notice import LoadedCapabilityDetails
 from pcode.claude_sdk import ClaudeWorkspace
 from pcode.compaction import compact_tool
 from pcode.delegation import DelegationReporting, stream_child_activity
@@ -478,6 +479,7 @@ def _worker_capabilities(capabilities: Sequence) -> list:
         ModelOutputLimits,
         ImageGate,
         LoadBridgedCapabilities,
+        LoadedCapabilityDetails,
         StringifiedArgs,
         CacheBustReporting,
         TurnLimits,
@@ -568,6 +570,7 @@ def _delegation(
             StreamCoalescing(),
             ImageGate(),
             LoadBridgedCapabilities(),
+            LoadedCapabilityDetails(),
             StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),
@@ -624,6 +627,7 @@ def create_coder(
         StreamCoalescing(),
         ImageGate(),
         LoadBridgedCapabilities(),
+        LoadedCapabilityDetails(),
         StringifiedArgs(),
         PcodeDocs(),
         *turn_limits(),
@@ -1206,6 +1210,7 @@ def create_conductor_capabilities(
         StreamCoalescing(),
         ImageGate(),
         LoadBridgedCapabilities(),
+        LoadedCapabilityDetails(),
         StringifiedArgs(),
         *turn_limits(),
         SecretRedaction(),
@@ -1280,6 +1285,7 @@ def _conductor_delegation(
             StreamCoalescing(),
             ImageGate(),
             LoadBridgedCapabilities(),
+            LoadedCapabilityDetails(),
             StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),

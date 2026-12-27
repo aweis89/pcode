@@ -182,7 +182,9 @@ class ConfigBrowser:
             filter=browsing & Condition(lambda: bool(self.matches)),
         )
         def reset(event):
-            self.apply("unset")
+            self.searching.flush()
+            if self.matches:
+                self.apply("unset")
 
         def line(text, style=""):
             return Window(FormattedTextControl(text), height=1, wrap_lines=False, style=style)

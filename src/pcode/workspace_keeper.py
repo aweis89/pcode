@@ -4,7 +4,8 @@
 `controller.workspace_keeper`. Each turn and side question starts through it:
 a worktree deleted meanwhile is recreated first, and one deleted while the
 agent runs is recreated by the run itself (`pcode.workspace.WorkspaceGuard`).
-The user and the model hear about it only when files may be missing.
+The model hears about it only when files may be missing. The user then gets a
+quiet note, or a warning when something needs them.
 """
 
 from __future__ import annotations
@@ -106,5 +107,8 @@ class WorkspaceKeeper:
                         os.chdir(workspace)
             identity = info.id if info is not None else controller.worktree_owner or ""
             if notice := take_notice(workspace, identity, _created(info)):
-                self.notes.append(notice)
-                controller.view.warning(notice)
+                self.notes.append(notice.text)
+                if notice.warning:
+                    controller.view.warning(notice.warning)
+                else:
+                    controller.view.note("Worktree recreated")

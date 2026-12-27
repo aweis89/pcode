@@ -48,6 +48,7 @@ from pcode.background_delegation import (
     DelegationDetached,
 )
 from pcode.cache_warnings import CacheBustEvent
+from pcode.capability_notice import displayed_result
 from pcode.delegation import ChildActivity, ChildOutput
 from pcode.diagnostics import strip_controls
 from pcode.edit_preview import StreamingEditPreview
@@ -721,7 +722,7 @@ class EventTranslator:
             result=capture(
                 shown_result(event.part.content)
                 if name in COMMAND_TOOLS or name in ("wait_for_job", "job_output")
-                else event.part.content
+                else displayed_result(event.part)
             ),
             run_id=self.run_id,
             outcome=outcome,

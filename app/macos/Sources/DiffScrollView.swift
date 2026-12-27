@@ -742,6 +742,11 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
 final class DiffScrollView: VirtualizedScrollView {
     let diffDocumentView: DiffDocumentView
     let stickyHeaderView = DiffFileHeaderRowView(frame: .zero)
+    /// Off for a diff only looked at (the transcript's hover card), so clicking it leaves key
+    /// focus where it is.
+    var takesKeyFocus = true
+
+    override var acceptsFirstResponder: Bool { takesKeyFocus && super.acceptsFirstResponder }
 
     private enum GestureAxis {
         case undecided

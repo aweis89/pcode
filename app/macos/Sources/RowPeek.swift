@@ -3,7 +3,7 @@ import QuartzCore
 
 /// The transcript's hover peek: dwelling on a collapsed row floats a small card over the
 /// transcript showing what the row holds (a group's calls, a call's command and first lines
-/// of output, more of a collapsed note), without expanding or reflowing anything. A running
+/// of output, an edit's diff, more of a collapsed note), without expanding or reflowing anything. A running
 /// command's card follows the end of its output, like a terminal.
 ///
 /// It is informational: a plain overlay view on the enclosing scroll view. One that fits
@@ -134,9 +134,18 @@ final class RowPeekView: NSView {
     static let maxHeight: CGFloat = 320
     static let padX: CGFloat = 12
     static let padY: CGFloat = 9
+    /// An edit's card grows to its code: wide enough for about 100 columns, past which lines
+    /// wrap, and taller than a text card, since a diff is what the reader came to see.
+    static let maxDiffWidth: CGFloat = 880
+    static let maxDiffHeight: CGFloat = 480
+    static let diffPadY: CGFloat = 5
+    static let diffFontScale: CGFloat = 0.78
 
     let textView = TextKit2BlockView()
     let scrollView = NSScrollView()
+    /// The Inspector's diff view, made for the first edit peeked.
+    private(set) var diffScrollView: DiffScrollView?
+    private let diffSyntax = DiffSyntaxStore()
     /// The text is taller than the card, so it scrolls: the peek then takes the pointer
     /// (scroll wheel, scroller) and stays open while the pointer rests on it.
     private(set) var isScrollable = false
@@ -180,6 +189,11 @@ final class RowPeekView: NSView {
     /// is underneath. One that scrolls takes the pointer so it can be scrolled.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard isScrollable, !isDismissing, !isHidden, frame.contains(point) else { return nil }
+        if let diffScrollView, !diffScrollView.isHidden {
+            // The diff's own rows take key focus when clicked; a peek never does.
+            let hit = super.hitTest(point)
+            return hit is NSScroller ? hit : diffScrollView
+        }
         return super.hitTest(point) ?? self
     }
 
@@ -196,6 +210,8 @@ final class RowPeekView: NSView {
         theme: TranscriptTheme,
         scroll: Scroll = .toStart
     ) -> CGSize {
+        scrollView.isHidden = false
+        diffScrollView?.isHidden = true
         // Read before the new text moves anything.
         let origin = scrollView.contentView.bounds.minY
         let isAtEnd = origin + scrollView.contentView.bounds.height >= textView.frame.height - 1
@@ -222,14 +238,99 @@ final class RowPeekView: NSView {
         }
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: y))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        let size = CGSize(width: width, height: ceil(visibleHeight + Self.padY * 2))
+        applyColors(theme)
+        return CGSize(width: width, height: ceil(visibleHeight + Self.padY * 2))
+    }
+
+    /// Lay out an edit's diff as the Inspector shows it (line numbers, syntax colors, changed
+    /// words marked), in a card as wide as its longest line where there is room; returns the
+    /// card's size.
+    func configure(
+        diff: FileDiff,
+        maxWidth: CGFloat,
+        maxHeight: CGFloat,
+        typography: TypographySnapshot,
+        theme: TranscriptTheme
+    ) -> CGSize {
+        isDismissing = false
+        let diffTheme = DiffTheme.make(
+            isDark: theme.isDark,
+            surfaceBackground: theme.background,
+            foreground: theme.foreground,
+            codeFont: typography.codeNSFont(scale: Self.diffFontScale),
+            maxLineNumber: DiffTheme.maxLineNumber(in: [diff]))
+        // Measured, not estimated from the character count, which is far off for tabs and
+        // anything beyond ASCII. The 2 is the card's border, the 1 rounding.
+        let codeWidth = diff.hunks.lazy.flatMap(\.lines).map { line in
+            NSAttributedString(string: line.text, attributes: [.font: diffTheme.codeFont]).size().width
+        }.max() ?? 0
+        let needed = ceil(diffTheme.unifiedGutterWidth + codeWidth + DiffLayoutSnapshot.wrapRightPadding) + 2 + 1
+        let width = max(1, min(maxWidth, Self.maxDiffWidth, max(Self.minWidth, needed)))
+        let content = DiffLayoutSnapshot.build(
+            diffs: [diff], layout: .unified, collapsedFiles: [], expandedGaps: [:],
+            focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,
+            lineRowHeight: diffTheme.lineRowHeight, charAdvance: diffTheme.charAdvance,
+            // Takes back the gap left for a next file, so the card's padding is even.
+            bottomPadding: -DiffLayoutSnapshot.fileBottomSpacerHeight,
+            // Always wrapping, even when every line fits, so the card only scrolls down.
+            wrapCodeWidth: DiffLayoutSnapshot.unifiedWrapCodeWidth(viewportWidth: width - 2, theme: diffTheme),
+            codeFont: diffTheme.codeFont,
+            // The row beside the card names the file, and the gutter has the line numbers.
+            showsFileHeaders: false, showsFirstHunkHeader: false)
+        let room = max(1, min(Self.maxDiffHeight, maxHeight) - Self.diffPadY * 2)
+        let visibleHeight = min(ceil(content.totalHeight), floor(room))
+        isScrollable = content.totalHeight > visibleHeight + 0.5
+
+        let view = diffScrollView ?? makeDiffScrollView(theme: diffTheme)
+        scrollView.isHidden = true
+        view.isHidden = false
+        view.scrollerStyle = .overlay
+        // Full width, so changed lines are bands across the card, inside its border.
+        view.frame = CGRect(x: 1, y: Self.diffPadY, width: max(1, width - 2), height: visibleHeight)
+        view.layoutSubtreeIfNeeded()
+        view.diffDocumentView.apply(
+            snapshot: content, layout: .unified, selection: nil, theme: diffTheme,
+            followBottom: false, allowSmoothGlide: false)
+        view.contentView.scroll(to: .zero)
+        view.reflectScrolledClipView(view.contentView)
+        view.diffDocumentView.reconcileVirtualizedViewport()
+        applyColors(theme)
+        return CGSize(width: width, height: visibleHeight + Self.diffPadY * 2)
+    }
+
+    private func makeDiffScrollView(theme: DiffTheme) -> DiffScrollView {
+        let view = DiffScrollView(theme: theme, syntaxStore: diffSyntax)
+        view.takesKeyFocus = false
+        view.drawsBackground = false
+        view.contentView.drawsBackground = false
+        view.automaticallyAdjustsContentInsets = false
+        view.setAccessibilityElement(false)
+        view.diffDocumentView.setAccessibilityElement(false)
+        // The store lives and dies with this view, so the observer is never removed.
+        diffSyntax.addTokensReadyObserver { [weak view] hunkKey in
+            view?.diffDocumentView.handleTokensReady(forHunkKey: hunkKey)
+        }
+        addSubview(view)
+        diffScrollView = view
+        return view
+    }
+
+    /// Flash the scroller of whichever content is showing.
+    func flashScrollers() {
+        if let diffScrollView, !diffScrollView.isHidden {
+            diffScrollView.flashScrollers()
+        } else {
+            scrollView.flashScrollers()
+        }
+    }
+
+    private func applyColors(_ theme: TranscriptTheme) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let bg = theme.background.blended(withFraction: theme.isDark ? 0.07 : 0.0, of: .white) ?? theme.background
             layer?.backgroundColor = bg.cgColor
             layer?.borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.14 : 0.12).cgColor
             layer?.shadowColor = NSColor.black.withAlphaComponent(theme.isDark ? 0.45 : 0.16).cgColor
         }
-        return size
     }
 
     override func layout() {
@@ -246,6 +347,15 @@ enum RowPeekContent {
     static let maxOutputLines = 40
     /// Characters of a collapsed note a peek shows.
     static let maxNoteCharacters = 4000
+
+    /// The diff a collapsed edit's row stands for, or `nil` for any other row, and for a patch
+    /// without hunks, which `attributedText` shows as it is.
+    static func fileDiff(for item: TranscriptItem) -> FileDiff? {
+        guard case .diff(let payload, let isExpanded) = item.payload, !isExpanded, !payload.isPreview
+        else { return nil }
+        let diff = DiffParser.parseFile(payload.patch, path: payload.path, truncated: payload.truncated)
+        return diff.hunks.isEmpty ? nil : diff
+    }
 
     static func attributedText(
         for item: TranscriptItem,
@@ -646,8 +756,7 @@ enum RowPeekContent {
         let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
         let shown = lines.prefix(maxOutputLines).joined(separator: "\n")
         out.append(s.run("\n", s.body))
-        if call.isDelegate {
-            // A sub-agent's report is Markdown written for a reader.
+        if call.outputIsMarkdown {
             out.append(TranscriptMarkdown.attributedString(
                 forProse: shown, typography: typography, theme: theme, scale: 0.86))
         } else {
@@ -730,17 +839,24 @@ extension TranscriptDocumentView {
         }
         guard let item = item(withID: id),
               let row = mountedRow(forItemID: id),
-              let anchor = row.peekAnchorRect,
-              let text = RowPeekContent.attributedText(for: item, typography: typography, theme: theme)
+              let anchor = row.peekAnchorRect
         else {
             rowPeek.showFailed()
             return
         }
         let anchorRect = row.convert(anchor, to: self)
-        presentPeek(
-            text, on: item, row: row, anchorRect: anchorRect,
-            // The peek's text lines up with the row's text.
-            textX: anchorRect.minX - anchor.minX + ToolRowHeader.textX)
+        // The peek's text lines up with the row's text.
+        let textX = anchorRect.minX - anchor.minX + ToolRowHeader.textX
+        if let diff = RowPeekContent.fileDiff(for: item) {
+            presentPeek(on: item, row: row, anchorRect: anchorRect, textX: textX) { peek, room in
+                peek.configure(
+                    diff: diff, maxWidth: room.width, maxHeight: room.height, typography: typography, theme: theme)
+            }
+        } else if let text = RowPeekContent.attributedText(for: item, typography: typography, theme: theme) {
+            presentPeek(text, on: item, row: row, anchorRect: anchorRect, textX: textX)
+        } else {
+            rowPeek.showFailed()
+        }
     }
 
     /// Show the followed command's latest output, or close the card once its row no longer
@@ -797,6 +913,21 @@ extension TranscriptDocumentView {
         _ text: NSAttributedString, on item: TranscriptItem, row: any TranscriptRowHosting,
         anchorRect: CGRect, textX: CGFloat, isUpdate: Bool = false, followsEnd: Bool = false
     ) {
+        presentPeek(
+            on: item, row: row, anchorRect: anchorRect, textX: textX, isUpdate: isUpdate, followsEnd: followsEnd
+        ) { peek, room in
+            peek.configure(
+                text: text, maxWidth: room.width, maxHeight: room.height, theme: theme,
+                scroll: !followsEnd ? .toStart : isUpdate ? .following : .toEnd)
+        }
+    }
+
+    /// Float a card beside `anchorRect`; `configure` fills it within the room given and
+    /// returns its size.
+    private func presentPeek(
+        on item: TranscriptItem, row: any TranscriptRowHosting, anchorRect: CGRect, textX: CGFloat,
+        isUpdate: Bool = false, followsEnd: Bool = false, configure: (RowPeekView, CGSize) -> CGSize
+    ) {
         guard let scrollView = enclosingScrollView else {
             rowPeek.showFailed()
             return
@@ -810,12 +941,7 @@ extension TranscriptDocumentView {
         // so it can't run under the composer or past the top bar.
         let roomBelow = visible.maxY - margin - (anchorRect.maxY + Self.peekGap)
         let roomAbove = (anchorRect.minY - Self.peekGap) - (visible.minY + margin)
-        let size = peek.configure(
-            text: text,
-            maxWidth: visible.width - margin * 2,
-            maxHeight: max(roomBelow, roomAbove),
-            theme: theme,
-            scroll: !followsEnd ? .toStart : isUpdate ? .following : .toEnd)
+        let size = configure(peek, CGSize(width: visible.width - margin * 2, height: max(roomBelow, roomAbove)))
         // A card that will grow picks its side for its full height, so it never switches.
         let height = followsEnd ? RowPeekView.maxHeight : size.height
         let x = max(visible.minX + margin, min(textX - RowPeekView.padX, visible.maxX - size.width - margin))
@@ -841,7 +967,7 @@ extension TranscriptDocumentView {
             peek.layer?.add(fade, forKey: "pcode.rowPeek.fade")
         }
         // Hint that a long peek scrolls.
-        if peek.isScrollable, !(followsEnd && isUpdate) { peek.scrollView.flashScrollers() }
+        if peek.isScrollable, !(followsEnd && isUpdate) { peek.flashScrollers() }
     }
 
     /// The pointer (window coordinates) is on a shown peek that takes the pointer (one that

@@ -338,6 +338,23 @@ extension TranscriptTests {
         #expect(!delegateText.contains("worker_id"))
         #expect(!delegateText.contains("workspace_mode"))
 
+        // What loading a capability added is Markdown, peeked or expanded.
+        let load = PeekToolCall(
+            id: 12, name: "load_capability", detail: "sea", failed: false, elapsedSeconds: 0.1,
+            command: "", output: "Look up tides.\n\n**Tools (1)**\n\n- `tides`: Read the tide table.")
+        let loadItem = TranscriptItem(id: "call-12", payload: .tool(load, isExpanded: false), spacingAfter: 4)
+        let loadPeek = RowPeekContent.attributedText(for: loadItem, typography: snap, theme: theme)?.string ?? ""
+        let loadCard = ToolCardView.attributedText(for: load, isExpanded: true, typography: snap, theme: theme).string
+        for text in [loadPeek, loadCard] {
+            #expect(text.contains("Tools (1)"))
+            #expect(!text.contains("**"))
+        }
+        // An older transcript's JSON result stays code.
+        let oldLoad = PeekToolCall(
+            id: 13, name: "load_capability", detail: "sea", failed: false, elapsedSeconds: 0.1,
+            command: "", output: "{\n  \"message\": \"loaded\"\n}")
+        #expect(!oldLoad.outputIsMarkdown)
+
         // A collapsed note: more of its text than the two collapsed lines.
         let long = String(repeating: "word ", count: 120)
         let note = TranscriptItem(
@@ -422,6 +439,79 @@ extension TranscriptTests {
         let after = doc.layoutEngine.entries.map { ($0.yOffset, $0.height) }
         #expect(before.map(\.0) == after.map(\.0))
         #expect(before.map(\.1) == after.map(\.1))
+    }
+
+    /// A peek holding `lines` added to a Swift file, laid out in the room given.
+    @MainActor private func diffPeek(
+        _ lines: [String], maxWidth: CGFloat = 1200, maxHeight: CGFloat = 900
+    ) throws -> (RowPeekView, CGSize) {
+        let patch = "@@ -10,0 +10,\(lines.count) @@\n" + lines.map { "+\($0)" }.joined(separator: "\n")
+        let item = TranscriptItem(
+            id: "call-1",
+            payload: .diff(DiffPayload(
+                callID: "1", path: "Sources/A.swift", operation: "edit", patch: patch, added: lines.count,
+                removed: 0, isPreview: false, truncated: false, depth: 0), isExpanded: false),
+            spacingAfter: 8)
+        let peek = RowPeekView()
+        let host = NSView(frame: CGRect(x: 0, y: 0, width: 1200, height: 900))
+        host.addSubview(peek)
+        let size = peek.configure(
+            diff: try #require(RowPeekContent.fileDiff(for: item)), maxWidth: maxWidth, maxHeight: maxHeight,
+            typography: Typography.shared.snapshot, theme: .make(background: .black, foreground: .white))
+        peek.frame = CGRect(origin: CGPoint(x: 10, y: 10), size: size)
+        return (peek, size)
+    }
+
+    @Test @MainActor func anEditPeekGrowsToItsCodeAndWrapsOnlyPastItsLimit() throws {
+        let (short, shortSize) = try diffPeek(["let a = 1", "let b = 2"])
+        #expect(!short.isScrollable)
+        let shortDoc = try #require(short.diffScrollView?.diffDocumentView)
+        // Just the two lines: no file or hunk header repeating the row and the gutter.
+        #expect(shortDoc.snapshot.rows.filter { $0.kind == .unifiedLine }.count == 2)
+        #expect(!shortDoc.snapshot.rows.contains { $0.kind == .hunkHeader || $0.kind == .fileHeader })
+        #expect(short.scrollView.isHidden)
+
+        let (wide, wideSize) = try diffPeek([String(repeating: "x", count: 70)])
+        #expect(wideSize.width > shortSize.width)
+        #expect(wideSize.width < RowPeekView.maxDiffWidth)
+        // The line fits, and nothing can scroll sideways, which would swallow a scroll down.
+        let wideDoc = try #require(wide.diffScrollView?.diffDocumentView)
+        #expect(wideDoc.snapshot.heights.max() == shortDoc.snapshot.heights.max())
+        #expect(!wideDoc.canScrollHorizontally)
+
+        // Sized by what is drawn: a rule of box characters is no wider than one of letters,
+        // and a tabbed line still fits.
+        let (_, ruleSize) = try diffPeek([String(repeating: "─", count: 70)])
+        #expect(ruleSize.width < wideSize.width * 1.2)
+        let (tabbed, _) = try diffPeek([String(repeating: "\t", count: 12) + String(repeating: "x", count: 30)])
+        #expect(tabbed.diffScrollView?.diffDocumentView.snapshot.heights.max() == shortDoc.snapshot.heights.max())
+
+        let (_, longSize) = try diffPeek([String(repeating: "word ", count: 80)])
+        #expect(longSize.width == RowPeekView.maxDiffWidth)
+        #expect(longSize.height > wideSize.height)
+
+        let (_, narrow) = try diffPeek([String(repeating: "word ", count: 80)], maxWidth: 200)
+        #expect(narrow.width == 200)
+    }
+
+    @Test @MainActor func aLongEditPeekScrollsWithoutTakingKeyFocus() throws {
+        let (peek, size) = try diffPeek((1...200).map { "let v\($0) = \($0)" })
+        #expect(size.height <= RowPeekView.maxDiffHeight)
+        #expect(peek.isScrollable)
+        let diffView = try #require(peek.diffScrollView)
+        #expect(diffView.contentView.bounds.minY == 0)
+        // A click lands on the scroll view, not a diff row, which would take key focus.
+        let hit = peek.hitTest(NSPoint(x: peek.frame.midX, y: peek.frame.midY))
+        #expect(hit === diffView)
+        #expect(!diffView.acceptsFirstResponder)
+
+        // The same card then shows text, and nothing of the diff.
+        _ = peek.configure(
+            text: NSAttributedString(string: "hello"), maxWidth: 500,
+            theme: .make(background: .black, foreground: .white))
+        #expect(diffView.isHidden)
+        #expect(!peek.scrollView.isHidden)
+        #expect(!peek.isScrollable)
     }
 
     @Test @MainActor func aLongPeekScrollsFromItsTopAndTakesThePointer() {

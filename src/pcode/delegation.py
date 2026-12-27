@@ -48,6 +48,7 @@ from pcode import change_events, retries, tool_pictures
 from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
 from pcode.background_delegation import DelegationDelivered, DelegationDetached
 from pcode.cache_warnings import CacheBustEvent
+from pcode.capability_notice import displayed_result
 from pcode.diagnostics import quota_exhausted, transient
 from pcode.error_report import error_message
 from pcode.filesystem import FileChangeEvent
@@ -727,7 +728,7 @@ async def stream_child_activity(_ctx, events):
                 ),
                 exit_code=exit_code,
                 picture=await asyncio.to_thread(tool_pictures.keep, event),
-                result=capture(event.part.content),
+                result=capture(displayed_result(event.part)),
                 run_id=parent.run_id or "",
                 outcome=outcome,
                 parent_call_id=parent_id,
