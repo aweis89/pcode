@@ -172,6 +172,12 @@ struct BtwSideChatCard: View {
     private var bridgedStatus: String {
         asides.reversed().first(where: { !$0.bridged.isEmpty })?.bridged ?? ""
     }
+    /// "Not running" is wrong while the session's host starts, and until this side chat's
+    /// own connection tries again once it has.
+    private var isHostComingUp: Bool {
+        (session.connection == .starting || session.connection == .attached)
+            && model.note == AsideObserver.notRunningMessage(model.host)
+    }
     /// No thread yet: what this side chat sends starts one.
     private var isNewThread: Bool { model.thread == ComposerSession.newBtwThread }
     /// The model the next question goes to without a pick: the thread's, else the conversation's.
@@ -268,7 +274,7 @@ struct BtwSideChatCard: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
             .zIndex(0)
 
-            if !model.note.isEmpty {
+            if !model.note.isEmpty, !isHostComingUp {
                 noteBanner(model.note, isError: false)
                     .zIndex(0)
             }

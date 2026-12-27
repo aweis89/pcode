@@ -14,11 +14,13 @@ extension MemoryEntry {
         case .update: "Change to a memory"
         case .remove: "Request to forget a memory"
         }
-        var parts = ["\(what) (\(state), for \(scopeLabel), id \(id))"]
-        if sourceMissing { parts[0] += ". The session that filed it can't be opened." }
+        // The lesson leads, so the row above the input shows it rather than these particulars.
+        var parts: [String] = []
         if action == .update, let old { parts.append("Before: " + Self.text(old.title, old.body)) }
         let reason = action == .remove && !body.isEmpty ? "Why: \(body)" : body
         parts.append((action == .update ? "After: " : "") + Self.text(title, reason))
+        parts.append("\(what), \(state), for \(scopeLabel), id \(id)."
+            + (sourceMissing ? " The session that filed it can't be opened." : ""))
         return ComposerQuote(text: parts.joined(separator: "\n\n"), origin: .memory)
     }
 

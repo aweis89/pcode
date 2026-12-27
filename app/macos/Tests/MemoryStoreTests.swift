@@ -160,8 +160,6 @@ struct MemoryStoreTests {
         change.action = .update
         change.body = "New body"
         #expect(change.quote(replacing: old, scopeLabel: "pcode")?.text == """
-            Change to a memory (waiting for my approval, for pcode, id bbbb2222)
-
             Before: Old title
 
             Old body
@@ -169,10 +167,12 @@ struct MemoryStoreTests {
             After: New title
 
             New body
+
+            Change to a memory, waiting for my approval, for pcode, id bbbb2222.
             """)
         let gone = try #require(old.quote(replacing: nil, scopeLabel: "pcode", sourceMissing: true))
-        #expect(gone.text.hasPrefix(
-            "Memory (saved, for pcode, id aaaa1111). The session that filed it can't be opened.\n\nOld title"))
+        #expect(gone.text == "Old title\n\nOld body\n\n"
+            + "Memory, saved, for pcode, id aaaa1111. The session that filed it can't be opened.")
         #expect(gone.label == "From memory")
         // Drawn as a quote once sent, like the transcript's.
         let parts = try #require(QuotedPrompt.parts(of: ComposerQuote.prompt("why?", about: [gone])))
