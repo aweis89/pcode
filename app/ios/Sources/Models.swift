@@ -15,6 +15,14 @@ struct Session: Decodable, Identifiable, Hashable {
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
 }
 
+/// A folder on the Mac where a session can start.
+struct Project: Decodable, Identifiable, Hashable {
+    let path: String
+    let name: String
+
+    var id: String { path }
+}
+
 /// One row of a conversation. A row sent again with the same `id` replaces the first.
 struct Row: Decodable, Identifiable, Equatable {
     let id: String
@@ -29,16 +37,18 @@ struct Row: Decodable, Identifiable, Equatable {
 enum ServerMessage: Decodable, Equatable {
     case hello(version: Int)
     case sessions([Session])
+    case projects([Project])
     case transcript(session: String, rows: [Row], truncated: Bool)
     case rows(session: String, rows: [Row])
     case status(session: String, working: Bool, queued: [String])
     case ended(session: String, message: String)
-    /// The answer to a request; `error` is empty when the session took it.
-    case done(tag: String, error: String)
+    /// The answer to a request; `error` is empty when the session took it. Starting one
+    /// also gives its id.
+    case done(tag: String, error: String, session: String?)
     case unknown
 
     private enum Key: String, CodingKey {
-        case type, version, sessions, session, rows, truncated, message, working, queued, tag, error
+        case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
     }
 
     init(from decoder: Decoder) throws {
@@ -48,6 +58,8 @@ enum ServerMessage: Decodable, Equatable {
             self = .hello(version: try values.decode(Int.self, forKey: .version))
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
+        case "projects":
+            self = .projects(try values.decode([Project].self, forKey: .projects))
         case "transcript":
             self = .transcript(
                 session: try values.decode(String.self, forKey: .session),
@@ -65,7 +77,8 @@ enum ServerMessage: Decodable, Equatable {
         case "done":
             self = .done(
                 tag: try values.decode(String.self, forKey: .tag),
-                error: try values.decode(String.self, forKey: .error))
+                error: try values.decode(String.self, forKey: .error),
+                session: try values.decodeIfPresent(String.self, forKey: .session))
         case "ended":
             self = .ended(
                 session: try values.decode(String.self, forKey: .session),

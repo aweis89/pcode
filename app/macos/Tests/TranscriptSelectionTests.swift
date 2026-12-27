@@ -252,9 +252,9 @@ struct TranscriptSelectionTests {
             with: .rightMouseDown, location: fixture.doc.convert(fixture.point("one", 5), to: nil),
             modifierFlags: [], timestamp: 0, windowNumber: fixture.window.windowNumber, context: nil,
             eventNumber: 0, clickCount: 1, pressure: 1))
-        #expect(fixture.doc.menu(for: event)?.item(withTitle: "Ask About This") == nil)
+        #expect(fixture.doc.menu(for: event)?.item(withTitle: "Add to Message") == nil)
         try fixture.find("one", 4, 3)
-        let item = try #require(fixture.doc.menu(for: event)?.item(withTitle: "Ask About This"))
+        let item = try #require(fixture.doc.menu(for: event)?.item(withTitle: "Add to Message"))
         #expect(fixture.doc.menus.validateUserInterfaceItem(item))
         #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))
         #expect(asked.map(\.text) == ["one"])

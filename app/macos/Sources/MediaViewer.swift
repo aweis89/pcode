@@ -17,8 +17,8 @@ final class MediaViewer: NSView {
     private let title = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private let header = NSStackView()
-    private lazy var askButton = MediaIconButton("text.bubble", "Ask About This") { [weak self] in self?.askAbout() }
-    private(set) lazy var areaButton = MediaIconButton("rectangle.dashed", "Ask about part of this (drag a box)") { [weak self] in
+    private lazy var askButton = MediaIconButton("text.bubble", "Add to Message") { [weak self] in self?.askAbout() }
+    private(set) lazy var areaButton = MediaIconButton("rectangle.dashed", "Add part of this to message (drag a box)") { [weak self] in
         self?.toggleArea()
     }
     private lazy var trimButton = MediaIconButton("scissors", "Trim and save a copy") { [weak self] in self?.trim() }

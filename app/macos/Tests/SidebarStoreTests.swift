@@ -203,6 +203,50 @@ struct SidebarStoreTests {
         #expect(section() == .todo)
     }
 
+    @Test func markAllDoneLeavesPinnedAndWaitingSessions() throws {
+        let fixture = try Fixture(mode: .todo)
+        defer { fixture.tearDown() }
+        let workspace = fixture.workspace, history = workspace.resources.sessionHistory
+        let attention = workspace.resources.attention
+        let ids = (0..<3).map { "all-done-\($0)-\(UUID().uuidString.lowercased())" }
+        defer {
+            history.forgetDone(Set(ids))
+            if history.isStarred(ids[1]) { workspace.toggleStar(ids[1]) }
+            attention.dismiss(ids[2])
+        }
+        let infos = try ids.map { try SessionSearchTests.info($0, name: "One", workspace: fixture.one) }
+        history.allHistory.append(contentsOf: infos)
+        let rows = infos.map(SidebarRow.recent)
+        for id in ids { history.setDone(false, sessionID: id) }
+        workspace.toggleStar(ids[1])
+        attention.receive(SessionAttention(id: "flag", sessionID: ids[2], kind: "incomplete", message: "Unfinished"))
+        history.publish()
+        #expect(rows.map(fixture.list.marksDoneWithAll) == [true, false, false])
+        let facts = workspace.rowFacts
+        func asked(_ date: (SidebarRow) -> Date?) -> [String: Date?] {
+            Dictionary(uniqueKeysWithValues: rows.map { ($0.key, date($0)) })
+        }
+        // It replied after the question was put.
+        workspace.markAllDone(asked: asked { _ in .distantPast })
+        #expect(rows.map(fixture.list.doneAction) == [.markDone, .markDone, .markDone])
+        workspace.markAllDone(asked: asked(facts.responseDate))
+        #expect(rows.map(fixture.list.doneAction) == [.reopen, .markDone, .markDone])
+        #expect(attention.event(for: ids[2]) != nil)
+    }
+
+    @Test func markAllDoneLeavesUnsentMessages() throws {
+        let fixture = try Fixture(mode: .todo)
+        defer { fixture.tearDown() }
+        let pane = fixture.panes[0]
+        let id = try #require(pane.sessionID)
+        let history = fixture.workspace.resources.sessionHistory
+        defer { history.forgetDone([id]) }
+        history.setDone(false, sessionID: id)
+        #expect(fixture.list.marksDoneWithAll(.pane(pane)))
+        pane.composer.quotes = [try #require(ComposerQuote(text: "some text", origin: .reply))]
+        #expect(!fixture.list.marksDoneWithAll(.pane(pane)))
+    }
+
     /// Unread is a state of its own: neither getting a reply read nor marking it unread moves
     /// a session between To Do and Done.
     @Test func readingNeverMovesASession() throws {

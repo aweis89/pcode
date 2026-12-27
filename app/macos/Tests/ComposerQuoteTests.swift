@@ -2,7 +2,7 @@ import AppKit
 import Testing
 @testable import Pcode
 
-/// "Ask About This": the quotes above the editor and the prompt they are sent in.
+/// "Add to Message": the quotes above the editor and the prompt they are sent in.
 struct ComposerQuoteTests {
     @Test func thePromptLeadsWithTheQuestionAndQuotesEveryOtherLine() throws {
         let quote = try #require(ComposerQuote(

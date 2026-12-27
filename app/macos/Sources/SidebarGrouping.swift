@@ -1491,6 +1491,8 @@ struct SidebarOptionsControl: View {
     @Binding var hideInactive: Bool
     let onSelectGroup: (SidebarGroupMode) -> Void
     let onSelectSort: (SidebarSortMode) -> Void
+    /// Nil when there is nothing to mark.
+    let onMarkAllDone: (() -> Void)?
     let onAddProject: () -> Void
 
     var body: some View {
@@ -1511,6 +1513,11 @@ struct SidebarOptionsControl: View {
                     }
                 }
                 .pickerStyle(.menu)
+            }
+            if groupMode == .todo {
+                Divider()
+                Button("Mark All Done…") { onMarkAllDone?() }
+                    .disabled(onMarkAllDone == nil)
             }
             Divider()
             Button("Open or Add Project…", action: onAddProject)

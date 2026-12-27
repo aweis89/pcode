@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import stat
+from pathlib import Path
 
 import pytest
 from test_session_host import Script, start_host, stop_host, until
@@ -13,6 +15,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from pcode import mobile
 from pcode.mobile import Transcript
 from pcode.queue_holds import HoldKind
+from pcode.remote import request_host
 from pcode.rpc import encode
 from pcode.runtime import Message, TextDelta, ToolStarted, ToolSummary
 
@@ -230,7 +233,7 @@ def test_a_stuck_session_holds_up_only_its_own_requests(monkeypatch):
             return ""
 
         monkeypatch.setattr(mobile._Connection, "_act", act)
-        phone = mobile._Connection(Socket())
+        phone = mobile._Connection(Socket(), mobile._Keeper())
         first = asyncio.create_task(phone._answer({"tag": "stuck"}, None))
         second = asyncio.create_task(phone._answer({"tag": "after"}, first))
         await phone._answer({"tag": "other"}, None)
@@ -294,6 +297,105 @@ def test_a_phone_lists_sessions_and_follows_one_without_attaching(tmp_path, host
                     await socket.send(json.dumps({"type": "open", "session": "../evil"}))
                     assert (await receive(socket, "ended"))["session"] == "../evil"
         finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_projects_are_the_folders_of_saved_sessions_without_scratch_ones(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    home, scratch = tmp_path / "home", tmp_path / "scratch"
+    for folder in (home / "one", home / "two", scratch / "x"):
+        folder.mkdir(parents=True)
+    monkeypatch.setattr(mobile.tempfile, "gettempdir", lambda: str(scratch))
+    monkeypatch.setattr(mobile, "SCRATCH", Path("/nowhere"))
+    paths = [home / "two", scratch / "x", home / "gone", home / "one", home / "two"]
+    saved = [SimpleNamespace(project=str(path), workspace="") for path in paths]
+    monkeypatch.setattr("pcode.sessions.list_sessions", lambda: saved)
+    assert [project["name"] for project in mobile.list_projects()] == ["two", "one"]
+
+
+def test_a_phone_starts_a_session_which_stays_up_with_no_terminal(tmp_path, host_dir, monkeypatch):
+    project = str(tmp_path)
+
+    async def run():
+        host = None
+
+        async def spawn(asked: str) -> dict:
+            nonlocal host
+            assert asked == project
+            host = await start_host("aaaa1111", tmp_path, Script())
+            return {"id": "aaaa1111", "pid": os.getpid(), "log": ""}
+
+        monkeypatch.setattr(mobile, "_spawn_session", spawn)
+        monkeypatch.setattr(mobile, "list_projects", lambda: [{"path": project, "name": "p"}])
+        try:
+            async with mobile.listen("secret", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                headers = {"Authorization": "Bearer secret"}
+                async with connect(url, additional_headers=headers) as socket:
+                    assert (await receive(socket, "projects"))["projects"][0]["path"] == project
+                    start = {"type": "start", "tag": "t", "project": "/etc", "text": "hang on"}
+                    await socket.send(json.dumps(start))
+                    assert "isn't on your Mac" in (await receive(socket, "done"))["error"]
+                    assert host is None
+                    await socket.send(json.dumps({**start, "project": project}))
+                    done = await receive(socket, "done")
+                    assert (done["error"], done["session"]) == ("", "aaaa1111")
+                await until(lambda: host.busy)
+                await request_host(host.entry, "cancel")
+                await until(lambda: not host.busy_with())
+                # The phone has gone, and the host still has a reason to run.
+                assert not host.idle() and host.entry.attached == 0
+                # Nor does Pcode.app put it to sleep: it is told to ask again later.
+                assert await request_host(host.entry, "release") is False
+            await until(host.idle)
+            assert await request_host(host.entry, "release") is True
+        finally:
+            if host is not None:
+                await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_an_untrusted_project_is_not_started(tmp_path, monkeypatch):
+    replies = [
+        ({"trust": {"key": "k", "code": [".pcode/extensions"]}}, "not trusted"),
+        ({"error": "no model"}, "no model"),
+    ]
+    for reply, expected in replies:
+
+        class Process:
+            async def communicate(self):
+                return b"login noise\n" + json.dumps(reply).encode() + b"\n", None
+
+        async def execute(*args, **options):
+            assert options["cwd"] == str(tmp_path)
+            return Process()
+
+        monkeypatch.setattr(mobile.asyncio, "create_subprocess_exec", execute)
+        with pytest.raises(mobile.StartError, match=expected):
+            asyncio.run(mobile._spawn_session(str(tmp_path)))
+
+
+def test_a_session_is_kept_until_an_hour_after_its_last_turn(tmp_path, host_dir, monkeypatch):
+    monkeypatch.setattr(mobile, "KEEP_SECONDS", 0.2)
+    monkeypatch.setattr(mobile, "KEEP_CHECK_SECONDS", 0.01)
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        keeper = mobile._Keeper()
+        try:
+            await request_host(host.entry, "send", "hang on", "steering")
+            await until(lambda: host.entry.state == "working")
+            keeper.keep(host.entry)
+            await asyncio.sleep(0.6)
+            assert host.holding
+            await request_host(host.entry, "cancel")
+            await until(lambda: not host.holding)
+        finally:
+            await keeper.close()
             await stop_host(host)
 
     asyncio.run(run())

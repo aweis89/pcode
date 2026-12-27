@@ -1466,6 +1466,13 @@ final class Workspace: ObservableObject {
     /// Mark a session done, which also answers its unread reply, failure or question, or put it back in To Do.
     func setDone(_ done: Bool, row: SidebarRow) {
         guard let id = row.sessionID, !id.isEmpty else { return }
+        settle(done, row: row, id: id)
+        resources.sessionHistory.setDone(
+            done, sessionID: id, needsAction: reviewItems[id]?.snapshot.status.needsAction == true)
+    }
+
+    /// What marking a session done or reopening it does besides the mark itself.
+    func settle(_ done: Bool, row: SidebarRow, id: String) {
         // Decided by hand, so leaving it must not decide again.
         for pane in panes where pane.sessionID == id { pane.readThisVisit = false }
         // The row moves between sections, so SwiftUI may never send it hover(false).
@@ -1483,8 +1490,6 @@ final class Workspace: ObservableObject {
         } else {
             resources.readState.restoreWarning(id)
         }
-        resources.sessionHistory.setDone(
-            done, sessionID: id, needsAction: reviewItems[id]?.snapshot.status.needsAction == true)
     }
 
     func effectiveSidebarWidth(in totalWidth: CGFloat) -> CGFloat {
@@ -3250,7 +3255,7 @@ final class Workspace: ObservableObject {
 
     /// Where an alert goes: over a sheet that is up (the Archived Sessions
     /// sheet), else the workspace window.
-    private var alertWindow: NSWindow? { window?.attachedSheet ?? window }
+    var alertWindow: NSWindow? { window?.attachedSheet ?? window }
 
     /// `pcode --delete-session`/`--archive-session`/`--unarchive-session <id>`,
     /// each refusing a session still open in a process: retried while one is

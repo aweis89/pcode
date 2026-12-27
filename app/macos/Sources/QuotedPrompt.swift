@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// A sent prompt taken apart into what the user typed and the "Ask About This" quotes it
+/// A sent prompt taken apart into what the user typed and the "Add to Message" quotes it
 /// carries, so it is drawn with quote bars instead of the `>` marks the model reads.
 enum QuotedPrompt {
     enum Part {

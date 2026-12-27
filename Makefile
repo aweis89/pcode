@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report compaction-report shell-report harness-src app app-build app-test ios-run ios-test browser-check app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
+.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report compaction-report shell-report harness-src app app-build app-test ios-run ios-device ios-test browser-check app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
 
 # Harness lives in the pydantic-ai repo (src/pydantic_ai_harness, docs/harness,
 # tests/harness) and ships with each Pydantic AI release.
@@ -101,6 +101,9 @@ app-test: ## Run Pcode.app's Swift unit tests (any checkout; optional ONLY=FooTe
 
 ios-run: ## Build the iPhone app and open it in the simulator, connected to a running `pcode mobile`
 	@app/scripts/ios.sh run
+
+ios-device: ## Build the iPhone app, install it on a connected iPhone and open it, connected over Tailscale
+	@app/scripts/ios.sh device
 
 ios-test: ## Run the iPhone app's unit tests in the simulator
 	@app/scripts/ios.sh test

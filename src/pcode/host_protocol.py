@@ -464,6 +464,19 @@ def find_host(selector: str, directory: Path | None = None) -> HostEntry:
     return matches[0]
 
 
+def host_idle_minutes(preferences: dict) -> int | None:
+    """`session_host_idle_minutes` as minutes; None for off. A bad value is the default."""
+    from pcode.preferences import SETTINGS
+
+    key = "session_host_idle_minutes"
+    for value in (preferences.get(key), SETTINGS[key].default):
+        if value == "off":
+            return None
+        if isinstance(value, str) and value.isascii() and value.isdecimal():
+            return int(value)
+    return 0
+
+
 def confirm_args(
     title: str,
     message: str,

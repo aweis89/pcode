@@ -1,10 +1,11 @@
 import SwiftUI
 
 struct SessionListView: View {
-    let onForget: () -> Void
-
     @Environment(Gateway.self) private var gateway
+    @Environment(ServerStore.self) private var store
     @State private var path: [String] = []
+    @State private var isStarting = false
+    @State private var isAdding = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -14,9 +15,12 @@ struct SessionListView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                ForEach(gateway.sessions) { session in
-                    NavigationLink(value: session.id) { SessionRow(session: session) }
+                Section(store.selected?.name ?? "") {
+                    ForEach(gateway.sessions) { session in
+                        NavigationLink(value: session.id) { SessionRow(session: session) }
+                    }
                 }
+                .textCase(nil)
             }
             .overlay {
                 if gateway.sessions.isEmpty {
@@ -24,7 +28,8 @@ struct SessionListView: View {
                     case .connected:
                         ContentUnavailableView(
                             "No sessions running", systemImage: "terminal",
-                            description: Text("Start one in pcode on your Mac."))
+                            description: Text(gateway.projects.isEmpty
+                                ? "Start one in pcode on your Mac." : "Start one with the pencil above."))
                     case .connecting, .disconnected:
                         ProgressView("Connecting")
                     case .failed:
@@ -35,10 +40,19 @@ struct SessionListView: View {
             .navigationTitle("Sessions")
             .navigationDestination(for: String.self) { TranscriptView(session: $0) }
             .toolbar {
-                Menu("Connection", systemImage: "ellipsis.circle") {
-                    Button("Disconnect from this Mac", role: .destructive, action: onForget)
+                ToolbarItem(placement: .topBarLeading) { computers }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("New Session", systemImage: "square.and.pencil") { isStarting = true }
+                        .disabled(gateway.status != .connected || gateway.projects.isEmpty)
                 }
             }
+            .sheet(isPresented: $isStarting) {
+                NewSessionView { session in
+                    isStarting = false
+                    path = [session]
+                }
+            }
+            .sheet(isPresented: $isAdding) { ConnectView { isAdding = false } }
         }
         #if DEBUG
         // Opens a session with no tap, for screenshots from `simctl`.
@@ -48,6 +62,27 @@ struct SessionListView: View {
             }
         }
         #endif
+    }
+
+    /// The computers this phone knows, to switch between.
+    private var computers: some View {
+        Menu {
+            Picker("Computer", selection: Binding { store.selected?.id } set: { id in
+                if let id { store.select(id) }
+            }) {
+                ForEach(store.servers) { Text($0.name).tag(Optional($0.id)) }
+            }
+            Button("Add a Computer", systemImage: "plus") { isAdding = true }
+            if let server = store.selected {
+                Button("Remove \(server.name)", systemImage: "trash", role: .destructive) {
+                    store.remove(server)
+                }
+            }
+        } label: {
+            Label(store.selected?.name ?? "", systemImage: "desktopcomputer")
+                .labelStyle(.titleAndIcon)
+        }
+        .accessibilityIdentifier("Connection")
     }
 }
 
