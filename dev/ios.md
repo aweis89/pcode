@@ -117,8 +117,8 @@ relay that needs more than the bearer token also needs a change to the link and 
   asked only about it. Git runs only in the session's own project: in a folder macOS guards, such
   as `~/Documents`, it hangs until someone answers a question on the Mac.
 - **A diff is asked for by a listed file's id,** never a path, and is each commit's part in turn,
-  then what is uncommitted. It stops at 1,000 lines or 128 KB. Long lines scroll sideways, or
-  wrap from a button. No comments, staging or merging: a phone is for checking what was done.
+  then what is uncommitted. It stops at 1,000 lines or 128 KB. Long lines wrap, or
+  scroll sideways from a button. No comments, staging or merging: a phone is for checking what was done.
 - **A call is one step** however often pcode sends its start, which it does each time what a
   worker is doing changes. The same step several times in a row is listed once, with a count.
 - **A new session starts as a pane in Pcode.app does** (`pcode --host --spawn-only`,
