@@ -158,14 +158,18 @@ def lead_conversation(ctx: RunContext) -> str:
     return _lead_conversation.get() or base_conversation(ctx.conversation_id) or ""
 
 
+def leading(ctx: RunContext):
+    """`with leading(ctx):` runs workers that report `ctx`'s session as `lead_conversation`."""
+    return _lead_conversation.set(lead_conversation(ctx))
+
+
 class DelegationReporting(AbstractCapability):
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if call.tool_name != "delegate_task":
             return await handler(args)
-        lead = lead_conversation(ctx)
         with (
             _parent.set(ctx),
-            _lead_conversation.set(lead),
+            leading(ctx),
             change_events.worker(ctx.tool_call_id or ""),
         ):
             return await handler(args)

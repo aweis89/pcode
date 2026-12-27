@@ -346,6 +346,14 @@ struct BtwDrawerTests {
         #expect(sent == "/btw +high half a thought\n\n> From the memories agents keep:\n>\n> Trap about $openai:gpt-5")
         session.openBtw(thread: "t9")
         #expect(input.quotes.isEmpty && text.string == "")
+
+        // Edited after sending: the new words stay, but the quote has gone with the first ones.
+        text.insertText("why?", replacementRange: text.selectedRange())
+        session.askBtw(about: quote)
+        input.submit()
+        text.insertText(" And when?", replacementRange: text.selectedRange())
+        session.openBtw(thread: "t10")
+        #expect(input.quotes.isEmpty && text.string == "why? And when?")
     }
 
     @Test func onlyQuestionsTakeTheSideChatsQuotes() {

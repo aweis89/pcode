@@ -57,13 +57,7 @@ extension Workspace {
         let old = MemoryCenter.shared.target(of: entry)
         let label = entry.scope.label { ProfileStore.shared.profile(id: $0)?.name }
         if let pane = openSessionFromNotification(sessionID: entry.sourceSession, allowWorkspaceFallback: false) {
-            guard let quote = entry.quote(replacing: old, scopeLabel: label) else { return pane }
-            // Conductor has no side chat.
-            if pane.composer.isConductor {
-                pane.composer.addQuote(quote)
-            } else {
-                pane.composer.askBtw(about: quote)
-            }
+            if let quote = entry.quote(replacing: old, scopeLabel: label) { pane.composer.askBtw(about: quote) }
             return pane
         }
         let folder = entry.projectFolder()

@@ -162,12 +162,13 @@ final class BtwInput: ObservableObject {
         guard thread != ComposerSession.newBtwThread, let sent = sentFirstQuestion,
               !sent.threads.contains(thread) else { return }
         sentFirstQuestion = nil
+        // Sent, even if the text has been edited since.
+        quotes.removeAll { sent.quotes.contains($0) }
         guard let text = textView?.string,
               text.trimmingCharacters(in: .whitespacesAndNewlines) == sent.text else { return }
         history.send(text)
         noteDictationSent(sent.text)
         clearText()
-        quotes.removeAll { sent.quotes.contains($0) }
     }
 
     /// The dictation log keeps what became of dictated words.
