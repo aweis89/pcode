@@ -72,6 +72,9 @@ final class SessionUITests: XCTestCase {
         pickHaiku()
         attach("new session")
         app.buttons["Start"].tap()
+        // Its screen first: the list behind the sheet has sessions named after this reply.
+        XCTAssertTrue(field.waitForExistence(timeout: 120))
+        XCTAssertTrue(app.buttons["Start"].waitForNonExistence(timeout: 10))
         let reply = NSPredicate(format: "label MATCHES %@", "Started from a phone\\.?")
         XCTAssertTrue(app.staticTexts.matching(reply).firstMatch.waitForExistence(timeout: 120))
         openPicker()
@@ -129,12 +132,9 @@ final class SessionUITests: XCTestCase {
 
     private var row: XCUIElement { app.buttons.matching(identifier: "session").firstMatch }
 
-    /// Open the model picker. A tap just as a reply ends, which a test can hit, may be lost.
     private func openPicker() {
-        let search = app.searchFields["Model or provider"]
-        app.buttons["model"].tap()
-        if !search.waitForExistence(timeout: 5) { app.buttons["model"].tap() }
-        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        app.buttons["model"].firstMatch.tap()
+        XCTAssertTrue(app.searchFields["Model or provider"].waitForExistence(timeout: 10))
     }
 
     private func pickHaiku() {
