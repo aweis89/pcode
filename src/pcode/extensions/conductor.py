@@ -38,6 +38,7 @@ from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.notifications import publish_traffic
 from pcode.remote import HostError
 from pcode.rpc import RemoteError
+from pcode.session_paths import workspace_present
 from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 from pcode.worker_channel import current_worker
 
@@ -279,12 +280,16 @@ async def _resume_session_host(
             )
 
         workspace = Path(info.workspace)
-        if not workspace.is_dir():
-            from pcode.worktree import restore
+        if not workspace_present(workspace):
+            from pcode.worktree import WorktreeBusy
+            from pcode.worktree_recovery import restore
 
             # A session worktree deleted from elsewhere comes back at its path.
-            await asyncio.to_thread(restore, workspace, (info.id, info.forked_from or ""))
-        if not workspace.is_dir():
+            try:
+                await asyncio.to_thread(restore, workspace, (info.id, info.forked_from or ""))
+            except WorktreeBusy as error:
+                raise ToolFailed(str(error)) from error
+        if not workspace_present(workspace):
             raise ToolFailed(
                 f"Session {info.id}'s workspace ({workspace}) no longer exists; "
                 f"use read_session(session_id={info.id!r}, scope='all') to inspect its "

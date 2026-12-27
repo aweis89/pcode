@@ -107,8 +107,8 @@ def test_continue_falls_back_to_the_project_checkout(repo, tmp_path, monkeypatch
     assert "no longer exists" in capsys.readouterr().err
 
 
-def test_continue_recreates_a_deleted_session_worktree(repo, tmp_path, monkeypatch, capsys):
-    from pcode import worktree
+def test_continue_recreates_a_deleted_session_worktree(repo, tmp_path, monkeypatch):
+    from pcode import worktree, worktree_recovery
 
     created = worktree.create(repo, "pcode-gone")
     root = tmp_path / "sessions"
@@ -123,7 +123,8 @@ def test_continue_recreates_a_deleted_session_worktree(repo, tmp_path, monkeypat
     assert app.call_args.kwargs["workspace"] == created.path
     assert created.path.is_dir()
     assert worktree.owners_of(worktree.describe(created.path)) == {identity}
-    assert "recreated it on branch pcode-gone" in capsys.readouterr().err
+    # The forced removal checked nothing, so the first turn says files may be lost.
+    assert "may be lost" in worktree_recovery.take_notice(created.path)
 
 
 def test_continue_without_any_surviving_directory_says_where_to_go(tmp_path, monkeypatch, capsys):

@@ -87,6 +87,7 @@ from pcode.session_overview import SessionOverview
 from pcode.shell_mode import execute, shell_command
 from pcode.side_questions import SideQuestions
 from pcode.tool_display import command_text, job_verdict
+from pcode.workspace_keeper import WorkspaceKeeper, session_owners
 
 if TYPE_CHECKING:
     from pcode.auto_model import AutoPick
@@ -522,8 +523,7 @@ class SessionController:
         self.session_dir: Path | None = None
         # `/worktree remove` or `finish` took this workspace away on purpose.
         self.workspace_removed = False
-        # A side question and the main turn may both find it deleted at once.
-        self._restoring_workspace = asyncio.Lock()
+        self.workspace_keeper = WorkspaceKeeper(self)
         self.save_sessions = False
         # Consumed by the first saved session so it shares its ID with the
         # worktree created for it; later `/new` sessions get their own.
@@ -2345,7 +2345,7 @@ class SessionController:
             self.names.start_naming(first_prompt)
         try:
             # Inside the try: an Esc during a slow setup script still ends the turn.
-            await self.restore_workspace()
+            await self.workspace_keeper.start_turn()
             async with aclosing(stream_source) as stream:
                 async for event in stream:
                     if not journaled and getattr(runtime, "session", None) is not None:
@@ -4242,54 +4242,19 @@ class SessionController:
             )
         self.mcp_servers.defaults_requested = True
 
-    async def restore_workspace(self, *, show_status: bool = True) -> None:
-        """Recreate this session's worktree if it was deleted from elsewhere.
-
-        Otherwise every turn, side questions included, fails on the missing
-        directory (`WorkspaceGuard`) until the session is resumed somewhere
-        else. A side question passes `show_status=False`: the status line is
-        the main turn's.
-        """
-        async with self._restoring_workspace:
-            if self.workspace.is_dir() or self.workspace_removed:
-                return
-            session = getattr(self.runtime, "session", None)
-            if session is not None and session.info.workspace != str(self.workspace):
-                return  # Repointed on purpose (it was left or removed here).
-            from pcode.worktree import restore
-
-            info = session.info if session is not None else None
-            owners = (self.worktree_owner, *self._session_ids(info))
-            if show_status:
-                self.activity.status = "Recreating workspace…"
-            try:
-                note = await asyncio.to_thread(restore, self.workspace, owners, io.StringIO())
-            finally:
-                if show_status:
-                    self.activity.status = "Waiting for model…"
-            if note:
-                self.view.note(f"Workspace {note}")
-
-    @staticmethod
-    def _session_ids(info) -> tuple[str, ...]:
-        """A session and the one it was copied from: both may tidy its worktree."""
-        return () if info is None else (info.id, info.forked_from or "")
-
     async def _restore_resumed_workspace(self, info) -> None:
         """Recreate a resumed session's deleted worktree, if it is this repository's.
 
         A foreign one is left for `_resume_workspace` to refuse.
         """
-        from pcode.worktree import repo_scope, restore, session_scope
+        from pcode.worktree import repo_scope, session_scope
+        from pcode.worktree_recovery import restore
 
         target = Path(info.workspace).resolve()
-        if target.is_dir():
-            return
+        # Asked even when it exists: it may be on its way out (`wait_for_removal`).
         if target != self.workspace and session_scope(info) != repo_scope(self.workspace):
             return
-        note = await asyncio.to_thread(restore, target, self._session_ids(info), io.StringIO())
-        if note:
-            self.view.note(f"Session workspace {note}")
+        await asyncio.to_thread(restore, target, session_owners(info), io.StringIO())
 
     def _resume_workspace(self, info) -> Path:
         """Where a resumed session works: its own directory, if this repository's.
@@ -4302,13 +4267,14 @@ class SessionController:
         directory to go back to. The conversation is still worth resuming, so
         continue it here when this is the same repository.
         """
+        from pcode.session_paths import workspace_present
         from pcode.sessions import SessionError
         from pcode.worktree import repo_scope, session_scope
 
         target = Path(info.workspace).resolve()
         if target == self.workspace:
             return target
-        if not target.is_dir():
+        if not workspace_present(target):
             if session_scope(info) != repo_scope(self.workspace):
                 raise SessionError(
                     f"Session workspace no longer exists: {target}. It belonged to another "

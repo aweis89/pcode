@@ -151,7 +151,7 @@ class SideQuestions:
             def report(answer: str, activity: str) -> None:
                 self.asides.update(aside, answer=answer, activity=activity)
 
-            await self.controller.restore_workspace(show_status=False)
+            await self.controller.workspace_keeper.start_side_question()
             chosen = options
             temporary_after = None
             try:

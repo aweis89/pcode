@@ -160,3 +160,5 @@ Workers still share the session's worktree unless `worker_isolation` is also `on
 | Uncommitted changes | Always kept with the resume command; pcode never auto-commits |
 
 In Pcode.app, sleeping panes remove untouched worktrees and recreate them fresh from main when woken; worktrees with changes are always preserved.
+
+If a session's worktree disappears some other way (an `rm -rf`, or a `git worktree remove` in another terminal), Pcode recreates it at the same path and carries on, even in the middle of a turn. Commits come back unless the branch was deleted as well, and if only the folder was deleted, so do files you had staged with `git add`. Other uncommitted files can't be recovered or accounted for, so you and the model both get a warning whenever some may be missing.

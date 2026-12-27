@@ -11,7 +11,7 @@ module imports only the standard library, so it is resident before anything
 goes wrong.
 """
 
-import os
+from pcode.session_paths import workspace_present
 
 
 def workspace_gone(workspace) -> str | None:
@@ -21,13 +21,13 @@ def workspace_gone(workspace) -> str | None:
     `claude:` CLI's Bash) or a dropped stream never reach `WorkspaceGuard`, and
     their errors ("Unable to read current working directory") hide the cause.
     """
-    if workspace is None or os.path.isdir(workspace):
+    if workspace is None or workspace_present(workspace):
         return None
     return (
         f"The workspace {workspace} no longer exists, so no tool can run in it. "
-        "It was deleted while this session was open, usually by a worktree removed "
-        "from elsewhere. The next turn recreates a session worktree (`.worktrees/pcode-*`) "
-        "at the same path; anything else, resume in another directory with "
+        "It was deleted while this session was open, and pcode could not recreate it. "
+        "A session worktree (`.worktrees/pcode-*`) is tried again on the next turn; for "
+        "anything else, resume in another directory with "
         "`pcode -C DIR --continue <session>`."
     )
 

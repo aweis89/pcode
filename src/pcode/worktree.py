@@ -17,12 +17,13 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from pcode.preferences import preferences_path
+from pcode.session_paths import SESSION_WORKTREE_PREFIX, WORKTREES_DIR, workspace_present
 
-WORKTREES_DIR = ".worktrees"
 DETACHED = "(detached)"
 # Isolated worker checkouts (`pcode.task_worktrees`), named `task-<id>`.
 TASK_WORKTREE_PREFIX = "task-"
@@ -36,6 +37,14 @@ FETCH_TIMEOUT = 5
 
 class WorktreeError(ValueError):
     """A ValueError so slash-command dispatch reports it as a plain message."""
+
+
+class WorktreeBusy(WorktreeError):
+    """Another process holds the worktree's lifecycle lock."""
+
+
+class WorktreeInUse(WorktreeError):
+    """Not removed: a session turned out to be using it."""
 
 
 @dataclass(frozen=True)
@@ -331,11 +340,15 @@ def validate_name(name: str) -> str:
     return name
 
 
-def create(repo: Path, name: str, base: str | None = None) -> Worktree:
-    """Add `.worktrees/<name>` on branch `<name>`, reusing the branch if it exists.
+def create(
+    repo: Path, name: str, base: str | None = None, *, branch: str | None = None
+) -> Worktree:
+    """Add `.worktrees/<name>` on `branch` (else `<name>`), reusing the branch if it exists.
 
     A new branch starts at `base`, else at the mainline as its remote has it now.
     """
+    from pcode.worktree_recovery import drop_receipt
+
     validate_name(name)
     main = main_checkout(repo)
     if main is None:
@@ -345,68 +358,19 @@ def create(repo: Path, name: str, base: str | None = None) -> Worktree:
         raise WorktreeError(f"{path} already exists")
     path.parent.mkdir(exist_ok=True)
     _exclude_worktrees_dir(main)
-    exists = _git(main, "show-ref", "--quiet", "--verify", f"refs/heads/{name}", check=False)
+    drop_receipt(main, name)
+    branch = branch or name
+    exists = _git(main, "show-ref", "--quiet", "--verify", f"refs/heads/{branch}", check=False)
     if exists.returncode == 0:
         note = ""
-        _git(main, "worktree", "add", str(path), name)
+        _git(main, "worktree", "add", str(path), branch)
     else:
         start, note = (base, "") if base else _start_point(main, mainline_branch(main))
         # Untracked: its upstream would be the mainline, and a plain push would aim there.
-        _git(main, "worktree", "add", "--no-track", "-b", name, str(path), start)
-    created = Worktree(path=path, branch=name, main=main, note=note)
+        _git(main, "worktree", "add", "--no-track", "-b", branch, str(path), start)
+    created = Worktree(path=path, branch=branch, main=main, note=note)
     _record_base(created, base)
     return created
-
-
-def restore(path: Path, owners=(), stream=None) -> str | None:
-    """Recreate a session worktree deleted from under its session, at the same path.
-
-    Only a `<main>/.worktrees/pcode-*` checkout of a repository that still
-    exists qualifies. Its branch is reused if it survived, else started afresh
-    from the mainline: a worktree only goes without asking once nothing on it
-    is unmerged. Claimed for each of `owners` and set up as a new one would
-    be; a setup failure is reported in the result but keeps the checkout,
-    which tools can still run in.
-
-    Returns a note saying what happened, or None when nothing was recreated:
-    `path` isn't one, it exists again (another process got there first), or a
-    removal or restore holds the lifecycle lock -- the next turn tries again.
-    """
-    from pcode.task_worktrees import parent_operation
-
-    path = Path(path)
-    name, main = path.name, path.parent.parent
-    if path.exists() or not name.startswith(SESSION_WORKTREE_PREFIX):
-        return None
-    if path.parent.name != WORKTREES_DIR:
-        return None
-    try:
-        if main_checkout(main) != main.resolve():
-            return None
-        with parent_operation(path, main):
-            if path.exists():
-                return None
-            # Git still lists the deleted checkout, which blocks adding it again.
-            _git(main, "worktree", "prune")
-            ref = f"refs/heads/{name}"
-            fresh = _git(main, "show-ref", "--quiet", "--verify", ref, check=False).returncode
-            created = create(main, name)
-            for owner in dict.fromkeys(filter(None, owners)):
-                claim(created, owner)
-    except WorktreeError, OSError:
-        return None
-    note = f"{path} was deleted from elsewhere; recreated it on branch {name}"
-    if fresh:
-        mainline = mainline_branch(main)
-        note += (
-            f", started fresh from {mainline} since the old branch was gone "
-            "(anything unmerged on it is not here)"
-        )
-    try:
-        run_setup(created, stream=stream)
-    except (WorktreeError, OSError) as error:
-        note += f"; its setup failed ({error})"
-    return note + "."
 
 
 def _named_by_a_session(path: Path, root: Path | None) -> bool:
@@ -722,11 +686,24 @@ def _merge(worktree: Worktree) -> str:
     return f"merged {worktree.branch} into {mainline}"
 
 
-def remove(worktree: Worktree, force: bool = False) -> str:
-    """Delete the worktree directory, keeping its branch.
+def remove(
+    worktree: Worktree,
+    force: bool = False,
+    *,
+    in_use: Callable[[], str] | None = None,
+    drop_branch: bool = False,
+    force_branch: bool = False,
+) -> str:
+    """Delete the worktree directory, keeping its branch unless `drop_branch`.
 
     `force` is for a worktree pcode itself just created and abandoned; user
     work is never forced because another session may still be in there.
+
+    `in_use` says why it must stay after all, or "", and is asked with the
+    lifecycle lock held: a session opening here takes its own lock first and
+    then waits for this one (`worktree_recovery.wait_for_removal`), so one of
+    the two always notices the other. Raises `WorktreeInUse`. The branch goes
+    (`delete_branch`) under the same lock, before anyone can restore onto it.
     """
     from pcode.task_worktrees import discard_integrated, moved_reason, parent_operation, task_for
 
@@ -741,14 +718,29 @@ def remove(worktree: Worktree, force: bool = False) -> str:
                 "awaiting integration or explicit discard"
             )
         discard_integrated(worktree, record)
+        if drop_branch:
+            delete_branch(worktree, force=force_branch)
         return f"removed {worktree.path}"
     with parent_operation(worktree.path, worktree.main):
-        return _remove(worktree, force)
+        _check_unused(in_use)
+        result = _remove(worktree, force, verified=in_use is not None)
+        if drop_branch:
+            delete_branch(worktree, force=force_branch)
+        return result
 
 
-def _remove(worktree: Worktree, force: bool = False) -> str:
-    """Remove an ordinary checkout with its parent operation lock held."""
+def _check_unused(in_use: Callable[[], str] | None) -> None:
+    if in_use is not None and (reason := in_use()):
+        raise WorktreeInUse(reason)
+
+
+def _remove(worktree: Worktree, force: bool = False, verified: bool = False) -> str:
+    """Remove an ordinary checkout with its parent operation lock held.
+
+    `verified`: no session was using it, so a clean removal loses nothing.
+    """
     from pcode.task_worktrees import keep_reason as task_keep_reason
+    from pcode.worktree_recovery import describe_removal, write_receipt
 
     if reason := task_keep_reason(worktree):
         raise WorktreeError(f"not removing {worktree.path}: {reason}")
@@ -763,18 +755,28 @@ def _remove(worktree: Worktree, force: bool = False) -> str:
     if marker is not None:
         with contextlib.suppress(OSError):
             marker.touch()
+    receipt = describe_removal(worktree, verified and not force)
     flags = ["--force"] if force else []
     result = _git(worktree.main, "worktree", "remove", *flags, str(worktree.path), check=False)
     if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        if not workspace_present(worktree.path):
+            # Something wrote there meanwhile: git let go of the checkout and
+            # left those files. `restore` sets them aside.
+            raise WorktreeError(
+                f"removed only part of {worktree.path}: {detail}. "
+                "The files left there were not deleted"
+            )
         # Refused before deleting anything: nothing here is half-removed.
         if marker is not None:
             with contextlib.suppress(OSError):
                 marker.unlink()
-        detail = (result.stderr or result.stdout).strip()
         raise WorktreeError(
             f"not removing {worktree.path}: {detail}\n"
             f"If that work is disposable: git worktree remove --force {worktree.path}"
         )
+    if receipt is not None:
+        write_receipt(worktree, receipt)
     return f"removed {worktree.path}"
 
 
@@ -913,23 +915,25 @@ def delete_branch(worktree: Worktree, *, force: bool = False) -> None:
             _git(worktree.main, "branch", "-D", worktree.branch, check=False)
 
 
-def finish(worktree: Worktree) -> str:
+def finish(worktree: Worktree, *, in_use: Callable[[], str] | None = None) -> str:
     """Merge into the mainline, then remove the worktree and its branch.
 
     Any refusal (dirty tree, conflicts, blocked fast-forward, untracked files)
     raises before anything is deleted, leaving the worktree resumable.
+    `in_use` is as for `remove`.
     """
     from pcode.task_worktrees import children_reason, parent_operation, task_for
 
     if task_for(worktree):
         return remove(worktree)  # refuses pending tasks; never merges one into mainline
     with parent_operation(worktree.path, worktree.main):
+        _check_unused(in_use)
         if reason := children_reason(worktree.path):
             raise WorktreeError(f"not finishing {worktree.path}: {reason}")
         if conflicted_files(worktree.path) or is_dirty(worktree.path):
             _merge(worktree)  # raises with the precise reason
         merged = _merge(worktree) if unmerged_commits(worktree) else None
-        _remove(worktree)
+        _remove(worktree, verified=in_use is not None)
         delete_branch(worktree)
         if merged:
             return f"{merged} and removed its worktree"
@@ -1008,21 +1012,23 @@ def clean(repo: Path, keep: Path | None = None) -> list[str]:
     return report or ["nothing to clean"]
 
 
-def _cleanable(main: Path) -> list[Worktree]:
+def _cleanable(main: Path, *, prune: str = "now") -> list[Worktree]:
     """Prune and settle, then list the worktrees to consider, task checkouts first.
 
     A parent's branch is kept while an integrated child of it remains
     (`delete_branch`), so children go first to let the parent take its
-    branch along in the same pass.
+    branch along in the same pass. `prune` is how long ago a checkout must
+    have disappeared for git to forget it, and with it what `restore` would
+    know of its last commit and staged files.
     """
     from pcode.task_worktrees import settle
 
-    _git(main, "worktree", "prune", check=False)
+    _git(main, "worktree", "prune", f"--expire={prune}", check=False)
     try:
         settle(main)
     except WorktreeError:
         pass  # An unreadable task record keeps every guard conservative.
-    trees = linked_worktrees(main)
+    trees = [tree for tree in linked_worktrees(main) if tree.path.is_dir()]
     return sorted(trees, key=lambda tree: not tree.branch.startswith(TASK_WORKTREE_PREFIX))
 
 
@@ -1052,7 +1058,7 @@ def sweep(repo: Path, session_dir: Path | None = None) -> list[str]:
     sessions = list_sessions(root, include_archived=True)
     now = time.time()
     report = []
-    for tree in _cleanable(main):
+    for tree in _cleanable(main, prune="2.weeks.ago"):
         if tree.path.parent != main / WORKTREES_DIR or not tree.branch.startswith(
             (SESSION_WORKTREE_PREFIX, TASK_WORKTREE_PREFIX)
         ):
@@ -1078,8 +1084,7 @@ def sweep(repo: Path, session_dir: Path | None = None) -> list[str]:
         if created is None or now - created < SWEEP_MIN_AGE:
             report.append(f"kept {tree.path} (created recently)")
             continue
-        # Asked again last: a session may have resumed there meanwhile.
-        reason = keep_reason(tree) or in_use() or _removal_failure(tree)
+        reason = keep_reason(tree) or _removal_failure(tree, in_use)
         report.append(f"kept {tree.path} ({reason})" if reason else f"removed {tree.path}")
     return report
 
@@ -1130,13 +1135,12 @@ def sweep_soon(main: Path) -> None:
         pass
 
 
-def _removal_failure(tree: Worktree) -> str:
-    """Delete the worktree and its branch, returning "" or why git refused."""
+def _removal_failure(tree: Worktree, in_use: Callable[[], str] | None = None) -> str:
+    """Delete the worktree and its branch, returning "" or why it was kept."""
     try:
-        remove(tree)
+        remove(tree, in_use=in_use, drop_branch=True)
     except WorktreeError as error:
         return str(error).splitlines()[0].removeprefix(f"not removing {tree.path}: ")
-    delete_branch(tree)
     return ""
 
 
@@ -1194,10 +1198,6 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-# Session worktrees pcode created itself; hand-made ones are never removed.
-SESSION_WORKTREE_PREFIX = "pcode-"
-
-
 def session_scope(info) -> Path:
     """The repository a saved session belongs to, even once its worktree is gone.
 
@@ -1247,6 +1247,40 @@ def _reopened_elsewhere(session) -> bool:
     return is_open(session.directory)
 
 
+def _still_used(linked: Worktree, session, owner: str | None, root: Path | None) -> str:
+    """Why the worktree a session is leaving must stay for another one, or "".
+
+    A copied session shares its original's worktree; never pull it out from
+    under the other one, open or waiting to be resumed. Asked even without a
+    session: a host stopped before its runtime loaded has none, yet its owner
+    ID counts as the creator's while a fork of it works here.
+    """
+    others = []
+    if session is not None or _named_by_a_session(linked.path, root):
+        from pcode.sessions import sharing
+
+        if session is not None:
+            others = sharing(linked.path, root, exclude=session.info.id)
+        else:
+            # The owner's own session counts only while open elsewhere (it was
+            # resumed after `/stop`); closed, it is the one leaving.
+            others = [
+                (other, running)
+                for other, running in sharing(linked.path, root)
+                if other != owner or running
+            ]
+    if others:
+        other, running = others[0]
+        state = "is still open in" if running else "still works in"
+        return f"kept; session {other} {state} {linked.path}"
+    # A host lets go of its session before tidying up, so a successor (a
+    # Pcode.app pane reopening it, a resume) may already be working here.
+    # `sharing` above skips this session's own ID, so ask directly.
+    if _reopened_elsewhere(session):
+        return f"kept; session {session.info.id} is open again in {linked.path}"
+    return ""
+
+
 def leave_worktree(
     workspace: Path,
     session,
@@ -1282,7 +1316,7 @@ def leave_worktree(
     `hibernate` is Pcode.app putting a pane to sleep that it still lists as
     open: an untouched worktree is removed but the session is neither deleted
     nor repointed, so waking it recreates the worktree at the same path, fresh
-    from the mainline (`restore`). Anything else is kept, never merged.
+    from the mainline (`worktree_recovery.restore`). Anything else is kept, never merged.
     """
     import shutil
 
@@ -1320,35 +1354,13 @@ def leave_worktree(
         untouched = untouched or abandoned_fork
     except WorktreeError:
         return False
-    # A copied session shares its original's worktree; never pull it out from
-    # under the other one, open or waiting to be resumed. Asked even without a
-    # session: a host stopped before its runtime loaded has none, yet its
-    # owner ID passes the check above while a fork of it works here.
     root = session.directory.parent if session is not None else session_dir
-    others = []
-    if session is not None or _named_by_a_session(linked.path, root):
-        from pcode.sessions import sharing
 
-        if session is not None:
-            others = sharing(linked.path, root, exclude=session.info.id)
-        else:
-            # The owner's own session counts only while open elsewhere (it was
-            # resumed after `/stop`); closed, it is the one leaving.
-            others = [
-                (other, running)
-                for other, running in sharing(linked.path, root)
-                if other != owner or running
-            ]
-    if others:
-        other, running = others[0]
-        state = "is still open in" if running else "still works in"
-        notify(f"worktree: kept; session {other} {state} {linked.path}")
-        return False
-    # A host lets go of its session before tidying up, so a successor (a
-    # Pcode.app pane reopening it, a resume) may already be working here.
-    # `sharing` above skips this session's own ID, so ask directly.
-    if _reopened_elsewhere(session):
-        notify(f"worktree: kept; session {session.info.id} is open again in {linked.path}")
+    def in_use() -> str:
+        return _still_used(linked, session, owner, root)
+
+    if reason := in_use():
+        notify(f"worktree: {reason}")
         return False
     resume = f"`pcode -C {linked.path} -c` resumes there"
 
@@ -1369,16 +1381,14 @@ def leave_worktree(
             # A fork's branch holds its original's unmerged commits, which a
             # restore from the mainline would not bring back.
             if untouched and not abandoned_fork:
-                remove(linked)
-                delete_branch(linked, force=abandoned_fork)
+                remove(linked, in_use=in_use, drop_branch=True)
                 forget()
                 notify(f"worktree: removed untouched {linked.path}; waking recreates it")
             else:
                 notify(f"worktree: kept {linked.path} for the hibernated session")
             return False
         if untouched:
-            remove(linked)
-            delete_branch(linked, force=abandoned_fork)
+            remove(linked, in_use=in_use, drop_branch=True, force_branch=abandoned_fork)
             # `git worktree remove` takes a while; a successor may have opened
             # the session meanwhile, and its directory and session.json are its own now.
             if _reopened_elsewhere(session):
@@ -1425,9 +1435,12 @@ def leave_worktree(
                 f"{resume}"
             )
             return False
-        notify("worktree: " + finish(linked))
+        notify("worktree: " + finish(linked, in_use=in_use))
         repoint()
         forget()
+    except WorktreeInUse as reason:
+        notify(f"worktree: {reason}")
     except (WorktreeError, OSError) as error:
-        notify(f"worktree: {error}\nworktree: kept; {resume}")
+        kept = f"\nworktree: kept; {resume}" if workspace_present(linked.path) else ""
+        notify(f"worktree: {error}{kept}")
     return False

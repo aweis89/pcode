@@ -2784,8 +2784,9 @@ def remote_resume_workspace(info, workspace: Path, profile) -> Path:
     checkout, so it gets a new worktree instead.
     """
     from pcode.app import _enter_worktree
+    from pcode.worktree_recovery import wait_for_removal
 
-    if Path(info.workspace).is_dir():
+    if wait_for_removal(Path(info.workspace)):
         return Path(info.workspace).resolve()
     print(f"workspace: {info.workspace} is gone; continuing in a new worktree", file=sys.stderr)
     created, _ = _enter_worktree(workspace, True, always=True, base=profile.base, owner=info.id)

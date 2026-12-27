@@ -12,6 +12,7 @@ from pcode import worktree
 from pcode.board_evidence import Evidence
 from pcode.board_git import _Blocked, _Checks, _Pending, _Unverified
 from pcode.review_types import Change, Work
+from pcode.session_paths import workspace_present
 
 
 def _branch(checks: _Checks, cwd: Path) -> str:
@@ -113,8 +114,10 @@ def resolve_change(
 
 def _source(checks: _Checks, change: Change) -> worktree.Worktree:
     workspace = change.evidence.workspace
-    if not workspace.exists():
-        raise _Blocked("Session worktree was removed; restore it before merging")
+    if not workspace_present(workspace):
+        raise _Blocked(
+            "Session worktree was removed; send the session a message to recreate it, then merge"
+        )
     # Unlike _Checks, the worktree/task helpers run Git in the ambient environment.
     if any(
         k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")

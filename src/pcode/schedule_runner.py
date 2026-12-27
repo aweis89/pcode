@@ -342,8 +342,10 @@ def _find_running_session(session_id: str):
 
 async def _existing_session(schedule: Schedule, *, project: Path | None = None):
     from pcode.preferences import load_preferences
+    from pcode.session_paths import workspace_present
     from pcode.sessions import SessionError, is_open, read_info, resolve_session
-    from pcode.worktree import restore
+    from pcode.worktree import WorktreeBusy
+    from pcode.worktree_recovery import restore
 
     session_id = schedule.session_id
     if running := _find_running_session(session_id):
@@ -366,10 +368,13 @@ async def _existing_session(schedule: Schedule, *, project: Path | None = None):
             status="skipped",
         )
     workspace = Path(info.workspace)
-    if not workspace.is_dir():
+    if not workspace_present(workspace):
         # A session worktree removed when its pane hibernated comes back at its path.
-        await asyncio.to_thread(restore, workspace, (info.id, info.forked_from or ""))
-    if not workspace.is_dir():
+        try:
+            await asyncio.to_thread(restore, workspace, (info.id, info.forked_from or ""))
+        except WorktreeBusy as error:
+            raise RunFailed(str(error), status="skipped") from error
+    if not workspace_present(workspace):
         raise RunFailed(f"Session {info.id}'s workspace {workspace} is gone.", disable=True)
     _prepare_workspace(workspace)
     model = info.model or load_preferences(workspace=workspace).get("model")

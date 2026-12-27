@@ -14,6 +14,7 @@ import os
 import re
 import shlex
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -100,15 +101,22 @@ class TaskWorktrees:
         self.directory.mkdir(exist_ok=True)
 
     @contextmanager
-    def _lock(self, *, wait: bool = False):
+    def _lock(self, *, wait: bool = False, timeout: float = 0):
+        """Exclusive; `wait` blocks until free, else give up after `timeout` seconds."""
         key = hashlib.sha256(str(self.parent).encode()).hexdigest()
         with (self.directory / f"parent-{key}.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-            except BlockingIOError as error:
-                raise wt.WorktreeError(
-                    f"Another task operation is using parent {self.parent}; retry when it finishes"
-                ) from error
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError as error:
+                    if time.monotonic() >= deadline:
+                        raise wt.WorktreeBusy(
+                            f"Another task operation is using parent {self.parent}; "
+                            "retry when it finishes"
+                        ) from error
+                time.sleep(0.1)
             try:
                 yield
             finally:
@@ -450,15 +458,17 @@ class TaskWorktrees:
 
 
 @contextmanager
-def parent_operation(parent: Path, repo: Path):
-    """Nonblocking lifecycle lock, stored in repo's shared Git directory.
+def parent_operation(parent: Path, repo: Path, *, wait: float = 0):
+    """Lifecycle lock, refused unless free within `wait` seconds.
+
+    It is stored in repo's shared Git directory.
 
     Resolve storage through a surviving checkout, not the potentially removed
     parent. Do not call a locking operation for the same parent inside this scope.
     """
     manager = TaskWorktrees(repo)
     manager.parent = parent.resolve()
-    with manager._lock():
+    with manager._lock(timeout=wait):
         yield
 
 

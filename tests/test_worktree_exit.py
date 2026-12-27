@@ -10,7 +10,7 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.models.function import FunctionModel
 
-from pcode import worktree
+from pcode import worktree, worktree_recovery
 from pcode.app import PreviewApp, _leave_worktree_on_exit
 from pcode.aside import Aside
 from pcode.live import AgentRuntime
@@ -653,37 +653,39 @@ def test_restore_recreates_a_session_worktree_on_its_surviving_branch(repo):
     created = worktree.create(repo, "pcode-abc")
     commit(created.path, "kept.txt")
     worktree.remove(created, force=True)
-    note = worktree.restore(created.path, ("owner-id", "", "original-id"))
-    assert note and "recreated it on branch pcode-abc" in note and "fresh" not in note
+    note = worktree_recovery.restore(created.path, ("owner-id", "", "original-id"))
+    assert note and "on branch pcode-abc" in note and "gone too" not in note
+    assert "may be lost" in note, "a forced removal checked nothing"
     assert (created.path / "kept.txt").exists()
     assert worktree.owners_of(worktree.describe(created.path)) == {"owner-id", "original-id"}
-    assert worktree.restore(created.path) is None  # There already.
+    assert worktree_recovery.restore(created.path) is None  # There already.
 
 
 def test_restore_starts_a_fresh_branch_when_the_old_one_is_gone(repo):
     created = worktree.create(repo, "pcode-abc")
     worktree.remove(created, force=True)
     git(repo, "branch", "-D", "pcode-abc")
-    note = worktree.restore(created.path)
-    assert note and "started fresh from main" in note
+    note = worktree_recovery.restore(created.path)
+    assert note and "may be lost" in note
     assert git(created.path, "rev-parse", "HEAD") == git(repo, "rev-parse", "main")
 
 
 def test_restore_leaves_anything_but_a_session_worktree_alone(repo, tmp_path):
     hand = worktree.create(repo, "hand-made")
     worktree.remove(hand, force=True)
-    assert worktree.restore(hand.path) is None
-    assert worktree.restore(tmp_path / ".worktrees" / "pcode-x") is None  # No repository.
+    assert worktree_recovery.restore(hand.path) is None
+    assert worktree_recovery.restore(tmp_path / ".worktrees" / "pcode-x") is None  # No repository.
     assert not hand.path.exists()
 
 
-def test_restore_waits_while_a_removal_holds_the_lock(repo):
+def test_restore_refuses_while_a_removal_outlasts_its_patience(repo, monkeypatch):
     from pcode.task_worktrees import parent_operation
 
     created = worktree.create(repo, "pcode-abc")
     worktree.remove(created, force=True)
-    with parent_operation(created.path, repo):
-        assert worktree.restore(created.path) is None
+    monkeypatch.setattr(worktree_recovery, "REMOVAL_WAIT", 0.1)
+    with parent_operation(created.path, repo), pytest.raises(worktree.WorktreeBusy):
+        worktree_recovery.restore(created.path)
     assert not created.path.exists()
 
 
@@ -691,12 +693,12 @@ def test_a_turn_recreates_a_workspace_deleted_from_elsewhere(repo, tmp_path):
     created, session, app = make(repo, tmp_path)
     worktree.remove(created, force=True)
     notes = []
-    app.transcript.note = lambda text, **_: notes.append(text)
+    app.transcript.warning = lambda text, **_: notes.append(text)
     app.controller.worktree_owner = "owner-id"
-    asyncio.run(app.controller.restore_workspace())
+    asyncio.run(app.controller.workspace_keeper.restore())
     try:
         assert created.path.is_dir()
-        assert any("recreated it on branch pcode-abc" in note for note in notes)
+        assert len(notes) == 1 and "may be lost" in notes[0]
         owners = worktree.owners_of(worktree.describe(created.path))
         assert owners == {"owner-id", session.info.id}
     finally:
@@ -729,11 +731,11 @@ def test_a_turn_leaves_a_workspace_removed_on_purpose(repo, tmp_path):
     created, session, app = make(repo, tmp_path)
     worktree.remove(created, force=True)
     app.controller.workspace_removed = True
-    asyncio.run(app.controller.restore_workspace())
+    asyncio.run(app.controller.workspace_keeper.restore())
     assert not created.path.exists()
     app.controller.workspace_removed = False
     session.info.workspace = str(repo)  # As `_leave_worktree` repoints it.
-    asyncio.run(app.controller.restore_workspace())
+    asyncio.run(app.controller.workspace_keeper.restore())
     try:
         assert not created.path.exists()
     finally:

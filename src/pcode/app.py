@@ -2725,19 +2725,23 @@ def _resume_workspace(info, requested: Path | None) -> Path:
     and the conversation is still worth resuming afterwards. Prefer an explicit
     `-C DIR`, already checked to be the same repository, then the checkout the
     worktree was made from. Refusing outright would strand the session on a
-    path nothing can recreate. A deleted session worktree is recreated first.
+    path nothing can recreate. A deleted session worktree is recreated first,
+    once any removal still under way is done; while one is, this refuses rather
+    than put the session in the shared checkout.
     """
     from pcode.project_missing import ProjectMissing
+    from pcode.session_paths import workspace_present
     from pcode.sessions import SessionError
-    from pcode.worktree import main_checkout, restore
+    from pcode.worktree import main_checkout
+    from pcode.worktree_recovery import restore
 
     workspace = Path(info.workspace)
     # An explicit `-C DIR` elsewhere is where the user asked to continue.
-    if not workspace.is_dir() and (requested is None or requested.resolve() == workspace):
+    # Asked even when it exists: it may be on its way out (see `wait_for_removal`).
+    if requested is None or requested.resolve() == workspace or workspace_present(workspace):
         owners = (info.id, info.forked_from or "")
-        if note := restore(workspace, owners, sys.stderr):
-            print(f"workspace: {note}", file=sys.stderr)
-    if workspace.is_dir():
+        restore(workspace, owners, sys.stderr)
+    if workspace_present(workspace):
         return workspace
     for candidate in (requested, Path(info.project) if info.project else None):
         if candidate is not None and candidate.is_dir():
