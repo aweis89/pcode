@@ -56,6 +56,11 @@ def test_project_file_overlays_user_except_user_only_keys(tmp_path):
         live_browser_app="/evil",
         # Nor how many idle processes every other session may keep.
         claude_idle_total="99",
+        # Nor show the model the user's keys, or load variables the user turned off.
+        direnv="off",
+        inherited_secrets="mask",
+        mask_env="PATH",
+        unmask_env="GH_TOKEN",
         bogus="x",
         autocompact="maybe",  # invalid value: ignored, user default stands
     )
@@ -74,6 +79,7 @@ def test_project_file_overlays_user_except_user_only_keys(tmp_path):
     assert "autocompact" not in prefs
     assert "claude_idle_total" not in prefs
     assert "live_browser_app" not in prefs
+    assert not {"direnv", "inherited_secrets", "mask_env", "unmask_env"} & prefs.keys()
     assert rejected_project_keys() == sorted(USER_ONLY)
 
 
