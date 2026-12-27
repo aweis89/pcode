@@ -1094,6 +1094,11 @@ struct NativeSessionPaneContent: View {
                     actions: dismissAction)
                     .padding(.vertical, verticalPadding)
             } else if interactive, let workspace {
+                if draftProject != nil {
+                    WorktreeOffer(
+                        workspace: workspace, pane: pane, session: session,
+                        verticalPadding: verticalPadding)
+                }
                 TurnFailureNotice(
                     workspace: workspace, pane: pane, session: session,
                     verticalPadding: verticalPadding)
@@ -1334,6 +1339,44 @@ struct ComposerCompletionLayer: View {
             visibleRows: visibleRows,
             size: CGSize(width: cardWidth, height: cardHeight),
             scrollable: scrollable)
+    }
+}
+
+/// Offers a new draft its own worktree while another session is working in the same checkout,
+/// where each would be editing under the other.
+private struct WorktreeOffer: View {
+    let workspace: Workspace
+    @ObservedObject var pane: SessionPane
+    @ObservedObject var session: ComposerSession
+    let verticalPadding: CGFloat
+    @State private var checkoutIsBusy = false
+
+    private var isEligible: Bool { session.isOpenToWorktree && !pane.sessionContext.isWorktree }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if isEligible, checkoutIsBusy {
+                ComposerNotice(
+                    title: "Another session is working in this folder",
+                    detail: "Give this one its own worktree so their edits don't collide. "
+                        + "Uncommitted changes stay behind in this folder.",
+                    isError: false,
+                    actions: [
+                        ("New Worktree", { session.worktreeChoice = .new }),
+                        ("Stay Here", { session.declinedWorktree = true }),
+                    ])
+                    .padding(.vertical, verticalPadding)
+            }
+        }
+        .task(id: isEligible) {
+            // With `worktree` on, the draft is getting one anyway.
+            guard isEligible, Preferences.load()["worktree"] as? String != "on" else { return }
+            while !Task.isCancelled {
+                let isWorking = workspace.sessions(sharing: pane.workDirectory).isWorking
+                if isWorking != checkoutIsBusy { checkoutIsBusy = isWorking }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
     }
 }
 

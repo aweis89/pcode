@@ -169,6 +169,8 @@ final class KeepAwake: ObservableObject {
         didSet {
             guard mode != oldValue else { return }
             defaults.set(mode.rawValue, forKey: Self.modeDefaultsKey)
+            // Its default depends on whether a mode was ever saved (`init`).
+            defaults.set(onlyOnACPower, forKey: Self.onlyOnACPowerDefaultsKey)
             reconcile()
         }
     }
@@ -252,8 +254,10 @@ final class KeepAwake: ObservableObject {
         self.backend = backend
         self.powerMonitor = powerMonitor ?? IOKitPowerSourceMonitor()
         self.isOnACPowerReader = isOnACPowerReader
-        self.mode = defaults.string(forKey: Self.modeDefaultsKey).flatMap(Mode.init) ?? .off
-        self.onlyOnACPower = defaults.bool(forKey: Self.onlyOnACPowerDefaultsKey)
+        self.mode = defaults.string(forKey: Self.modeDefaultsKey).flatMap(Mode.init) ?? .whileWorking
+        // A mode chosen while this was off by default keeps working on battery.
+        self.onlyOnACPower = defaults.object(forKey: Self.onlyOnACPowerDefaultsKey) as? Bool
+            ?? (defaults.object(forKey: Self.modeDefaultsKey) == nil)
         self.isOnACPower = isOnACPowerReader()
     }
 

@@ -350,7 +350,7 @@ extension Workspace {
             expandedBacklogFolders = state.expandedBacklogs
             collapsedScheduleFolders = state.collapsedSchedules
             sidebarList.unreadFilterOn = state.unreadOnly
-            if let mode = state.groupMode.flatMap(SidebarGroupMode.init(rawValue:)), mode != sidebarList.groupMode {
+            if let mode = SidebarStore.restoredGroupMode(state.groupMode), mode != sidebarList.groupMode {
                 sidebarList.groupMode = mode // didSet republishes history.
             } else {
                 sidebarList.publishPages()

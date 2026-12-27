@@ -1034,7 +1034,7 @@ final class InspectorState: ObservableObject {
            let mode = SessionDiffViewMode(rawValue: raw) {
             return mode
         }
-        return .stream
+        return .files
     }() {
         didSet {
             UserDefaults.standard.set(sessionDiffViewMode.rawValue, forKey: Self.sessionDiffViewModeKey)
@@ -1046,7 +1046,8 @@ final class InspectorState: ObservableObject {
             UserDefaults.standard.set(wrapDiffLines, forKey: Self.diffWrapLinesKey)
         }
     }
-    @Published var wrapCommandOutput: Bool = UserDefaults.standard.bool(forKey: InspectorState.commandWrapLinesKey) {
+    @Published var wrapCommandOutput: Bool =
+        UserDefaults.standard.object(forKey: InspectorState.commandWrapLinesKey) as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(wrapCommandOutput, forKey: Self.commandWrapLinesKey)
         }

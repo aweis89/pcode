@@ -243,6 +243,28 @@ struct SidebarTests {
         }
     }
 
+    @Test @MainActor func onlyAStatusViewNobodyPickedBecomesToDo() {
+        let scratch = ScratchDefaults("sidebar-todo")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
+        func restored(_ saved: String?) -> SidebarGroupMode? {
+            SidebarStore.restoredGroupMode(saved, defaults: defaults)
+        }
+        #expect(restored(nil) == nil)
+        #expect(restored("folders") == .project)
+        #expect(restored("todo") == .todo)
+        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == nil)
+
+        #expect(restored("flat") == .todo)
+        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == "pending")
+        defaults.set("seen", forKey: SidebarStore.toDoNoteKey)
+        #expect(restored("flat") == .todo)
+        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == "seen")
+
+        defaults.set("flat", forKey: "PCodeWorkspaceSidebarLayoutMode")
+        #expect(restored("flat") == .status)
+    }
+
     @Test func displayTitlePrefersLiveTitleOverSavedAndHandlesPlaceholders() {
         #expect(SidebarRowFacts.displayTitle(paneTitle: "", savedLabel: nil) == "New session")
         #expect(SidebarRowFacts.displayTitle(paneTitle: "👻", savedLabel: nil) == "New session")

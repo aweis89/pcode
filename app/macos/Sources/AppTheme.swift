@@ -148,6 +148,8 @@ enum AppTheme {
         var theme = Pair()
         var windowTheme: String?
         var background: String?
+        /// Whether the config sets a colour of its own, which Ghostty paints over any theme.
+        var setsColors = false
 
         /// Ghostty changes auto to system for paired themes. Prefer their dark side
         /// unless the user chose a window appearance or a fixed palette.
@@ -157,18 +159,13 @@ enum AppTheme {
             if choice == Pair(), theme.light != nil, theme.light == theme.dark { return nil }
             return .dark
         }
-
-        /// The side Pcode's own canvases start on: the configured window theme, else the side of
-        /// a fixed background (Ghostty paints it over any theme, so the text has to suit it).
-        var defaultAppearance: WindowAppearance {
-            switch windowTheme {
-            case "light": .light
-            case "system", "auto": .system
-            case nil: background.flatMap(AppTheme.appearance(ofHex:)) == .light ? .light : .dark
-            default: .dark
-            }
-        }
     }
+
+    /// The Ghostty settings `AppCanvas.ghosttyTheme` has a value for.
+    private static let colorKeys: Set<String> = [
+        "background", "foreground", "palette", "cursor-color", "cursor-text",
+        "selection-background", "selection-foreground",
+    ]
 
     /// Apply settings in load order; an empty value resets the previous setting.
     private static func scanConfig(_ text: String, into config: inout UserConfig) -> [String] {
@@ -178,6 +175,7 @@ enum AppTheme {
             guard !trimmed.hasPrefix("#"), let eq = trimmed.firstIndex(of: "=") else { continue }
             let key = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
             let value = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            if colorKeys.contains(key) { config.setsColors = true }
             switch key {
             case "theme": config.theme = parseThemeValue(value) ?? Pair()
             case "window-theme": config.windowTheme = normalized(unquote(value))

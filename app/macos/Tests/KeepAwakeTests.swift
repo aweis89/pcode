@@ -111,12 +111,11 @@ struct KeepAwakeTests {
             powerMonitor: monitor1,
             isOnACPowerReader: { true }
         )
-        #expect(first.mode == .off)
-        #expect(!first.onlyOnACPower)
+        #expect(first.mode == .whileWorking)
+        #expect(first.onlyOnACPower)
         #expect(!first.isAsserting)
 
         first.mode = .always
-        first.onlyOnACPower = true
         #expect(first.isAsserting)
         #expect(monitor1.isRunning)
 
@@ -137,6 +136,16 @@ struct KeepAwakeTests {
         #expect(restored.isAsserting)
         #expect(backend2.acquiredReasons == [KeepAwake.assertionReason(for: .always)])
         #expect(monitor2.isRunning)
+    }
+
+    @Test func aModeChosenEarlierStillRunsOnBattery() {
+        let scratch = ScratchDefaults("keep-awake-battery")
+        defer { scratch.remove() }
+        scratch.defaults.set("whileWorking", forKey: KeepAwake.modeDefaultsKey)
+        let manager = KeepAwake(
+            defaults: scratch.defaults, backend: MockBackend(), powerMonitor: MockPowerMonitor(),
+            isOnACPowerReader: { false })
+        #expect(!manager.onlyOnACPower)
     }
 
     @Test func whileWorkingTracksHostsAndWorkspaceActivity() {
@@ -189,6 +198,7 @@ struct KeepAwakeTests {
             isOnACPowerReader: { onAC }
         )
 
+        manager.onlyOnACPower = false
         manager.mode = .always
         #expect(manager.isAsserting)
         #expect(!monitor.isRunning)
@@ -282,7 +292,7 @@ struct KeepAwakeTests {
         #expect(manager.problem == nil)
     }
 
-    @Test func corruptedDefaultsFallBackToOff() {
+    @Test func corruptedDefaultsFallBackToTheDefault() {
         let scratch = ScratchDefaults("keep-awake-corrupt")
         defer { scratch.remove() }
 
@@ -293,7 +303,7 @@ struct KeepAwakeTests {
             powerMonitor: MockPowerMonitor(),
             isOnACPowerReader: { true }
         )
-        #expect(manager.mode == .off)
+        #expect(manager.mode == .whileWorking)
     }
 
     @Test func stalePowerStateRefreshesWhenEnablingOnlyOnACPower() {
@@ -310,6 +320,7 @@ struct KeepAwakeTests {
             isOnACPowerReader: { onAC }
         )
 
+        manager.onlyOnACPower = false
         manager.mode = .always
         #expect(manager.isAsserting)
         #expect(!monitor.isRunning)

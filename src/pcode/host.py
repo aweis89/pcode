@@ -1718,7 +1718,7 @@ class SessionHost:
         the merge of settled history, catch-up buffer, and live notifications is
         exactly-once by construction.
         """
-        from pcode.preferences import load_preferences
+        from pcode.preferences import APP_PACE, load_preferences
         from pcode.rpc import encode
 
         if hello.get("version") != TRANSCRIPT_OBSERVER_VERSION:
@@ -1746,7 +1746,7 @@ class SessionHost:
             for name, args, kwargs in self.buffer
             if name in TRANSCRIPT_OBSERVER_CALLS or name == "tool_result"
         ]
-        paced = load_preferences().get("paced_scrollback", "rows")
+        paced = load_preferences().get("paced_scrollback", APP_PACE)
         welcome = {
             "type": "ready",
             "version": TRANSCRIPT_OBSERVER_VERSION,

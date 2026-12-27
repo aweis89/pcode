@@ -143,11 +143,11 @@ pcode config set show_commands off
 
 Replies reach scrollback one finished Markdown block at a time. `paced_scrollback` controls how finished blocks land (changes apply on next launch):
 
-- `rows` (default): rolls finished blocks into scrollback smoothly row by row.
+- `rows` (the default in a terminal): rolls finished blocks into scrollback smoothly row by row.
 - `typed`: types finished prose (paragraphs, lists, headings, quotes, thinking) onto a live row before committing it to scrollback, while code blocks, tables, rules, and tool output still roll in by row.
 - `off`: writes every finished block immediately.
 
-In Pcode.app, `typed` doesn't wait for the block to finish: paragraphs and lists type out as the model writes them, and scrolling keeps pace with the lines arriving. Code blocks fill in line by line as they are written, in both `typed` and `rows`; charts and tables appear once they are complete. When a fast model gets ahead, the text and scrolling speed up so that what you are following never falls more than about a second behind.
+In Pcode.app, `typed` is the default and doesn't wait for the block to finish: paragraphs and lists type out as the model writes them, and scrolling keeps pace with the lines arriving. Code blocks fill in line by line as they are written, in both `typed` and `rows`; charts and tables appear once they are complete. When a fast model gets ahead, the text and scrolling speed up so that what you are following never falls more than about a second behind.
 
 Opening a popup, resizing, redrawing, or exiting flushes any remaining text immediately. Pacing affects only presentation, not what is written or retained.
 

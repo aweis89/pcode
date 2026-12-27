@@ -3586,8 +3586,8 @@ struct TranscriptTests {
         let sans12 = measures(.sansAndMono, 12), sans14 = measures(.sansAndMono, 14), sans18 = measures(.sansAndMono, 18)
         #expect(sans12.prose < sans14.prose && sans14.prose < sans18.prose)
         #expect(sans12.wide < sans14.wide && sans14.wide < sans18.wide)
-        // ~114 average characters of Avenir at 14pt is roughly 680–820pt, under wide.
-        #expect(sans14.prose > 680 && sans14.prose < 820)
+        // ~100 average characters of Avenir at 14pt is roughly 600–720pt, under wide.
+        #expect(sans14.prose > 600 && sans14.prose < 720)
         #expect(sans14.wide > sans14.prose)
         // Mono glyphs are wider, so the same character count needs a wider column.
         let mono14 = measures(.mono, 14)
@@ -3596,7 +3596,7 @@ struct TranscriptTests {
 
         // The prose-width setting scales the measure linearly; wide never drops below it.
         let wider = TranscriptDocumentView.readingMeasures(for: TypographySnapshot(
-            style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false, proseWidth: 171))
+            style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false, proseWidth: 150))
         #expect(abs(wider.prose - sans14.prose * 1.5) <= 2)
         #expect(wider.wide >= wider.prose)
     }
@@ -3629,11 +3629,11 @@ struct TranscriptTests {
         let snap = TypographySnapshot(style: .sansAndMono, size: 15, weight: .medium, codeFamilyAvailable: false)
         #expect(snap.inlineCodeScale <= 0.88)
 
-        // A lone session's reading column fills ~780-820pt, whatever a split needs, and
+        // A lone session's reading column fills ~680-720pt, whatever a split needs, and
         // clamps cleanly to 24pt padding when narrow.
-        #expect(snap.proseWidth == 114)
+        #expect(snap.proseWidth == 100)
         let wideCol = TranscriptDocumentView.columnMetrics(forAvailableWidth: 1400, typography: snap)
-        #expect(wideCol.proseWidth >= 760 && wideCol.proseWidth <= 840)
+        #expect(wideCol.proseWidth >= 660 && wideCol.proseWidth <= 740)
         let narrowCol = TranscriptDocumentView.columnMetrics(forAvailableWidth: 500, typography: snap)
         #expect(narrowCol.originX == TranscriptDocumentView.horizontalPadding)
         #expect(narrowCol.proseWidth == 500 - TranscriptDocumentView.horizontalPadding * 2)

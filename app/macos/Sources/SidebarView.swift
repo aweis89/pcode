@@ -271,6 +271,7 @@ private struct SidebarSessionList: View, Equatable {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("PCodeSidebarDoneCollapsed") private var doneCollapsed = true
+    @AppStorage(SidebarStore.toDoNoteKey) private var toDoNote = ""
     @AppStorage("PCodeSidebarDoneHeight") private var doneCustomHeight: Double = 0
     @State private var layoutHeight: CGFloat = 0
     /// `RunningFooter.revealedRowKey`, forgotten when another session is selected.
@@ -396,6 +397,14 @@ private struct SidebarSessionList: View, Equatable {
                                 .buttonStyle(.plain)
                                 .padding(8)
                         } else if list.groupMode == .status || list.groupMode == .todo {
+                            if list.groupMode == .todo, !list.unreadFilterOn, toDoNote == "pending" {
+                                ToDoNote(
+                                    onUseStatus: {
+                                        toDoNote = "seen"
+                                        list.setGroupMode(.status)
+                                    },
+                                    onClose: { toDoNote = "seen" })
+                            }
                             flatList(now: now)
                         } else if list.groupMode == .none {
                             let rows = list.ungroupedRows
@@ -872,6 +881,35 @@ private struct SidebarSessionList: View, Equatable {
         Divider()
         Button("Reveal Directory in Finder") { SystemActions.reveal(info.workspace) }
         Button("Copy Session ID") { SystemActions.copy(info.id) }
+    }
+}
+
+/// Shown once to people whose sidebar was on Status only because that was the default.
+private struct ToDoNote: View {
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    let onUseStatus: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Your sidebar is now a to-do list")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(surfaceColors.foreground.opacity(0.9))
+            Text("Sessions you've read are in Done, at the bottom. Check off the rest as you finish them.")
+                .font(.system(size: 11))
+                .foregroundStyle(surfaceColors.foreground.opacity(0.65))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Button("Got It", action: onClose)
+                Button("Use Status View", action: onUseStatus)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 9).fill(surfaceColors.foreground.opacity(0.06)))
+        .padding(.bottom, 6)
     }
 }
 

@@ -39,13 +39,14 @@ final class SidebarStore: ObservableObject {
     /// Named for the old Flat List / Project Folders setting; `SidebarGroupMode` keeps its values.
     private static let groupModeKey = "PCodeWorkspaceSidebarLayoutMode"
 
-    /// How the sidebar groups sessions: status sections (default), project folders, or none.
+    /// How the sidebar groups sessions: what is left to do (default), status sections, project
+    /// folders, or none.
     @Published var groupMode: SidebarGroupMode = {
         if let raw = UserDefaults.standard.string(forKey: SidebarStore.groupModeKey),
            let parsed = SidebarGroupMode(rawValue: raw) {
             return parsed
         }
-        return .status
+        return .todo
     }() {
         didSet {
             if groupMode != oldValue {
@@ -78,6 +79,18 @@ final class SidebarStore: ObservableObject {
     /// Whether folders list their sessions in Stable order.
     var showsStableOrder: Bool {
         groupMode == .project && sortMode == .stable
+    }
+
+    /// "pending" while the note about To Do replacing Status is due, "seen" once it is closed.
+    static let toDoNoteKey = "PCodeSidebarToDoNote"
+
+    /// The view a saved Space comes back in. Spaces recorded Status while it was only the
+    /// default; with no view ever picked, those take To Do, and the sidebar says so once.
+    static func restoredGroupMode(_ saved: String?, defaults: UserDefaults = .standard) -> SidebarGroupMode? {
+        guard let mode = saved.flatMap(SidebarGroupMode.init(rawValue:)) else { return nil }
+        guard mode == .status, defaults.object(forKey: groupModeKey) == nil else { return mode }
+        if defaults.object(forKey: toDoNoteKey) == nil { defaults.set("pending", forKey: toDoNoteKey) }
+        return .todo
     }
 
     func setGroupMode(_ mode: SidebarGroupMode) {

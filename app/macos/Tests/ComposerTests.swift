@@ -696,9 +696,13 @@ struct ComposerTests {
         #expect(!other.canChooseWorktree)
         #expect(session.canChooseWorktree)
         #expect(session.worktreeChoice == .automatic)
+        #expect(session.isOpenToWorktree && !other.isOpenToWorktree)
         session.worktreeChoice = .new
         #expect(session.canChooseWorktree)
+        #expect(!session.isOpenToWorktree)
         session.worktreeChoice = .automatic
+        session.declinedWorktree = true
+        #expect(!session.isOpenToWorktree)
         #expect(session.worktreeChoice == .automatic)
         session.worktreeChoice = .new
         #expect(session.submitPrompt("first prompt"))

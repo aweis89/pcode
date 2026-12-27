@@ -105,12 +105,12 @@ Right-click the panel to refresh, see when it last updated, hide or show provide
 
 **Settings > Appearance** sets one theme for the whole app: background, text, terminal, code, buttons and status marks are designed together.
 
-- **Appearance** picks **Light**, **Soft Dark**, **Dark** or **Hard Dark** (nearly black). Dark sets a deep session inside a lighter sidebar; Soft Dark is the inverse, a lighter session inside a darker sidebar, for when long scrollback feels too dark. **System** follows macOS and uses the dark one you picked last. Until you choose, Pcode.app follows a `window-theme` in your Ghostty config, or starts in Dark.
+- **Appearance** picks **Light**, **Soft Dark**, **Dark** or **Hard Dark** (nearly black). Dark sets a deep session inside a lighter sidebar; Soft Dark is the inverse, a lighter session inside a darker sidebar, for when long scrollback feels too dark. **System** follows macOS and uses the dark one you picked last. It is the default.
 - The palette cards show each set of colors on its own background, and a click switches every open window. **Violet** is the default, and **Aurora** adds cyan for running work. Several give dark windows a background color of their own: **Midnight** (gold on deep navy; navy ink on cool paper in Light), **Lagoon** (seafoam on deep teal), **Velvet** (orchid on dark plum), **Forest** (moss on deep green, warm stone paper) and **Cobalt** (bright blue on slate). **Ember** (copper, with cream paper in Light), **Jade** (green on near-neutral) and **Rose** change the mood, **Graphite** keeps controls neutral so color only means status, and **Classic Blue** is the original look.
 - **Match model** gives each session the colors that suit its model: Ember for Claude, Jade for GPT, Cobalt for Gemini and Graphite for Grok, whichever provider serves it. Other models keep the palette you picked. Only the session's messages, composer and status marks change; the background, sidebar and terminal keep your theme, so side-by-side sessions show at a glance which model you are talking to.
 - **Agent prose** colors the agent's answers: **Soft** (the default) is a step gentler than your own messages, **Tinted** leans into the palette, and **Crisp** uses the full text color. Headings and code stay at full strength.
 
-Prefer a theme you already know? Turn on **Use Ghostty themes** and pick a **Light theme** and **Dark theme** from Ghostty's bundled set. Leaving either on **Ghostty Config (default)** follows `~/.config/ghostty/config`. The palette still colors buttons, bubbles and status marks. If your Ghostty config sets its own `background`, `foreground` or `palette`, those lines win over any theme, including Pcode's.
+Prefer a theme you already know? Turn on **Use Ghostty themes** and pick a **Light theme** and **Dark theme** from Ghostty's bundled set. Leaving either on **Ghostty Config (default)** follows `~/.config/ghostty/config`. The palette still colors buttons, bubbles and status marks. If your Ghostty config sets its own `background`, `foreground` or `palette`, those lines win over the Ghostty theme you pick. With **Use Ghostty themes** off, Pcode ignores the colors and `window-theme` in your Ghostty config.
 
 Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the transcript, diff viewer, editor, and built-in shell. None of these settings change standalone Ghostty or the CLI. **Settings > Transcript** controls prompt framing, which tool groups open automatically, optional dimmed progress notes (off by default), and streaming reveal pace and effects. See [the transcript](transcript.md).
 
@@ -146,7 +146,7 @@ Most workflow defaults live in `~/.config/pcode/preferences.json` (`pcode config
 | `popup_view` | `auto` | `auto` renders popups natively over the conversation; `popup` uses full-screen terminal popups |
 | `conductor_model` / `conductor_effort` / `conductor_profile` | empty / `default` / empty | Dedicated model, effort, and profile for [Conductor](conductor.md) |
 | `default_projects_dir` | `~/Projects` | Base directory where Conductor's `create_project` creates or clones repos when no path is given |
-| `paced_scrollback` | `rows` | `rows`, `typed`, or `off`: streaming reveal pace for new sessions |
+| `paced_scrollback` | `typed` | `rows`, `typed`, or `off`: streaming reveal pace for new sessions |
 | `sandbox` | `off` | `on` or `off`: sandbox new sessions by default |
 | `task_board` | `off` | `on` or `off`: add the [Board](board.md) extension, with the sidebar Backlog and `/todo` |
 | `btw_auto_open` | `on` | `on` or `off`: auto-open the `/btw` side drawer when a background side answer finishes |

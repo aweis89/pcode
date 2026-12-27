@@ -59,7 +59,6 @@ SEEDS = [
 
 GHOSTTY_CONFIG = """\
 # Written by scripts/screenshots/app/shots.py.
-window-theme = {appearance}
 theme = "{theme}"
 """
 
@@ -229,7 +228,9 @@ def write_ghostty_config(appearance: str) -> None:
     light = os.environ.get("DOCSHOTS_LIGHT_THEME", "GitHub Light Default")
     dark = os.environ.get("DOCSHOTS_DARK_THEME", "GitHub Dark Default")
     theme = light if appearance == "light" else dark
-    config.write_text(GHOSTTY_CONFIG.format(appearance=appearance, theme=theme))
+    # Pcode.app takes its side from its own setting, else from macOS.
+    defaults("write", BUNDLE_ID, "PCodeWindowAppearance", appearance)
+    config.write_text(GHOSTTY_CONFIG.format(theme=theme))
     defaults(
         "write",
         BUNDLE_ID,
@@ -246,9 +247,9 @@ def setup(args: argparse.Namespace) -> None:
     pcode("config", "set", "model", MODEL, cwd=ROOT)
     flagged = seed_sessions()
     seed_tasks(flagged["keep_edits"][0] if flagged["keep_edits"] else "")
-    write_ghostty_config("dark")
     # What the app remembers: its bundle ID's defaults, not a file under ROOT.
     defaults("delete", BUNDLE_ID)
+    write_ghostty_config("dark")
     defaults("write", BUNDLE_ID, "NSWindow Frame PCodeWorkspace", FRAME)
     defaults("write", BUNDLE_ID, "SUEnableAutomaticChecks", "-bool", "false")
     defaults("write", BUNDLE_ID, "SUHasLaunchedBefore", "-bool", "true")

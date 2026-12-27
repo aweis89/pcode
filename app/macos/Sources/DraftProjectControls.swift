@@ -95,6 +95,15 @@ struct DraftProjectControls: View {
     }
 }
 
+extension ComposerSession {
+    /// Whether this draft would take a worktree if offered one: it can have one, and nobody
+    /// has chosen where it runs.
+    var isOpenToWorktree: Bool {
+        canChooseWorktree && repository == .ready && !isComparing && worktreeChoice == .automatic
+            && !declinedWorktree
+    }
+}
+
 /// In place of the checkout choice while the project's git has nothing to branch from.
 struct ProjectRepositoryMenu: View {
     @ObservedObject var session: ComposerSession

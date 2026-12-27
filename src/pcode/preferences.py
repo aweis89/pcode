@@ -350,6 +350,8 @@ SEND_MODES = ("steering", "queue", "interrupt")
 DEFAULT_SKILL_DIRS = os.pathsep.join(("~/.agents/skills", ".agents/skills"))
 
 
+APP_PACE = "typed"  # Pcode.app's `paced_scrollback` when unset: it can type unfinished blocks.
+
 SETTINGS = {
     "model_providers": Setting(
         "",
@@ -708,7 +710,8 @@ SETTINGS = {
     "paced_scrollback": Setting(
         "rows",
         ("rows", "typed", "off"),
-        description="Roll settled blocks in by row, or type prose out, instead of landing at once",
+        description="Roll settled blocks in by row, or type prose out, instead of landing at once; "
+        "unset, Pcode.app uses typed",
     ),
     "smooth_scroll": Setting(
         "off",
@@ -923,9 +926,9 @@ SETTINGS = {
         description="Vi normal-mode j/k move by wrapped screen row, not by line (next launch)",
     ),
     "theme": Setting(
-        "dark",
+        "auto",
         ("dark", "light", "auto"),
-        description="Palette for the terminal background; auto detects it",
+        description="Palette for the terminal background; auto detects it, else dark",
     ),
     # Chosen per palette so `theme auto` keeps highlighting legible on either
     # background. `terminal` uses the terminal's ANSI colors for everything.

@@ -841,7 +841,10 @@ final class Workspace: ObservableObject {
     func followAppearance() {
         guard sharedOwner == nil else { return }
         appearanceObserver = NSApplication.shared.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.syncColorScheme() }
+            DispatchQueue.main.async {
+                if Typography.shared.overrideFollowsSystem { self?.ghostty.reloadConfig() }
+                self?.syncColorScheme()
+            }
         }
     }
 

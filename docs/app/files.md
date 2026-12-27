@@ -26,7 +26,7 @@ Providers that report completed tool calls without streaming previews show each 
 
 ## Views and layout
 
-Under `…`, switch **Session Edits** between **Edits as They Happen** (chronological stream, default) and **Combined per File** (grouped by file, most recently changed first), or toggle **Side by Side** and **Wrap Lines**. Wrapping also has its own toolbar button, and `⌥Z` toggles it while focus is in the diff; the line at the top of the view stays put either way. **Expand to Full Width** (`⇧⌘F`) is in `…` too.
+Under `…`, switch **Session Edits** between **Combined per File** (grouped by file, most recently changed first; the default) and **Edits as They Happen** (chronological stream), or toggle **Side by Side** and **Wrap Lines**. Wrapping also has its own toolbar button, and `⌥Z` toggles it while focus is in the diff; the line at the top of the view stays put either way. **Expand to Full Width** (`⇧⌘F`) is in `…` too.
 
 The file list sits on the right, so the code stays next to the conversation. When the inspector is too narrow to show the diff's code beside the file list, the list folds into the **N files** dropdown in the toolbar so the code gets the room.
 

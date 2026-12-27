@@ -147,12 +147,44 @@ struct AppCanvasTests {
         #expect(!typography.usesGhosttyThemes && typography.darkCanvas == .dark && typography.proseColor == .soft)
     }
 
-    @Test func startsOnTheSideTheGhosttyConfigSuits() {
-        #expect(AppTheme.UserConfig().defaultAppearance == .dark)
-        #expect(AppTheme.UserConfig(windowTheme: "light").defaultAppearance == .light)
-        #expect(AppTheme.UserConfig(windowTheme: "auto").defaultAppearance == .system)
-        #expect(AppTheme.UserConfig(background: "#fdf6e3").defaultAppearance == .light)
-        #expect(AppTheme.UserConfig(background: "#101010").defaultAppearance == .dark)
+    @Test func followsMacOSWhateverTheGhosttyConfigSays() throws {
+        let scratch = ScratchDefaults("canvas-system")
+        defer { scratch.remove() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("override.conf").path
+        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        #expect(typography.canvasMode == .system)
+
+        func override(_ config: String, systemIsDark: Bool) throws -> String {
+            let user = AppTheme.userConfig(paths: ["/config"]) { _ in config }
+            let written = typography.syncGhosttyOverrideFile(to: path, userConfig: user, systemIsDark: systemIsDark)
+            return try String(contentsOfFile: #require(written), encoding: .utf8)
+        }
+        let light = AppCanvas(palette: .violet, tone: .light).ghosttyTheme
+        let dark = AppCanvas(palette: .violet, tone: .dark).ghosttyTheme
+
+        var text = try override("window-theme = light\n", systemIsDark: true)
+        #expect(text.contains("window-theme = system\n"))
+        #expect(!typography.overrideFollowsSystem)
+        #expect(!text.contains("background ="))
+
+        // A colour in the user's config wins over any theme, so Pcode's have to come after it.
+        text = try override("background = #fdf6e3\n", systemIsDark: true)
+        #expect(text.hasSuffix(dark))
+        #expect(typography.overrideFollowsSystem)
+        text = try override("palette = 0=#fdf6e3\n", systemIsDark: false)
+        #expect(text.hasSuffix(light))
+
+        typography.canvasMode = .dark
+        text = try override("background = #fdf6e3\n", systemIsDark: false)
+        #expect(text.hasSuffix(dark))
+        #expect(!typography.overrideFollowsSystem)
+
+        // Asking for Ghostty themes keeps the user's own colours.
+        typography.usesGhosttyThemes = true
+        text = try override("background = #fdf6e3\n", systemIsDark: false)
+        #expect(!text.contains("background ="))
     }
 
     @Test func ghosttyThemesHaveOneDark() {

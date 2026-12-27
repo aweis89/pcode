@@ -140,7 +140,7 @@ With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the
 
 Open the **⋯** menu above the session list to switch views or add a project. Pcode remembers your choice.
 
-**Status** (the default) shows the Space's projects together. Click a heading to collapse or expand its section. Empty sections disappear.
+**Status** shows the Space's projects together. Click a heading to collapse or expand its section. Empty sections disappear.
 
 1. **Needs You** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. A new request reopens the section. You can clear or restore a failure from its row menu.
 2. **Running** shows active turns, longest-running first. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner. The spinner's center dot is solid while updates arrive and hollow once the turn has shown nothing new for a while (one to two minutes, depending on what it is doing). That is not an error: a long think or a silent build looks the same.
@@ -150,7 +150,7 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 
 Use the filter button (three shrinking lines) to show only the projects you tick. It turns into the project's initials, or a count for several. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Choose **All Projects** in the same menu to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
-**To Do** treats sessions as a list to work through. Pinned sessions come first, each marked with a pin (in your accent color when it has an unread reply), then everything left to do. A pinned session that needs you or is running moves to that group and keeps its pin. Running sessions sit below a line near the bottom, directly above **Done**, and finished sessions tuck into **Done**. Click the line to fold the running sessions away.
+**To Do** (the default) treats sessions as a list to work through. Pinned sessions come first, each marked with a pin (in your accent color when it has an unread reply), then everything left to do. A pinned session that needs you or is running moves to that group and keeps its pin. Running sessions sit below a line near the bottom, directly above **Done**, and finished sessions tuck into **Done**. Click the line to fold the running sessions away.
 
 - Below the pins, the list starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
@@ -267,7 +267,7 @@ Hover to expand a notification stack, peek at a session, snooze a reminder for 5
 Select a suggested answer or type a reply right on the card. macOS alerts for agent requests also offer **Reply**. For approvals, open the session to review the request. Closing a card only hides it; answering the agent or dismissing the inline banner clears the flag.
 
 !!! tip "Keep the Mac awake for long runs"
-    **Keep Awake** in Settings prevents idle macOS sleep either **While Working** (any turn running) or **Always**, optionally **Only while plugged in**. The display can still dim and lock.
+    **Keep Awake** in Settings prevents idle macOS sleep either **While Working** (any turn running) or **Always**, optionally **Only while plugged in**. It starts on **While Working**, only while plugged in. The display can still dim and lock.
 
 ## Forking sessions into git worktrees
 
@@ -308,7 +308,7 @@ New projects appear at the end of the list. Drag project headers to reorder them
 
 Press `⌘N` to open a draft in the current project. Click the project name above the draft or press `⇧⌘N` to choose another project. Before your first send, the prompt moves with you. If the destination already has a draft, it stays separate. After you send, the session title and activity replace the project picker. `⇧⌘N` still opens a draft in another project without moving the conversation or any unsent follow-up.
 
-Empty drafts are discarded when you leave. In a new draft opened from a main Git checkout, click the branch next to the project to choose **New Worktree** or **Main Checkout** before sending. **Project Default** follows your `worktree` setting. A project with no commits shows **No commits yet** there, and a folder without git shows **No git**: sessions work directly in the folder, and the menu can set up git for you. If the folder already has files, commit them yourself to start using worktrees. Pin important sessions from the row menu to keep them at the top of Idle.
+Empty drafts are discarded when you leave. In a new draft opened from a main Git checkout, click the branch next to the project to choose **New Worktree** or **Main Checkout** before sending. **Project Default** follows your `worktree` setting. If another session is working in that checkout, Pcode offers the new one its own worktree above the composer. A project with no commits shows **No commits yet** there, and a folder without git shows **No git**: sessions work directly in the folder, and the menu can set up git for you. If the folder already has files, commit them yourself to start using worktrees. Pin important sessions from the row menu to keep them at the top of Idle.
 
 Press `⇧⌘O` to search **This Space** by default. Choose **Project** to narrow the search or **All Spaces** to find work elsewhere, including projects no longer in any Space. Opening a result outside this Space takes you to a Space containing the project. If none does, Pcode adds the project to your current Space.
 

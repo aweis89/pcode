@@ -158,6 +158,8 @@ final class ComposerSession: ObservableObject {
     /// Whether git can give sessions here worktrees of their own (`refreshRepository`).
     @Published private(set) var repository = ProjectRepository.ready
     var canChooseWorktree: Bool { isUnusedDraft && inMainCheckout }
+    /// The user chose to stay in a checkout another session is working in (`WorktreeOffer`).
+    @Published var declinedWorktree = false
 
     /// Nothing sent yet, on a host of this pane's own.
     var isUnusedDraft: Bool {

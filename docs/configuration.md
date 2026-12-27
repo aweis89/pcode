@@ -165,7 +165,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `theme` | `dark` | `dark`, `light`, `auto` |
+| `theme` | `auto` | `dark`, `light`, `auto` (matches the terminal's background, or dark if it can't tell) |
 | `syntax_dark` | `terminal` | `terminal` or a Pygments style for the dark palette |
 | `syntax_light` | `terminal` | `terminal` or a Pygments style for the light palette |
 | `spinner` | `dots` | Status row spinner: Rich name (`dots`, `line`, `point`) or Kitty smooth style (`helix`, `gyro`, `octa`, `swept`, `dual`, `orbit`, `wave`, `comet`). Next launch |
@@ -201,7 +201,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `task_style` | `status` | `status` (shade text by status), `icons` (colored icons only; applies immediately) |
 | `frame_style` | `shaded` | `shaded`, `borders` (falls back to `borders` without 24-bit color; applies immediately) |
 | `tasks_max_height` | unset | Rows (`20`) or screen fraction (`0.5`) cap for editor box + tasks (applies immediately) |
-| `paced_scrollback` | `rows` | `rows`, `typed`, `off` (see [paced scrollback](transcript.md#paced-scrollback)) |
+| `paced_scrollback` | `rows` (`typed` in Pcode.app) | `rows`, `typed`, `off` (see [paced scrollback](transcript.md#paced-scrollback)) |
 | `smooth_scroll` | `off` | `auto`, `off` (experimental: new rows glide into view instead of jumping up a line at a time; needs a kitty newer than 0.51.1, or a terminal that supports pcode's own smooth-scroll protocol, outside tmux, with `paced_scrollback` not `off`; next launch) |
 | `reader_park` | `off` | `on`, `off` (experimental, same terminals: stop a new answer after its first page so its start stays in view; next launch) |
 | `regenerate_on_resize` | `on` | `on`, `off` (rebuild scrollback after terminal resize; next launch) |

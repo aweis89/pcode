@@ -185,11 +185,11 @@ extension Typography {
         usesGhosttyThemes ? [.system, .light, .dark] : CanvasMode.allCases
     }
 
-    /// System keeps the last dark canvas picked for its dark side. Nil: no choice made here, and
-    /// the user's Ghostty config decides.
+    /// System keeps the last dark canvas picked for its dark side. Nil: Ghostty themes
+    /// are in use and the user's Ghostty config decides.
     var canvasMode: CanvasMode? {
         get {
-            switch windowAppearance ?? (usesGhosttyThemes ? nil : Self.configuredAppearance) {
+            switch windowAppearance ?? (usesGhosttyThemes ? nil : .system) {
             case .system: .system
             case .light: .light
             case .dark: usesGhosttyThemes ? .dark : CanvasMode(darkCanvas)

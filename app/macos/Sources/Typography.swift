@@ -329,9 +329,9 @@ final class Typography: ObservableObject {
     static let minSize: Double = 11
     static let maxSize: Double = 22
     /// Transcript prose measure in average characters per line, for every session in every
-    /// window. The default fills ~780-820pt at 15pt Avenir in a single pane; a split's
+    /// window. The default fills ~680-720pt at 15pt Avenir in a single pane; a split's
     /// columns are narrower by their own width (`SessionSplit.comfortableCharacters`).
-    static let defaultProseWidth: Double = 114
+    static let defaultProseWidth: Double = 100
     static let minProseWidth: Double = 60
     static let maxProseWidth: Double = 200
 
@@ -489,7 +489,7 @@ final class Typography: ObservableObject {
         }
     }
 
-    /// Nil preserves explicit Ghostty choices and otherwise defaults to Dark.
+    /// Nil follows macOS, or with Ghostty themes in use, the user's Ghostty config.
     @Published var windowAppearance: AppTheme.WindowAppearance? {
         didSet { persistTheme(windowAppearance?.rawValue, key: Keys.windowAppearance) }
     }
@@ -551,9 +551,9 @@ final class Typography: ObservableObject {
         didSet { defaults.set(usesGhosttyThemes, forKey: Keys.usesGhosttyThemes) }
     }
 
-    /// Where Pcode's canvases start before a choice here, as of the last config load.
-    private(set) static var configuredAppearance =
-        AppTheme.userConfig(arguments: CommandLine.arguments).defaultAppearance
+    /// The override file, as last written, holds one side's colours while the window follows
+    /// macOS, so it has to be written again when macOS switches sides.
+    private(set) var overrideFollowsSystem = false
 
     /// Pcode's canvases for light and dark windows, or nil when Ghostty themes are in use.
     var canvases: (light: AppCanvas, dark: AppCanvas)? {
@@ -852,12 +852,18 @@ final class Typography: ObservableObject {
 
     /// Writes `ghosttyOverrideFilePath` atomically and returns the path if ready.
     @discardableResult
-    func syncGhosttyOverrideFile(to path: String? = nil) -> String? {
+    func syncGhosttyOverrideFile(
+        to path: String? = nil,
+        userConfig: AppTheme.UserConfig = AppTheme.userConfig(arguments: CommandLine.arguments),
+        systemIsDark: @autoclosure () -> Bool = NSApplication.shared.effectiveAppearance.isDark
+    ) -> String? {
         let targetPath = path ?? Self.ghosttyOverrideFilePath
         let url = URL(fileURLWithPath: targetPath)
         let dir = url.deletingLastPathComponent()
-        let userConfig = AppTheme.userConfig(arguments: CommandLine.arguments)
-        Self.configuredAppearance = userConfig.defaultAppearance
+        let appearance = windowAppearance ?? (usesGhosttyThemes ? nil : .system)
+        overrideFollowsSystem = false
+        // Colours in the user's Ghostty config win over a theme, but not over later lines.
+        var colors = ""
         let choice: AppTheme.Pair
         if let canvases {
             func write(_ canvas: AppCanvas) -> String? {
@@ -870,6 +876,11 @@ final class Typography: ObservableObject {
                 return file.path
             }
             choice = AppTheme.Pair(light: write(canvases.light), dark: write(canvases.dark))
+            if userConfig.setsColors {
+                overrideFollowsSystem = appearance == .system
+                let isDark = overrideFollowsSystem ? systemIsDark() : appearance == .dark
+                colors = (isDark ? canvases.dark : canvases.light).ghosttyTheme
+            }
         } else {
             choice = AppTheme.Pair(light: lightTheme, dark: darkTheme)
         }
@@ -879,10 +890,9 @@ final class Typography: ObservableObject {
             codeFamily: codeFamily,
             codeFamilyAvailable: codeFamilyAvailable,
             theme: choice,
-            // Pcode's canvases come in pairs, so a fixed Ghostty background can't pick the side.
-            appearance: windowAppearance ?? (usesGhosttyThemes ? nil : userConfig.defaultAppearance),
+            appearance: appearance,
             userConfig: userConfig,
-            noThemePath: noThemePath)
+            noThemePath: noThemePath) + colors
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             if !FileManager.default.fileExists(atPath: noThemePath) {
