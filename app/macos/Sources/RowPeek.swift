@@ -646,8 +646,7 @@ enum RowPeekContent {
         let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
         let shown = lines.prefix(maxOutputLines).joined(separator: "\n")
         out.append(s.run("\n", s.body))
-        if call.isDelegate {
-            // A sub-agent's report is Markdown written for a reader.
+        if call.outputIsMarkdown {
             out.append(TranscriptMarkdown.attributedString(
                 forProse: shown, typography: typography, theme: theme, scale: 0.86))
         } else {

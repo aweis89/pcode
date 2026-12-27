@@ -626,8 +626,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         // The line count and job id ride in the trailing label (`trailingMetaText`).
         // Lazy tool output rendering: only format/append output when expanded.
         if isExpanded {
-            if !call.output.isEmpty && call.isDelegate {
-                // A sub-agent's report is Markdown written for a reader, not tool output.
+            if !call.output.isEmpty && call.outputIsMarkdown {
                 out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
                 out.append(TranscriptMarkdown.attributedString(
                     forProse: call.output, typography: typography, theme: theme, scale: 0.92))

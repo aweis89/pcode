@@ -338,6 +338,23 @@ extension TranscriptTests {
         #expect(!delegateText.contains("worker_id"))
         #expect(!delegateText.contains("workspace_mode"))
 
+        // What loading a capability added is Markdown, peeked or expanded.
+        let load = PeekToolCall(
+            id: 12, name: "load_capability", detail: "sea", failed: false, elapsedSeconds: 0.1,
+            command: "", output: "Look up tides.\n\n**Tools (1)**\n\n- `tides`: Read the tide table.")
+        let loadItem = TranscriptItem(id: "call-12", payload: .tool(load, isExpanded: false), spacingAfter: 4)
+        let loadPeek = RowPeekContent.attributedText(for: loadItem, typography: snap, theme: theme)?.string ?? ""
+        let loadCard = ToolCardView.attributedText(for: load, isExpanded: true, typography: snap, theme: theme).string
+        for text in [loadPeek, loadCard] {
+            #expect(text.contains("Tools (1)"))
+            #expect(!text.contains("**"))
+        }
+        // An older transcript's JSON result stays code.
+        let oldLoad = PeekToolCall(
+            id: 13, name: "load_capability", detail: "sea", failed: false, elapsedSeconds: 0.1,
+            command: "", output: "{\n  \"message\": \"loaded\"\n}")
+        #expect(!oldLoad.outputIsMarkdown)
+
         // A collapsed note: more of its text than the two collapsed lines.
         let long = String(repeating: "word ", count: 120)
         let note = TranscriptItem(
