@@ -754,6 +754,12 @@ extension Workspace {
         )
     }
 
+    /// Ask Conductor to review pending memory requests, clear stale ones, and summarize the rest.
+    @MainActor
+    func reviewMemoryRequests() {
+        submitConductorPrompt(Conductor.reviewMemoryRequestsPrompt())
+    }
+
     @MainActor
     func markAllSessionsReadFromConductor(projectPath: String? = nil) {
         var params: [String: Any] = ["all": true, "unread": false]

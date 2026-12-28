@@ -194,4 +194,11 @@ struct MemoryStoreTests {
     @Test func failureShowsOnlyTheReason() {
         #expect(MemoryCenter.reason("noise\npcode memory: No memory 'x'.\n") == "No memory 'x'.")
     }
+
+    @Test func reviewPromptTellsConductorToClearStaleAndRecommendTheRest() {
+        let prompt = Conductor.reviewMemoryRequestsPrompt()
+        #expect(prompt.contains("list_memories(status='pending')"))
+        #expect(prompt.contains("decline_memory"))
+        #expect(prompt.contains("confirm"))
+    }
 }

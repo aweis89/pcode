@@ -61,14 +61,24 @@ struct MemorySettingsPane: View {
         let groups = Self.groups(center.entries, query: query) { store.profile(id: $0)?.name }
         let declined = center.entries.filter { $0.status == .declined && $0.matches(query) }
         Form {
+            savingSection
             if !center.pending.isEmpty {
-                Section("Waiting for You") {
+                Section {
                     ForEach(center.pending) { entry in
                         MemoryRequestCard(entry: entry, openSession: { openSession($0) }, ask: { ask(entry) })
                     }
+                } header: {
+                    HStack {
+                        Text("Waiting for You")
+                        Spacer()
+                        Button { reviewWithConductor() } label: {
+                            Label("Review with Conductor", systemImage: Conductor.systemImage)
+                        }
+                        .controlSize(.small)
+                        .help("Ask Conductor to analyze pending requests, clear stale ones, and summarize the rest")
+                    }
                 }
             }
-            savingSection
             lessonsSection(isEmpty: groups.isEmpty && declined.isEmpty)
             ForEach(groups) { group in
                 Section {
@@ -133,8 +143,8 @@ struct MemorySettingsPane: View {
             Text("Saving").settingsAnchor("memory.saving")
         } footer: {
             Text(store.profiles.count > 1
-                ? "Global memory reaches every project. A profile with its own neither sees nor adds to the shared one. Requests wait in the title bar and never hold up the agent."
-                : "Requests wait in the title bar and never hold up the agent.")
+                ? "Lessons agents save for later sessions. Global memory reaches every project; a profile with its own neither sees nor adds to the shared one. Requests wait below and in the title bar, and never hold up the agent."
+                : "Lessons agents save for later sessions. Requests wait below and in the title bar, and never hold up the agent.")
                 .settingsFooter()
         }
     }
@@ -183,6 +193,14 @@ struct MemorySettingsPane: View {
         guard let target = WorkspaceController.navigationWorkspace(), let pane = target.askAbout(entry)
         else { return }
         target.presentation(for: pane).window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func reviewWithConductor() {
+        guard let target = WorkspaceController.navigationWorkspace() else { return }
+        target.reviewMemoryRequests()
+        if !target.conductor.isPoppedOut {
+            target.window?.makeKeyAndOrderFront(nil)
+        }
     }
 
     @ViewBuilder private func row(_ entry: MemoryEntry) -> some View {

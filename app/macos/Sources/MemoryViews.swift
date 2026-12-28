@@ -77,6 +77,14 @@ struct MemoryRequestsView: View {
                 Text("Agents carry on while these wait. An approved one reaches sessions with their next message.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    center.setPresented(false, by: workspace)
+                    workspace.reviewMemoryRequests()
+                } label: {
+                    Label("Review with Conductor", systemImage: Conductor.systemImage)
+                }
+                .controlSize(.small)
+                .help("Ask Conductor to analyze pending requests, clear stale ones, and summarize the rest")
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         section("From this session", here)
