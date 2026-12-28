@@ -157,9 +157,14 @@ _FORMAT_INSTRUCTIONS = (
     "on its own line. "
     # The hosts are `WebPage.libraryHosts`. A page that asks for a decision leaves the reader to
     # carry the answer back by hand.
-    "Show an HTML page the same way, for what needs interaction and no block above can do: one "
-    "self-contained file, with libraries only from jsDelivr, unpkg, cdnjs, Tailwind's CDN or "
-    "Google Fonts and no other network access. Ask for decisions with `ask_user`, not a page. "
+    # Still mockups stay SVG: tried on three models, HTML ones looked no better, took up to four
+    # times as long, and don't follow the reader's theme.
+    "Show an HTML page the same way, for what no block above can do, such as a clickable mockup, "
+    "3D, maps or other chart types: one self-contained file, with libraries only from jsDelivr, "
+    "unpkg, cdnjs, Tailwind's CDN or Google Fonts and no other network access. One shaped like a "
+    "small screen or dialog names its size: "
+    '`<meta name="viewport" content="width=390, height=844">`. '
+    "Ask for decisions with `ask_user`, not a page. "
     "Use tables for lookups, and a `> [!WARNING]` callout only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
