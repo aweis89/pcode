@@ -20,7 +20,8 @@ import Testing
 
     private func session(_ text: String = "") -> ComposerSession {
         let session = ComposerSession(
-            directory: folder.path, resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+            directory: folder.path, resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef",
+            history: PromptHistory())
         _ = session.editor  // Made on first use, as when the pane shows it.
         if !text.isEmpty { session.replaceText(with: text) }
         return session
@@ -73,8 +74,11 @@ import Testing
 
     @Test func aRemovedLineIsMeantOnlyBesideThePickedOnes() throws {
         // Lines 1-9 replaced by as many new ones.
-        let lines = (1...9).map { DiffLine(id: "-\($0)", kind: .deleted, oldLineNumber: $0, text: "old \($0)") }
-            + (1...9).map { DiffLine(id: "+\($0)", kind: .added, newLineNumber: $0, text: "new \($0)") }
+        let lines = (1...9).map { (line: Int) in
+            DiffLine(id: "-\(line)", kind: .deleted, oldLineNumber: line, text: "old \(line)")
+        } + (1...9).map { (line: Int) in
+            DiffLine(id: "+\(line)", kind: .added, newLineNumber: line, text: "new \(line)")
+        }
         func hunk(_ lines: [DiffLine]) -> FileDiff {
             FileDiff(path: "gone.py", hunks: [DiffHunk(
                 id: "h", header: "", oldStart: 1, oldCount: 9, newStart: 1, newCount: 9, lines: lines)])

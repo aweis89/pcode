@@ -8,7 +8,7 @@ struct PromptEditTests {
     private func makeSession() -> ComposerSession {
         ComposerSession(
             directory: "/tmp/prompt-edit-\(UUID())", resumeSessionID: nil,
-            launchHostID: "cafe0000", existingHostID: "cafe0000")
+            launchHostID: "cafe0000", existingHostID: "cafe0000", history: PromptHistory())
     }
 
     private func texts(_ session: ComposerSession) -> [String] {
