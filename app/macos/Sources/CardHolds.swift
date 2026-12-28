@@ -27,13 +27,12 @@ final class CardHolds {
     /// A card that settled less than `foldQuietSeconds` before that deadline sits it out and
     /// starts the next batch.
     ///
-    /// Both are short: a call registers through `minimumRunningLookSeconds`, and this wait only
-    /// gathers calls finishing together into one motion.
-    var minimumLiveCardSeconds: CFTimeInterval = 0.6
+    /// Leave time to read the completed result without extending the running look.
+    var minimumLiveCardSeconds: CFTimeInterval = 3
     /// How long after its last call settles a run waits before its settled cards fold, and
     /// the least time any one card stays up (unless other rows land below its run, or the
     /// turn ends).
-    var foldQuietSeconds: CFTimeInterval = 0.3
+    var foldQuietSeconds: CFTimeInterval = 2
     /// How often to check whether cards kept from folding (open, selected or above visible
     /// answer text) can fold yet. It repeats while any is kept, so it is slower than a fold.
     var heldCardRecheckSeconds: CFTimeInterval = 2
