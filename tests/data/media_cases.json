@@ -1,0 +1,16 @@
+{
+  "about": "Which files of an answer pcode mobile sends (mobile_files.py) and the iPhone app asks for (MarkdownBlock, MediaReference.swift). Both must name them alike, exactly as written.",
+  "cases": [
+    {"name": "a picture on its own line", "markdown": "Done.\n\n![The menu](</tmp/shots/menu.png>)\n\nIt opens now.", "files": ["/tmp/shots/menu.png"]},
+    {"name": "spaces, brackets and percent signs stay as written", "markdown": "![a](</tmp/My Shot (1).png>)\n![b](/tmp/b%20c.png)\n![c](/tmp/d(1).png)", "files": ["/tmp/My Shot (1).png", "/tmp/b%20c.png", "/tmp/d(1).png"]},
+    {"name": "a title, a home folder and a file address", "markdown": "![a](/tmp/a.png \"The title\")\n![b](~/b.mp4)\n![c](file:///tmp/c.pdf)", "files": ["/tmp/a.png", "~/b.mp4", "file:///tmp/c.pdf"]},
+    {"name": "brackets in the caption", "markdown": "![the [new] one](/tmp/a.png)", "files": ["/tmp/a.png"]},
+    {"name": "within a sentence, twice in a line, and named again", "markdown": "See ![a](/tmp/a.png) and ![b](/tmp/b.png).\n\n![a](/tmp/a.png)", "files": ["/tmp/a.png", "/tmp/b.png"]},
+    {"name": "in a list and in a quote", "markdown": "- Before:\n  ![a](/tmp/a.png)\n- ![b](/tmp/b.png)\n\n> ![c](/tmp/c.png)", "files": ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"]},
+    {"name": "other addresses are not files here", "markdown": "![a](https://example.com/a.png)\n![b](shots/b.png)\n![c](//server/c.png)\n[d](/tmp/d.png)", "files": []},
+    {"name": "code is not shown", "markdown": "Write `![a](/tmp/a.png)` like so:\n\n```md\n![b](/tmp/b.png)\n```\n\n~~~\nBefore: /tmp/c.png\nAfter: /tmp/d.png\n~~~\n\n\\![e](/tmp/e.png)", "files": []},
+    {"name": "a comparison", "markdown": "```compare\nview: stacked\nBefore: /tmp/a.png | The old one\nAfter: </tmp/b c.png>\n```\nThat is all.", "files": ["/tmp/a.png", "/tmp/b c.png"]},
+    {"name": "a comparison of clips in a quote", "markdown": "> ```compare\n> Off: /tmp/a.mp4\n> On: /tmp/b.mp4\n> ```", "files": ["/tmp/a.mp4", "/tmp/b.mp4"]},
+    {"name": "a bar in a file's own name", "markdown": "```compare\nBefore: /tmp/a|b.png | Old\nAfter: /tmp/c.png\n```", "files": ["/tmp/a|b.png", "/tmp/c.png"]}
+  ]
+}
