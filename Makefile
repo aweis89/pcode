@@ -50,8 +50,9 @@ fmt: ## Apply formatting and autofixes
 	uv run ruff check --fix .
 	uv run ruff format .
 
-docs: ## Build the docs site into site/ (fails on broken links)
+docs: ## Build the docs site into site/ (fails on broken links and missing media)
 	uv run --group docs zensical build --strict
+	uv run --group docs python scripts/docs_media.py
 
 docs-serve: ## Preview the docs site with live reload at http://localhost:8000
 	uv run --group docs zensical serve
