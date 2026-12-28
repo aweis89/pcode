@@ -480,12 +480,7 @@ struct SidebarRowPropsTests {
         window.contentView?.layoutSubtreeIfNeeded()
 
         func send(_ type: NSEvent.EventType, x: CGFloat) {
-            guard let event = NSEvent.mouseEvent(
-                with: type, location: NSPoint(x: x, y: 20), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
-            else { return }
-            window.sendEvent(event)
+            window.sendMouse(type, at: NSPoint(x: x, y: 20))
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
@@ -539,12 +534,7 @@ struct SidebarRowPropsTests {
 
         func click(x: CGFloat) {
             for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
-                guard let event = NSEvent.mouseEvent(
-                    with: type, location: NSPoint(x: x, y: 20), modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
-                else { return }
-                window.sendEvent(event)
+                window.sendMouse(type, at: NSPoint(x: x, y: 20))
                 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             }
         }
@@ -584,12 +574,7 @@ struct SidebarRowPropsTests {
 
         func click(x: CGFloat, y: CGFloat) {
             for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
-                guard let event = NSEvent.mouseEvent(
-                    with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
-                else { return }
-                window.sendEvent(event)
+                window.sendMouse(type, at: NSPoint(x: x, y: y))
                 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             }
         }

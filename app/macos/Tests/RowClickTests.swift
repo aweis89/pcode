@@ -65,12 +65,7 @@ struct RowClickTests {
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
 
         func send(_ type: NSEvent.EventType, at point: NSPoint) {
-            guard let event = NSEvent.mouseEvent(
-                with: type, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
-            else { return }
-            window.sendEvent(event)
+            window.sendMouse(type, at: point)
             if settle > 0 { RunLoop.main.run(until: Date().addingTimeInterval(settle)) }
         }
         send(.leftMouseDown, at: press)

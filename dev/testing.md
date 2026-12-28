@@ -32,6 +32,10 @@ A test that launches `pcode` from the repo (a subprocess, or in-process `main()`
 
 Wait with `written(path)` from `tests/conftest.py`, not `path.exists()`: the file exists before the PID is in it, so `int(path.read_text())` fails now and again on a busy CI runner.
 
+## Drags in app tests
+
+Send each event with `window.sendMouse` (`app/macos/Tests/MouseEvents.swift`) to a window that is ordered in, and assert the state mid-drag, before the release. A drag queued with `NSApp.postEvent` may never arrive, and a test that checks only the end can still pass: one did because its clip played on to the expected time.
+
 ## Artificial CPU load
 
 When a test needs artificial CPU load, give each burner its own deadline:
