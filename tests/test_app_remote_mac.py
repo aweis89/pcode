@@ -83,11 +83,17 @@ def test_the_log_shows_the_step_with_paths_of_this_checkout():
         f"2026-12-27T00:00:00.0Z {line}"
         for line in [
             "##[group]Run actions/checkout@v7",
+            "##[endgroup]",
             "fetching",
-            "##[group]Run app/scripts/build.sh --test --",
+            "##[group]Run sh -fc '... app/scripts/build.sh --test -- \"$@\"' --",
+            "shell: /bin/bash -e {0}",
+            "env:",
+            "  ONLY: FooTests",
+            "##[endgroup]",
             slot,
             "/Users/runner/work/pcode/pcode/app/B.swift",
             "##[group]Run du -sh",
+            "##[endgroup]",
             "4G",
         ]
     )
@@ -135,7 +141,9 @@ def github(monkeypatch):
             skipped = {"status": "completed", "conclusion": "skipped"}
             return remote_mac.json.dumps({"jobs": [skipped, {"id": 9, "steps": []} | status]})
         return (
-            "2026Z ##[group]Run app/scripts/build.sh\n2026Z built" if "/logs" in command[2] else ""
+            "2026Z ##[group]Run app/scripts/build.sh\n2026Z ##[endgroup]\n2026Z built"
+            if "/logs" in command[2]
+            else ""
         )
 
     monkeypatch.setattr(remote_mac, "run", run)

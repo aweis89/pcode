@@ -18,7 +18,7 @@ on:
       target:
         description: What to run
         type: choice
-        options: [test, build-debug, build-release, ios-test]
+        options: [test, check-debug, check-release, build-debug, build-release, ios-test]
         default: test
       only:
         description: App test suites to run, or Suite/test(), with spaces between (all)
@@ -82,13 +82,18 @@ jobs:
           key: app-slot-27.3-${{ steps.day.outputs.day }}
           restore-keys: app-slot-27.3-
       - name: Build
+        if: startsWith(inputs.target, 'build-') || startsWith(inputs.target, 'check-')
+        env:
+          TARGET: ${{ inputs.target }}
+        run: app/scripts/build.sh --no-install "--${TARGET#*-}"
+      - name: Pack
         if: startsWith(inputs.target, 'build-')
         env:
           TARGET: ${{ inputs.target }}
-        run: app/scripts/build.sh --no-install "--${TARGET#build-}"
-      - name: Pack
-        if: startsWith(inputs.target, 'build-')
-        run: ditto -c -k --keepParent ~/Library/Caches/pcode/build-slots/1/derived/Build/Products/*/Pcode.app Pcode.zip
+        run: |
+          config=Debug
+          [ "$TARGET" = build-release ] && config=Release
+          ditto -c -k --keepParent ~/Library/Caches/pcode/build-slots/1/derived/Build/Products/"$config"/Pcode.app Pcode.zip
       - uses: actions/upload-artifact@v4
         if: startsWith(inputs.target, 'build-')
         with:
@@ -97,13 +102,10 @@ jobs:
           compression-level: 0
           retention-days: 1
       - name: Test
-        if: ${{ !startsWith(inputs.target, 'build-') }}
+        if: inputs.target == '' || inputs.target == 'test'
         env:
           ONLY: ${{ inputs.only }}
-        run: |
-          set -f --
-          for suite in $ONLY; do set -- "$@" "-only-testing:PcodeTests/$suite"; done
-          app/scripts/build.sh --test -- "$@"
+        run: sh -fc 'for suite in $ONLY; do set -- "$@" "-only-testing:PcodeTests/$suite"; done; exec app/scripts/build.sh --test -- "$@"' --
       # So that installs start warm too. Only when this run saves a warm build.
       - name: Warm the Release build
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.slot.outputs.cache-hit != 'true' }}

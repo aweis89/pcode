@@ -114,15 +114,17 @@ def snapshot() -> str:
 def excerpt(log: str, repo: Path = REPO) -> str:
     """What the build printed, with paths that open in this checkout."""
     lines = []
-    printing = False
+    state = "skip"  # skip -> header (inside ##[group]Run ...) -> body
     for line in log.splitlines():
         line = line.partition(" ")[2]  # Its time.
-        # Each step's log starts with the command it ran.
+        # Each step's log starts with the command it ran, then its env until ##[endgroup].
         if line.startswith("##[group]Run "):
-            printing = "app/scripts/" in line
+            state = "header" if "app/scripts/" in line else "skip"
+        elif state == "header" and line == "##[endgroup]":
+            state = "body"
         elif line.startswith("Post job cleanup") or line.startswith("##[group]Post "):
-            printing = False
-        elif printing:
+            state = "skip"
+        elif state == "body":
             lines.append(line)
     text = "\n".join(lines) or "(the build left no log)"
     return RUNNER_SLOT.sub(f"{repo}/", text).replace(RUNNER_CHECKOUT, f"{repo}/")
@@ -265,8 +267,9 @@ def main(arguments: list[str]) -> int:
     if arguments[:1] == ["test"]:
         target, only = "test", " ".join(arguments[1:])
     elif arguments[:1] == ["build"] and len(arguments) in (2, 3):
-        target, only = f"build-{arguments[1]}", ""
         app = Path(arguments[2]) if len(arguments) == 3 else None
+        kind = "build" if app is not None else "check"
+        target, only = f"{kind}-{arguments[1]}", ""
     elif arguments == ["ios-test"]:
         target, only = "ios-test", ""
     else:
