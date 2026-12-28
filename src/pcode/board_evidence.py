@@ -45,6 +45,7 @@ _KINDS = (
     "turn_cancelled",
     "turn_failed",
     "tree_selected",
+    "forked",
     "Message",
     "ToolStarted",
     "ToolSummary",
@@ -215,8 +216,7 @@ def evidence(
         ):
             return None
         info = read_info(directory)
-        # A fork's copied prefix is not attributable to the new session.
-        if info.status != "complete" or info.forked_from:
+        if info.status != "complete":
             return None
         workspace = Path(info.workspace)
         if not workspace.is_absolute():
@@ -225,6 +225,17 @@ def evidence(
         if scope != project.resolve():
             return None
         records = list(session_records(info, root, kinds=_KINDS))
+        if info.forked_from:
+            # Nested forks copy earlier markers too. Only the last boundary can
+            # separate this session's work from its parent's tools and commits.
+            for i in reversed(range(len(records))):
+                if records[i]["kind"] == "forked":
+                    if records[i].get("source") != info.forked_from:
+                        return None
+                    records = records[i + 1 :]
+                    break
+            else:
+                return None
         runs = {r["run_id"] for r in records if isinstance(r.get("run_id"), str) and r["run_id"]}
         events = read_events(project, session_id, runs) if runs else []
         return _extract(workspace, records, start or info.start_commit, events=events, since=since)

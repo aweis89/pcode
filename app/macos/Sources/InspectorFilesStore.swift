@@ -199,7 +199,6 @@ final class InspectorFilesStore: ObservableObject {
 
     static let followReadsKey = "PCodeInspectorFollowReads"
     static let markdownReaderModeKey = "PCodeInspectorMarkdownReaderMode"
-    static let wrapSourceLinesKey = "PCodeInspectorSourceWrapLines"
 
     static let ignoredDirectoryNames: Set<String> = [
         ".git",
@@ -256,12 +255,8 @@ final class InspectorFilesStore: ObservableObject {
         }
     }
 
-    /// Soft-wraps long lines in the source editor instead of scrolling sideways.
-    @Published var wrapSourceLines: Bool = UserDefaults.standard.bool(forKey: InspectorFilesStore.wrapSourceLinesKey) {
-        didSet {
-            UserDefaults.standard.set(wrapSourceLines, forKey: Self.wrapSourceLinesKey)
-        }
-    }
+    /// Share wrapping across open files without changing the default for future sessions.
+    @Published var wrapSourceLines = false
 
     static func defaultMarkdownReaderMode(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: markdownReaderModeKey) == nil {

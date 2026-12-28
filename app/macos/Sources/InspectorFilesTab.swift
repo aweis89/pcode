@@ -420,6 +420,18 @@ struct InspectorFilesTabView: View {
                     accessibilityLabel: "Viewer mode")
             }
 
+            if isSourceWithFile, showsSourceWrap, filesStore.activeBuffer?.hasOversizedLine != true,
+               width >= (filesStore.activeBuffer?.isMarkdown == true ? 380 : 310) {
+                InspectorIconButton(
+                    systemImage: "arrow.turn.down.left",
+                    label: "Wrap long lines",
+                    isOn: filesStore.wrapSourceLines,
+                    help: filesStore.wrapSourceLines ? "Stop wrapping lines" : "Wrap lines"
+                ) {
+                    filesStore.wrapSourceLines.toggle()
+                }
+            }
+
             if viewerMode == .diff && !showsSessionStart {
                 InspectorIconButton(
                     systemImage: "arrow.turn.down.left",
@@ -667,6 +679,11 @@ struct InspectorFilesTabView: View {
         .accessibilityLabel("\(commitHash == nil ? "Single edit" : "Commit"): \(label). Back to This Session")
     }
 
+    private var showsSourceWrap: Bool {
+        guard let buffer = filesStore.activeBuffer, buffer.canEdit else { return false }
+        return !(buffer.isMarkdown && filesStore.markdownReaderMode)
+    }
+
     private func optionsMenu(viewerWidth: CGFloat) -> some View {
         Menu {
             switch viewerMode {
@@ -703,7 +720,7 @@ struct InspectorFilesTabView: View {
                     if let buffer = filesStore.activeBuffer, buffer.isMarkdown && buffer.canEdit {
                         Toggle("Markdown Reader View", isOn: $filesStore.markdownReaderMode)
                     }
-                    if !(filesStore.activeBuffer?.isMarkdown == true && filesStore.markdownReaderMode) {
+                    if showsSourceWrap {
                         if filesStore.activeBuffer?.hasOversizedLine == true {
                             Text("Wrapping off for very long lines")
                         } else {
