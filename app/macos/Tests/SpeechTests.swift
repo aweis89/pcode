@@ -668,13 +668,14 @@ struct SpeechTests {
 
     @Test @MainActor func learnedNamesJoinTheCustomTerms() {
         let prefs = SpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
-        #expect(!prefs.learn(heard: "Calendarly", meant: "Calendly"))
+        // An invented name: macOS's dictionary knows real ones on some Macs.
+        #expect(!prefs.learn(heard: "Kalendarvy", meant: "Calendvy"))
         #expect(prefs.learn(heard: "clot sonnet", meant: "Claude Sonnet"))
         // Listed already, in its own capitals, or an ordinary word.
         prefs.learn(heard: "Gosti", meant: "ghostty")
         prefs.learn(heard: "gidelines", meant: "guidelines")
         prefs.learn(heard: "wear", meant: "Where")
-        #expect(prefs.customTerms == ["Calendly", "Claude Sonnet"])
+        #expect(prefs.customTerms == ["Calendvy", "Claude Sonnet"])
         #expect(prefs.corrections.count == 5)
 
         // A learned name fixes what isn't a word, but never takes over a real one.
@@ -684,8 +685,8 @@ struct SpeechTests {
                 unknown: SpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US")),
                 corrections: prefs.corrections)
         }
-        #expect(merge("Send the Calendli link.", "Send the Calendly link.") == "Send the Calendly link.")
-        #expect(merge("Add it to my calendar.", "Add it to my Calendly.") == "Add it to my calendar.")
+        #expect(merge("Send the Calendvi link.", "Send the Calendvy link.") == "Send the Calendvy link.")
+        #expect(merge("Add it to my calendar.", "Add it to my Calendvy.") == "Add it to my calendar.")
         #expect(prefs.soundAlikeNames().contains("chezmoi"))
     }
 
