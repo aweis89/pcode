@@ -89,7 +89,8 @@ def snapshot() -> str:
         run("git", "add", "--all", "--", *PATHS, env=env)
         ours = run("git", "ls-files", "--stage", "--", *PATHS, env=env)
         run("git", "read-tree", "origin/master", env=env)
-        run("git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *PATHS, env=env)
+        # Forced, or git keeps a file that master has changed too. It touches the index only.
+        run("git", "rm", "-rfq", "--cached", "--ignore-unmatch", "--", *PATHS, env=env)
         run("git", "update-index", "--index-info", env=env, stdin=ours + "\n")
         tree = run("git", "write-tree", env=env)
     # Not the environment's identity: under a work folder that can be another address,

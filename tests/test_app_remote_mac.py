@@ -35,6 +35,7 @@ def checkout(tmp_path, monkeypatch):
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "base")
     (repo / "notes.md").write_text("new on master\n")
+    (repo / "app/a.swift").write_text("theirs\n")
     git(repo, "commit", "-qam", "master moves on")
     git(repo, "update-ref", "refs/remotes/origin/master", "HEAD")
     git(repo, "reset", "-q", "--hard", "HEAD~1")
