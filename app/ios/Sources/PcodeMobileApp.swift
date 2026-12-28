@@ -94,7 +94,12 @@ struct ConnectView: View {
                     step(3, "Scan it with this phone.")
                     if CodeScanner.isSupported {
                         Button { isScanning = true } label: {
-                            Label("Scan the Code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
+                            // Not a Label: a list tints its icon, and lines it up with the steps'.
+                            HStack {
+                                Image(systemName: "qrcode.viewfinder").accessibilityHidden(true)
+                                Text("Scan the Code")
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
