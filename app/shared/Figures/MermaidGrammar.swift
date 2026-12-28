@@ -2,112 +2,76 @@ import Foundation
 
 /// Whether every line of a `mermaid` block is one MermaidKit reads in full.
 ///
-/// Except for flowcharts and pies (`MermaidParser.diagnose`), it skips what it doesn't know
-/// without saying so, and a diagram missing a note or an arrow looks as finished as a whole one.
-/// So this knows the lines that are safe, and a diagram with any other stays code.
+/// It skips what it doesn't know without saying so, and a diagram missing a note or an arrow
+/// looks as finished as a whole one. So this knows the lines that are safe, and a diagram with
+/// any other stays code.
+///
+/// Sequences and schemas only: their lanes and tables are what `LayoutTags` can't draw, which
+/// does the rest better.
 struct MermaidGrammar {
-    enum Kind { case flowchart, sequence, state, classes, entities, pie, git }
-
-    let kind: Kind
+    /// What was read, with the spaces and line ends MermaidKit expects.
+    let source: String
     /// Messages of a sequence, as sender, receiver and text.
     private(set) var messages: [[String]] = []
 
-    init?(_ source: String) {
-        var lines = source.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+    init?(_ written: String) {
+        // Its words are split at spaces and its lines at "\n", whatever else was typed.
+        let all = written.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { $0.replacing("\t", with: " ") }
+        source = all.joined(separator: "\n")
+        var lines = all.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if lines.first == "---" {
             guard let end = lines.dropFirst().firstIndex(of: "---") else { return nil }
             lines.removeSubrange(...end)
         }
-        lines.removeAll {
-            $0.isEmpty || $0.hasPrefix("%%") || $0.firstMatch(of: /^acc(Title|Descr)\s*:/) != nil
-        }
+        lines.removeAll { $0.hasPrefix("%%") || $0.firstMatch(of: /^acc(Title|Descr)\s*:/) != nil }
         // Longer than anyone writes, and slow to match.
         guard let header = lines.first, lines.count <= 400, lines.allSatisfy({ $0.utf8.count <= 600 }) else { return nil }
-        switch header.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }) {
-        case "flowchart", "graph": kind = .flowchart
-        case "pie": kind = .pie
-        case "sequenceDiagram": kind = .sequence
-        case "stateDiagram", "stateDiagram-v2": kind = .state
-        case "classDiagram", "classDiagram-v2": kind = .classes
-        case "erDiagram": kind = .entities
-        case "gitGraph": kind = .git
+        switch header {
+        case "sequenceDiagram": guard readSequence(lines.dropFirst()) else { return nil }
+        case "erDiagram": guard Self.knowsEntities(lines.dropFirst()) else { return nil }
         default: return nil
         }
-        let body = lines.dropFirst()
-        let isKnown: Bool
-        switch kind {
-        case .flowchart, .pie: return
-        case .sequence: isKnown = readSequence(body)
-        case .state: isKnown = Self.knowsStates(body)
-        case .classes: isKnown = Self.knowsClasses(body)
-        case .entities: isKnown = Self.knowsEntities(body)
-        case .git: isKnown = Self.knowsGit(body)
-        }
-        // Anything after a header's own word is a setting we would be ignoring.
-        guard isKnown, header.allSatisfy({ $0.isLetter || $0.isNumber || "-:".contains($0) }) else { return nil }
     }
 
     private mutating func readSequence(_ lines: ArraySlice<String>) -> Bool {
-        var depth = 0
+        var depth = 0, first: String?
         for line in lines {
             if let message = line.wholeMatch(
                 of: /([\w][\w .\/]*?(?:-\w+)*)\s*(?:<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*[+\-]?\s*([\w][\w .\/\-]*?)\s*:\s*(.*)/) {
                 // Mermaid takes what follows as the next line.
-                if message.3.contains(/;\s*[\w .]+-{1,2}(?:>|x|\))/) { return false }
+                if message.3.contains(/;[\w .]+-{1,2}(?:>|x|\))/) { return false }
+                first = first ?? String(message.1)
                 messages.append([String(message.1), String(message.2), String(message.3)])
-            } else if line.wholeMatch(of: /(?:loop|alt|opt|par|critical|break|rect|box)(?:\s.*)?/) != nil {
+            } else if let frame = line.wholeMatch(of: /(?:loop|alt|opt|par|critical|break|rect|(box))(?:\s+(.*))?/) {
+                // Whether its first word is a colour or part of its name is a guess.
+                if frame.1 != nil, let name = frame.2?.lowercased(),
+                   Self.colors.contains(where: { name.hasPrefix($0) }) { return false }
                 depth += 1
             } else if line == "end" {
                 depth -= 1
                 if depth < 0 { return false }
             } else if line.wholeMatch(of: /(?:else|and|option)(?:\s.*)?/) != nil {
                 if depth == 0 { return false }
-            } else if line.wholeMatch(of: /autonumber(?: \d{1,6}){0,2}|(?:de)?activate [\w][\w .\/\-]*/) == nil,
-                      line.wholeMatch(of: /(?:participant|actor) [\w][\w .\/\-]*(?: as \S.*)?/) == nil,
-                      line.wholeMatch(of: /[Nn]ote (?:(?:left|right) of|over) [\w][\w .,\/\-]*?\s*:\s*\S.*/) == nil {
+            } else if let participant = line.wholeMatch(of: /(?:participant|actor) ([\w][\w .\/\-]*?)(?: as \S.*)?/) {
+                first = first ?? String(participant.1)
+            } else if let note = line.wholeMatch(of: /[Nn]ote (left of|right of|over) ([\w][\w .,\/\-]*?)\s*:\s*\S.*/) {
+                // Left of everything, it pushes a frame's edge out of the picture.
+                if note.1 == "left of", depth > 0, first == nil || note.2 == first! { return false }
+            } else if line.wholeMatch(of: /autonumber(?: off| [1-9]\d{0,5}(?: [1-9]\d{0,5})?)?|(?:de)?activate [\w][\w .\/\-]*/) == nil {
                 return false
             }
         }
         return depth == 0
     }
 
-    private static func knowsStates(_ lines: ArraySlice<String>) -> Bool {
-        var depth = 0
-        for line in lines {
-            if line.wholeMatch(of: /state \w+\s*\{/) != nil {
-                depth += 1
-            } else if line == "}" {
-                depth -= 1
-                if depth < 0 { return false }
-            } else if line.wholeMatch(of: /(?:\[\*\]|\w+)\s*-->\s*(?:\[\*\]|\w+)(?:\s*:(?!:).*)?/) == nil,
-                      line.wholeMatch(of: /\w+(?:\s*:\s*[^:\s].*)?/) == nil,
-                      line.wholeMatch(of: /state "[^"]*" as \w+|state \w+(?:\s*<<(?:choice|fork|join)>>)?/) == nil,
-                      line.wholeMatch(of: /direction (?:TB|TD|LR|RL|BT)|classDef \w+ .*|class [\w, ]+ \w+/) == nil {
-                return false
-            }
-        }
-        return depth == 0
-    }
-
-    private static func knowsClasses(_ lines: ArraySlice<String>) -> Bool {
-        var isOpen = false
-        for line in lines {
-            if isOpen {
-                isOpen = line != "}"
-            } else if line.wholeMatch(of: /class \w+(?:~[^~]+~)?\s*\{/) != nil {
-                isOpen = true
-            } else if line.wholeMatch(of: /class \w+(?:~[^~]+~)?/) == nil,
-                      line.wholeMatch(
-                        of: /\w+\s*(?:<\|--|--\|>|<\|\.\.|\.\.\|>|\*--|--\*|o--|--o|<--|-->|<\.\.|\.\.>|--|\.\.)\s*\w+(?:\s*:.*)?/) == nil,
-                      line.wholeMatch(of: /\w+\s*:\s*[^:\s].*/) == nil || line.contains("--") || line.contains("..") {
-                return false
-            }
-        }
-        return !isOpen
-    }
+    private static let colors = [
+        "rgb", "hsl", "#", "transparent", "aqua", "black", "blue", "brown", "coral", "cyan", "dark", "gold", "gray", "green", "grey",
+        "indigo", "lavender", "light", "lime", "magenta", "maroon", "mistyrose", "navy", "olive", "orange", "pink", "purple", "red",
+        "salmon", "silver", "teal", "violet", "white", "yellow", "alice", "beige",
+    ]
 
     private static func knowsEntities(_ lines: ArraySlice<String>) -> Bool {
-        var isOpen = false
+        var isOpen = false, pairs: Set<Set<String>> = []
         for line in lines {
             if isOpen {
                 if line == "}" {
@@ -117,25 +81,14 @@ struct MermaidGrammar {
                 }
             } else if line.wholeMatch(of: /[\w\-]+\s*\{/) != nil {
                 isOpen = true
-            } else if line.wholeMatch(
-                of: /\w+(?:-\w+)*\s*(?:\|\||\|o|\}\||\}o)(?:--|\.\.)(?:\|\||o\||\|\{|o\{)\s*\w+(?:-\w+)*(?:\s*:.*)?/) == nil {
+            } else if let relation = line.wholeMatch(
+                of: /(\w+(?:-\w+)*)\s*(?:\|\||\|o|\}\||\}o)(?:--|\.\.)(?:\|\||o\||\|\{|o\{)\s*(\w+(?:-\w+)*)(?:\s*:.*)?/) {
+                // A second one between the same two is drawn over the first.
+                guard pairs.insert([String(relation.1), String(relation.2)]).inserted else { return false }
+            } else {
                 return false
             }
         }
         return !isOpen
-    }
-
-    private static func knowsGit(_ lines: ArraySlice<String>) -> Bool {
-        var branches: Set = ["main"]
-        for line in lines {
-            if let branch = line.wholeMatch(of: /branch ([\w\-\/.]+)/) {
-                guard branches.insert(String(branch.1)).inserted else { return false }
-            } else if let other = line.wholeMatch(of: /(?:checkout|switch|merge) ([\w\-\/.]+)(?: +(?:id|tag): *"[^"]*"){0,2}/) {
-                guard branches.contains(String(other.1)) else { return false }
-            } else if line.wholeMatch(of: /commit(?: +(?:id|tag): *"[^"]*"){0,2}/) == nil {
-                return false
-            }
-        }
-        return true
     }
 }

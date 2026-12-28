@@ -10,16 +10,11 @@ import Testing
 /// `mermaid` blocks, laid out by MermaidKit and painted by the apps.
 struct MermaidDrawingTests {
     static let kinds = [
-        "flowchart LR\n subgraph s[Host]\n a[Loop] --> b{Tool?}\n end\n u((User)) -->|asks| a\n b -->|yes| c[(Disk)]",
         "sequenceDiagram\n autonumber\n actor U as User\n participant M as Mac\n U->>M: Pair\n M-->>U: Show QR\n alt Confirmed\n U->>M: Yes\n end",
-        "stateDiagram-v2\n [*] --> Idle\n Idle --> Running : prompt\n Running --> [*]",
-        "classDiagram\n class A {\n +String name\n }\n A <|-- B : is",
-        "erDiagram\n A ||--o{ B : has\n A {\n int id PK\n }",
-        "gitGraph\n commit id: \"a\"\n branch dev\n commit id: \"b\"",
-        "pie title Pets\n \"Dogs\" : 4\n \"Cats\" : 1",
-        "stateDiagram-v2\n s1 --> s2 : go\n s1 : Waiting for the lock\n state Big {\n [*] --> In\n }\n s2 --> Big",
         "sequenceDiagram\n participant S as Server (gunicorn)\n S->>S: a --> b, then --x\n Note over S: Done",
-        "erDiagram\n A {\n decimal(10,2) price UK \"in cents\"\n }",
+        "sequenceDiagram\r\n box Backend\r\n participant A\r\n end\r\n loop\tEvery minute\r\n A->>B: poll\r\n end",
+        "erDiagram\n A ||--o{ B : has\n A {\n int id PK\n }",
+        "erDiagram\n A {\n decimal(10,2)\tprice UK \"in cents\"\n }",
     ]
     private static let colors = Dictionary(uniqueKeysWithValues: ThemedDrawing.colorNames.map { ($0, "#808080") })
         .merging(["card": "#000000", "text": "#ffffff"]) { $1 }
@@ -46,50 +41,37 @@ struct MermaidDrawingTests {
     /// MermaidKit draws each of these as if it were whole.
     private static let partlyRead = [
         "sequenceDiagram\n autonumber 9223372036854775807\n A->>B: x",
+        "sequenceDiagram\n autonumber 0\n A->>B: x",
         "sequenceDiagram\n A->>B: one; B->>A: two",
         "sequenceDiagram\n loop forever\n A->>B: x",
-        "stateDiagram-v2\n A --> B\n note right of A : Careful",
-        "stateDiagram-v2\n Closed --> Half-Open : timeout",
-        "stateDiagram-v2\n A --> B\n state Box {\n B --> C\n }",
-        "stateDiagram-v2\n Ok --> Broken:::bad",
-        "classDiagram\n Customer \"1\" --> \"0..*\" Order",
-        "classDiagram\n A <--> C",
-        "classDiagram\n class Animal[\"Label\"]",
-        "classDiagram\n class A\n note for A \"text\"",
-        "erDiagram\n HOUSE only one to zero or more ROOM : contains",
+        "sequenceDiagram\n box rgb(33, 66, 99) Backend\n participant A\n end\n A->>B: x",
+        "sequenceDiagram\n box Blue Front\n participant A\n end\n A->>B: x",
+        "sequenceDiagram\n A->>B: x\n loop retry\n Note left of A: waits\n A->>B: y\n end",
+        "sequenceDiagram\n A->>B: x\n links A: {}",
+        "erDiagram\n HOUSE ||--|| STREET : on\n HOUSE only one to zero or more ROOM : contains",
+        "erDiagram\n A ||--o{ B : sends\n B }|--o| A : receives",
         "erDiagram\n p[Person] {\n int id\n }",
-        "gitGraph\n commit\n checkout nowhere",
-        "xychart-beta\n x-axis [a, b]\n line \"p50\" [1, 2]",
-        "block-beta\n a --> b",
-        "gantt\n section A\n Task :a1, 2026-01-01, 30d",
     ]
 
-    private static let undrawable: [String] = {
-        var codes = ["", "flowchart TD", "floochart TD\n A --> B", "flowchart TD\n A[Start --> B{Broken\n B -->|yes C[x]"]
-        // Part of it would be left out.
-        codes.append("flowchart TD\n A[One] --> B[Two]\n this line is not mermaid ???\n B --> C")
-        codes.append("flowchart TD\n A" + String(repeating: "[", count: 15_000))
-        codes.append("flowchart TD\n A[\"" + String(repeating: "x", count: 19_000) + "\"] --> B")
-        for count in [60, 200] { codes.append(lines("flowchart TD", count) { " n\($0) --> n\($0 + 1)" }) }
-        let nested = lines("flowchart TD", 300) { "subgraph s\($0)" }
-        codes.append(nested + "\nA --> B\n" + String(repeating: "end\n", count: 300))
-        codes.append(lines("mindmap\n root((x))", 900) { "  leaf \($0)" })
-        codes.append(lines("gantt\n section A", 600) { " t\($0) :a\($0), 2026-01-01, 3d" })
-        let deep = "stateDiagram-v2\n state Big {\n" + (0..<300).map { " a\($0) --> a\($0 + 1)" }.joined(separator: "\n") + "\n }"
-        return codes + [deep] + partlyRead
-    }()
+    /// `LayoutTags` draws these better.
+    private static let otherKinds = [
+        "flowchart TD\n A --> B", "graph LR\n A --> B", "stateDiagram-v2\n A --> B", "classDiagram\n A <|-- B", "gitGraph\n commit",
+        "pie\n \"Dogs\" : 4", "gantt\n section A\n Task :a1, 2026-01-01, 30d", "mindmap\n root((x))",
+    ]
+
+    private static let undrawable = ["", "sequenceDiagram", "sequenceDiagramm\n A->>B: x"] + partlyRead + otherKinds + [
+        lines("sequenceDiagram", 300) { " A->>B: message \($0)" },
+        lines("sequenceDiagram", 60) { " P\($0)->>P\($0 + 1): x" },
+        lines("sequenceDiagram", 32) { _ in " A->>B: ;" + String(repeating: " ", count: 290) + String(repeating: "a ", count: 145) } + "?\n bad",
+        lines("erDiagram", 200) { " E\($0) ||--o{ E\($0 + 1) : has" },
+        "sequenceDiagram\n A->>B: " + String(repeating: "x", count: 19_000),
+    ]
 
     @Test(arguments: undrawable)
     func whatCannotBeDrawnWholeAndLegibleStaysCode(_ code: String) {
         let started = Date()
         #expect(MermaidDrawing(code) == nil)
         #expect(Date().timeIntervalSince(started) < 2)
-    }
-
-    @Test func aWideFlowchartIsTurned() throws {
-        let boxes = (0..<8).map { "n\($0)[Step number \($0) of the build]" }.joined(separator: " --> ")
-        let drawing = try #require(MermaidDrawing("flowchart LR\n " + boxes))
-        #expect(drawing.size.width < 400 && drawing.size.height > 400)
     }
 
     @Test func longMessagesWrapInsteadOfSpreadingTheColumns() throws {

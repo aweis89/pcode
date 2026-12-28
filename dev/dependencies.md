@@ -499,15 +499,15 @@ Both apps link `MermaidLayout` from [aweis89/MermaidKit](https://github.com/awei
 (MIT), branch `pcode`, pinned by revision in `app/macos/Deps/Package.swift` and in the iPhone
 project. Move both pins together. It adds to upstream, each with tests:
 
-- `DiagramSpacing.edgesReachMembers`: an arrow to a box inside a group reaches the box. Upstream
-  ends it on the group's border, which doesn't say which box is meant.
-- `PK`, `FK`, `UK` and comments in `erDiagram`, and state descriptions (`Idle : Waiting`).
-- `StateDiagram.flowchart`: its own state layout prints long labels on top of each other.
+- `PK`, `FK`, `UK` and comments in `erDiagram`.
 - No trap on a huge `autonumber`.
+- For flowcharts and states, which we no longer draw: `DiagramSpacing.edgesReachMembers`, state
+  descriptions and `StateDiagram.flowchart`. Drop them if they get in the way of an update.
 
-Except in flowcharts, MermaidKit skips lines it doesn't know without a word. `MermaidGrammar.swift`
-lists the lines it reads in full, and a block with any other stays code: when the fork learns
-something new, add it there too.
+We draw only sequences and schemas; layout tags (`LayoutTags.swift`) do the other kinds better.
+MermaidKit skips lines it doesn't know without a word, so `MermaidGrammar.swift` lists the lines
+it reads in full, and a block with any other stays code: when the fork learns something new, add
+it there too.
 
 To take a new release, rebase `pcode` on its tag and run `swift test` there. If upstream takes
 them all, go back to a plain version pin. Only `MermaidLayout` is linked: we paint its

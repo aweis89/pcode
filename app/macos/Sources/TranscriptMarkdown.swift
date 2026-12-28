@@ -239,10 +239,7 @@ enum TranscriptMarkdown {
 
         for child in children {
             if let codeBlock = child as? CodeBlock {
-                let isUnfinished = codeBlock.language?.lowercased() == "mermaid"
-                    && NestedCodeSplitter.isUnclosedFence(codeBlock, lines: lines)
-                appendCodeBlock(
-                    codeBlock, language: isUnfinished ? Drawing.unfinishedMermaid : nil, indent: .none, to: &blocks)
+                appendCodeBlock(codeBlock, lines: lines, indent: .none, to: &blocks)
             } else if let table = child as? Table {
                 blocks.append(.table(extractTable(table)))
             } else if let blockQuote = child as? BlockQuote {
@@ -303,14 +300,15 @@ enum TranscriptMarkdown {
     /// Append `codeBlock` as one `.codeBlock` item per <= `maxCodeLinesPerItem`-line chunk.
     fileprivate static func appendCodeBlock(
         _ codeBlock: CodeBlock,
-        language: String? = nil,
+        lines: [Substring],
         indent: MarkdownIndent,
         to blocks: inout [MarkdownBlock]
     ) {
         let rawCode = codeBlock.code.hasSuffix("\n")
             ? String(codeBlock.code.dropLast())
             : codeBlock.code
-        let lang = (language ?? codeBlock.language)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isUnfinished = codeBlock.language?.lowercased() == "mermaid" && NestedCodeSplitter.isUnclosedFence(codeBlock, lines: lines)
+        let lang = (isUnfinished ? Drawing.unfinishedMermaid : codeBlock.language)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedLang = (lang?.isEmpty == false) ? lang : nil
         let chunks = chunkLines(rawCode, maxLines: maxCodeLinesPerItem)
         for (idx, chunk) in chunks.enumerated() {
@@ -1106,7 +1104,7 @@ private struct NestedCodeSplitter {
         for child in children {
             if let code = child as? CodeBlock, Self.isFenced(code, lines: lines) {
                 flushRun()
-                TranscriptMarkdown.appendCodeBlock(code, indent: indent, to: &blocks)
+                TranscriptMarkdown.appendCodeBlock(code, lines: lines, indent: indent, to: &blocks)
             } else if isSplitPoint(child, inQuote: inQuote) {
                 flushRun()
                 splitContainer(child, strips: strips, indent: indent)

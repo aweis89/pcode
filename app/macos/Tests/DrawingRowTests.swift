@@ -80,15 +80,17 @@ import Testing
     }
 
     /// Cut short, Mermaid still parses: without the rest it would look finished.
-    @Test func mermaidCutOffShowsItsSource() {
+    @Test(arguments: ["", "- Flow:\n\n  "]) func mermaidCutOffShowsItsSource(_ before: String) {
         let (scroll, doc) = doc()
         defer { withExtendedLifetime(scroll) {} }
         doc.reveals.paceMode = .typed
-        doc.appendStreamingDelta("```mermaid\nflowchart TD\n  A --> B\n  B -->|yes| C\n")
-        #expect(doc.items.last?.figure == .pending)
+        let indent = before.isEmpty ? "" : "  "
+        let code = "\(before)```mermaid\n\(indent)sequenceDiagram\n\(indent)A->>B: one\n\(indent)B->>A: two\n"
+        doc.appendStreamingDelta(code)
+        if before.isEmpty { #expect(doc.items.last?.figure == .pending) }
         doc.finishStreamingTurn(status: .cancelled)
         #expect(doc.items.allSatisfy { $0.figure == nil })
-        #expect(TranscriptMarkdown.parseBlocks("```mermaid\nflowchart TD\n  A --> B\n```").contains {
+        #expect(TranscriptMarkdown.parseBlocks(code + indent + "```").contains {
             if case .codeBlock("mermaid"?, _, _, _, _, _) = $0 { true } else { false }
         })
     }
