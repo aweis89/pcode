@@ -469,7 +469,7 @@ struct ReviewFiles: View {
                         .disabled(index + 1 == files.count).accessibilityLabel("Next file")
                 }
                 if !raw && !file.hunks.isEmpty {
-                    Toggle(isOn: $inspector.wrapDiffLines) { Image(systemName: "text.line.first.and.arrowtriangle.forward") }
+                    Toggle(isOn: $inspector.wrapDiffLines) { Image(systemName: InspectorFiles.wrapIcon) }
                         .toggleStyle(.button).accessibilityLabel("Wrap lines").help("Wrap lines")
                     if width >= DiffViewer.sideBySideMinWidth {
                         Toggle(isOn: Binding(
