@@ -5501,55 +5501,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    /// Grow or shrink a picture where it stands; only the rows below it move.
-    func toggleImage(_ image: Int, inRow id: String) {
-        unpinFromBottom()
-        imagePreviews.toggleExpanded(image, row: id)
-        shrinkHolds.readerResized(id)
-        appliedStates.removeValue(forKey: id)
-        mountViews(in: pcodeClipViewportRect)
-    }
-
-    /// Lay a comparison's pictures out the way the reader picked; only the rows below it move.
-    func showComparison(as layout: ComparisonLayout, inRow id: String) {
-        autoSideBySideOnExpand.remove(id)
-        guard imagePreviews.choose(layout, row: id), let index = itemIndexByID[id] else { return }
-        // If switching back to a layout that already fits inside `proseWidth` (e.g. a
-        // height-capped slider), clear the width-expanded flag so the row doesn't show a
-        // no-op "Fit to column" button.
-        let item = items[index]
-        if isWidthExpanded(item) {
-            let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
-            let column = columnMetrics(forAvailableWidth: availableWidth)
-            if (expandedRowWidth(for: item, column: column) ?? 0) <= column.proseWidth + Self.minWidthExpandGain {
-                expandedRowWidths.remove(widthExpansionKey(for: item))
-            }
-        }
-        // From the large view, the row may have scrolled away under a live answer.
-        if layoutEngine.visibleRange(in: pcodeClipViewportRect).contains(index) { unpinFromBottom() }
-        shrinkHolds.readerResized(id)
-        appliedStates.removeValue(forKey: id)
-        mountViews(in: pcodeClipViewportRect)
-    }
-
-    /// Every file the answer around `row` shows, in order, for the large view to step through.
-    func answerMedia(around row: ProseRowView) -> [URL] {
-        guard let id = mountedViews.first(where: { $0.value === row })?.key,
-              let index = itemIndexByID[id] else { return [] }
-        // Only prompts carry their turn, so the answer is what lies between two of them.
-        func isPrompt(_ item: TranscriptItem) -> Bool { item.kind == .prompt }
-        let start = items[..<index].lastIndex(where: isPrompt) ?? items.startIndex
-        let end = items[index...].firstIndex(where: isPrompt) ?? items.endIndex
-        return items[start..<end].flatMap { item -> [URL] in
-            guard case .prose(let markdown, let definitions, _, _, let indent, _) = item.payload,
-                  markdown.contains("![") else { return [] }
-            let text = cachedProseAttributedString(
-                for: item.id, markdown: markdown, referenceDefinitions: definitions, indent: indent)
-            let files = MarkdownImage.files(in: text, directory: pathLinkBaseDirectories.first)
-            return imagePreviews(files, row: item.id).filter { $0.extent != .unavailable }.map(\.file)
-        }
-    }
-
     private func toggleNarrationExpansion(id: String) {
         guard let index = itemIndexByID[id],
               items.indices.contains(index),
