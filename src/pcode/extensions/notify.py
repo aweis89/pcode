@@ -23,14 +23,11 @@ from pcode import notifications as notif
 from pcode.conversation_ids import base_conversation
 from pcode.sessions import session_title
 
-DESCRIPTION = (
-    "Notify the user (desktop/in-app toast and Inbox attention flag) when blocked or "
-    "unable to finish."
-)
+DESCRIPTION = "Notify the user when blocked or unable to finish."
 
 ASK_INSTRUCTIONS = """\
 When only the user can settle something, ask with `ask_user` instead of leaving the \
-question in prose: it reaches them in any app and they answer in a click. Don't ask \
+question in prose: they can answer in a click. Don't ask \
 what you can find out or safely default."""
 
 INSTRUCTIONS = """\
