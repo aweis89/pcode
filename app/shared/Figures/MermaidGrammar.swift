@@ -40,6 +40,8 @@ struct MermaidGrammar {
                 of: /([\w][\w .\/]*?(?:-\w+)*)\s*(?:<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*[+\-]?\s*([\w][\w .\/\-]*?)\s*:\s*(.*)/) {
                 // Mermaid takes what follows as the next line.
                 if message.3.contains(/;[\w .]+-{1,2}(?:>|x|\))/) { return false }
+                // `#35;` and `&lt;` would be printed as they are.
+                if message.3.contains(/[#&]\w+;/) { return false }
                 first = first ?? String(message.1)
                 messages.append([String(message.1), String(message.2), String(message.3)])
             } else if let frame = line.wholeMatch(of: /(?:loop|alt|opt|par|critical|break|rect|(box))(?:\s+(.*))?/) {
@@ -76,6 +78,8 @@ struct MermaidGrammar {
             if isOpen {
                 if line == "}" {
                     isOpen = false
+                } else if line.contains("<br") {
+                    return false
                 } else if line.wholeMatch(of: /\S+ +[\w\-*]+(?: +(?:PK|FK|UK)(?:, *(?:PK|FK|UK))*)?(?: +"[^"]*")?/) == nil {
                     return false
                 }
@@ -83,8 +87,9 @@ struct MermaidGrammar {
                 isOpen = true
             } else if let relation = line.wholeMatch(
                 of: /(\w+(?:-\w+)*)\s*(?:\|\||\|o|\}\||\}o)(?:--|\.\.)(?:\|\||o\||\|\{|o\{)\s*(\w+(?:-\w+)*)(?:\s*:.*)?/) {
-                // A second one between the same two is drawn over the first.
-                guard pairs.insert([String(relation.1), String(relation.2)]).inserted else { return false }
+                // A second one between the same two is drawn over the first, and one from a table
+                // to itself misses it.
+                guard relation.1 != relation.2, pairs.insert([String(relation.1), String(relation.2)]).inserted else { return false }
             } else {
                 return false
             }

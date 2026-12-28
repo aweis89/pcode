@@ -22,6 +22,9 @@ struct MermaidDrawing: Equatable, Sendable {
     /// The diagram read out, for VoiceOver.
     let words: String
     private let diagram: MermaidDiagram
+    /// The title, where the writer gave one to be seen.
+    private let heading: String?
+    private static let headingHeight: CGFloat = 30
 
     static func == (a: Self, b: Self) -> Bool { a.source == b.source }
 
@@ -34,12 +37,17 @@ struct MermaidDrawing: Equatable, Sendable {
             best = .sequence(Self.wrapped(sequence))
             size = Self.scene(best, Self.anyTheme)?.size ?? size
         }
-        guard !Self.overlaps(best), 20...Self.maxSize.width ~= size.width, 20...Self.maxSize.height ~= size.height else { return nil }
         let metadata = MermaidParser.metadata(in: grammar.source)
+        title = metadata.title ?? metadata.accessibilityTitle
+        heading = metadata.title
+        if let heading {
+            size.height += Self.headingHeight
+            size.width = max(size.width, Self.measure(heading, 14).width + 32)
+        }
+        guard !Self.overlaps(best), 20...Self.maxSize.width ~= size.width, 20...Self.maxSize.height ~= size.height else { return nil }
         self.source = source
         self.size = size
         diagram = best
-        title = metadata.title ?? metadata.accessibilityTitle
         words = MermaidAltText.narrate(parsed, metadata: metadata)
     }
 
@@ -159,6 +167,10 @@ struct MermaidDrawing: Equatable, Sendable {
         }
         context.translateBy(x: 0, y: CGFloat(context.height))
         context.scaleBy(x: scale, y: -scale)
+        if let heading {
+            Painter.draw(heading: heading, at: CGPoint(x: size.width / 2, y: Self.headingHeight / 2 + 4), color: theme.ink, in: context)
+            context.translateBy(x: ((size.width - scene.size.width) / 2).rounded(), y: Self.headingHeight)
+        }
         Painter.draw(scene, in: context)
         return context.makeImage()
     }
@@ -168,6 +180,16 @@ struct MermaidDrawing: Equatable, Sendable {
 private enum Painter {
     static func color(_ color: DiagramColor) -> CGColor {
         CGColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
+    }
+
+    static func draw(heading: String, at center: CGPoint, color ink: DiagramColor, in context: CGContext) {
+        let line = line(heading, size: 14, weight: .semibold, color: color(ink))
+        context.saveGState()
+        context.translateBy(x: center.x - CTLineGetTypographicBounds(line, nil, nil, nil) / 2, y: center.y + 5)
+        context.scaleBy(x: 1, y: -1)
+        context.textPosition = .zero
+        CTLineDraw(line, context)
+        context.restoreGState()
     }
 
     static func draw(_ scene: RenderScene, in context: CGContext) {

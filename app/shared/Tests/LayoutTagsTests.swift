@@ -36,12 +36,36 @@ struct LayoutTagsTests {
         <row><box id="w">Worker</box><col><box id="i">Images</box><box id="j">Files</box></col></row>
         <arrow from="q" to="w">consume</arrow><arrow from="w" to="g">results</arrow><arrow from="w" to="i,j">writes</arrow><arrow from="j" to="q">requeue</arrow></svg>
         """,
+        """
+        <svg>
+        <group title="Active" id="active">
+          <row>
+            <box id="pending">Pending | scheduling, image pull</box>
+            <box id="running" color="accent">Running | container active</box>
+          </row>
+        </group>
+        <row>
+          <box id="succeeded" color="success">Succeeded | all exited 0</box>
+          <box id="failed" color="danger">Failed | error or evicted</box>
+          <box id="unknown" color="warning">Unknown | node unreachable</box>
+        </row>
+        <arrow from="pending" to="running">scheduled, started</arrow>
+        <arrow from="running" to="succeeded">all exit 0</arrow>
+        <arrow from="running" to="failed">error exit, no restart</arrow>
+        <arrow from="pending" to="failed" dash="true">startup or deadline failure</arrow>
+        <arrow from="active" to="unknown" dash="true" both="true">node lost / restored</arrow>
+        </svg>
+        """,
+        """
+        <svg><row><box id="a">Running</box><box id="b">Stopped</box></row><group title="Later"><box id="c">Done</box></group>
+        <arrow from="a" to="a">retries a few times before it gives up</arrow><arrow from="a" to="b">stop</arrow>
+        <arrow from="b" to="b"/><arrow from="b" to="c">finish</arrow><arrow from="c" to="c">again</arrow></svg>
+        """,
     ]
 
     @Test(arguments: blocks) func nothingCoversAnythingElse(_ block: String) throws {
         let tags = try #require(LayoutTags(block))
-        _ = try #require(LayoutPlacement(tags))
-        let routes = try #require(LayoutRoutes(tags)).routes
+        let routes = try #require(tags.laidOut()).1
         let boxes = tags.root.all.filter { $0.kind == .box }
         for (index, box) in boxes.enumerated() {
             #expect(boxes[..<index].allSatisfy { !$0.frame.intersects(box.frame) })
@@ -65,6 +89,13 @@ struct LayoutTagsTests {
             guard !route.arrow.label.isEmpty else { continue }
             #expect(route.labelLines.joined(separator: " ") == route.arrow.label)
             #expect(boxes.allSatisfy { !$0.frame.intersects(route.label) }, "\(route.arrow.label) covers a box")
+            // On another's line it would read as that one's.
+            for other in routes where other.arrow.tag != route.arrow.tag {
+                for (start, end) in zip(other.points, other.points.dropFirst()) {
+                    let line = CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(start.x - end.x), height: abs(start.y - end.y))
+                    #expect(!line.insetBy(dx: -0.1, dy: -0.1).intersects(route.label), "\(route.arrow.label) is on another line")
+                }
+            }
             #expect(routes.allSatisfy { $0.label == route.label || !$0.label.intersects(route.label) })
         }
     }

@@ -11,16 +11,23 @@ struct LayoutPlacement {
     static let maxWidth: CGFloat = 1100, maxHeight: CGFloat = 2400
     static let padding: CGFloat = 14, titleHeight: CGFloat = 20
     static let nameSize: CGFloat = 13, smallSize: CGFloat = 12
+    /// How far an arrow back to its own box goes out.
+    static let loopReach: CGFloat = 16
     static let nameLine: CGFloat = 17, smallLine: CGFloat = 16
 
     /// Frames that stand apart, each an option or a case of its own.
     let options: [Node]
 
-    /// Nil if it can't be made narrow enough to read.
-    init?(_ tags: LayoutTags) {
+    /// `room` is extra space where labelled arrows pass. Nil if it can't be made narrow enough
+    /// to read.
+    init?(_ tags: LayoutTags, room: CGFloat = 0) {
         let root = tags.root
+        for arrow in tags.arrows where arrow.from === arrow.to {
+            let widest = Self.labelLines(arrow.label).map { Self.width($0, size: Self.smallSize) }.max()
+            arrow.from.loopRoom = max(arrow.from.loopRoom, Self.loopReach + (widest.map { $0 + 10 } ?? 4))
+        }
         for wrap in [190, 150, 120, 96] as [CGFloat] {
-            Self.measure(root, wrap: wrap, arrows: Self.crossings(tags.arrows))
+            Self.measure(root, wrap: wrap, arrows: Self.crossings(tags.arrows), room: room)
             if root.frame.width <= Self.roomyWidth { break }
         }
         guard root.frame.width <= Self.maxWidth, root.frame.height <= Self.maxHeight else { return nil }
@@ -99,20 +106,21 @@ struct LayoutPlacement {
 
     static func labelLines(_ label: String) -> [String] { lines(label, size: smallSize, within: 130) }
 
-    private static func gap(_ crossing: Crossing?, isRow: Bool) -> CGFloat {
+    private static func gap(_ crossing: Crossing?, isRow: Bool, room: CGFloat) -> CGFloat {
         guard let crossing else { return 12 }
-        if isRow { return max(34, crossing.widest > 0 ? crossing.widest + 32 : 0) + CGFloat(min(4, crossing.count - 1)) * 6 }
+        let room = crossing.labels > 0 ? room : 0
+        if isRow { return max(34, crossing.widest > 0 ? crossing.widest + 32 : 0) + CGFloat(min(4, crossing.count - 1)) * 6 + room }
         return 28 + CGFloat(crossing.lines) * 15 + CGFloat(min(2, max(0, crossing.labels - 1))) * 8
-            + CGFloat(min(4, crossing.count - 1)) * 4
+            + CGFloat(min(4, crossing.count - 1)) * 4 + room
     }
 
     // MARK: Sizes
 
     /// The least each needs, from the inside out.
-    private static func measure(_ node: Node, wrap: CGFloat, arrows: [Place: Crossing]) {
-        for child in node.children { measure(child, wrap: wrap, arrows: arrows) }
+    private static func measure(_ node: Node, wrap: CGFloat, arrows: [Place: Crossing], room: CGFloat) {
+        for child in node.children { measure(child, wrap: wrap, arrows: arrows, room: room) }
         node.gaps = node.children.indices.dropLast().map {
-            gap(arrows[Place(parent: ObjectIdentifier(node), index: $0)], isRow: node.kind == .row)
+            gap(arrows[Place(parent: ObjectIdentifier(node), index: $0)], isRow: node.kind == .row, room: room)
         }
         let sizes = node.children.map(\.frame.size), gaps = node.gaps.reduce(0, +)
         var size: CGSize
@@ -124,16 +132,18 @@ struct LayoutPlacement {
                 + node.detailLines.map { width($0, size: smallSize) }).max() ?? 0
             size = CGSize(
                 width: max(92, widest + 24),
-                height: max(38, CGFloat(node.nameLines.count) * nameLine + CGFloat(node.detailLines.count) * smallLine + 18))
+                height: max(node.loopRoom > 0 ? 58 : 38, CGFloat(node.nameLines.count) * nameLine + CGFloat(node.detailLines.count) * smallLine + 18))
         case .text:
-            node.nameLines = lines(node.name, size: smallSize, within: wrap * 2.4)
+            node.nameLines = ([node.name] + node.details).flatMap { lines($0, size: smallSize, within: wrap * 2.4) }
             size = CGSize(
                 width: node.nameLines.map { width($0, size: smallSize) }.max() ?? 0,
                 height: CGFloat(node.nameLines.count) * smallLine)
         case .row:
-            size = CGSize(width: sizes.map(\.width).reduce(0, +) + gaps, height: sizes.map(\.height).max() ?? 0)
+            size = CGSize(width: sizes.map(\.width).reduce(0, +) + node.children.map(\.loopRoom).reduce(0, +) + gaps, height: sizes.map(\.height).max() ?? 0)
         case .column, .group:
-            size = CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).reduce(0, +) + gaps)
+            // On both sides, to stay in the middle.
+            let widest = zip(sizes, node.children).map { $0.width + $1.loopRoom * 2 }.max() ?? 0
+            size = CGSize(width: widest, height: sizes.map(\.height).reduce(0, +) + gaps)
         }
         if node.kind == .group {
             node.nameLines = lines(node.name, size: nameSize, isBold: true, within: max(size.width, wrap * 1.5))
@@ -158,7 +168,7 @@ struct LayoutPlacement {
         let children = node.children, gaps = node.gaps.reduce(0, +)
         guard !children.isEmpty else { return }
         if node.kind == .row {
-            let spare = inside.width - children.map(\.frame.width).reduce(0, +) - gaps
+            let spare = inside.width - children.map { $0.frame.width + $0.loopRoom }.reduce(0, +) - gaps
             // Frames fill the row; boxes keep their size, in the middle of it.
             let frames = children.count { $0.kind == .group }
             let tallest = children.filter { $0.kind == .box }.map(\.frame.height).max() ?? 0
@@ -167,7 +177,7 @@ struct LayoutPlacement {
                 let width = child.frame.width + (child.kind == .group ? spare / CGFloat(frames) : 0)
                 let height = child.kind == .group ? inside.height : child.kind == .box ? tallest : child.frame.height
                 place(child, in: CGRect(x: x, y: inside.midY - height / 2, width: width, height: height))
-                x += width + (index < node.gaps.count ? node.gaps[index] : 0)
+                x += width + child.loopRoom + (index < node.gaps.count ? node.gaps[index] : 0)
             }
         } else {
             let spare = inside.height - children.map(\.frame.height).reduce(0, +) - gaps

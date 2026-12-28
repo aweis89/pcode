@@ -1,10 +1,28 @@
 import Foundation
 
 extension LayoutTags {
+    /// Places and routes everything, with more room if a label would otherwise cover something.
+    func laidOut() -> (LayoutPlacement, [LayoutRoutes.Route])? {
+        func attempt(_ room: CGFloat) -> (LayoutPlacement, LayoutRoutes)? {
+            guard let placement = LayoutPlacement(self, room: room), let routes = LayoutRoutes(self) else { return nil }
+            return (placement, routes)
+        }
+        guard var best = attempt(0) else { return nil }
+        var bestRoom: CGFloat = 0, last = bestRoom
+        for room in [18, 36, 60] as [CGFloat] where best.1.misplaced > 0 {
+            last = room
+            guard let wider = attempt(room) else { break }
+            if wider.1.misplaced < best.1.misplaced { (best, bestRoom) = (wider, room) }
+        }
+        // The boxes hold the places of the last attempt.
+        if last != bestRoom { _ = LayoutPlacement(self, room: bestRoom) }
+        return (best.0, best.1.routes)
+    }
+
     /// The finished picture as an SVG that names its colours. Nil if it can't be laid out
     /// readably.
     func svg() -> String? {
-        guard let placement = LayoutPlacement(self), let routes = LayoutRoutes(self)?.routes else { return nil }
+        guard let (placement, routes) = laidOut() else { return nil }
         var bounds = root.frame
         for route in routes {
             for point in route.points { bounds = bounds.union(CGRect(origin: point, size: .zero).insetBy(dx: -5, dy: -5)) }

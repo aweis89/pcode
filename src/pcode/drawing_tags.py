@@ -13,6 +13,18 @@ MAX_NODES = 60
 MAX_ARROWS = 40
 MAX_DEPTH = 12
 _INLINE = {"b", "strong", "i", "em", "tspan", "code"}
+_NAMES = ("title", "label", "name", "text")
+_DETAILS = ("subtitle", "sub", "detail", "details", "description")
+# Any other attribute may hold words nobody would see. These are places and looks.
+_KNOWN = {
+    *_NAMES, *_DETAILS,
+    "id", "color", "from", "to", "dash", "dashed", "both", "bidirectional", "dir",
+    "x", "y", "x1", "x2", "y1", "y2", "w", "h", "width", "height", "rx", "ry", "gap", "padding",
+    "align", "justify", "class", "fill", "stroke", "stroke-width", "stroke-dasharray",
+    "fill-opacity", "opacity", "style", "line", "font-size", "font-family", "font-weight",
+    "text-anchor", "viewbox", "xmlns", "version", "role", "preserveaspectratio", "marker-end",
+    "marker-start",
+}  # fmt: skip
 
 
 @dataclass(eq=False)
@@ -44,7 +56,9 @@ class Tags:
 
 def is_used(text: str) -> bool:
     """Whether this is written in layout tags, well or badly."""
-    return re.search(r"<(?:row|col|group|box|arrow)[\s>/]", text) is not None
+    # A comment may well talk about "the <row> of boxes".
+    uncommented = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    return re.search(r"<(?:row|col|group|box|arrow)[\s>/]", uncommented) is not None
 
 
 def _clean(text: str | None) -> str:
@@ -88,19 +102,33 @@ class _Reader(HTMLParser):
                 raise _UnreadableError
             return
         values = dict(attrs)
+        if any(name not in _KNOWN and not name.startswith("xmlns:") for name in values):
+            raise _UnreadableError
+        names = [said for name in _NAMES if (said := _clean(values.get(name)))]
+        details = [said for name in _DETAILS if (said := _clean(values.get(name)))]
+        if tag == "title":
+            is_free = not (self.title if self.node is self.root else self.node.name)
+            if not is_free or self.node is not self.root and self.node.kind != "group":
+                raise _UnreadableError
+        elif tag in {"row", "col"} and names + details:  # No frame to write them on.
+            raise _UnreadableError
         if tag in {"row", "col", "group", "box", "text"}:
             node = _Node(tag, id=_clean(values.get("id")), parent=self.node)
-            if tag not in {"row", "col"}:  # A box is named inside it, but some write it here.
-                names = (values.get(name) for name in ("title", "label", "name"))
-                node.name = _clean(next((name for name in names if name is not None), ""))
+            if tag == "group":
+                node.name = ": ".join(names + details)
+            else:
+                node.name, node.details = (names or [""])[0], names[1:] + details
             self.node.children.append(node)
             self.node = node
         elif tag == "arrow":
             ends = [
                 re.split(r"[\s,]+", (values.get(end) or "").strip(" ,")) for end in ("from", "to")
             ]
-            both = "both" in values and values["both"] not in {"false", "0"}
-            self.arrows.append(_Arrow((ends[0], ends[1]), _clean(values.get("label")), both))
+            both = values.get("dir") == "both" or any(
+                name in values and values[name] not in {"false", "0"}
+                for name in ("both", "bidirectional")
+            )
+            self.arrows.append(_Arrow((ends[0], ends[1]), ", ".join(names + details), both))
         elif tag not in {"svg", "title"}:
             raise _UnreadableError
         if tag in {"box", "text", "arrow", "title"}:
@@ -116,22 +144,38 @@ class _Reader(HTMLParser):
         if tag == "svg":
             self.is_closed = True
         elif tag == "title":
-            self.title = said
+            if self.node is self.root:
+                self.title = said
+            else:
+                self.node.name = said
         elif tag == "arrow":
-            self.arrows[-1].label = said or self.arrows[-1].label
+            self.arrows[-1].label = ", ".join(filter(None, [self.arrows[-1].label, said]))
         else:
             if tag == "box":
-                parts = [part for part in map(_clean, said.split("|")) if part]
-                self.node.name, self.node.details = (parts or [self.node.name])[0], parts[1:]
-            elif tag == "text":
-                self.node.name = said or self.node.name
+                parts = map(_clean, said.split("|"))
+            else:
+                parts = iter([said])
+            if tag in {"box", "text"}:
+                words = [part for part in [self.node.name, *parts, *self.node.details] if part]
+                self.node.name, self.node.details = (words or [""])[0], words[1:]
             if tag in {"box", "text"} and not self.node.name:
                 raise _UnreadableError
             self.node = self.node.parent or self.root
 
 
-def _whole(nodes: list[_Node]) -> list[_Node]:
-    """Every box of a frame is the frame."""
+def _shown(nodes: list[_Node]) -> list[_Node]:
+    """A row stands for its boxes, and every box of a frame is the frame."""
+    nodes = [
+        shown
+        for node in nodes
+        for shown in (
+            [box for box in node.all() if box.kind == "box"]
+            if node.kind in {"row", "col"}
+            else [node]
+        )
+    ]
+    if not nodes:
+        raise _UnreadableError
     group = nodes[0].parent
     while group and group.kind != "group":
         group = group.parent
@@ -146,14 +190,18 @@ def _holds(outer: _Node, inner: _Node) -> bool:
 
 
 def read(text: str) -> Tags | None:
+    try:
+        return _read(text)
+    except _UnreadableError:
+        return None
+
+
+def _read(text: str) -> Tags | None:
     if len(text.encode()) > MAX_BYTES:
         return None
     reader = _Reader()
-    try:
-        reader.feed(text)
-        reader.close()
-    except _UnreadableError:
-        return None
+    reader.feed(text)
+    reader.close()
     nodes = reader.root.all()
     named = {node.id: node for node in nodes if node.id}
     if (
@@ -166,7 +214,7 @@ def read(text: str) -> Tags | None:
         return None
     links = []
     for arrow in reader.arrows:
-        starts, ends = (_whole([named[name] for name in end]) for end in arrow.ends)
+        starts, ends = (_shown([named[name] for name in end]) for end in arrow.ends)
         label = f": {arrow.label}" if arrow.label else ""
         for start in starts:
             for end in ends:

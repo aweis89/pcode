@@ -12,9 +12,16 @@ struct LayoutRoutes {
         var points: [CGPoint]
         var labelLines: [String] = []
         var label = CGRect.null
+
+        /// What an arrow back to its own box takes up, words included.
+        var loopArea: CGRect {
+            points.reduce(label) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -2, dy: -4)
+        }
     }
 
     private(set) var routes: [Route] = []
+    /// Labels that found no place clear of the boxes and the other lines.
+    private(set) var misplaced = 0
 
     private let boxes: [LayoutTags.Node], groups: [LayoutTags.Node]
     /// Titles and captions, which a line must not run through.
@@ -38,12 +45,17 @@ struct LayoutRoutes {
         }
         let order = tags.arrows.indices.sorted {
             let first = nearest[ObjectIdentifier(tags.arrows[$0].from)] ?? 0, second = nearest[ObjectIdentifier(tags.arrows[$1].from)] ?? 0
-            return (first, lengths[$0], $0) < (second, lengths[$1], $1)
+            // Arrows back to their own box have one place to be.
+            return (lengths[$0] > 0 ? 1 : 0, first, lengths[$0], $0) < (lengths[$1] > 0 ? 1 : 0, second, lengths[$1], $1)
         }
         for index in order {
             let arrow = tags.arrows[index]
-            guard let points = arrow.from === arrow.to ? Self.loop(arrow.from.frame) : way(for: arrow) else { return nil }
-            routes.append(Route(arrow: arrow, points: points))
+            if arrow.from === arrow.to {
+                routes.append(Self.loop(arrow))
+            } else {
+                guard let points = way(for: arrow) else { return nil }
+                routes.append(Route(arrow: arrow, points: points))
+            }
         }
         placeLabels()
     }
@@ -59,19 +71,25 @@ struct LayoutRoutes {
             width: width, height: CGFloat(node.nameLines.count) * LayoutPlacement.titleHeight)
     }
 
-    /// Back to where it started, off the right side.
-    private static func loop(_ box: CGRect) -> [CGPoint] {
-        let reach: CGFloat = 16, up = box.midY - min(11, box.height / 4), down = box.midY + min(11, box.height / 4)
-        return [
-            CGPoint(x: box.maxX, y: up), CGPoint(x: box.maxX + reach, y: up), CGPoint(x: box.maxX + reach, y: down),
-            CGPoint(x: box.maxX, y: down),
-        ]
+    /// Back to where it started, off the top of the right side. The rest of that side is free.
+    private static func loop(_ arrow: Arrow) -> Route {
+        let box = arrow.from.frame, out = box.maxX + LayoutPlacement.loopReach, up = box.minY + 9, down = box.minY + 25
+        var route = Route(arrow: arrow, points: [
+            CGPoint(x: box.maxX, y: up), CGPoint(x: out, y: up), CGPoint(x: out, y: down), CGPoint(x: box.maxX, y: down),
+        ])
+        route.labelLines = LayoutPlacement.labelLines(arrow.label)
+        guard let widest = route.labelLines.map({ LayoutPlacement.width($0, size: LayoutPlacement.smallSize) }).max() else { return route }
+        let height = CGFloat(route.labelLines.count) * 15 + 1
+        // Upwards from the loop, clear of what leaves the box below it.
+        route.label = CGRect(x: out + 3, y: down + 2 - height, width: widest + 4, height: height)
+        return route
     }
 
-    /// Whether two arrows may share a line: they lead from or to the same box and look the same.
+    /// Whether two arrows may share a line: they lead from or to the same box and look the
+    /// same. A label on a shared line would speak for both.
     private static func areKin(_ a: Arrow, _ b: Arrow) -> Bool {
         a.color == b.color && a.isDashed == b.isDashed && !a.pointsBack && !b.pointsBack
-            && (a.from === b.from || a.to === b.to) && (a.tag == b.tag || a.label.isEmpty || b.label.isEmpty)
+            && (a.from === b.from || a.to === b.to) && (a.tag == b.tag || (a.label.isEmpty && b.label.isEmpty))
     }
 
     // MARK: Finding a way
@@ -89,6 +107,7 @@ struct LayoutRoutes {
         let columns = xs.count, count = columns * ys.count
 
         let solid = boxes.filter { box in ![arrow.from, arrow.to].contains { $0.contains(box) } }.map { $0.frame.insetBy(dx: -5, dy: -5) } + [from, to]
+            + routes.filter { $0.arrow.from === $0.arrow.to }.map(\.loopArea)
         let foreign = groups.filter { group in ![arrow.from, arrow.to].contains { $0.contains(group) || group.contains($0) } }.map(\.frame)
         var isBlocked = [Bool](repeating: false, count: count), weight = [CGFloat](repeating: 1, count: count)
         for (row, y) in ys.enumerated() {
@@ -191,6 +210,9 @@ struct LayoutRoutes {
         for frame in (boxes + groups).map(\.frame) {
             // One through each box, so that no step can jump over it.
             wanted += [frame[keyPath: near] - 11, frame[keyPath: far] + 11, frame[keyPath: middle]]
+        }
+        for area in routes.filter({ $0.arrow.from === $0.arrow.to }).map(\.loopArea) {
+            wanted += [area[keyPath: near] - 6, area[keyPath: far] + 6]
         }
         for frame in (boxes + groups).map(\.frame) { wanted += [frame[keyPath: near] - 20, frame[keyPath: far] + 20] }
         wanted += [8, 17, 26].flatMap { [range.lowerBound + $0, range.upperBound - $0] }
@@ -301,17 +323,18 @@ struct LayoutRoutes {
 
     /// Each on or beside its own line, where it covers least.
     private mutating func placeLabels() {
-        var taken = boxes.map(\.frame) + words
+        var taken = boxes.map(\.frame) + words + routes.map(\.label).filter { !$0.isNull }
         for index in routes.indices {
             let route = routes[index], lines = LayoutPlacement.labelLines(route.arrow.label)
-            guard !lines.isEmpty else { continue }
+            guard !lines.isEmpty, route.label.isNull else { continue }
             let size = CGSize(
                 width: (lines.map { LayoutPlacement.width($0, size: LayoutPlacement.smallSize) }.max() ?? 0) + 8,
                 height: CGFloat(lines.count) * 15 + 1)
             var best = (cost: CGFloat.infinity, frame: CGRect.null)
             for (start, end) in zip(route.points, route.points.dropFirst()) {
                 let isDown = start.x == end.x, length = abs(start.x - end.x) + abs(start.y - end.y)
-                for part in [0.5, 0.35, 0.65, 0.2, 0.8] as [CGFloat] {
+                let places = max(4, min(24, (length / 10).rounded()))
+                for part in stride(from: 0, through: 1, by: 1 / places) {
                     for side in [0, 1, -1] as [CGFloat] {
                         var center = CGPoint(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part)
                         if isDown { center.x += side * (size.width / 2 + 3) } else { center.y += side * (size.height / 2 + 2) }
@@ -325,23 +348,30 @@ struct LayoutRoutes {
                     }
                 }
             }
+            if best.cost >= Self.misleading { misplaced += 1 }
             routes[index].labelLines = lines
             routes[index].label = best.frame
             taken.append(best.frame)
         }
     }
 
+    /// What it costs a label to cover something, more than all else together.
+    private static let misleading: CGFloat = 300
+
     private func covered(by frame: CGRect, _ taken: [CGRect], except own: Int?) -> CGFloat {
         var cost: CGFloat = 0
         for other in taken {
             let both = other.intersection(frame)
-            if !both.isEmpty { cost += 150 + both.width * both.height }
+            if !both.isEmpty { cost += Self.misleading + both.width * both.height }
         }
         for group in groups.map(\.frame) where group.intersects(frame) && !group.contains(frame) { cost += 35 }
         for (index, route) in routes.enumerated() where index != own {
             for (start, end) in zip(route.points, route.points.dropFirst())
             where max(start.x, end.x) > frame.minX && min(start.x, end.x) < frame.maxX
-                && max(start.y, end.y) > frame.minY && min(start.y, end.y) < frame.maxY { cost += 60 }
+                && max(start.y, end.y) > frame.minY && min(start.y, end.y) < frame.maxY {
+                // On another's line it reads as that one's.
+                cost += Self.misleading * 1.5
+            }
         }
         return cost
     }

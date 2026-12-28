@@ -293,6 +293,56 @@
       "name": "layout tags: an empty box",
       "code": "<svg><box id=\"a\"></box><box>B</box></svg>",
       "drawing": null
+    },
+    {
+      "name": "layout tags: words in attributes",
+      "code": "<?xml version=\"1.0\"?><svg viewBox=\"0 0 640 90\"><!-- a <row> --><group><title>Clients</title><box id=\"a\" title=\"Relay\" x=\"4\">forwards only</box><box id=\"b\" name=\"Mac\" subtitle=\"runs it\"/></group><box id=\"c\">C &rarr; D &#x2714;</box><arrow from=\"a\" to=\"b\" bidirectional label=\"HTTPS\">port 443</arrow></svg>",
+      "drawing": {
+        "title": null,
+        "words": [
+          "Clients",
+          "Relay, forwards only",
+          "Mac, runs it",
+          "C → D ✔",
+          "Relay ↔ Mac: HTTPS, port 443"
+        ]
+      }
+    },
+    {
+      "name": "layout tags: an arrow from a row",
+      "code": "<svg><row id=\"all\"><box>Mac</box><box>iPhone</box></row><box id=\"r\">Relay</box><arrow from=\"all\" to=\"r\">dial out</arrow></svg>",
+      "drawing": {
+        "title": null,
+        "words": [
+          "Mac",
+          "iPhone",
+          "Relay",
+          "Mac → Relay: dial out",
+          "iPhone → Relay"
+        ]
+      }
+    },
+    {
+      "name": "layout tags: a row with a title",
+      "code": "<svg><row title=\"Clients\"><box>Mac</box></row></svg>",
+      "drawing": null
+    },
+    {
+      "name": "layout tags: an attribute it doesn't know",
+      "code": "<svg><box tooltip=\"Careful\">Mac</box></svg>",
+      "drawing": null
+    },
+    {
+      "name": "an svg whose comment names a tag",
+      "code": "<svg viewBox=\"0 0 640 90\"><!-- the <row> of boxes --><text x=\"9\" y=\"20\" fill=\"{{text}}\">Mac</text></svg>",
+      "drawing": {
+        "title": null,
+        "words": [
+          "Mac"
+        ],
+        "width": 640,
+        "height": 90
+      }
     }
   ]
 }

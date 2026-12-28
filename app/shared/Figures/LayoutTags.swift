@@ -29,6 +29,8 @@ struct LayoutTags {
 
         // Worked out by `LayoutPlacement`.
         var nameLines: [String] = [], detailLines: [String] = []
+        /// Free space on its right, for an arrow back to itself.
+        var loopRoom: CGFloat = 0
         /// The space after each child but the last.
         var gaps: [CGFloat] = []
         var frame = CGRect.zero
@@ -62,7 +64,9 @@ struct LayoutTags {
 
     /// Whether this is written in layout tags, well or badly.
     static func isUsed(in source: String) -> Bool {
-        source.firstMatch(of: /<(?:row|col|group|box|arrow)[\s>\/]/) != nil
+        let tag = /<(?:row|col|group|box|arrow)[\s>\/]/
+        // A comment may well talk about "the <row> of boxes".
+        return source.contains(tag) && source.replacing(/<!--(?s:.*?)-->/, with: "").contains(tag)
     }
 
     init?(_ source: String) {
@@ -79,7 +83,7 @@ struct LayoutTags {
             guard named.updateValue(node, forKey: id) == nil else { return nil }
         }
         for (tag, written) in reader.arrows.enumerated() {
-            let from = Self.whole(written.from.compactMap { named[$0] }), to = Self.whole(written.to.compactMap { named[$0] })
+            let from = Self.shown(written.from.compactMap { named[$0] }), to = Self.shown(written.to.compactMap { named[$0] })
             guard !from.isEmpty, !to.isEmpty, written.from.allSatisfy({ named[$0] != nil }),
                   written.to.allSatisfy({ named[$0] != nil }) else { return nil }
             var label = written.label
@@ -97,8 +101,10 @@ struct LayoutTags {
         guard arrows.count <= Self.maxArrows else { return nil }
     }
 
-    /// Every box of a frame is the frame: one line to it says the same as five.
-    private static func whole(_ nodes: [Node]) -> [Node] {
+    /// What an arrow can be drawn to. A row can't be seen, so it stands for its boxes; and every
+    /// box of a frame is the frame: one line to it says the same as five.
+    private static func shown(_ nodes: [Node]) -> [Node] {
+        let nodes = nodes.flatMap { [.row, .column].contains($0.kind) ? $0.all.filter { $0.kind == .box } : [$0] }
         var group = nodes.first?.parent
         while let known = group, known.kind != .group { group = known.parent }
         guard nodes.count > 1, let group else { return nodes }
@@ -125,6 +131,26 @@ private struct Reader {
 
     private static let colors = ThemedDrawing.colorNames.subtracting(["text", "line", "card"])
 
+    /// What a model may say when it forgets the names it was given.
+    private static let hues = [
+        "red": "danger", "green": "success", "orange": "warning", "yellow": "warning", "amber": "warning", "blue": "info", "cyan": "info",
+        "purple": "accent", "violet": "accent", "gray": "muted", "grey": "muted",
+    ]
+    private static let nameAttributes = ["title", "label", "name", "text"], detailAttributes = ["subtitle", "sub", "detail", "details", "description"]
+    /// Where things go and how they look, which is ours to decide.
+    private static let ignored: Set = [
+        "x", "y", "x1", "x2", "y1", "y2", "w", "h", "width", "height", "rx", "ry", "gap", "padding", "align", "justify", "class", "fill",
+        "stroke", "stroke-width", "stroke-dasharray", "fill-opacity", "opacity", "style", "line", "font-size", "font-family", "font-weight",
+        "text-anchor", "viewbox", "xmlns", "version", "role", "preserveaspectratio", "marker-end", "marker-start",
+    ]
+    private static let meant: Set = ["id", "color", "from", "to", "dash", "dashed", "both", "bidirectional", "dir"]
+
+    /// Any other may hold words nobody would see.
+    private static func isKnown(_ name: String) -> Bool {
+        meant.contains(name) || ignored.contains(name) || nameAttributes.contains(name) || detailAttributes.contains(name)
+            || name.hasPrefix("xmlns:")
+    }
+
     let root = LayoutTags.Node(.column)
     var arrows: [Arrow] = [], title = ""
     private var rest: Substring
@@ -143,8 +169,8 @@ private struct Reader {
         while let start = rest.firstIndex(of: "<") {
             guard hear(rest[..<start]) else { return false }
             rest = rest[rest.index(after: start)...]
-            if rest.hasPrefix("!--") {
-                guard let end = rest.range(of: "-->") else { return false }
+            if rest.hasPrefix("!--") || rest.hasPrefix("?xml") {
+                guard let end = rest.range(of: rest.hasPrefix("?") ? "?>" : "-->") else { return false }
                 rest = rest[end.upperBound...]
             } else if let first = rest.first, first.isLetter || first == "/" {
                 guard let tag = nextTag(), take(tag) else { return false }
@@ -219,11 +245,15 @@ private struct Reader {
             if !tag.isEmpty { open.append(tag.name) }
             return true
         }
+        guard tag.attributes.keys.allSatisfy(Self.isKnown) else { return false }
         let id = tag.attributes["id"].map(Self.clean).flatMap { $0.isEmpty ? nil : $0 }
         let color = tag.attributes["color"].map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "{} ")) }
-            .flatMap { Self.colors.contains($0) ? $0 : nil }
-        /// Some write the name here instead.
-        let named = Self.clean(["title", "label", "name"].lazy.compactMap { tag.attributes[$0] }.first ?? "")
+            .flatMap { Self.colors.contains($0) ? $0 : Self.hues[$0] }
+        /// Some write the words here instead.
+        func words(in names: [String]) -> [String] {
+            names.compactMap { tag.attributes[$0].map(Self.clean) }.filter { !$0.isEmpty }
+        }
+        let names = words(in: Self.nameAttributes), details = words(in: Self.detailAttributes)
         func add(_ kind: LayoutTags.Node.Kind) -> LayoutTags.Node {
             let new = LayoutTags.Node(kind)
             (new.id, new.color, new.parent) = (id, color, node)
@@ -232,24 +262,30 @@ private struct Reader {
         }
         switch tag.name {
         case "svg": break
-        case "title": said = ""
-        case "row": node = add(.row)
-        case "col": node = add(.column)
+        case "title":
+            guard node === root ? title.isEmpty : node.kind == .group && node.name.isEmpty else { return false }
+            said = ""
+        case "row", "col":
+            // There is no frame to write them on.
+            guard names.isEmpty, details.isEmpty else { return false }
+            node = add(tag.name == "row" ? .row : .column)
         case "group":
             node = add(.group)
-            node.name = named
+            node.name = (names + details).joined(separator: ": ")
         case "box", "text":
             node = add(tag.name == "box" ? .box : .text)
-            node.name = named
+            (node.name, node.details) = (names.first ?? "", names.dropFirst() + details)
             said = ""
         case "arrow":
             func ids(_ name: String) -> [String] {
                 (tag.attributes[name] ?? "").split { $0 == "," || $0.isWhitespace }.map(String.init)
             }
             func has(_ names: String...) -> Bool { names.contains { !["false", "0", nil].contains(tag.attributes[$0]) } }
+            let look = ["style", "stroke", "line"].compactMap { tag.attributes[$0] }.joined()
             arrows.append(Arrow(
-                from: ids("from"), to: ids("to"), label: Self.clean(tag.attributes["label"] ?? ""), color: color,
-                isDashed: has("dash", "dashed"), pointsBack: has("both")))
+                from: ids("from"), to: ids("to"), label: (names + details).joined(separator: ", "), color: color,
+                isDashed: has("dash", "dashed", "stroke-dasharray") || look.contains("dash") || look.contains("dotted"),
+                pointsBack: has("both", "bidirectional") || tag.attributes["dir"] == "both"))
             said = ""
         default: return false
         }
@@ -262,21 +298,23 @@ private struct Reader {
         switch name {
         case "svg": isClosed = true
         case "title":
-            title = Self.clean(said ?? "")
+            if node === root { title = Self.clean(said ?? "") } else { node.name = Self.clean(said ?? "") }
             said = nil
         case "row", "col", "group": node = node.parent ?? root
         case "box", "text":
             let parts = name == "box" ? (said ?? "").split(separator: "|").map { Self.clean(String($0)) }.filter { !$0.isEmpty }
                 : [Self.clean(said ?? "")]
-            if let first = parts.first, !first.isEmpty { node.name = first }
-            node.details = Array(parts.dropFirst())
+            let words = ([node.name] + parts + node.details).filter { !$0.isEmpty }
+            node.name = words.first ?? ""
+            node.details = Array(words.dropFirst())
             // Nothing to show, so something was misread.
             guard !node.name.isEmpty else { return false }
             node = node.parent ?? root
             said = nil
         case "arrow":
             let label = Self.clean(said ?? "")
-            if !label.isEmpty { arrows[arrows.count - 1].label = label }
+            let known = arrows[arrows.count - 1].label
+            if !label.isEmpty { arrows[arrows.count - 1].label = known.isEmpty ? label : "\(known), \(label)" }
             said = nil
         default: break
         }
@@ -287,7 +325,15 @@ private struct Reader {
         var text = text
         if text.contains("&") {
             text = text.replacing(/&#(\d{1,6});/) { Int($0.output.1).flatMap(Unicode.Scalar.init).map { String(Character($0)) } ?? "" }
-            for (name, character) in [("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("amp", "&")] {
+            text = text.replacing(/&#[xX]([0-9a-fA-F]{1,6});/) {
+                UInt32($0.output.1, radix: 16).flatMap(Unicode.Scalar.init).map { String(Character($0)) } ?? ""
+            }
+            let characters = [
+                "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " ", "rarr": "→", "larr": "←", "harr": "↔", "uarr": "↑", "darr": "↓",
+                "mdash": "—", "ndash": "–", "hellip": "…", "middot": "·", "bull": "•", "times": "×", "le": "≤", "ge": "≥", "ne": "≠",
+            ]
+            // The ampersand last: "&amp;lt;" says "&lt;".
+            for (name, character) in Array(characters) + [("amp", "&")] {
                 text = text.replacingOccurrences(of: "&\(name);", with: character)
             }
         }

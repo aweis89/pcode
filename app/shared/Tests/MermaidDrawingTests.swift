@@ -50,6 +50,9 @@ struct MermaidDrawingTests {
         "sequenceDiagram\n A->>B: x\n links A: {}",
         "erDiagram\n HOUSE ||--|| STREET : on\n HOUSE only one to zero or more ROOM : contains",
         "erDiagram\n A ||--o{ B : sends\n B }|--o| A : receives",
+        "erDiagram\n EMP ||--o{ EMP : manages",
+        "erDiagram\n A {\n int id \"one<br>two\"\n }",
+        "sequenceDiagram\n A->>B: say #quot;hi#quot;",
         "erDiagram\n p[Person] {\n int id\n }",
     ]
 
@@ -82,5 +85,7 @@ struct MermaidDrawingTests {
     @Test func voiceOverReadsTitleAndSteps() throws {
         let drawing = try #require(MermaidDrawing("---\ntitle: Pairing\n---\nsequenceDiagram\n A->>B: Scan the code"))
         #expect(drawing.title == "Pairing" && drawing.words.contains("Scan the code"))
+        // It is in the picture too.
+        #expect(try drawing.size.height > #require(MermaidDrawing("sequenceDiagram\n A->>B: Scan the code")).size.height)
     }
 }
