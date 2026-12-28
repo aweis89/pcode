@@ -176,7 +176,7 @@ struct ComposerStripFitTests {
     /// An open popover hangs from its anchor view: replacing it closes the card and loses
     /// whatever was typed there.
     @Test @MainActor func popoverAnchorsSurviveADensityChange() {
-        let result = layOut(1100, thenResizeTo: 360)
+        let result = layOut(1100, thenResizeTo: 320)
         #expect(result.probe.density == .minimal)
         let kept = result.anchors.filter { anchor in result.resizedAnchors.contains { $0 === anchor } }
         #expect(kept.count == 1)  // model and effort; MCP's moves to the overflow menu

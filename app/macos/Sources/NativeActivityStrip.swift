@@ -457,7 +457,7 @@ struct StripStopButton: View {
 
     /// The clock widens by itself as it ticks, without the row measuring again, so the
     /// measurement allows for the widest it gets.
-    private static let widestClock = "00m 00s"
+    private static let widestClock = "00h 00m"
 
     var body: some View {
         Button(action: action) {
@@ -473,6 +473,7 @@ struct StripStopButton: View {
                         Text(Self.widestClock)
                             .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium).monospacedDigit())
                             .lineLimit(1)
+                            .padding(.trailing, 1)  // The clock rounds up to a whole point.
                     } else {
                         LiveClockLabel(
                             startedAt: startedAt, fontSize: ComposerToolbarLayout.labelSize, weight: .medium,
