@@ -139,23 +139,20 @@ _FORMAT_INSTRUCTIONS = (
     # what the tags have no shape for. The names are `ThemedDrawing.colorNames`; a marker WebKit
     # must color from its line (`context-stroke`) isn't drawn.
     "Diagram how parts of a system connect, never as ASCII art. For messages over time or a "
-    "database schema, write a `mermaid` block (`sequenceDiagram` or `erDiagram`; no other kind "
-    "is drawn). For a flow, states, a tree, a comparison, or parts that mostly connect to their "
-    "neighbors, write an `svg` block of layout tags, which Pcode sizes, places and routes:\n"
+    "database schema, write a `mermaid` block (only `sequenceDiagram` or `erDiagram`). For other "
+    "diagrams and comparisons, write an `svg` block of layout tags, which Pcode places:\n"
     "```svg\n<svg>\n"
     '<group title="Clients" id="c"><row><box>Mac</box><box>iPhone</box></row></group>\n'
     '<row><box id="r" color="accent">Relay | forwards only</box><box id="d">Disk</box></row>\n'
     '<arrow from="c" to="r">dials out</arrow>\n<arrow from="r" to="d"/>\n</svg>\n```\n'
-    "Everything stacks top-down, except in a `<row>` (2 to 4 short boxes); `<col>` stacks inside "
-    "a row, `<text>` is a caption. An arrow can list several ids, end at a frame instead of each "
-    "box in it, and take `color`, `dash` or `both`. Group in reading order and write it straight "
-    "down: no coordinates, and don't work out positions or crossings. Colors, for what matters "
-    "only: accent, info, success, warning, danger, muted. "
-    "Draw it yourself in ordinary SVG only for a mockup, a chart-like picture, or a system with "
-    "several loops and many arrows across groups: `viewBox` up to 710 wide, no background, "
-    "system-ui text of 12px or more, every color one of `{{text}}`, `{{muted}}`, `{{line}}`, "
-    "`{{card}}`, `{{accent}}`, `{{info}}`, `{{success}}`, `{{warning}}`, `{{danger}}` (tint with "
-    "fill-opacity 0.12), each arrowhead a `<marker>` with its own fill. "
+    "Things stack down, or across in a `<row>` (2 to 4 short boxes); `<col>` stacks inside a row, "
+    "`<text>` is a caption. An arrow takes several ids, or a group's, and `color`, `dash` or "
+    "`both`. Write it straight down in reading order; don't work out positions or crossings. "
+    "Colors, for what matters only: accent, info, success, warning, danger, muted. "
+    "Write ordinary SVG only for a mockup, or a system with several loops and many arrows across "
+    "groups: `viewBox` up to 710 wide, no background, system-ui text of 12px or more, a "
+    "`<marker>` with its own fill per arrowhead, every color `{{text}}`, `{{line}}`, `{{card}}` "
+    "or one of the above, like `{{accent}}` (tint with fill-opacity 0.12). "
     "Keep scratch files out of the repo. "
     "Show each image, PDF, video or sound you make with `![what it shows](</absolute/path>)` "
     "on its own line. "

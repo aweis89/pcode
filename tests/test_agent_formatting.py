@@ -9,7 +9,8 @@ from pcode.agent import _FORMAT_INSTRUCTIONS, create_agent
 
 
 def test_the_drawings_it_describes_are_ones_the_apps_draw():
-    names = set(re.findall(r"\{\{(\w+)\}\}", _FORMAT_INSTRUCTIONS))
+    [listed] = re.findall(r"for what matters only: ([\w, ]+)\.", _FORMAT_INSTRUCTIONS)
+    names = {*listed.split(", "), *re.findall(r"\{\{(\w+)\}\}", _FORMAT_INSTRUCTIONS)}
     assert names == drawing_block.COLOR_NAMES
     [example] = re.findall(r"```svg\n(.*?)```", _FORMAT_INSTRUCTIONS, re.DOTALL)
     drawing = drawing_block.parse(example)
