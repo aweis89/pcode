@@ -405,7 +405,10 @@ final class Typography: ObservableObject {
         static let windowAppearance = "PCodeWindowAppearance"
         static let lightTheme = "PCodeThemeLight"
         static let darkTheme = "PCodeThemeDark"
-        static let palette = "PcodeColorPalette"
+        static let lightPalette = "PcodeLightPalette"
+        static let darkPalette = "PcodeDarkPalette"
+        /// Before each appearance had its own: one palette for both.
+        static let sharedPalette = "PcodeColorPalette"
         static let matchesModel = "PcodePaletteMatchesModel"
         static let proseColor = "PcodeProseColor"
         static let darkCanvas = "PcodeDarkCanvas"
@@ -521,14 +524,27 @@ final class Typography: ObservableObject {
         }
     }
 
-    /// The colours of Pcode's own controls and status marks.
-    @Published var palette: AppPalette {
-        willSet { if self === Self.shared { AppPalette.use(newValue) } }
+    /// The palette of light windows. Saved even when it is the default, which a value under
+    /// `Keys.sharedPalette` would otherwise replace; the same goes for `darkPalette`.
+    @Published var lightPalette: AppPalette {
+        willSet { if self === Self.shared { AppPalette.use(.paired(light: newValue, dark: darkPalette)) } }
         didSet {
-            guard palette != oldValue else { return }
-            persistTheme(palette == .adaptive ? nil : palette.id, key: Keys.palette)
+            guard lightPalette != oldValue else { return }
+            defaults.set(lightPalette.id, forKey: Keys.lightPalette)
         }
     }
+
+    /// The palette of dark windows.
+    @Published var darkPalette: AppPalette {
+        willSet { if self === Self.shared { AppPalette.use(.paired(light: lightPalette, dark: newValue)) } }
+        didSet {
+            guard darkPalette != oldValue else { return }
+            defaults.set(darkPalette.id, forKey: Keys.darkPalette)
+        }
+    }
+
+    /// The colours of Pcode's own controls and status marks, in light and dark windows.
+    var palette: AppPalette { .paired(light: lightPalette, dark: darkPalette) }
 
     /// Each session takes the palette that suits its model (`AppPalette.matching(model:)`).
     /// The canvas and everything outside a session keep `palette`.
@@ -565,8 +581,8 @@ final class Typography: ObservableObject {
     /// Pcode's canvases for light and dark windows, or nil when Ghostty themes are in use.
     var canvases: (light: AppCanvas, dark: AppCanvas)? {
         usesGhosttyThemes ? nil : (
-            AppCanvas(palette: palette, tone: .light),
-            AppCanvas(palette: palette, tone: darkCanvas))
+            AppCanvas(palette: lightPalette, tone: .light),
+            AppCanvas(palette: darkPalette, tone: darkCanvas))
     }
 
     private func persistTheme(_ value: String?, key: String) {
@@ -585,8 +601,8 @@ final class Typography: ObservableObject {
             $lightTheme.map(AppTheme.normalized),
             $darkTheme.map(AppTheme.normalized),
             $windowAppearance)
-            .combineLatest($palette, $darkCanvas, $usesGhosttyThemes)
-            .map { [$0.0, $0.1, $0.2, $0.3?.rawValue, $1.id, $2.rawValue, "\($3)"] }
+            .combineLatest($lightPalette.combineLatest($darkPalette), $darkCanvas, $usesGhosttyThemes)
+            .map { [$0.0, $0.1, $0.2, $0.3?.rawValue, $1.0.id, $1.1.id, $2.rawValue, "\($3)"] }
             .removeDuplicates()
             .dropFirst()
             // @Published emits in willSet; hop so didSet has run before the file is written.
@@ -660,7 +676,11 @@ final class Typography: ObservableObject {
             .flatMap(AppTheme.WindowAppearance.init(rawValue:))
         self.lightTheme = AppTheme.normalized(defaults.string(forKey: Keys.lightTheme))
         self.darkTheme = AppTheme.normalized(defaults.string(forKey: Keys.darkTheme))
-        self.palette = AppPalette.named(defaults.string(forKey: Keys.palette))
+        let sharedPalette = AppPalette.named(defaults.string(forKey: Keys.sharedPalette))
+        self.lightPalette = AppPalette.named(defaults.string(forKey: Keys.lightPalette))
+            ?? sharedPalette ?? .defaultLight
+        self.darkPalette = AppPalette.named(defaults.string(forKey: Keys.darkPalette))
+            ?? sharedPalette ?? .defaultDark
         self.matchesModel = defaults.bool(forKey: Keys.matchesModel)
         self.proseColor = defaults.string(forKey: Keys.proseColor).flatMap(ProseColor.init) ?? .defaultValue
         let storedCanvas = defaults.string(forKey: Keys.darkCanvas).flatMap(AppCanvas.Tone.init(rawValue:))
@@ -703,7 +723,8 @@ final class Typography: ObservableObject {
         windowAppearance = nil
         lightTheme = nil
         darkTheme = nil
-        palette = .adaptive
+        lightPalette = .defaultLight
+        darkPalette = .defaultDark
         matchesModel = false
         proseColor = .defaultValue
         darkCanvas = .dark

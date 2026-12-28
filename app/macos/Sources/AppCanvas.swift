@@ -180,6 +180,11 @@ extension Typography {
         }
     }
 
+    /// The one appearance the setting keeps every window in; nil when light and dark both come up.
+    var fixedAppearance: AppTheme.Appearance? {
+        canvasMode?.tone.map { $0.isLight ? .light : .dark }
+    }
+
     /// Soft and Hard Dark are Pcode's canvases; a Ghostty theme has only one dark side.
     var canvasModes: [CanvasMode] {
         usesGhosttyThemes ? [.system, .light, .dark] : CanvasMode.allCases

@@ -79,7 +79,7 @@ struct AppPaletteTests {
         let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: file))
         #expect(catalog.colors.count == 2)
         for entry in catalog.colors {
-            let accent = try rgb(AppPalette.adaptive.color(.accent), dark: entry.appearances != nil)
+            let accent = try rgb(AppPalette.standard.color(.accent), dark: entry.appearances != nil)
             for (name, value) in [
                 ("red", accent.redComponent), ("green", accent.greenComponent), ("blue", accent.blueComponent),
             ] {
@@ -114,7 +114,8 @@ struct AppPaletteTests {
         let scratch = ScratchDefaults("palette-match")
         defer { scratch.remove() }
         let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
-        typography.palette = .rose
+        typography.lightPalette = .rose
+        typography.darkPalette = .rose
         #expect(typography.palette(forModel: "claude:opus") == .rose)
         typography.matchesModel = true
         #expect(typography.palette(forModel: "claude:opus") == .ember)
@@ -151,14 +152,55 @@ struct AppPaletteTests {
         let scratch = ScratchDefaults("palette")
         defer { scratch.remove() }
         let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
-        #expect(typography.palette == .adaptive)
-        typography.palette = .ember
-        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .ember)
-        typography.palette = .violet
-        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .violet)
+        func restored() -> Typography { Typography(defaults: scratch.defaults, codeFamilyAvailable: true) }
+        #expect(typography.palette == .standard)
+        typography.darkPalette = .cobalt
+        #expect(restored().lightPalette == .ember)
+        #expect(restored().darkPalette == .cobalt)
+        typography.lightPalette = .forest
+        #expect(restored().palette == .paired(light: .forest, dark: .cobalt))
         typography.reset()
-        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .adaptive)
-        scratch.defaults.set("no-such-palette", forKey: "PcodeColorPalette")
-        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).palette == .adaptive)
+        #expect(restored().palette == .standard)
+        scratch.defaults.set("no-such-palette", forKey: "PcodeLightPalette")
+        #expect(restored().palette == .standard)
+    }
+
+    /// One palette for both appearances, from before each had its own.
+    @Test func theOldSharedPaletteFillsBothSidesUntilEachIsPicked() {
+        let scratch = ScratchDefaults("palette-shared")
+        defer { scratch.remove() }
+        scratch.defaults.set("rose", forKey: "PcodeColorPalette")
+        func restored() -> Typography { Typography(defaults: scratch.defaults, codeFamilyAvailable: true) }
+        #expect(restored().palette == .rose)
+        restored().darkPalette = .violet
+        #expect(restored().palette == .paired(light: .rose, dark: .violet), "a default is a choice too")
+        restored().reset()
+        #expect(restored().palette == .standard)
+    }
+
+    @Test func aPairTakesEachSideFromItsOwnPalette() {
+        let pair = AppPalette.paired(light: .midnight, dark: .lagoon)
+        for role in AppPalette.Role.allCases {
+            #expect(pair.pair(role).light == AppPalette.midnight.pair(role).light)
+            #expect(pair.pair(role).dark == AppPalette.lagoon.pair(role).dark)
+        }
+        #expect(pair != .paired(light: .midnight, dark: .rose))
+        #expect(AppPalette.paired(light: .rose, dark: .rose) == .rose)
+    }
+
+    @Test func settingsSayWhenEachSideApplies() {
+        let scratch = ScratchDefaults("palette-usage")
+        defer { scratch.remove() }
+        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        #expect(typography.fixedAppearance == nil)
+        #expect(typography.usage(of: .dark, current: .dark) == "In use now")
+        #expect(typography.usage(of: .light, current: .dark) == "Used when macOS is in light mode")
+        typography.canvasMode = .softDark
+        #expect(typography.fixedAppearance == .dark)
+        #expect(typography.usage(of: .light, current: .dark) == "Not used while Appearance is Soft Dark")
+        // The user's Ghostty config decides, and may never show the other side.
+        typography.canvasMode = nil
+        typography.usesGhosttyThemes = true
+        #expect(typography.usage(of: .light, current: .dark).hasPrefix("Not in use now"))
     }
 }

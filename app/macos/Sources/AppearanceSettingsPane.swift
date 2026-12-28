@@ -5,17 +5,25 @@ import SwiftUI
 /// preview of the transcript text they produce.
 struct AppearanceSettingsPane: View {
     @ObservedObject private var typography: Typography = .shared
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var monoFamilies: [String] = []
     @State private var allFamilies: [String] = []
     /// Line width while its slider is dragged. Each change re-lays out every transcript,
     /// so the drag applies once, on release.
     @State private var proseWidthDraft: Double?
+    /// Whether the colors of the appearance that isn't on screen are unfolded.
+    @State private var showsOtherColors = false
 
     /// Installed families plus the explicit system-font (SF Pro) choice, since the
     /// default (`nil`) prose family is Avenir.
     private var proseFamilies: [String] {
         [Typography.systemProseFamily] + allFamilies
+    }
+
+    /// The appearance on screen: the one setting, or on System what macOS shows now.
+    private var current: AppTheme.Appearance {
+        typography.fixedAppearance ?? (colorScheme == .light ? .light : .dark)
     }
 
     var body: some View {
@@ -35,8 +43,7 @@ struct AppearanceSettingsPane: View {
                 .pickerStyle(.segmented)
                 .settingsAnchor("appearance.windowAppearance")
 
-                PalettePicker(typography: typography)
-                    .settingsAnchor("appearance.palette")
+                PaletteSettings(typography: typography, current: current, showsOther: $showsOtherColors)
 
                 Toggle(isOn: $typography.matchesModel) {
                     SettingLabel(
@@ -62,7 +69,7 @@ struct AppearanceSettingsPane: View {
             } header: {
                 Text("Theme")
             } footer: {
-                Text(typography.palette.detail)
+                Text((current == .light ? typography.lightPalette : typography.darkPalette).detail)
                     .settingsFooter()
             }
 
@@ -159,13 +166,17 @@ struct AppearanceSettingsPane: View {
                         detail: "Paint the background and text from a Ghostty theme. Colors above still set buttons and status.")
                 }
                 .settingsAnchor("appearance.usesGhosttyThemes")
-                LabeledContent("Light theme") {
+                LabeledContent {
                     ThemePicker(selection: $typography.lightTheme, appearance: .light)
+                } label: {
+                    ghosttyThemeLabel("Light theme", .light)
                 }
                 .settingsAnchor("appearance.lightTheme")
                 .disabled(!typography.usesGhosttyThemes)
-                LabeledContent("Dark theme") {
+                LabeledContent {
                     ThemePicker(selection: $typography.darkTheme, appearance: .dark)
+                } label: {
+                    ghosttyThemeLabel("Dark theme", .dark)
                 }
                 .settingsAnchor("appearance.darkTheme")
                 .disabled(!typography.usesGhosttyThemes)
@@ -194,6 +205,8 @@ struct AppearanceSettingsPane: View {
             }
         }
         .formStyle(.grouped)
+        // On the form: an offscreen row may not be mounted when search opens it.
+        .settingsDisclosure(current.other.colorsAnchor, isExpanded: $showsOtherColors)
         .onAppear {
             if allFamilies.isEmpty {
                 let discovered = Typography.discoverSystemFontFamilies()
@@ -201,6 +214,10 @@ struct AppearanceSettingsPane: View {
                 monoFamilies = discovered.monospace
             }
         }
+    }
+
+    private func ghosttyThemeLabel(_ title: String, _ side: AppTheme.Appearance) -> some View {
+        SettingLabel(title, detail: typography.usesGhosttyThemes ? typography.usage(of: side, current: current) : nil)
     }
 
     /// Writes to the draft mid-drag, and straight through otherwise (keyboard, VoiceOver).
@@ -226,7 +243,7 @@ struct AppearanceSettingsPane: View {
             && typography.windowAppearance == nil
             && typography.lightTheme == nil
             && typography.darkTheme == nil
-            && typography.palette == .adaptive
+            && typography.palette == .standard
             && !typography.matchesModel
             && typography.proseColor == .defaultValue
             && typography.darkCanvas == .dark
