@@ -841,6 +841,7 @@ struct NativeSessionPaneContent: View {
         }
         if let modelControls {
             modelControls.quickCornerBadge(.app(.modelPicker), in: quickKeysWorkspace, pane: pane).layoutPriority(1)
+            if draftProject != nil { CompareModelsControl(session: session) }
         }
         if !session.isConductor {
             ComposerAgentsButton(

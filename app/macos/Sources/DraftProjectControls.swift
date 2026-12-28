@@ -58,7 +58,6 @@ struct DraftProjectControls: View {
                 Label(checkout, systemImage: "arrow.triangle.branch")
                     .help(workspace.info(for: pane)?.workspace ?? pane.directory)
             }
-            CompareModelsControl(session: session)
         }
         .font(.system(size: 12, weight: .medium))
         .controlSize(.small)

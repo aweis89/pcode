@@ -1334,6 +1334,9 @@ private struct ActiveSessionTitleContent: View {
                 ModelEffortControls(pane: pane, session: session)
                     .quickCornerBadge(.app(.modelPicker), in: workspace)
                     .layoutPriority(1)
+                if pane.isBlank, !session.isConductor {
+                    CompareModelsControl(session: session).layoutPriority(1)
+                }
             }
             SessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer, showsSide: placement.showsSideInTitleBar(hasTitleControls: true))
                 .layoutPriority(1)
