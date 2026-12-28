@@ -1326,6 +1326,11 @@ final class FloatingCardController: ObservableObject {
     /// Closes a hover card the pointer left. Not private so tests can move the pointer.
     func pointerCheck(at point: NSPoint, now: Date) {
         guard isOpen, options.hover, let panel, let anchor, let window = anchor.window else { return }
+        // On a menu opened from the card.
+        guard !MenuTracking.shared.isMenuOpen else {
+            pointerLeftAt = nil
+            return
+        }
         let anchorRect = placementRect(anchor, in: window)
         let card = panel.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)
         // Grown by the gap between them, so there is no dead strip to cross.

@@ -1131,6 +1131,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
         } else {
             workspace.choose(row)
         }
+        host.opened()
     }
 
     @ViewBuilder

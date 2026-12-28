@@ -81,12 +81,8 @@ struct RunningFooter<Content: View>: View {
     let workspace: Workspace
     @ViewBuilder var content: ([SidebarRowList.FolderRow]) -> Content
     @AppStorage("PCodeSidebarRunningCollapsed") private var collapsed = false
-    @State private var height: CGFloat = 0
     @State private var card = RunningCardState.closed
-
-    private var presentation: RunningTray.Presentation {
-        collapsed ? .folded : RunningTray.fit(rows.count, in: height)
-    }
+    @State private var unfolding = false
 
     private func unfoldForSelection() {
         guard let selectedRowKey, selectedRowKey != revealedRowKey else { return }
@@ -94,100 +90,114 @@ struct RunningFooter<Content: View>: View {
         collapsed = false
     }
 
-    /// Folded by the user, whose click unfolds it. Where the rows don't fit it can't, so it
-    /// opens the card, instead of seeming to do nothing.
-    private var userFold: Binding<Bool> {
-        Binding(get: { collapsed }, set: { folded in
-            collapsed = folded
-            guard !folded else { return }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(60)) // Laid out by then.
-                if presentation == .line { card = .pinned }
-            }
-        })
-    }
-
     var body: some View {
-        let presentation = presentation
-        let shown = if case .rows(let shown) = presentation { shown } else { 0 }
-        let split = RunningTray.split(rows, showing: shown) { $0.row.key == selectedRowKey }
-        VStack(spacing: 0) {
-            if presentation == .line {
-                line(split.hidden)
-            } else {
-                SidebarSectionEdge(kind: .running, count: count, collapsed: userFold) {
-                    RunningDot()
-                } controls: {
-                    RunningControls(workspace: workspace)
-                }
-            }
-            if shown > 0 {
-                content(split.shown)
-                if !split.hidden.isEmpty { more(split.hidden) }
-            }
+        // Read here, where a new session and the height the layout gives for it come together.
+        GeometryReader { geometry in
+            tray(collapsed ? .folded : RunningTray.fit(rows.count, in: geometry.size.height))
         }
-        .frame(maxHeight: .infinity, alignment: .top)
         .clipped()
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .onAppear { unfoldForSelection() }
         .onChange(of: selectedRowKey) { _, _ in unfoldForSelection() }
-        // Everything is in view again, or folded away.
-        .onChange(of: presentation == .folded || split.hidden.isEmpty) { _, nothingHidden in
-            if nothingHidden { card = .closed }
+        // Here and not in the button, which can go with the card still open.
+        .onChange(of: card != .closed) { _, isOpen in cardChanged(isOpen: isOpen) }
+        .onDisappear {
+            if card != .closed { cardChanged(isOpen: false) }
         }
         // Last: the modifiers above would keep it from the layout.
         .layoutValue(key: RunningTray.RowCount.self, value: collapsed ? 0 : rows.count)
     }
 
-    private func line(_ hidden: [SidebarRowList.FolderRow]) -> some View {
-        let open = hidden.first { $0.row.key == selectedRowKey }
-        let title = open.map { workspace.rowFacts.displayTitle(for: $0.row) }
-        return HStack(spacing: 0) {
-            RunningCardButton(
-                state: $card, workspace: workspace, rows: hidden, clearance: RunningControls.width + 14,
-                label: "Running, \(count) sessions" + (title.map { ", viewing \($0)" } ?? ""), content: content
-            ) { lit in
-                HStack(spacing: 6) {
-                    HStack(spacing: SidebarLayout.rowStatusGap) {
-                        RunningDot().frame(width: SidebarLayout.rowStatusSlot, height: SidebarLayout.rowStatusSlot)
-                        Text("Running").foregroundStyle(lit ? Color.primary.opacity(0.9) : Color.secondary)
-                    }
-                    .fixedSize()
-                    Text(count, format: .number).monospacedDigit()
-                        .foregroundStyle(Color.secondary.opacity(0.7))
-                        .fixedSize()
-                    if let title {
-                        Text(title).foregroundStyle(Color.primary.opacity(0.9)).truncationMode(.tail)
-                    }
-                    RunningCardArrow(lit: lit)
-                    Spacer(minLength: 0)
+    private func tray(_ presentation: RunningTray.Presentation) -> some View {
+        let shown = if case .rows(let shown) = presentation { shown } else { 0 }
+        let split = RunningTray.split(rows, showing: shown) { $0.row.key == selectedRowKey }
+        let needsCard = presentation != .folded && !split.hidden.isEmpty
+        return VStack(spacing: 0) {
+            if presentation != .line {
+                SidebarSectionEdge(kind: .running, count: count, collapsed: Binding(get: { collapsed }, set: {
+                    collapsed = $0
+                    unfolding = !$0
+                })) {
+                    RunningDot()
+                } controls: {
+                    RunningControls(workspace: workspace)
                 }
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .padding(.leading, 11)
-                .frame(height: RunningTray.lineHeight)
             }
-            RunningControls(workspace: workspace).padding(.trailing, 14)
+            if shown > 0 { content(split.shown) }
+            // One button for both forms, so its card stays open from one to the other.
+            if needsCard { cardLine(split.hidden, isAlone: presentation == .line) }
+        }
+        .onChange(of: presentation) { _, new in
+            // Unfolded where the rows don't fit: the card, instead of seeming to do nothing.
+            if unfolding, new == .line { card = .pinned }
+            unfolding = false
+        }
+        .onChange(of: needsCard) { _, needsCard in
+            if !needsCard { card = .closed }
         }
     }
 
-    private func more(_ hidden: [SidebarRowList.FolderRow]) -> some View {
-        RunningCardButton(
-            state: $card, workspace: workspace, rows: hidden,
-            label: "\(hidden.count) more running sessions", content: content
-        ) { lit in
-            HStack(spacing: 6) {
-                Text("\(hidden.count) more").monospacedDigit()
-                RunningCardArrow(lit: lit)
-                Spacer(minLength: 0)
+    private func cardChanged(isOpen: Bool) {
+        // The card is over where Peek goes, so the sidebar's rows leave Peek alone meanwhile.
+        if isOpen { workspace.peek.clearHoverAndUnpinned() }
+        workspace.peek.setCard(.running, isOpen: isOpen)
+        // Before the card takes the keyboard, which would hide a sidebar that hides itself.
+        workspace.sidebar.isShowingPopover = isOpen
+        guard !isOpen else { return }
+        workspace.peek.rowsClosed()
+        workspace.sidebar.scheduleHideIfPointerOutside()
+    }
+
+    /// `isAlone` stands for the whole section, not for what is left after some rows.
+    private func cardLine(_ hidden: [SidebarRowList.FolderRow], isAlone: Bool) -> some View {
+        let title = isAlone ? hidden.first { $0.row.key == selectedRowKey }
+            .map { workspace.rowFacts.displayTitle(for: $0.row) } : nil
+        let label = isAlone ? "Running, \(count) sessions" + (title.map { ", viewing \($0)" } ?? "")
+            : "\(hidden.count) more running sessions"
+        return HStack(spacing: 0) {
+            RunningCardButton(
+                state: $card, workspace: workspace, rows: hidden,
+                clearance: isAlone ? RunningControls.width + 14 : 0, label: label, content: content
+            ) { lit in
+                if isAlone { summary(title, lit: lit) } else { more(hidden.count, lit: lit) }
             }
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(lit ? Color.primary.opacity(0.9) : Color.secondary)
-            // In the column of the titles above.
-            .padding(.leading, 11 + SidebarLayout.rowStatusSlot + SidebarLayout.rowStatusGap)
-            .frame(height: RunningTray.moreHeight - 6)
-            .padding(.bottom, 6)
+            if isAlone { RunningControls(workspace: workspace).padding(.trailing, 14) }
         }
+    }
+
+    private func summary(_ title: String?, lit: Bool) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: SidebarLayout.rowStatusGap) {
+                RunningDot().frame(width: SidebarLayout.rowStatusSlot, height: SidebarLayout.rowStatusSlot)
+                Text("Running").foregroundStyle(lit ? Color.primary.opacity(0.9) : Color.secondary)
+            }
+            .fixedSize()
+            Text(count, format: .number).monospacedDigit()
+                .foregroundStyle(Color.secondary.opacity(0.7))
+                .fixedSize()
+            if let title {
+                Text(title).foregroundStyle(Color.primary.opacity(0.9)).truncationMode(.tail)
+            }
+            RunningCardArrow(lit: lit)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .lineLimit(1)
+        .padding(.leading, 11)
+        .frame(height: RunningTray.lineHeight)
+    }
+
+    private func more(_ count: Int, lit: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text("\(count) more").monospacedDigit()
+            RunningCardArrow(lit: lit)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(lit ? Color.primary.opacity(0.9) : Color.secondary)
+        // In the column of the titles above.
+        .padding(.leading, 11 + SidebarLayout.rowStatusSlot + SidebarLayout.rowStatusGap)
+        .frame(height: RunningTray.moreHeight - 6)
+        .padding(.bottom, 6)
     }
 }
 
@@ -274,29 +284,10 @@ private struct RunningCardButton<Label: View, Content: View>: View {
             RunningCard(workspace: workspace, list: workspace.sidebarList, rows: rows, pinned: state == .pinned,
                         close: { state = .closed }, content: content)
         }
-        .onChange(of: state) { old, new in
-            if old == .closed || new == .closed { cardChanged(isOpen: new != .closed) }
+        .onChange(of: state) { _, new in
+            if new == .closed { closedAt = Date() }
         }
-        .onAppear { if state != .closed { cardChanged(isOpen: true) } }
-        .onDisappear {
-            opening?.cancel()
-            if state != .closed {
-                state = .closed
-                cardChanged(isOpen: false)
-            }
-        }
-    }
-
-    private func cardChanged(isOpen: Bool) {
-        // The card is over where Peek goes, so the sidebar's rows leave Peek alone meanwhile.
-        if isOpen { workspace.peek.clearHoverAndUnpinned() }
-        workspace.peek.isUnderCard = isOpen
-        // Before the card takes the keyboard, which would hide a sidebar that hides itself.
-        workspace.sidebar.isShowingPopover = isOpen
-        guard !isOpen else { return }
-        closedAt = Date()
-        workspace.peek.rowsClosed()
-        workspace.sidebar.scheduleHideIfPointerOutside()
+        .onDisappear { opening?.cancel() }
     }
 }
 
@@ -316,12 +307,18 @@ private struct RunningCard<Content: View>: View {
     private static var maxRows: Int { 10 }
 
     var body: some View {
-        let list = ScrollView(.vertical) { content(rows) }
-            .scrollBounceBehavior(.basedOnSize)
+        let list = ScrollViewReader { scroll in
+            ScrollView(.vertical) { content(rows) }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: focused) { _, key in
+                    if let id = rows.first(where: { $0.row.key == key })?.row.id { scroll.scrollTo(id) }
+                }
+        }
             .frame(width: Self.width, height: RunningTray.rowsHeight(min(rows.count, Self.maxRows)))
             .padding(.top, 4)
             .background(ForkTreeAnchor(holder: frame))
-            .environment(\.sidebarRowHost, SidebarRowHost(focusedKey: focused, peek: pinned ? .card(peekPlace) : .none))
+            .environment(\.sidebarRowHost, SidebarRowHost(
+                focusedKey: focused, peek: pinned ? .card(peekPlace) : .none, opened: close))
         Group {
             if pinned {
                 list.cardMenuKeyboard(
@@ -329,7 +326,10 @@ private struct RunningCard<Content: View>: View {
                     focused: Binding(
                         get: { rows.firstIndex { $0.row.key == focused } },
                         set: { focused = $0.map { rows[$0].row.key } }),
-                    onAccept: { workspace.choose(rows[$0].row) })
+                    onAccept: { index in
+                        workspace.choose(rows[index].row)
+                        close()
+                    })
             } else {
                 list
             }
@@ -357,6 +357,8 @@ struct SidebarRowHost {
     /// The row the arrow keys are on.
     var focusedKey: String?
     var peek = Peek.sidebar
+    /// After a click on a row opened its session.
+    var opened: () -> Void = {}
 
     /// Where Peek goes for the rows, or nil when pointing at one doesn't open it.
     var peekPlace: PeekRowPlace? {
