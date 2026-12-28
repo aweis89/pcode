@@ -680,7 +680,8 @@ struct InspectorFilesTabView: View {
     }
 
     private var showsSourceWrap: Bool {
-        !(filesStore.activeBuffer?.isMarkdown == true && filesStore.markdownReaderMode)
+        guard let buffer = filesStore.activeBuffer, buffer.canEdit else { return false }
+        return !(buffer.isMarkdown && filesStore.markdownReaderMode)
     }
 
     private func optionsMenu(viewerWidth: CGFloat) -> some View {
