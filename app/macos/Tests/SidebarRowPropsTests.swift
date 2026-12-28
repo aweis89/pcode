@@ -114,7 +114,7 @@ struct SidebarRowPropsTests {
 
     @Test func bulkReadRequiresAnUnreadDeliveredChange() throws {
         let row = SidebarRow.recent(try makeInfo("s"))
-        var facts = SidebarRowFacts(unseenIDs: ["s"])
+        var facts = SidebarRowFacts(unseenIDs: ["s"], trackedWork: TrackedWorkIndex(["p": []]))
         #expect(!facts.canMarkCompletedRead(row))
         for source in [WorkSnapshot.Source.session, .local, .pullRequest] {
             for status in [WorkSnapshot.Status.done, .waiting, .unverified, .blocked, .review, .manual] {
@@ -125,6 +125,10 @@ struct SidebarRowPropsTests {
         }
         let delivered = WorkSnapshot(sessionID: "s", status: .done, reason: "Merged", source: .local)
         facts.reviewItems["s"] = ReviewItem(project: "p", title: "", snapshot: delivered, checkedAt: now)
+        facts.trackedWork = TrackedWorkIndex(snapshots: ["p": .unavailable], previous: facts.trackedWork)
+        #expect(!facts.canMarkCompletedRead(row))
+        facts.trackedWork = TrackedWorkIndex(["p": []])
+        #expect(facts.canMarkCompletedRead(row))
         facts.starredIDs = ["s"]
         #expect(!facts.canMarkCompletedRead(row))
         facts.starredIDs = []
