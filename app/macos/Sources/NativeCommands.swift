@@ -123,7 +123,11 @@ enum NativeCommands {
         var perform: (Action) -> Void
         /// Current transcript thinking visibility, when a native transcript is mounted.
         var showThinking: () -> Bool? = { nil }
-        var openLink: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+        var openLink: (URL) -> Bool = { url in
+            guard SystemURLHandler.isSessionLink(url) else { return NSWorkspace.shared.open(url) }
+            MainActor.assumeIsolated { SystemURLHandler.shared.open(url) }
+            return true
+        }
         /// Persist a pcode preference (`preferences.json`); overridable in tests.
         var savePreference: (_ key: String, _ value: String) -> Void = {
             NativeCommands.savePreference($0, $1)

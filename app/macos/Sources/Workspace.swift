@@ -1077,17 +1077,15 @@ final class Workspace: ObservableObject {
         }
     }
 
-    /// Open the session a `pcode://session/<id>` link names, by its ID or a prefix of 8 or more
-    /// characters that only one session has.
-    @MainActor
-    func openLinkedSession(_ id: String) -> SessionPane? {
-        if let pane = openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false) { return pane }
-        guard id.count >= 8 else { return nil }
-        let history = resources.sessionHistory
-        let known = Set(panes.compactMap(\.sessionID) + (history.allHistory + history.archivedHistory).map(\.id))
-        let matches = known.filter { $0.hasPrefix(id) }
-        guard matches.count == 1, let match = matches.first else { return nil }
-        return openSessionFromNotification(sessionID: match, allowWorkspaceFallback: false)
+    /// The saved or open session a `pcode://session/<id>` link names, by its ID or a prefix of
+    /// 8 or more characters that only one has. Reads the folder, since the history isn't
+    /// loaded yet when a link launches the app.
+    func linkedSessionID(_ id: String, root: URL = SessionInfo.root) -> String? {
+        let saved = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        let known = Set(saved).union(panes.compactMap(\.sessionID))
+        if known.contains(id) { return id }
+        let matches = id.count >= 8 ? known.filter { $0.hasPrefix(id) } : []
+        return matches.count == 1 ? matches.first : nil
     }
 
     func notificationInfo(sessionID: String) -> SessionInfo? {

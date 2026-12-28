@@ -114,7 +114,16 @@ final class SystemURLHandler: NSObject {
 
     /// Opens the session in whichever window already shows it, or says it is missing.
     private static func showSession(_ id: String, in workspace: Workspace) {
-        guard let pane = workspace.openLinkedSession(id) else {
+        // Looked up first: opening one dismisses Conductor, even when there is nothing to open.
+        let sessionID = workspace.linkedSessionID(id)
+        if let info = sessionID.flatMap(workspace.notificationInfo), Conductor.isConductorSession(info) {
+            // Conductor's chats belong to its own card, never to a project's pane.
+            bringForward(workspace)
+            return workspace.showConductor()
+        }
+        guard let sessionID,
+              let pane = workspace.openSessionFromNotification(sessionID: sessionID, allowWorkspaceFallback: false)
+        else {
             bringForward(workspace)
             NSSound.beep()
             workspace.selectedPane?.composer.showToast("Session \(id.prefix(8)) not found.")

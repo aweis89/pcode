@@ -55,28 +55,26 @@ import Testing
         #expect(shown == [.session(id)] && handler.pending == nil)
     }
 
-    @Test func opensByIDOrAPrefixOnlyOneSessionHas() throws {
+    @Test func findsASavedSessionByIDOrAPrefixOnlyOneHas() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)
-        workspace.resources.activePresentations = { [weak workspace] in [workspace].compactMap { $0 } }
-        let root = Paths.normalize("/tmp/session-link-\(UUID())")
-        let ids = ["zz-linked-one-1", "zz-linked-one-2", "zz-linked-two"]
-        let panes = ids.enumerated().map { index, id in
-            let hostID = "cafe100\(index)"
-            let session = ComposerSession(
-                directory: root, resumeSessionID: nil, launchHostID: hostID, existingHostID: hostID)
-            return SessionPane(composer: session, directory: root, projectPath: root, sessionID: id)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for id in ["linked-one", "linked-one-2", "linked-two"] {
+            try FileManager.default.createDirectory(
+                at: root.appendingPathComponent(id), withIntermediateDirectories: true)
         }
-        defer { for pane in panes { pane.composer.stop() } }
-        workspace.resources.panes = panes
-
-        #expect(workspace.openLinkedSession("zz-linked-one-2") === panes[1])
-        #expect(workspace.selectedPane === panes[1])
-        #expect(workspace.openLinkedSession("zz-linked-t") === panes[2])
+        func found(_ id: String) -> String? { workspace.linkedSessionID(id, root: root) }
+        #expect(found("linked-one") == "linked-one")
+        #expect(found("linked-t") == "linked-two")
         // Two sessions start with it, it is too short, or nothing has it.
-        for missing in ["zz-linked-one", "zz-li", "zz-linked-three"] {
-            #expect(workspace.openLinkedSession(missing) == nil)
-        }
-        #expect(workspace.selectedPane === panes[2])
+        for missing in ["linked-o", "linked", "linked-three"] { #expect(found(missing) == nil) }
+    }
+
+    @Test func linksListIncludesSessions() {
+        let links = NativeCommands.extractLinks(
+            "[Fix login](pcode://session/\(id)), pcode://session/abc. pcode://space/board", source: "assistant")
+        #expect(links.map(\.url) == ["pcode://session/\(id)", "pcode://session/abc"])
+        #expect(links.first?.label == "Fix login")
     }
 }

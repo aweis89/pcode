@@ -715,6 +715,8 @@ struct MarkdownReaderView: View {
     var emptyMessage: String = "Empty Markdown file"
     let onCopyCode: (String) -> Void
     var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
+    /// Runs after a link opened another session, so a sheet can get out of its way.
+    var onOpenedSession: () -> Void = {}
     /// Directories that relative paths written as text resolve against, in order.
     var pathBaseDirectories: [String] = []
     var previewsAnswerImages = false
@@ -809,7 +811,10 @@ struct MarkdownReaderView: View {
             }
             return
         }
-        if SystemURLHandler.isSessionLink(url) { return SystemURLHandler.shared.open(url) }
+        if SystemURLHandler.isSessionLink(url) {
+            SystemURLHandler.shared.open(url)
+            return onOpenedSession()
+        }
         openURL(url)
     }
 

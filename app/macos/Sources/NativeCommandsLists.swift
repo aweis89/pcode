@@ -128,9 +128,9 @@ extension NativeCommands {
     }
 
     private static let markdownLink = try! NSRegularExpression(
-        pattern: #"\[([^\]\n]+)\]\(((?:https?|file)://[^\s)\\]+)\)"#, options: [.caseInsensitive])
+        pattern: #"\[([^\]\n]+)\]\(((?:(?:https?|file)://|pcode://session/)[^\s)\\]+)\)"#, options: [.caseInsensitive])
     private static let bareURL = try! NSRegularExpression(
-        pattern: #"(?:https?|file)://[^\s<>"'`\]\\]+"#, options: [.caseInsensitive])
+        pattern: #"(?:(?:https?|file)://|pcode://session/)[^\s<>"'`\]\\]+"#, options: [.caseInsensitive])
 
     /// `pcode.links._strip`: trailing prose punctuation and unmatched close parens go.
     static func stripURL(_ url: String) -> String {
