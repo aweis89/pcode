@@ -138,9 +138,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Called when the transcript goes from no rows to some, or back.
     var onHasItemsChange: ((Bool) -> Void)?
     let sessionAssetsState = SessionAssetsState()
-    private(set) var layoutEngine = TranscriptLayoutEngine() {
-        didSet { lastMountedState = nil }
-    }
+    private(set) var layoutEngine = TranscriptLayoutEngine() { didSet { lastMountedState = nil } }
     /// Whether the view follows its end, and where that puts the scroll origin.
     let following = ScrollFollowing()
     private(set) lazy var textSelection = TranscriptSelectionController(view: .init(
