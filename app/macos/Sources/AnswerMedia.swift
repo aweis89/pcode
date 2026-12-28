@@ -13,8 +13,10 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private(set) var preview: MarkdownImage.Preview
     let kind: MarkdownImage.Kind
     var file: URL { preview.file }
-    /// The width its row gives it, which its own frame may not fill.
+    /// The width its row gives it at rest, which its own frame may not fill.
     var columnWidth: CGFloat = 0
+    /// Wider width the row can grow to when expanded in place (`nil` = same as `columnWidth`).
+    var expandedColumnWidth: CGFloat?
     /// Grows or shrinks it in place; whoever laid it out decides how.
     var onToggleExpanded: (() -> Void)?
 
@@ -298,7 +300,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     var canExpand: Bool {
         guard onToggleExpanded != nil, isShowing, !isCard else { return false }
-        return preview.isExpanded || preview.canExpand(fitting: columnWidth)
+        return preview.isExpanded || preview.canExpand(fitting: columnWidth, expandedWidth: expandedColumnWidth)
     }
 
     // MARK: Opening and playing

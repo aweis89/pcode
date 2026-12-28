@@ -40,10 +40,9 @@ struct PeekPlacement: Equatable {
     ) -> Self {
         var placement = Self(trailingReserve: trailingReserve)
         guard canSplit, let target, target.taskTarget == nil else { return placement }
-        // Protect wide code, tables, diffs and figures as well as prose from rewrapping or
-        // shrinking on hover.
+        // Protect the prose column and composer from rewrapping on hover.
         let activeWidth = max(
-            TranscriptDocumentView.maxBreakoutWidth(for: typography)
+            TranscriptDocumentView.readingMeasures(for: typography).prose
                 + 2 * TranscriptDocumentView.horizontalPadding,
             NativeSessionPaneContent.cardWidth(for: typography)
                 + 2 * NativeSessionPaneContent.horizontalPadding)

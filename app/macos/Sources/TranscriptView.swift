@@ -55,7 +55,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// `item`'s natural width (and a table's cell metrics), measured once per revision and
     /// typography snapshot, shared by layout and the row's `configure`, so neither measures it again.
-    private func naturalMeasure(for item: TranscriptItem) -> NaturalMeasure {
+    func naturalMeasure(for item: TranscriptItem) -> NaturalMeasure {
         if let cached = naturalWidthCache[item.id],
            cached.revision == item.revision,
            cached.typography == typography {
@@ -78,11 +78,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return measure
     }
 
-    private struct AppliedRowState: Equatable {
+    struct AppliedRowState: Equatable {
         let itemID: String
         let revision: UInt64
         let width: CGFloat
         let appearanceGeneration: UInt64
+        let canExpandWidth: Bool
+        let isWidthExpanded: Bool
     }
 
     /// No `oldValue`, so element edits stay in place.
@@ -319,7 +321,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private(set) var mountedViews: [String: any TranscriptRowHosting] = [:] {
         didSet { lastMountedState = nil }
     }
-    private var appliedStates: [String: AppliedRowState] = [:] {
+    var appliedStates: [String: AppliedRowState] = [:] {
         didSet { lastMountedState = nil }
     }
     private(set) var rawItemIndexByID: [String: Int] = [:]
@@ -365,13 +367,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Collapsed tool rows' trailing metadata (`"j7 · 12 lines"`) by item ID and revision, so
     /// remounting skips the output line count and summary regex.
     private var toolTrailingMetaCache: [String: (revision: UInt64, isExpanded: Bool, meta: String?)] = [:]
-    private struct NaturalMeasure {
+    struct NaturalMeasure {
         let width: CGFloat
         var tableMetrics: TableMetrics?
     }
     /// `naturalMeasure` per item ID, valid for that revision and typography; invalidated with the attributed cache.
     /// Code rows that were on screen while their block was still being written.
     var draftedCodeIDs: Set<String> = []
+    /// Top-level blocks the reader expanded inline past the prose column (`codeBlockGroupID ?? id`).
+    var expandedRowWidths: Set<String> = []
+    /// Two-image comparisons auto-promoted from slider to side-by-side on inline expand.
+    var autoSideBySideOnExpand: Set<String> = []
     private var naturalWidthCache: [String: (revision: UInt64, typography: TypographySnapshot, measure: NaturalMeasure)] = [:]
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
@@ -886,10 +892,23 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     WorkspacePreview.showChart(chart, theme: theme, from: self)
                 })
             }
+            let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+            let column = columnMetrics(forAvailableWidth: availableWidth)
+            if canExpandRowWidth(for: item, column: column) {
+                let title = isWidthExpanded(item) ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle
+                actions.append(action(title) { [weak self] in self?.toggleRowWidth(for: item.id) })
+            }
         case .prompt:
             actions += (mountedViews[item.id] as? PromptRowView)?.lineCards.namedActions.map(action) ?? []
         case .codeBlock where item.figure != nil:
             actions += (mountedViews[item.id] as? FigureRowView)?.namedActions.map(action) ?? []
+        case .codeBlock(_, _, _, let showHeader, _, _):
+            let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+            let column = columnMetrics(forAvailableWidth: availableWidth)
+            if showHeader, canExpandRowWidth(for: item, column: column) {
+                let title = isWidthExpanded(item) ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle
+                actions.append(action(title) { [weak self] in self?.toggleRowWidth(for: item.id) })
+            }
         case .tool(let call, _):
             if let inspect = toolInspectAction(itemID: item.id, call: call) {
                 let name = ReadFileReference.isInspectableFileTool(call.name)
@@ -903,9 +922,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             if let inspect = groupInspectAction(at: index, item: item, payload: payload) {
                 actions.append(action(inspect.tooltip, inspect.action))
             }
-        case .diff(let payload, _):
+        case .diff(let payload, let isExpanded):
             if let inspect = diffInspectAction(payload: payload) {
                 actions.append(action("Open diff in Inspector", inspect))
+            }
+            if isExpanded {
+                let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+                let column = columnMetrics(forAvailableWidth: availableWidth)
+                if canExpandRowWidth(for: item, column: column) {
+                    let title = isWidthExpanded(item) ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle
+                    actions.append(action(title) { [weak self] in self?.toggleRowWidth(for: item.id) })
+                }
             }
             if let open = diffOpenFileAction(payload: payload) {
                 actions.append(action("Open file in Inspector", open))
@@ -1002,6 +1029,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         liveTurn.rowsReplaced()
         reveals.rowsReplaced()
         draftedCodeIDs.removeAll(keepingCapacity: false)
+        for id in autoSideBySideOnExpand {
+            imagePreviews.clearChosen(row: id)
+        }
+        expandedRowWidths.removeAll(keepingCapacity: false)
+        autoSideBySideOnExpand.removeAll(keepingCapacity: false)
         following.rowsReplaced(passing: pinToBottom ? latestAnswerID : nil)
         reportGlide()
         refreshJumpToBottomVisibility()
@@ -4613,7 +4645,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    private func mountViews(in requestedRect: NSRect, pass: Int = 0) {
+    func mountViews(in requestedRect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
         guard !isReloadingHistory, !defersMounts else { return }
         // Parked off screen with its rows let go: they come back when it joins a window again.
@@ -4686,11 +4718,16 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             let isFullBleedBand = isFullBleedBand(item)
             let span = rowHorizontalSpan(for: item, column: column, availableWidth: availableWidth)
             let effectiveWidth = span.width
+            let rowCanExpandWidth = canExpandRowWidth(for: item, column: column)
+                || canExpandStandaloneImage(for: item, column: column)
+            let rowIsWidthExpanded = isWidthExpanded(item)
             let targetState = AppliedRowState(
                 itemID: item.id,
                 revision: item.revision,
                 width: effectiveWidth,
-                appearanceGeneration: appearanceGeneration)
+                appearanceGeneration: appearanceGeneration,
+                canExpandWidth: rowCanExpandWidth,
+                isWidthExpanded: rowIsWidthExpanded)
 
             // A watched job can remount the viewport between thinking deltas.
             // Keep the revision dirty until the next paint, but honor geometry changes.
@@ -5261,6 +5298,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
         case (let view as CodeBlockView, .codeBlock(let lang, let code, let fullCopy, let showHeader, _, _)):
             let localSel = selection?.localRange(forItem: index, utf16Length: (code as NSString).length)
+            let canExpandWidth = showHeader && canExpandRowWidth(for: item, column: column)
             return view.configure(
                 code: code,
                 fullCopyCode: fullCopy,
@@ -5272,14 +5310,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 highlighter: highlighter,
                 documentView: self,
-                selectedRange: localSel)
+                selectedRange: localSel,
+                canExpandWidth: canExpandWidth,
+                isWidthExpanded: isWidthExpanded(item),
+                onToggleWidth: canExpandWidth ? { [weak self] in self?.toggleRowWidth(for: item.id) } : nil)
 
         case (let view as FigureRowView, .codeBlock(_, let code, _, _, _, _)):
             guard let figure = item.figure else { return 0 }
-            let isTopLevelFigure = item.usesWideMeasure
-                && item.leadingIndent(typography: typography) == 0
-                && index < liveWorkStart
-            let layoutWidth = isTopLevelFigure ? column.figureWidth : width
+            let canExpandWidth = canExpandRowWidth(for: item, column: column)
             return view.configure(
                 figure: figure,
                 sourceLength: (code as NSString).length,
@@ -5289,13 +5327,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 draws: !attributedCache.isMeasuringOffscreen,
                 ask: onAskAbout,
                 layout: imagePreviews.layout(
-                    of: figure, row: item.id, width: layoutWidth, isDrawn: !attributedCache.isMeasuringOffscreen),
+                    of: figure, row: item.id, width: width, isDrawn: !attributedCache.isMeasuringOffscreen),
                 isChosen: imagePreviews.chosenLayouts[item.id] != nil,
                 controlOriginX: max(0, column.originX - spanX),
+                canExpandWidth: canExpandWidth,
+                isWidthExpanded: isWidthExpanded(item),
+                onToggleWidth: canExpandWidth ? { [weak self] in self?.toggleRowWidth(for: item.id) } : nil,
                 choose: { [weak self] in self?.showComparison(as: $0, inRow: item.id) })
 
         case (let view as TableBlockView, .table(let table)):
             let localSel = selection?.localRange(forItem: index, utf16Length: (table.plainText as NSString).length)
+            let canExpandWidth = canExpandRowWidth(for: item, column: column)
             return view.configure(
                 table: table,
                 width: width,
@@ -5303,7 +5345,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 typography: typography,
                 theme: theme,
                 documentView: self,
-                selectedRange: localSel)
+                selectedRange: localSel,
+                canExpandWidth: canExpandWidth,
+                isWidthExpanded: isWidthExpanded(item),
+                onToggleWidth: canExpandWidth ? { [weak self] in self?.toggleRowWidth(for: item.id) } : nil)
 
         case (let view as ToolCardView, .tool(let call, let isExpanded)):
             let attr = cachedToolAttributedString(for: item.id, call: call, isExpanded: isExpanded)
@@ -5350,6 +5395,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             let localSel = isExpanded ? selection?.localRange(forItem: index, utf16Length: attr.length) : nil
             let inspectAction = diffInspectAction(payload: payload)
             let inspectFileAction = diffOpenFileAction(payload: payload)
+            let canExpandWidth = isExpanded && canExpandRowWidth(for: item, column: column)
             return view.configure(
                 payload: payload,
                 isExpanded: isExpanded,
@@ -5364,7 +5410,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     self?.toggleDiffExpansion(id: item.id)
                 },
                 onInspect: inspectAction,
-                onInspectFile: inspectFileAction)
+                onInspectFile: inspectFileAction,
+                canExpandWidth: canExpandWidth,
+                isWidthExpanded: isWidthExpanded(item),
+                onToggleWidth: canExpandWidth ? { [weak self] in self?.toggleRowWidth(for: item.id) } : nil)
 
         case (let view as ThinkingCardView, .thinking(let thinking)):
             view.setEnvironmentVisible(isPaneOnScreen)
@@ -5450,43 +5499,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
         } else {
             mountViews(in: pcodeClipViewportRect)
-        }
-    }
-
-    /// Grow or shrink a picture where it stands; only the rows below it move.
-    func toggleImage(_ image: Int, inRow id: String) {
-        unpinFromBottom()
-        imagePreviews.toggleExpanded(image, row: id)
-        shrinkHolds.readerResized(id)
-        appliedStates.removeValue(forKey: id)
-        mountViews(in: pcodeClipViewportRect)
-    }
-
-    /// Lay a comparison's pictures out the way the reader picked; only the rows below it move.
-    func showComparison(as layout: ComparisonLayout, inRow id: String) {
-        guard imagePreviews.choose(layout, row: id), let index = itemIndexByID[id] else { return }
-        // From the large view, the row may have scrolled away under a live answer.
-        if layoutEngine.visibleRange(in: pcodeClipViewportRect).contains(index) { unpinFromBottom() }
-        shrinkHolds.readerResized(id)
-        appliedStates.removeValue(forKey: id)
-        mountViews(in: pcodeClipViewportRect)
-    }
-
-    /// Every file the answer around `row` shows, in order, for the large view to step through.
-    func answerMedia(around row: ProseRowView) -> [URL] {
-        guard let id = mountedViews.first(where: { $0.value === row })?.key,
-              let index = itemIndexByID[id] else { return [] }
-        // Only prompts carry their turn, so the answer is what lies between two of them.
-        func isPrompt(_ item: TranscriptItem) -> Bool { item.kind == .prompt }
-        let start = items[..<index].lastIndex(where: isPrompt) ?? items.startIndex
-        let end = items[index...].firstIndex(where: isPrompt) ?? items.endIndex
-        return items[start..<end].flatMap { item -> [URL] in
-            guard case .prose(let markdown, let definitions, _, _, let indent, _) = item.payload,
-                  markdown.contains("![") else { return [] }
-            let text = cachedProseAttributedString(
-                for: item.id, markdown: markdown, referenceDefinitions: definitions, indent: indent)
-            let files = MarkdownImage.files(in: text, directory: pathLinkBaseDirectories.first)
-            return imagePreviews(files, row: item.id).filter { $0.extent != .unavailable }.map(\.file)
         }
     }
 
