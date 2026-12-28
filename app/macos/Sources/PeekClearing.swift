@@ -87,3 +87,13 @@ struct PeekClearing: Equatable {
         }
     }
 }
+
+extension Workspace {
+    /// `card` is a card floating over the window, in screen coordinates.
+    func peekPlace(besideCard card: CGRect) -> PeekRowPlace {
+        guard let window, let content = window.contentView else { return .besidePeek }
+        var frame = content.convert(window.convertFromScreen(card), from: nil)
+        if !content.isFlipped { frame.origin.y = content.bounds.maxY - frame.maxY }
+        return .card(frame)
+    }
+}

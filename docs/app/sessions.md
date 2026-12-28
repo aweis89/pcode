@@ -145,7 +145,7 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 1. **Pinned** sessions stay at the top, newest first, marked with a pin (in your accent color when there is an unread reply). A pinned session that needs you or is running moves to that group and keeps its pin.
 2. **Needs you** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. You can clear or restore a failure from its row menu.
 3. **Unread** replies carry a dot in your accent color, newest first, so a reply that just arrived is at the top. New drafts come above them.
-4. **Running** sits near the bottom, directly above **Read**, so runs starting and ending don't move the rows above. It shows active turns, longest-running first. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner. The spinner's center dot is solid while updates arrive and hollow once the turn has shown nothing new for a while (one to two minutes, depending on what it is doing). That is not an error: a long think or a silent build looks the same.
+4. **Running** sits near the bottom, directly above **Read**, so runs starting and ending don't move the rows above. It shows active turns, longest-running first. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner. The spinner's center dot is solid while updates arrive and hollow once the turn has shown nothing new for a while (one to two minutes, depending on what it is doing). That is not an error: a long think or a silent build looks the same. When there isn't room for every row, such as with **Read** open, [the rest wait beside the sidebar](#running-sessions-that-dont-fit).
 5. **Read** is folded away at the bottom of the sidebar. While it is folded, it still shows one session, so you can go back without opening it: the last one you read, or the one you have open if that is in **Read**. Click it to see the 12 most recent sessions you have read, and choose **Show more** for older work. It has a link to your archived sessions too. Drag its top divider to resize it, or double-click to reset.
 
 Under each title are the project and a short name for the model, such as **Opus 5.6** or **Astra 6.3**. Point at the row for the full one. **To Do**, **Recent** and **Unread Only** show it too; **Projects** keeps to one line per session.
@@ -156,7 +156,7 @@ A green check means Pcode verified delivery of the session’s changes under you
 
 Use the filter button (three shrinking lines) to show only the projects you tick. It turns into the project's initials, or a count for several. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Choose **All Projects** in the same menu to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
-**To Do** treats sessions as a list to work through. Pinned sessions come first, under a line you can click to fold them away, each marked with a pin (in your accent color when it has an unread reply), then everything left to do. A pinned session that needs you or is running moves to that group and keeps its pin. Running sessions sit below a line near the bottom, directly above **Done**, and finished sessions tuck into **Done**. Click the line to fold the running sessions away.
+**To Do** treats sessions as a list to work through. Pinned sessions come first, under a line you can click to fold them away, each marked with a pin (in your accent color when it has an unread reply), then everything left to do. A pinned session that needs you or is running moves to that group and keeps its pin. Running sessions sit below a line near the bottom, directly above **Done**, and finished sessions tuck into **Done**. Click the line to fold the running sessions away. When they don't all fit, [the rest wait beside the sidebar](#running-sessions-that-dont-fit).
 
 - Below the pins, the list starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
@@ -178,6 +178,12 @@ Choose **Sort Within Projects** in the sidebar options or the View menu. Forks s
 **Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 
 A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Unread Only** in the filter menu for a single newest-first list across the current Space, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
+
+### Running sessions that don't fit
+
+Opening **Read** or **Done** leaves less room for the running sessions. You see as many whole rows as fit, always including the session you have open, then a line such as **3 more**. In a short window they become a single line with their count, and the name of the open session if it's one of them. Make room, and the rows come back by themselves.
+
+Rest the pointer on that line to see the sessions that didn't fit in a card beside the sidebar. It closes when you move away. Click the line to keep it open: then the arrow keys and `Return` choose a session, pointing at one opens [Peek](#peek-and-quick-reply-without-switching-sessions), and `Esc` closes the card.
 
 ## Peek and quick-reply without switching sessions
 

@@ -183,13 +183,13 @@ struct PeekClearingTests {
         let peek = PeekController()
         var scheduled = 0
         peek.scheduleAfter = { _, _ in scheduled += 1 }
-        peek.isUnderCard = true
+        peek.setCard(.forks, isOpen: true)
         let target = PeekTarget(
             sessionID: "a", title: "A", subtitle: nil, directory: "/tmp", turnsHint: nil, updatedDate: nil,
             isOpen: false, paneID: nil, info: nil)
         peek.rowHoverChanged(target, hovering: true)
         #expect(scheduled == 0)
-        peek.isUnderCard = false
+        peek.setCard(.forks, isOpen: false)
         peek.rowHoverChanged(target, hovering: true)
         #expect(scheduled > 0)
         peek.dismiss()

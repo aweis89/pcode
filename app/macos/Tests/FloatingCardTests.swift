@@ -76,6 +76,23 @@ struct FloatingCardTests {
         #expect(place(anchor: anchor, alignment: .trailing).frame.maxX == anchor.maxX)
     }
 
+    @Test func opensBesideItsControlLikeASubmenu() {
+        let anchor = CGRect(x: 10, y: 500, width: 240, height: 28)
+        let beside = place(anchor: anchor, preferred: .trailing)
+        #expect(beside.edge == .trailing)
+        #expect(beside.frame.minX == anchor.maxX + 5)
+        #expect(beside.frame.maxY == anchor.maxY)
+        #expect(FloatingPlacement.growthAnchor(frame: beside.frame, anchor: anchor, edge: .trailing).x == 0)
+
+        // Low on the screen it moves up to fit, still clear of the control.
+        let low = place(anchor: CGRect(x: 10, y: 40, width: 240, height: 28), preferred: .trailing)
+        #expect(low.frame.minY == Self.screen.minY)
+        #expect(low.frame.minX == anchor.maxX + 5)
+
+        // No room to the right.
+        #expect(place(anchor: CGRect(x: 600, y: 500, width: 240, height: 28), preferred: .trailing).edge == .below)
+    }
+
     @Test func widerThanTheScreenStartsAtItsLeadingEdge() {
         let result = place(anchor: CGRect(x: 400, y: 40, width: 60, height: 20), size: CGSize(width: 1200, height: 100))
         #expect(result.frame.minX == Self.screen.minX)
