@@ -24,7 +24,8 @@ extension TranscriptDocumentView {
         guard !changed.isEmpty else { return }
         openAgentCards = ids
         let rows = changed.map { "call-" + $0 }
-        redrawRows(rows)
+        for id in rows { appliedStates.removeValue(forKey: id) }
+        mountViews(in: pcodeClipViewportRect)
         for id in rows {
             guard let row = item(withID: id) else { continue }
             accessibilityRowProxies[id]?.setAccessibilityLabel(accessibilityMetadata(for: row).label)
@@ -50,6 +51,14 @@ extension TranscriptDocumentView {
             guard call.canExpand else { return }
         }
         toggleToolExpansion(id: id)
+    }
+
+    /// Open a collapsed report line's thread instead of toggling inline expansion.
+    func openReportLine(_ item: TranscriptItem) -> Bool {
+        guard let card = item.eventCard, card.isReportLine, !folding.isEventToggled(item.id),
+              let onOpenEvent else { return false }
+        onOpenEvent(card.source, eventTarget(of: item))
+        return true
     }
 
     /// What an event's link opens: the reporting call, a schedule by its prompt, or the ID it names.

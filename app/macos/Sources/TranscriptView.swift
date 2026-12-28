@@ -5692,12 +5692,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    /// Draw these rows again where they stand: something outside them changed how they look.
-    func redrawRows(_ ids: [String]) {
-        for id in ids { appliedStates.removeValue(forKey: id) }
-        mountViews(in: pcodeClipViewportRect)
-    }
-
     private func remountVisibleViews() {
         appliedStates.removeAll(keepingCapacity: true)
         for (_, rowView) in mountedViews {
@@ -6198,11 +6192,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard let idx = itemIndexByID[id], items.indices.contains(idx) else { return }
         switch items[idx].payload {
         case .prompt:
-            if let card = items[idx].eventCard, card.isReportLine, !folding.isEventToggled(id), let onOpenEvent {
-                onOpenEvent(card.source, eventTarget(of: items[idx]))
-            } else {
-                toggleEvent(id: id)
-            }
+            if !openReportLine(items[idx]) { toggleEvent(id: id) }
         case .tool:
             pressToolRow(id: id)
         case .toolGroup:
