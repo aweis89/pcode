@@ -376,4 +376,101 @@ import Testing
         #expect(isDismissed)
         #expect(NSBitmapImageRep(data: try Data(contentsOf: picture))?.pixelsWide == 200)
     }
+
+    @Test func wideFiguresAndStandaloneImagesBreakOutCenteredWithoutMovingTheControl() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let wideA = try picture(CGSize(width: 1200, height: 800), in: folder, named: "wide-a.png")
+        let wideB = try picture(CGSize(width: 1200, height: 800), in: folder, named: "wide-b.png")
+        let smallA = try picture(CGSize(width: 200, height: 150), in: folder, named: "small-a.png")
+        let smallB = try picture(CGSize(width: 200, height: 150), in: folder, named: "small-b.png")
+        let wideImg = try picture(CGSize(width: 1600, height: 640), in: folder, named: "diagram.png")
+
+        let scroll = TranscriptScrollView(
+            typography: .shared, theme: .make(background: .black, foreground: .white))
+        scroll.frame = CGRect(x: 0, y: 0, width: 2280, height: 1200)
+        scroll.layoutSubtreeIfNeeded()
+        let doc = scroll.transcriptDocumentView
+        doc.updateAppearance(
+            typography: TypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false),
+            theme: .make(background: .black, foreground: .white))
+        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        #expect(column.figureWidth == TranscriptDocumentView.maxFigureWidth)
+        #expect(column.chartWidth > column.proseWidth)
+
+        doc.setItems([
+            block("chart", "chart", chart),
+            block("wide-cmp", "compare", "view: side-by-side\nBefore: \(wideA.path)\nAfter: \(wideB.path)"),
+            block("small-cmp", "compare", "view: side-by-side\nBefore: \(smallA.path)\nAfter: \(smallB.path)"),
+            TranscriptItem(id: "wide-img", payload: .prose(
+                markdown: "![Architecture](\(wideImg.path))", referenceDefinitions: "", copyMarkdown: nil)),
+            TranscriptItem(id: "prose", payload: .prose(
+                markdown: "Ordinary paragraph.", referenceDefinitions: "", copyMarkdown: nil)),
+        ], pinToBottom: false)
+        scroll.layoutSubtreeIfNeeded()
+
+        // Chart breaks out wider than prose and centers over the prose column.
+        let chartSpan = doc.rowSpan(at: 0)
+        #expect(chartSpan.width == column.chartWidth)
+        #expect(chartSpan.x == column.centeredMinX(forWidth: chartSpan.width))
+
+        // Wide side-by-side comparison expands symmetrically beyond prose up to figureWidth.
+        let wideSpan = doc.rowSpan(at: 1)
+        #expect(wideSpan.width > column.wideWidth)
+        #expect(wideSpan.width <= column.figureWidth)
+        #expect(wideSpan.x == column.centeredMinX(forWidth: wideSpan.width))
+
+        // Small comparison does not upscale or leave the prose column.
+        let smallSpan = doc.rowSpan(at: 2)
+        #expect(smallSpan.width == column.proseWidth)
+        #expect(smallSpan.x == column.originX)
+
+        // Wide standalone image breaks out centered up to wideWidth.
+        let imgSpan = doc.rowSpan(at: 3)
+        #expect(imgSpan.width > column.proseWidth)
+        #expect(imgSpan.width <= column.wideWidth)
+        #expect(imgSpan.x == column.centeredMinX(forWidth: imgSpan.width))
+
+        // Toggling a wide comparison between Side by Side and Slider keeps the segmented control
+        // anchored at the prose column's left edge so it never jumps under the pointer.
+        let row = try #require(doc.mountedRow(forItemID: "wide-cmp") as? FigureRowView)
+        let control = try #require(row.layoutControl)
+        let beforePlace = control.convert(control.bounds, to: doc)
+        #expect(abs(beforePlace.minX - column.originX) < 1)
+        control.selectedSegment = 0
+        control.sendAction(control.action, to: control.target)
+        let afterPlace = control.convert(control.bounds, to: doc)
+        #expect(abs(afterPlace.minX - beforePlace.minX) < 1)
+        #expect(abs(afterPlace.minY - beforePlace.minY) < 1)
+
+        // List-indented figures stay inside the indented prose column rather than measuring
+        // their raw CSV or file-path text as a code block.
+        let longPathChart = "bar | " + String(repeating: "very long chart title ", count: 8) + " | ms\n"
+            + "route, before, after\n" + String(repeating: "segment_", count: 16) + ", 10, 5"
+        let listIndent = MarkdownIndent(listMaxIndices: [nil])
+        let indentedChart = TranscriptItem(
+            id: "indented-chart",
+            payload: .codeBlock(
+                language: "chart", code: longPathChart, fullCopyCode: longPathChart,
+                showHeader: true, groupID: nil, indent: listIndent))
+        let compactImg = try picture(CGSize(width: 760, height: 360), in: folder, named: "compact.png")
+        doc.setItems([
+            indentedChart,
+            TranscriptItem(id: "expandable-img", payload: .prose(
+                markdown: "![Compact Retina](\(compactImg.path))", referenceDefinitions: "", copyMarkdown: nil)),
+        ], pinToBottom: false)
+        scroll.layoutSubtreeIfNeeded()
+
+        let expectedIndent = indentedChart.leadingIndent(typography: doc.typography)
+        let indentedSpan = doc.rowSpan(at: 0)
+        #expect(indentedSpan.x == column.originX + expectedIndent)
+        #expect(indentedSpan.width == column.proseWidth - expectedIndent)
+
+        // A standalone image that fits within maxHeight still gets the wide-column budget for
+        // `canExpand` so the reader can grow it in place up to `wideWidth`.
+        let imgRow = try #require(doc.mountedRow(forItemID: "expandable-img") as? ProseRowView)
+        let imgButton = try #require(imgRow.imageButtons.first)
+        #expect(imgButton.columnWidth == column.wideWidth - ProseRowView.textInsetX * 2)
+        #expect(imgButton.preview.canExpand(fitting: imgButton.columnWidth))
+    }
 }

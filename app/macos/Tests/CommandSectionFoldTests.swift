@@ -75,6 +75,7 @@ extension TranscriptTests {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.scrollerStyle = .overlay
         let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = scrollView
         scrollView.layoutSubtreeIfNeeded()

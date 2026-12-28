@@ -408,6 +408,11 @@ struct TableMetrics: Equatable {
         minimumWidths.reduce(0, +) + gaps <= width - trailingReserve
     }
 
+    /// Unwrapped row width including column gaps, trailing chart reserve, and leading inset.
+    var naturalRowWidth: CGFloat {
+        ceil(contentWidths.reduce(0, +) + gaps + trailingReserve + TableGridView.leadingInset)
+    }
+
     /// Text width of each column in a row `width` wide (whole points).
     func columnWidths(fitting width: CGFloat) -> [CGFloat] {
         guard columnCount > 0 else { return [] }
@@ -1087,10 +1092,11 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     }
 
     /// Row width a table asks of the transcript column: 0 (the prose measure) when it fits
-    /// there, otherwise `wide`, the edge code blocks and diffs grow to. A table never takes
-    /// a width in between, so every row that leaves the prose column ends on the same line.
+    /// there, otherwise its natural unwrapped width up to `wide`, so a medium table doesn't
+    /// stretch needlessly across an extra-wide column.
     static func preferredRowWidth(_ metrics: TableMetrics, prose: CGFloat, wide: CGFloat) -> CGFloat {
-        metrics.fits(in: prose - TableGridView.leadingInset) ? 0 : wide
+        guard !metrics.fits(in: prose - TableGridView.leadingInset) else { return 0 }
+        return min(wide, max(prose, metrics.naturalRowWidth))
     }
 
     /// The header row (if any) and body rows, each padded to `colCount` cells.

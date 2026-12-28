@@ -264,6 +264,7 @@ import Testing
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scroll = TranscriptScrollView(typography: .shared, theme: theme)
         scroll.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scroll.scrollerStyle = .overlay
         scroll.layoutSubtreeIfNeeded()
         let doc = scroll.transcriptDocumentView
         doc.groupTools = true
@@ -299,7 +300,8 @@ import Testing
         #expect(doc.items.map(\.id) == [
             "p1", "turn-work-p1", "m1-answer-b0", "p2", "turn-work-p2", "m2-answer-b0",
         ])
-        // Find matches what is on display, so everything unfolds for it.
+        // Find matches what is on display, so everything unfolds when Find covers everything.
+        doc.findScope = .everything
         doc.isFinding = true
         #expect(doc.indexOfItem(id: "m1-note-b0") != nil)
         #expect(doc.revealItem(callID: "1a"))

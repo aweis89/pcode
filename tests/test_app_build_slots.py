@@ -136,6 +136,7 @@ class TestBuildScript:
             "HOME": str(tmp_path / "home"),
             "PATH": f"{fakes}:/usr/bin:/bin",
             "LANG": "en_US.UTF-8",
+            "PCODE_BUILD_ON": "local",
             "FAKE_LOG": str(tmp_path / "log"),
             "FAKE_HOLD": str(tmp_path / "hold"),
         }
@@ -143,7 +144,13 @@ class TestBuildScript:
     def checkout(self, tmp_path: Path, name: str) -> Path:
         root = tmp_path / name
         (root / "app/scripts").mkdir(parents=True)
-        for script in ("build.sh", "build_slot.py", "test_sources.py"):
+        for script in (
+            "build.sh",
+            "compile_here.sh",
+            "remote_mac.py",
+            "build_slot.py",
+            "test_sources.py",
+        ):
             shutil.copy(SCRIPTS / script, root / "app/scripts")
         (root / "scripts").mkdir()
         shutil.copy(SCRIPTS.parent.parent / "scripts/swift_boundaries.py", root / "scripts")
@@ -161,15 +168,37 @@ class TestBuildScript:
             (root / file).write_text("same\n")
         return root
 
-    def build(self, root: Path, env: dict, **extra: str) -> subprocess.CompletedProcess:
+    def build(self, root: Path, env: dict, *args: str, **extra: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [root / "app/scripts/build.sh", "--test"],
+            [root / "app/scripts/build.sh", *(args or ("--test",))],
             env=env | extra,
             capture_output=True,
             text=True,
             errors="replace",
             timeout=60,
         )
+
+    def test_github_builds_when_it_can_and_this_mac_otherwise(self, tmp_path, env):
+        root = self.checkout(tmp_path, "one")
+        remote = root / "app/scripts/remote_mac.py"
+        for status, builds_here in ((0, False), (1, False), (75, True)):
+            remote.write_text(f"import sys; print(sys.argv[1:]); sys.exit({status})")
+            done = self.build(root, env)
+            assert "['test']" in done.stdout
+            assert (tmp_path / "log").exists() == builds_here, done.stderr
+            assert done.returncode == (status if not builds_here else 0)
+            (tmp_path / "log").unlink(missing_ok=True)
+
+        # Strips -only-testing:PcodeTests/ remotely; falls back locally on --clean or other args.
+        (root / "app/macos/Tests").mkdir(parents=True, exist_ok=True)
+        (root / "app/macos/Tests/ATests.swift").write_text("struct ATests {}\n")
+        remote.write_text("import sys; print(sys.argv[1:]); sys.exit(0)")
+        done = self.build(root, env, "--test", "--", "-only-testing:PcodeTests/ATests")
+        assert "['test', 'ATests']" in done.stdout and not (tmp_path / "log").exists()
+        done = self.build(root, env, "--no-install", "--debug")
+        assert "['build', 'debug']" in done.stdout and not (tmp_path / "log").exists()
+        done = self.build(root, env, "--clean", "--test")
+        assert (tmp_path / "log").exists() and done.returncode == 0
 
     def test_switching_checkouts_touches_only_what_differs(self, tmp_path, env):
         one, two = self.checkout(tmp_path, "one"), self.checkout(tmp_path, "two")

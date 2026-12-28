@@ -1578,6 +1578,7 @@ class PreviewApp:
         """
         from pcode.diagnostics import strip_controls
         from pcode.job_notices import WAKE_SOURCE
+        from pcode.session_ui import fork_mark
 
         saved = saved or self.runtime.session
         self.activity.plan = saved.latest_plan()
@@ -1603,12 +1604,7 @@ class PreviewApp:
                 elif kind == "CacheBust":
                     continue  # Kept in the journal; live runs show it in the footer.
                 elif kind == "forked":
-                    origin = f"session {record['source'][:8]}"
-                    if title := strip_controls(record.get("title") or ""):
-                        origin = f"“{title}” ({origin})"
-                    self.transcript.retained_note(
-                        f"Forked from {origin}. Everything below is only in this session."
-                    )
+                    self.transcript.retained_note(fork_mark(record))
                 elif kind == "RunWarning":
                     self.transcript.events((RunWarning(strip_controls(record["text"])),))
                 elif kind == "EditCompleted":

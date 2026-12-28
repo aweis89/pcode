@@ -85,6 +85,14 @@ def in_name(word: str, info: SessionInfo) -> bool:
     )
 
 
+def fork_mark(record: dict) -> str:
+    """What a transcript says where a fork's copied conversation ends (a `forked` record)."""
+    origin = f"session {record['source'][:8]}"
+    if title := strip_controls(record.get("title") or ""):
+        origin = f"“{title}” ({origin})"
+    return f"Forked from {origin}. Everything below is only in this session."
+
+
 def fork_forest(records: list[SessionInfo]) -> list[tuple[SessionInfo, str]]:
     """Sessions with each fork nested under the one it was copied from, as (info, guide).
 

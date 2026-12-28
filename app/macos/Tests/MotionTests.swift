@@ -143,7 +143,7 @@ struct MotionTests {
     @Test @MainActor func sidebarPeekProtectsReadingWidthAndAccountsForOtherPanels() {
         let typography = Typography.shared.snapshot
         let active = max(
-            TranscriptDocumentView.readingMeasures(for: typography).wide
+            TranscriptDocumentView.maxBreakoutWidth(for: typography)
                 + 2 * TranscriptDocumentView.horizontalPadding,
             NativeSessionPaneContent.cardWidth(for: typography)
                 + 2 * NativeSessionPaneContent.horizontalPadding)
