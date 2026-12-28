@@ -1268,10 +1268,13 @@ extension TranscriptTests {
         }
         #expect(payload.isExpanded)
         #expect(payload.plainSummaryText == "3 tools · 2 edits · 1 shell · 1 note")
-        // Hover peek steps list the individual entries rather than repeating the same summary.
-        let peekText = RowPeekContent.group(payload, typography: snap, theme: theme).string
-        #expect(peekText.contains("Tests.swift"))
-        #expect(peekText.contains("host.py"))
+        // Work steps list the individual entries rather than repeating the same summary.
+        let stepIDs = payload.workSteps.compactMap { step -> String? in
+            if case .entry(let e) = step { return e.id }
+            return nil
+        }
+        #expect(stepIDs.contains("call-e1"))
+        #expect(stepIDs.contains("call-sh1"))
 
         // Expanded group header stays borderless and hugs its summary text on hover.
         let card = ToolGroupCardView()

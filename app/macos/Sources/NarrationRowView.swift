@@ -99,8 +99,6 @@ final class NarrationRowView: NSView, TranscriptRowHosting {
         hugRect.contains(point)
     }
 
-    var peekAnchorRect: CGRect? { (lastIsExpanded || !isExpandable) ? nil : hugRect }
-
     func resetForTranscriptReuse() {
         lastHovered = false
         hasConfigured = false

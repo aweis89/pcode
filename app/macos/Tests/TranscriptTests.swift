@@ -2388,7 +2388,7 @@ struct TranscriptTests {
         #expect(call.canExpand)
 
         let expanded = ToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
-        #expect(expanded.string.hasPrefix("shell\nwatching CI · make e2e\n"))
+        #expect(expanded.string.hasPrefix("$ watching CI\n$ make e2e\n"))
         #expect(ToolCardView.trailingMetaText(for: call, isExpanded: true) == "j3")
         #expect(expanded.string.contains("checks: 2/12"))
 
@@ -4209,8 +4209,10 @@ struct TranscriptTests {
         let inlineExitAttr = ToolCardView.attributedText(for: withInlineExit, isExpanded: false, typography: snap, theme: theme)
         #expect(inlineExitAttr.string == "$ pytest")
         #expect(ToolCardView.trailingMetaText(for: withInlineExit, isExpanded: false) == "exit 1")
+        // Expanded, a shell command keeps its header line and shows the exit code in the trailing slot.
         let expandedExitAttr = ToolCardView.attributedText(for: withInlineExit, isExpanded: true, typography: snap, theme: theme)
-        #expect(expandedExitAttr.string.components(separatedBy: "exit 1").count == 2)
+        #expect(!expandedExitAttr.string.contains("exit 1"))
+        #expect(ToolCardView.trailingMetaText(for: withInlineExit, isExpanded: true) == "exit 1")
     }
 
     @Test @MainActor func expandedToolGroupStacksActiveSiblingsAndDiffsFlushWithoutSnap() {
@@ -7038,7 +7040,7 @@ struct TranscriptTests {
         #expect(card.glyphView.frame.maxX <= card.textView.frame.minX)
         #expect(card.glyphView.showsChevron)
 
-        // Expanded, the duration stays on the header line, right after it.
+        // Expanded, a shell command keeps its clock pinned to the trailing edge where its closed row had it.
         _ = card.configure(
             call: call,
             isExpanded: true,
@@ -7052,7 +7054,7 @@ struct TranscriptTests {
         #expect(card.metaLabel.isHidden)
         #expect(card.elapsedLabel.frame.width == ToolRowHeader.durationWidth("1.4s"))
         #expect(card.elapsedLabel.frame.maxY <= ToolRowHeader.height)
-        #expect(card.elapsedLabel.frame.maxX < width * 0.75)
+        #expect(card.elapsedLabel.frame.maxX > width * 0.75)
     }
 
     @Test @MainActor func runningClockTicksInPlaceWithoutMovingAnything() {
@@ -7537,33 +7539,20 @@ struct TranscriptTests {
                 command: "grep missing", exitCode: 1)
             #expect(ToolCardView.collapsedExitTag(for: failedCall) == "exit 2")
             #expect(ToolCardView.collapsedExitTag(for: nonZeroCall) == "exit 1")
-            func metaExitColor(_ call: PeekToolCall) -> NSColor? {
+            func metaExitColor(_ call: PeekToolCall, isExpanded: Bool) -> NSColor? {
                 let card = ToolCardView(frame: .zero)
                 _ = card.configure(
-                    call: call, isExpanded: false,
+                    call: call, isExpanded: isExpanded,
                     attributedText: ToolCardView.attributedText(
-                        for: call, isExpanded: false, typography: snap, theme: theme),
+                        for: call, isExpanded: isExpanded, typography: snap, theme: theme),
                     width: 640, theme: theme, selectedRange: nil, onToggle: {})
                 let attr = card.metaLabel.attributedStringValue
                 guard attr.length > 0 else { return nil }
                 return attr.attribute(.foregroundColor, at: attr.length - 1, effectiveRange: nil) as? NSColor
             }
-            #expect(metaExitColor(failedCall) == theme.toolFailureForeground)
-            #expect(metaExitColor(nonZeroCall) == ToolRowHeader.metaColor(theme))
-            for expanded in [true] {
-                let failedAttr = ToolCardView.attributedText(
-                    for: failedCall, isExpanded: expanded, typography: snap, theme: theme)
-                let failedExitRange = (failedAttr.string as NSString).range(of: "exit 2")
-                #expect(failedExitRange.location != NSNotFound)
-                let failedExitColor = failedAttr.attribute(.foregroundColor, at: failedExitRange.location, effectiveRange: nil) as? NSColor
-                #expect(failedExitColor == ToolRowHeader.secondaryColor(theme))
-
-                let nonZeroAttr = ToolCardView.attributedText(
-                    for: nonZeroCall, isExpanded: expanded, typography: snap, theme: theme)
-                let nonZeroExitRange = (nonZeroAttr.string as NSString).range(of: "exit 1")
-                #expect(nonZeroExitRange.location != NSNotFound)
-                let nonZeroExitColor = nonZeroAttr.attribute(.foregroundColor, at: nonZeroExitRange.location, effectiveRange: nil) as? NSColor
-                #expect(nonZeroExitColor == ToolRowHeader.secondaryColor(theme))
+            for isExpanded in [false, true] {
+                #expect(metaExitColor(failedCall, isExpanded: isExpanded) == theme.toolFailureForeground)
+                #expect(metaExitColor(nonZeroCall, isExpanded: isExpanded) == ToolRowHeader.metaColor(theme))
             }
 
             // A failed edit gets the same cross.
