@@ -186,14 +186,15 @@ extension TranscriptTests {
         }
     }
 
-    /// With the shipped fold timing, a finished call folds promptly while one the reader opened
+    /// With the shipped fold timing, a finished call folds after a pause while one the reader opened
     /// keeps streaming, settles and stays open.
     @Test @MainActor func anOpenedCommandStaysOpenWhileFinishedCallsFold() async throws {
         let (scrollView, doc) = Self.activityDoc()
         defer { withExtendedLifetime(scrollView) {} }
-        let shipped = TranscriptDocumentView(typography: Typography.shared.snapshot, theme: doc.theme)
-        doc.cardHolds.minimumLiveCardSeconds = shipped.cardHolds.minimumLiveCardSeconds
-        #expect(shipped.cardHolds.foldQuietSeconds + shipped.cardHolds.minimumRunningLookSeconds <= 1)
+        doc.cardHolds.minimumLiveCardSeconds = CardHolds().minimumLiveCardSeconds
+        #expect(doc.cardHolds.minimumRunningLookSeconds == 0.6)
+        #expect(doc.cardHolds.foldQuietSeconds == 2)
+        #expect(doc.cardHolds.minimumLiveCardSeconds == 3)
         let reducer = TranscriptEventReducer(documentView: doc)
         func start(_ id: String) {
             reducer.apply(.toolStarted(
@@ -216,7 +217,9 @@ extension TranscriptTests {
         settle("a", "ok")
         settle("b", "ok")
         settle("open", "one\ntwo\nthree")
-        try await waitForMainCondition { doc.indexOfItem(id: "call-a") == nil && doc.indexOfItem(id: "call-b") == nil }
+        try await waitForMainCondition(maxAttempts: 100) {
+            doc.indexOfItem(id: "call-a") == nil && doc.indexOfItem(id: "call-b") == nil
+        }
         try await Task.sleep(for: .milliseconds(700))
         let index = try #require(doc.indexOfItem(id: "call-open"))
         guard case .tool(let call, let isExpanded) = doc.items[index].payload else {
