@@ -515,6 +515,11 @@ struct NativeSessionPaneContent: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .allowsHitTesting(session.toastAction != nil)
                                 .transition(Motion.toastTransition(reduceMotion: reduceMotion))
+                        } else if interactive, let fork = session.backgroundFork {
+                            BackgroundForkLine(
+                                fork: fork, foreground: surfaceColors.foreground, accent: Color(nsColor: theme.accent))
+                                .modifier(ToastPill(surface: cardSurfaceColor, isDark: theme.isDark))
+                                .transition(Motion.toastTransition(reduceMotion: reduceMotion))
                         } else if interactive, let suggestion = dictation.suggestion(for: session) {
                             // The user just fixed a dictated word: offer to remember it.
                             DictationSuggestionChip(
@@ -546,6 +551,9 @@ struct NativeSessionPaneContent: View {
             .animation(
                 Motion.toast(isVisible: session.toast != nil, reduceMotion: reduceMotion),
                 value: session.toast)
+            .animation(
+                Motion.toast(isVisible: session.backgroundFork != nil, reduceMotion: reduceMotion),
+                value: session.backgroundFork != nil)
             .animation(
                 Motion.toast(isVisible: dictation.suggestion != nil, reduceMotion: reduceMotion),
                 value: dictation.suggestion)
@@ -1049,14 +1057,7 @@ struct NativeSessionPaneContent: View {
                     .fixedSize()
             }
         }
-            .font(.system(size: 11.5))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 4)
-            .background(
-                // Rounds like a capsule on one line, and still fits two.
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(cardSurfaceColor)
-                    .shadow(color: .black.opacity(theme.isDark ? 0.18 : 0.06), radius: 4, y: 1))
+        .modifier(ToastPill(surface: cardSurfaceColor, isDark: theme.isDark))
     }
 
     /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.

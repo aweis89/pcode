@@ -796,4 +796,60 @@ struct SessionForkTests {
         session.showToast("Something else.")
         #expect(session.toastAction == nil)
     }
+
+    // MARK: - Following a Background Fork
+
+    private static func followed() -> (fork: BackgroundFork, dismissals: () -> Int) {
+        var count = 0
+        return (BackgroundFork(open: {}, dismiss: { _ in count += 1 }), { count })
+    }
+
+    @Test func aForkIsFollowedToTheEndOfItsFirstTurnOnly() {
+        let (fork, dismissals) = Self.followed()
+        // Starting up, and the idle moment before the prompt is taken, end nothing.
+        fork.read(.init(hasActiveTurn: true, startupPending: true, hasOutbox: true))
+        fork.read(.init())
+        #expect(fork.phase == .running)
+        fork.read(.init(hasActiveTurn: true))
+        fork.read(.init(hasActiveTurn: true, needsUser: true))
+        #expect(fork.phase == .waiting)
+        fork.read(.init(hasActiveTurn: true))
+        #expect(fork.phase == .running)
+        fork.read(.init(outcome: "done"))
+        #expect(fork.phase == .finished)
+        fork.read(.init(hasActiveTurn: true))
+        #expect(fork.phase == .finished && dismissals() == 0)
+    }
+
+    @Test func aFollowedForkSaysHowItsTurnEnded() {
+        for (outcome, phase) in [("failed", BackgroundFork.Phase.failed), ("interrupted", .failed), ("cancelled", .stopped)] {
+            let (fork, _) = Self.followed()
+            fork.read(.init(hasActiveTurn: true))
+            fork.read(.init(outcome: outcome))
+            #expect(fork.phase == phase)
+        }
+        let (broken, _) = Self.followed()
+        broken.read(.init(isBroken: true))
+        #expect(broken.phase == .failed)
+    }
+
+    @Test func aForksLineGoesOnceItsTurnEndedAndTheUserSwitchedAway() {
+        // Ended in view: it waits to be left.
+        let (seen, seenDismissals) = Self.followed()
+        seen.read(.init(hasActiveTurn: true))
+        seen.setInView(false)
+        seen.setInView(true)
+        #expect(seenDismissals() == 0)
+        seen.read(.init(outcome: "done"))
+        #expect(seenDismissals() == 0)
+        seen.setInView(false)
+        #expect(seenDismissals() == 1)
+        // Left first: it goes as the turn ends.
+        let (left, leftDismissals) = Self.followed()
+        left.read(.init(hasActiveTurn: true))
+        left.setInView(false)
+        #expect(leftDismissals() == 0)
+        left.read(.init(outcome: "done"))
+        #expect(leftDismissals() == 1)
+    }
 }
