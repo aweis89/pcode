@@ -30,32 +30,43 @@ final class BackgroundFork: ObservableObject {
 
     /// What of the fork's session decides its phase.
     struct Reading: Equatable {
+        var isAttached = true
         var hasActiveTurn = false
-        var startupPending = false
         var hasOutbox = false
         var needsUser = false
         /// The host stopped, or its agent never started.
         var isBroken = false
+        /// How the last turn ended; empty until one has.
         var outcome = ""
     }
 
     @Published private(set) var phase: Phase = .running
     let open: () -> Void
     private let dismiss: (BackgroundFork) -> Void
-    private var started = false
+    /// The fork's pane, which stays awake while it is followed.
+    private(set) var paneID: UUID?
+    private let quietLimit: TimeInterval
+    private var quiet: DispatchWorkItem?
     /// Whether the session it was forked from is on screen.
     private(set) var isInView = true
     private var subscriptions: Set<AnyCancellable> = []
 
-    init(open: @escaping () -> Void, dismiss: @escaping (BackgroundFork) -> Void) {
+    init(quietLimit: TimeInterval = 5, open: @escaping () -> Void, dismiss: @escaping (BackgroundFork) -> Void) {
+        self.quietLimit = quietLimit
         self.open = open
         self.dismiss = dismiss
     }
+
+    deinit { quiet?.cancel() }
+
+    /// Whether `prompt` starts a turn to follow. A command may only act, and says nothing when done.
+    static func follows(_ prompt: String) -> Bool { !prompt.hasPrefix("/") && !prompt.hasPrefix("!") }
 
     func close() { dismiss(self) }
 
     /// Follow `pane` until its first turn ends, or it leaves `panes` (closed).
     func follow(_ pane: SessionPane, in panes: AnyPublisher<[SessionPane], Never>) {
+        paneID = pane.id
         let composer = pane.composer
         composer.$state
             .combineLatest(composer.$connection, composer.$outbox, pane.$activity)
@@ -63,7 +74,7 @@ final class BackgroundFork: ObservableObject {
                 var isBroken = !state.startupError.isEmpty
                 if case .failed = connection { isBroken = true }
                 return Reading(
-                    hasActiveTurn: state.hasActiveTurn, startupPending: state.startupPending,
+                    isAttached: connection == .attached, hasActiveTurn: state.hasActiveTurn,
                     hasOutbox: !outbox.isEmpty, needsUser: activity == .waiting,
                     isBroken: isBroken, outcome: state.turnOutcome)
             }
@@ -79,22 +90,30 @@ final class BackgroundFork: ObservableObject {
     func read(_ reading: Reading) {
         // Only the first turn: what the fork does next is its own business.
         guard !phase.hasEnded else { return }
-        let next: Phase
+        quiet?.cancel()
         if reading.isBroken {
-            next = .failed
+            move(to: .failed)
         } else if reading.needsUser {
-            next = .waiting
-        } else if reading.hasActiveTurn || reading.hasOutbox || !started {
-            // Starting up is not the turn: an idle moment after it doesn't end anything.
-            if reading.hasActiveTurn && !reading.startupPending { started = true }
-            next = .running
+            move(to: .waiting)
         } else {
+            let isIdle = reading.isAttached && !reading.hasActiveTurn && !reading.hasOutbox
             switch reading.outcome {
-            case "failed", "interrupted": next = .failed
-            case "cancelled": next = .stopped
-            default: next = .finished
+            case "" where isIdle:
+                // Between starting up and the turn, or cut off from the host mid-turn: not an
+                // ending. Idle for good, the prompt was taken back before its turn began.
+                move(to: .running)
+                let work = DispatchWorkItem { [weak self] in self?.move(to: .stopped) }
+                quiet = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + quietLimit, execute: work)
+            case "failed" where isIdle, "interrupted" where isIdle: move(to: .failed)
+            case "cancelled" where isIdle: move(to: .stopped)
+            case _ where isIdle: move(to: .finished)
+            default: move(to: .running)
             }
         }
+    }
+
+    private func move(to next: Phase) {
         if next != phase { phase = next }
         closeIfSeen()
     }
@@ -125,11 +144,32 @@ extension Workspace {
         fork.follow(pane, in: resources.$panes.eraseToAnyPublisher())
     }
 
-    /// The selection moved: a followed fork's line goes once its ending has been on screen.
+    /// The session on screen a fork of `sessionID` was asked for from, else the selected one.
+    func forkOrigin(sessionID: String) -> SessionPane? {
+        panes.first {
+            $0.sessionID == sessionID && (holdsSession($0.id) || peek.target?.paneID == $0.id)
+        } ?? selectedPane
+    }
+
+    /// What is on screen changed: a followed fork's line goes once its ending has been there.
+    /// Read a moment later, since a Space or grid change sets the selection and split in turn.
     func updateForkLinesInView() {
-        for pane in panes {
-            pane.composer.backgroundFork?.setInView(pane.id == selected || sessionSplit.contains(pane.id))
+        guard panes.contains(where: { $0.composer.backgroundFork != nil }) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            // Every window shares the panes.
+            let windows = self.presentations
+            for pane in self.panes {
+                pane.composer.backgroundFork?.setInView(windows.contains {
+                    $0.holdsSession(pane.id) || $0.peek.target?.paneID == pane.id
+                })
+            }
         }
+    }
+
+    /// Neither end of a followed fork sleeps: the line would go with it, unseen.
+    func isInFollowedFork(_ pane: SessionPane) -> Bool {
+        pane.composer.backgroundFork != nil || panes.contains { $0.composer.backgroundFork?.paneID == pane.id }
     }
 }
 
