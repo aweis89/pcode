@@ -664,8 +664,12 @@ final class SessionPane: ObservableObject, Identifiable {
     func toggleAgentCard(_ callID: String, in workspace: Workspace?) -> Bool {
         flushDeferredInspectorEvents()
         guard agentsStore.agent(for: callID) != nil else { return false }
-        makeRoomForAgentOverview(in: workspace)
-        agentsStore.overview.toggle(callID)
+        let overview = agentsStore.overview
+        // Putting a card away needs no room, so the Inspector and side chat stay as they are.
+        if !overview.isOpened(callID) { makeRoomForAgentOverview(in: workspace) }
+        overview.toggle(callID)
+        // Docking took the keyboard from the composer; closing gives it back.
+        if overview.mode == .collapsed { focusInput() }
         return true
     }
 

@@ -104,7 +104,7 @@ When the model actually invokes `shell(..., background=true)`, `start_command`, 
 - Its nested calls do not mount a separate nested group row. Instead, `ToolGrouper.project` computes a `DelegateNestedSummary` on the sub-agent row itself:
   - While active (`call.isRunning` or any nested child running): spinner, accent rail and fill, and the active/latest nested call as a trailing ticker (`Sub-agent · <purpose> · read Narration.swift`).
   - Once settled: quiet weight matching collapsed tool pills (no fill at rest, hidden rail, muted outline checkmark, label kept) with the nested count inline (`Sub-agent · <purpose> · 42 tools`, plus red `N failed` if any) and duration in the right-aligned column.
-- Clicking the sub-agent opens its card in the split below (`SessionPane.toggleAgentCard`, `AgentOverviewState.picked`), and its report line opens Threads there. A row expands in place, with its nested calls underneath at `depth + 1`, only where there is no split to open (Peek), for a worker the Inspector store doesn't know, or for a search match inside it.
+- Clicking the sub-agent opens its card in the split below (`SessionPane.toggleAgentCard`, `AgentOverviewState.picked`), and its report line opens Threads there. A row expands in place, with its nested calls underneath at `depth + 1`, only for a worker the Inspector store doesn't know, or for a search match inside it. From Peek a click brings the session up first.
 
 ### In-place background shell jobs
 

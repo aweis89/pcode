@@ -327,6 +327,11 @@ extension TranscriptTests {
         #expect(doc.layoutEngine.totalHeight == height && !doc.isItemExpanded(id: "call-a"))
         #expect(report.eventDisclosure.attributedTitle.string == "Report: Advise on SVG · Use one gradient.")
 
+        // The icon is part of the button, and rows say what a press does.
+        report.layoutSubtreeIfNeeded()
+        let icon = report.convert(CGPoint(x: ToolRowHeader.glyphX + 6, y: 12), to: doc)
+        #expect(doc.hitTest(doc.convert(icon, to: doc.superview)) === report.eventDisclosure)
+        #expect(doc.accessibilityMetadata(for: doc.items[0]).label.contains("card closed"))
         #expect(report.frame.minX == row.frame.minX && report.frame.height == ToolRowHeader.height)
 
         // A worker the split knows nothing about still shows what the row has.

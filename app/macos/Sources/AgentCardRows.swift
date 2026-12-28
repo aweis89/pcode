@@ -23,7 +23,12 @@ extension TranscriptDocumentView {
         let changed = openAgentCards.symmetricDifference(ids)
         guard !changed.isEmpty else { return }
         openAgentCards = ids
-        redrawRows(changed.map { "call-" + $0 })
+        let rows = changed.map { "call-" + $0 }
+        redrawRows(rows)
+        for id in rows {
+            guard let row = item(withID: id) else { continue }
+            accessibilityRowProxies[id]?.setAccessibilityLabel(accessibilityMetadata(for: row).label)
+        }
     }
 
     static func callID(ofRow itemID: String) -> String {

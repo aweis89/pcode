@@ -603,6 +603,16 @@ struct AgentOverviewTests {
         _ = pane.toggleAgentCard("a", in: nil)
         #expect(overview.mode == .collapsed && overview.picked == nil)
 
+        // Putting a card away leaves the Inspector alone; opening one makes room.
+        _ = pane.toggleAgentCard("a", in: nil)
+        pane.inspectorState.selectTab(.activity)
+        #expect(pane.inspectorState.isOpen)
+        _ = pane.toggleAgentCard("a", in: nil)
+        #expect(overview.mode == .collapsed && pane.inspectorState.isOpen)
+        _ = pane.toggleAgentCard("a", in: nil)
+        #expect(!pane.inspectorState.isOpen)
+        overview.collapse()
+
         // Opening the team shows everyone, and a click there only brings a worker up.
         pane.showAgentOverview()
         _ = pane.toggleAgentCard("b", in: nil)

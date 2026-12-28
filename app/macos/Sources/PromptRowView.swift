@@ -39,8 +39,6 @@ enum TurnActionTooltips {
 
 final class PromptRowView: NSView, TranscriptRowHosting {
     private static let actionButtonWidth: CGFloat = 24
-    /// What a borderless `NSButton` leaves before its title.
-    private static let buttonTitleInset: CGFloat = 2
     private static let actionButtonHeight: CGFloat = 20
     private static let actionButtonGap: CGFloat = 2
     /// Over the buttons' own `0.78`, so they come out at an answer's `idleButtonAlpha`.
@@ -533,6 +531,10 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 x: ToolRowHeader.hugMinX, y: 0, width: right - ToolRowHeader.hugMinX, height: promptHeight)
             let typography = Typography.shared.snapshot
             let font = ToolRowHeader.labelFont(typography)
+            // The button is the whole highlight, icon included; its title starts past the icon.
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.firstLineHeadIndent = ToolRowHeader.textX - surfaceRect.minX
+            paragraph.lineBreakMode = .byTruncatingTail
             let label = NSMutableAttributedString(string: card.title, attributes: [
                 .font: font, .foregroundColor: ToolRowHeader.primaryColor(theme)])
             let detail = [card.target, card.preview].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -542,6 +544,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 label.append(NSAttributedString(string: detail, attributes: [
                     .font: font, .foregroundColor: ToolRowHeader.secondaryColor(theme)]))
             }
+            label.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: label.length))
             eventIcon.isHidden = false
             eventIcon.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
@@ -551,9 +554,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             eventDisclosure.image = nil
             eventDisclosure.toolTip = "Open this sub-agent's thread"
             eventDisclosure.setAccessibilityLabel("\(card.title), open thread")
-            eventDisclosure.frame = CGRect(
-                x: ToolRowHeader.textX - Self.buttonTitleInset, y: 0,
-                width: max(1, right - ToolRowHeader.textX - ToolRowHeader.hugTrailingPad), height: promptHeight)
+            eventDisclosure.frame = surfaceRect
             contentMaxX = right
         case .bar where event != nil:
             let card = event!

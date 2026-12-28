@@ -119,14 +119,20 @@ final class AgentOverviewState: ObservableObject {
         }
     }
 
+    /// `canDock` is unset while this pane isn't the one on screen: nothing shows to close.
+    private var isOnScreen: Bool { (mode == .docked || mode == .expanded) && canDock != nil }
+
+    /// Whether a click on this worker's row closes it (`opened`).
+    func isOpened(_ id: String) -> Bool {
+        isOnScreen && (threadID.map { $0 == id } ?? picked?.contains(id) ?? false)
+    }
+
     /// A click on the worker's row in the transcript: its card joins the ones already open, or
     /// leaves them. Over the whole team the click only brings the worker up, and in Threads it
     /// moves to that worker's thread or closes the one being read.
     func toggle(_ id: String) {
-        // `canDock` is unset while this pane isn't the one on screen: nothing shows to close.
-        let shows = (mode == .docked || mode == .expanded) && canDock != nil
-        if shows, threadID == id { return collapse() }
-        if shows, threadID == nil, let picked, picked.contains(id) { return close(id) }
+        if isOpened(id) { return threadID == nil ? close(id) : collapse() }
+        let shows = isOnScreen
         let showsTeam = shows && picked == nil
         if !showsTeam {
             let kept = mode == .docked || mode == .expanded ? picked ?? [] : []
