@@ -751,6 +751,73 @@ struct BtwDrawerTests {
         #expect(ids.last == "btw-b-status")
     }
 
+    // MARK: - Messages sent mid-answer
+
+    @Test func anAnswerSplitsAtTheMessagesSentWhileItRan() {
+        func split(_ answer: String) -> [String] {
+            let parts = BtwAnswerPart.parts(of: answer)
+            // Nothing is lost between them, so a streamed answer can be fed by offset.
+            #expect(parts.first?.range.lowerBound == 0)
+            #expect(parts.last?.range.upperBound == answer.count)
+            #expect(zip(parts, parts.dropFirst()).allSatisfy { $0.range.upperBound == $1.range.lowerBound })
+            return parts.map { ($0.isFromUser ? "you:" : "") + $0.text }
+        }
+        #expect(split("Just text.") == ["Just text."])
+        #expect(split("> **You:** one\n>\n> two") == ["you:one\n\ntwo"])
+        #expect(split("Hi.\n\n> **You:** one\n\n> **You:** two\n\nDone.\n")
+            == ["Hi.\n\n", "you:one", "\n\n", "you:two", "\n\nDone.\n"])
+        // The model's own quotes and examples stay its own.
+        for own in ["> A quote", "So:\n> **You:** inline", "```\n\n> **You:** example\n```"] {
+            #expect(split(own) == [own])
+        }
+        #expect(split("```\ncode\n```\n\n> **You:** one").last == "you:one")
+    }
+
+    private static func userMessages(_ items: [TranscriptItem]) -> [String] {
+        items.compactMap { item in
+            guard case .prompt("", let text, isSide: true) = item.payload else { return nil }
+            return text
+        }
+    }
+
+    @MainActor
+    @Test func aMessageSentMidAnswerIsDrawnLikeTheQuestion() {
+        let answer = "Looking.\n\n> **You:** only the tests\n\nDone."
+        let whole = BtwThread.items(for: [Self.aside("a", answer: answer)], docked: true)
+        #expect(whole.map(\.id) == ["btw-a-prompt", "btw-a-md-0-0", "btw-a-steer-1", "btw-a-md-2-0"])
+        #expect(Self.userMessages(whole) == ["Question a?", "only the tests"])
+
+        // Streamed, each stretch arriving alone, with the status row staying last.
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        let doc = hostView.scrollView.transcriptDocumentView
+        let streamer = BtwAnswerStreamer()
+        for text in ["Looking.", "Looking.\n\n> **You:** only the tests", "Looking.\n\n> **You:** only the tests\n\nDo"] {
+            streamer.sync([Self.aside("a", status: "running", answer: text, activity: "Responding…")], docked: false, into: doc)
+            #expect(doc.rawItems.last?.id == "btw-a-status")
+        }
+        streamer.sync([Self.aside("a", answer: answer)], docked: false, into: doc)
+        #expect(doc.rawItems.map(\.id)
+            == ["btw-a-prompt", "btw-stream-a-b0", "btw-stream-a-steer-1", "btw-stream-a-2-b0"])
+        #expect(Self.userMessages(doc.rawItems) == ["Question a?", "only the tests"])
+        #expect(doc.rawItems.last?.plainText == "Done.")
+    }
+
+    @MainActor
+    @Test func aMessageSentBeforeAnyAnswerTextStreamsFirst() {
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        let doc = hostView.scrollView.transcriptDocumentView
+        let streamer = BtwAnswerStreamer()
+        streamer.sync([Self.aside("a", status: "running", answer: "")], docked: true, into: doc)
+        let sent = "> **You:** one\n\n> **You:** two"
+        streamer.sync([Self.aside("a", status: "running", answer: sent)], docked: true, into: doc)
+        #expect(Self.userMessages(doc.rawItems) == ["Question a?", "one", "two"])
+        streamer.sync([Self.aside("a", answer: sent + "\n\nDone.")], docked: true, into: doc)
+        #expect(Self.userMessages(doc.rawItems) == ["Question a?", "one", "two"])
+        #expect(doc.rawItems.last?.plainText == "Done.")
+    }
+
     @MainActor
     @Test func rewrittenAnswerAndNewThreadDrawWholeAnswers() {
         let (hostView, window) = streamingDocument()

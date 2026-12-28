@@ -393,7 +393,11 @@ def exchanges(thread: list["Aside"], messages: list) -> list[tuple["Aside", int]
 
 
 def quoted_steer(text: str) -> str:
-    """A message sent mid-answer, as the answer shows it where the model got it."""
+    """A message sent mid-answer, as the answer shows it where the model got it.
+
+    Pcode.app finds these again to draw them as messages (`BtwAnswerPart`), in
+    saved answers too, so a change here needs one there.
+    """
     lines = text.strip().splitlines() or [""]
     return "\n".join(f"> {line}".rstrip() for line in ["**You:** " + lines[0], *lines[1:]])
 

@@ -7,6 +7,67 @@ import SwiftUI
 // and `pcode.btw_tail` (heading, running status, connection notes), which the
 // drawer used to run in a terminal of its own.
 
+// MARK: - Messages sent mid-answer
+
+/// A stretch of a side answer: what the model wrote, or a message the user sent while it ran.
+/// The host keeps both in one Markdown text, each message quoted where the model got it
+/// (`quoted_steer` in `pcode/aside.py`), which is all a saved thread has to tell them apart by.
+struct BtwAnswerPart: Equatable {
+    let text: String
+    let isFromUser: Bool
+    /// Where it lies in the answer, in characters.
+    let range: Range<Int>
+
+    private static let marker = "> **You:** "
+
+    static func parts(of answer: String) -> [BtwAnswerPart] {
+        guard answer.contains(marker) else {
+            return [BtwAnswerPart(text: answer, isFromUser: false, range: 0..<answer.count)]
+        }
+        let lines = answer.split(separator: "\n", omittingEmptySubsequences: false)
+        var parts: [BtwAnswerPart] = []
+        var written = ""
+        var offset = 0
+        // The open code fence, where the same words are only an example.
+        var fence: Substring?
+        func endWritten() {
+            guard !written.isEmpty else { return }
+            parts.append(BtwAnswerPart(text: written, isFromUser: false, range: (offset - written.count)..<offset))
+            written = ""
+        }
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            if fence == nil, line.hasPrefix(marker), index == 0 || lines[index - 1].isEmpty {
+                endWritten()
+                let quote = lines[index...].prefix { $0.hasPrefix(">") }
+                let message = [line.dropFirst(marker.count)]
+                    + quote.dropFirst().map { $0.dropFirst($0.hasPrefix("> ") ? 2 : 1) }
+                let end = offset + quote.reduce(0) { $0 + $1.count } + quote.count - 1
+                parts.append(BtwAnswerPart(
+                    text: message.joined(separator: "\n"), isFromUser: true, range: offset..<end))
+                offset = end
+                index = quote.endIndex
+                // The line break that ends the quote opens what follows.
+                if index < lines.count { written = "\n"; offset += 1 }
+                continue
+            }
+            let content = line.drop { $0 == " " }
+            if let open = fence {
+                if content.hasPrefix(open), content.allSatisfy({ $0 == open.first || $0 == " " }) { fence = nil }
+            } else if content.hasPrefix("```") || content.hasPrefix("~~~") {
+                fence = content.prefix { $0 == content.first }
+            }
+            index += 1
+            let text = String(line) + (index < lines.count ? "\n" : "")
+            written += text
+            offset += text.count
+        }
+        endWritten()
+        return parts
+    }
+}
+
 // MARK: - Thread → transcript items
 
 enum BtwThread {
@@ -17,7 +78,7 @@ enum BtwThread {
     /// `thread`'s questions as transcript rows, with ids stable across updates
     /// (`btw-<aside id>-…`): each question as an unlabelled side prompt (the
     /// drawer and its header already say it is /btw and where it runs), its answer as
-    /// Markdown, then a running row while it runs (left out when `docked`:
+    /// Markdown around any messages sent while it ran, then a running row while it runs (left out when `docked`:
     /// the editor card's status bar shows it there) or why it stopped.
     ///
     /// The answers of `streamedAsideIDs` are left out: `BtwAnswerStreamer` draws
@@ -33,11 +94,17 @@ enum BtwThread {
             let turnPrefix = "turn-\(number)-"
             let prefix = "btw-\(aside.id)-"
             let isStreamed = streamedAsideIDs.contains(aside.id)
-            let answer = isStreamed ? "" : aside.answer.trimmingCharacters(in: .newlines)
+            let blocks: [PeekBlock] = isStreamed ? [] : BtwAnswerPart.parts(of: aside.answer).enumerated()
+                .compactMap { index, part in
+                    let text = part.text.trimmingCharacters(in: .newlines)
+                    if text.isEmpty { return nil }
+                    return part.isFromUser
+                        ? .steering(id: index, text: text, source: "") : .markdown(id: index, text: text)
+                }
             let turn = PeekTurn(
                 id: number,
                 prompt: aside.question,
-                blocks: answer.isEmpty ? [] : [.markdown(id: 0, text: answer)],
+                blocks: blocks,
                 status: .complete,
                 side: true)
             var rows = TranscriptItem.flatten(
@@ -46,8 +113,8 @@ enum BtwThread {
             ).map { item -> TranscriptItem in
                 let id = item.id.hasPrefix(turnPrefix) ? prefix + item.id.dropFirst(turnPrefix.count) : prefix + item.id
                 var payload = item.payload
-                if case .prompt(_, let text, let isSide) = payload {
-                    payload = .prompt(label: "", text: text, isSide: isSide)
+                if case .prompt(_, let text, _) = payload {
+                    payload = .prompt(label: "", text: text, isSide: true)
                 }
                 return TranscriptItem(
                     id: id, payload: payload, spacingAfter: item.spacingAfter, revision: item.revision, depth: item.depth)
@@ -214,7 +281,8 @@ final class BtwAnswerStreamer {
     private(set) var fed: [String: String] = [:]
     /// The answer streaming now; its message is the document's active stream.
     private(set) var liveID: String?
-    /// The live answer's texts so far: one before each tool call or thought, and one after.
+    /// The live answer's texts so far: one before each tool call, thought or message from
+    /// the user, and one after.
     private var textCount = 0
     /// The live answer's latest text is whole; more would be a message of its own.
     private var isTextFinished = false
@@ -300,9 +368,23 @@ final class BtwAnswerStreamer {
         into document: TranscriptDocumentView
     ) {
         let id = aside.id
-        let delta = String(aside.answer.dropFirst(fed[id]?.count ?? 0))
-        if isTextFinished, !delta.allSatisfy(\.isWhitespace) { beginText(of: id, in: document) }
-        if !delta.isEmpty, !isTextFinished { document.appendStreamingDelta(delta, reveal: reveal) }
+        let fedCount = fed[id]?.count ?? 0
+        for (index, part) in BtwAnswerPart.parts(of: aside.answer).enumerated()
+        where part.range.upperBound > fedCount {
+            if part.isFromUser {
+                finishText(reveal: reveal, in: document)
+                document.upsertItem(
+                    TranscriptItem(
+                        id: "\(Self.messageID(for: id))-steer-\(index)",
+                        payload: .prompt(label: "", text: part.text, isSide: true),
+                        spacingAfter: 12),
+                    reveal: reveal)
+                continue
+            }
+            let delta = String(part.text.dropFirst(max(0, fedCount - part.range.lowerBound)))
+            if isTextFinished, !delta.allSatisfy(\.isWhitespace) { beginText(of: id, in: document) }
+            if !delta.isEmpty, !isTextFinished { document.appendStreamingDelta(delta, reveal: reveal) }
+        }
         fed[id] = aside.answer
         if !aside.isRunning {
             // Gone (or below the answer again) once the rows sync. Copy goes on the last row,
@@ -313,13 +395,18 @@ final class BtwAnswerStreamer {
             liveID = nil
             return
         }
-        if aside.hasMovedOnFromText, !isTextFinished {
+        if aside.hasMovedOnFromText {
             // Nothing else says the text is over: unfinished, its last words would stay
             // held back and half faded for as long as the tool call takes.
-            document.finishStreamingMessage(reveal: reveal)
-            isTextFinished = true
+            finishText(reveal: reveal, in: document)
         }
         keepStatusAfterAnswer(of: id, in: document)
+    }
+
+    private func finishText(reveal: Bool, in document: TranscriptDocumentView) {
+        guard !isTextFinished else { return }
+        document.finishStreamingMessage(reveal: reveal)
+        isTextFinished = true
     }
 
     private func rows(_ asides: [AsideState], docked: Bool, bootDate: Date) -> [TranscriptItem] {
