@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import Pcode
@@ -570,6 +571,93 @@ struct AgentOverviewTests {
         state.collapse()
         #expect(!state.composerVisibleWhileDocked)
         #expect(!state.userHidComposer)
+    }
+
+    @Test func clickingWorkersOpensTheirCardsSideBySideAndClosesThem() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = ComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = SessionPane(composer: session, directory: dir, sessionID: "cards")
+        let store = pane.agentsStore
+        let overview = store.overview
+        func shown() -> [String] { overview.cards(in: store.agents).map(\.id) }
+        pane.applyInspectorEvent(.turnStarted(prompt: "Run", isSide: false, runID: "1"))
+        for id in ["a", "b", "c"] { pane.applyInspectorEvent(delegate(id)) }
+
+        #expect(!pane.toggleAgentCard("ghost", in: nil))
+        #expect(overview.mode == .hidden)
+
+        #expect(pane.toggleAgentCard("b", in: nil))
+        overview.canDock = true
+        #expect(overview.mode == .docked && shown() == ["b"])
+        _ = pane.toggleAgentCard("a", in: nil)
+        #expect(shown() == ["b", "a"])
+
+        // A worker that finishes keeps its place and stays readable.
+        store.updateWorkerState(callID: "b", status: .completed)
+        #expect(shown() == ["b", "a"])
+        #expect(overview.folded(store.agent(for: "b")!) == nil)
+
+        _ = pane.toggleAgentCard("b", in: nil)
+        #expect(shown() == ["a"] && overview.mode == .docked)
+        _ = pane.toggleAgentCard("a", in: nil)
+        #expect(overview.mode == .collapsed && overview.picked == nil)
+
+        // Putting a card away leaves the Inspector alone; opening one makes room.
+        _ = pane.toggleAgentCard("a", in: nil)
+        pane.inspectorState.selectTab(.activity)
+        #expect(pane.inspectorState.isOpen)
+        _ = pane.toggleAgentCard("a", in: nil)
+        #expect(overview.mode == .collapsed && pane.inspectorState.isOpen)
+        _ = pane.toggleAgentCard("a", in: nil)
+        #expect(!pane.inspectorState.isOpen)
+        overview.collapse()
+
+        // Opening the team shows everyone, and a click there only brings a worker up.
+        pane.showAgentOverview()
+        _ = pane.toggleAgentCard("b", in: nil)
+        #expect(Set(shown()) == ["a", "b", "c"] && overview.pinnedID == "b" && overview.mode == .docked)
+
+        // Off screen (another session is showing) the split isn't there to close a card in.
+        overview.collapse()
+        _ = pane.toggleAgentCard("a", in: nil)
+        overview.canDock = nil
+        _ = pane.toggleAgentCard("a", in: nil)
+        #expect(overview.mode == .docked && shown() == ["a"])
+
+        store.apply(.conversationReset)
+        #expect(overview.mode == .hidden && overview.picked == nil)
+    }
+
+    @Test func aReportOpensItsWorkersThread() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = ComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = SessionPane(composer: session, directory: dir, sessionID: "thread")
+        let overview = pane.agentsStore.overview
+        pane.applyInspectorEvent(.turnStarted(prompt: "Run", isSide: false, runID: "1"))
+        for id in ["a", "b"] { pane.applyInspectorEvent(delegate(id)) }
+        #expect(!pane.showAgentThread(worker: "", in: nil) && !pane.showAgentThread(worker: "w9", in: nil))
+        #expect(overview.mode == .hidden)
+        #expect(pane.showAgentThread(worker: "a", in: nil))
+        overview.canDock = true
+        #expect(overview.threadID == "a" && overview.mode == .docked)
+        var opened: Set<String> = []
+        let following = overview.opened.sink { opened = $0 }
+        defer { following.cancel() }
+        #expect(opened == ["a"])
+        // With Threads open a row moves to that worker's thread, then closes it.
+        _ = pane.toggleAgentCard("b", in: nil)
+        #expect(overview.threadID == "b" && overview.mode == .docked && opened == ["b"])
+        _ = pane.toggleAgentCard("b", in: nil)
+        #expect(overview.mode == .collapsed && opened.isEmpty)
+        // Following the message twice always shows the card, never toggles it away.
+        for _ in 0..<2 {
+            #expect(pane.showAgentThread(worker: "a", in: nil, asCard: true))
+            #expect(overview.threadID == nil && opened == ["a"] && overview.mode == .docked)
+        }
     }
 
     @Test func collapsePlainOpenAndWorkerRemovalClearStalePinsAndScrolls() {

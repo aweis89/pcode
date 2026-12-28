@@ -2,12 +2,14 @@ import AppKit
 
 /// The column rows are laid out in.
 extension TranscriptDocumentView {
-    /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
+    /// Code columns an expanded code, table, or diff row fits before scrolling.
     static let wideCodeColumns: CGFloat = 128
-    /// Maximum width of a chart card when the window has room to spare.
+    /// Maximum width of an expanded chart card when the window has room to spare.
     static let maxChartWidth: CGFloat = 1080
-    /// Maximum width of a comparison figure when the window has room to spare.
+    /// Maximum width of an expanded comparison figure when the window has room to spare.
     static let maxFigureWidth: CGFloat = 1360
+    /// Minimum horizontal gain required before offering an inline Expand width control.
+    static let minWidthExpandGain: CGFloat = 24
     /// A code card's width beyond its text: insets on both sides plus the line slack.
     static let wideCardChrome: CGFloat = CodeBlockView.textInsetX * 2 + CodeBlockView.lineSlack
     /// English-like sample for average advance (letter frequency and spaces of real prose).
@@ -15,12 +17,11 @@ extension TranscriptDocumentView {
         "When the cache misses, the loader reads the file from disk, parses each record, "
         + "and stores the result so the next request returns quickly."
 
-    /// Horizontal reading column. Rows are `proseWidth` wide and start at `originX`; code,
-    /// tables, and diffs grow to fit their content up to `wideWidth`. Top-level charts break
-    /// out centered up to `chartWidth`, single standalone images up to `wideWidth`, and
-    /// comparisons up to `figureWidth`. A wider top-level code/table/diff row shares `originX`
-    /// unless `minX(forWidth:)` slides it left to stay inside `maxX`; indented rows keep
-    /// `originX + indent` and are capped at `maxX`.
+    /// Horizontal reading column. By default every row fits `proseWidth` starting at `originX`
+    /// so headings, text, code, tables, diffs, charts, comparisons, and images share one clean
+    /// vertical spine. When the reader clicks an inline Expand control on a top-level block, it
+    /// breaks out centered around the prose column up to `wideWidth` (code, tables, diffs,
+    /// standalone images), `chartWidth` (charts), or `figureWidth` (comparisons).
     struct Column: Equatable {
         let originX: CGFloat
         let proseWidth: CGFloat
@@ -74,12 +75,6 @@ extension TranscriptDocumentView {
         return (prose, wide)
     }
 
-    /// Widest breakout width any top-level row (code, table, diff, figure) can take on a
-    /// roomy screen, so side-by-side Peek leaves enough room without shrinking rows on hover.
-    static func maxBreakoutWidth(for typography: TypographySnapshot) -> CGFloat {
-        max(readingMeasures(for: typography).wide, maxFigureWidth)
-    }
-
     static func columnMetrics(forAvailableWidth availableWidth: CGFloat, typography: TypographySnapshot) -> Column {
         let measures = readingMeasures(for: typography)
         return columnMetrics(forAvailableWidth: availableWidth, proseMeasure: measures.prose, wideMeasure: measures.wide)
@@ -127,6 +122,8 @@ extension TranscriptDocumentView {
     static func hangsLeft(_ item: TranscriptItem) -> Bool {
         switch item.kind {
         case .tool, .toolGroup, .diff, .narration: return true
+        // A worker's report lines up with the sub-agent rows it follows.
+        case .prompt: return item.promptSource == "worker"
         default: return false
         }
     }
@@ -140,16 +137,167 @@ extension TranscriptDocumentView {
             availableWidth: availableWidth)
     }
 
+    /// Key shared by chunks of a split code block so expanding one expands the whole fence.
+    func widthExpansionKey(for item: TranscriptItem) -> String {
+        item.codeBlockGroupID ?? item.id
+    }
+
+    func isWidthExpanded(_ item: TranscriptItem) -> Bool {
+        expandedRowWidths.contains(widthExpansionKey(for: item))
+    }
+
+    /// Expand or collapse a top-level code block, table, diff, or figure inline; only the
+    /// reader's own click changes a row's width, and grouped code chunks toggle together.
+    func toggleRowWidth(for itemID: String) {
+        guard let index = indexOfItem(id: itemID), items.indices.contains(index) else { return }
+        let item = items[index]
+        let key = widthExpansionKey(for: item)
+        let expanding = !expandedRowWidths.contains(key)
+        if expanding {
+            expandedRowWidths.insert(key)
+        } else {
+            expandedRowWidths.remove(key)
+        }
+
+        // For a two-image slider whose slider size is height-capped at prose width,
+        // expanding promotes it to side-by-side (and collapsing restores it unless the
+        // reader explicitly picked a layout meanwhile).
+        if let figure = item.figure, case .comparison(let spec) = figure, !spec.hasClips {
+            if expanding {
+                let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+                let column = columnMetrics(forAvailableWidth: availableWidth)
+                let sizes = imagePreviews.sizes(in: figure, row: item.id)
+                let currentLayout = imagePreviews.layout(of: figure, row: item.id, width: column.proseWidth, isDrawn: false)
+                let sliderW = ComparisonView.fitted(sizes, width: column.figureWidth, layout: .slider).width
+                let besideW = ComparisonView.fitted(sizes, width: column.figureWidth, layout: .sideBySide).width
+                if currentLayout == .slider,
+                   imagePreviews.chosenLayouts[item.id] == nil,
+                   ComparisonView.canChoose(sizes),
+                   sliderW <= column.proseWidth + Self.minWidthExpandGain,
+                   besideW > column.proseWidth + Self.minWidthExpandGain
+                {
+                    autoSideBySideOnExpand.insert(item.id)
+                    _ = imagePreviews.choose(.sideBySide, row: item.id)
+                }
+            } else if autoSideBySideOnExpand.remove(item.id) != nil {
+                imagePreviews.clearChosen(row: item.id)
+            }
+        }
+
+        if layoutEngine.visibleRange(in: pcodeClipViewportRect).contains(index) {
+            unpinFromBottom()
+        }
+        for row in items where widthExpansionKey(for: row) == key {
+            shrinkHolds.readerResized(row.id)
+            appliedStates.removeValue(forKey: row.id)
+        }
+        mountViews(in: pcodeClipViewportRect)
+    }
+
+    /// Grow or shrink a picture where it stands; only the rows below it move.
+    func toggleImage(_ image: Int, inRow id: String) {
+        unpinFromBottom()
+        imagePreviews.toggleExpanded(image, row: id)
+        shrinkHolds.readerResized(id)
+        appliedStates.removeValue(forKey: id)
+        mountViews(in: pcodeClipViewportRect)
+    }
+
+    /// Lay a comparison's pictures out the way the reader picked; only the rows below it move.
+    func showComparison(as layout: ComparisonLayout, inRow id: String) {
+        autoSideBySideOnExpand.remove(id)
+        guard imagePreviews.choose(layout, row: id), let index = indexOfItem(id: id) else { return }
+        // If switching back to a layout that already fits inside `proseWidth` (e.g. a
+        // height-capped slider), clear the width-expanded flag so the row doesn't show a
+        // no-op "Fit to column" button.
+        let item = items[index]
+        if isWidthExpanded(item) {
+            let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+            let column = columnMetrics(forAvailableWidth: availableWidth)
+            if (expandedRowWidth(for: item, column: column) ?? 0) <= column.proseWidth + Self.minWidthExpandGain {
+                expandedRowWidths.remove(widthExpansionKey(for: item))
+            }
+        }
+        // From the large view, the row may have scrolled away under a live answer.
+        if layoutEngine.visibleRange(in: pcodeClipViewportRect).contains(index) { unpinFromBottom() }
+        shrinkHolds.readerResized(id)
+        appliedStates.removeValue(forKey: id)
+        mountViews(in: pcodeClipViewportRect)
+    }
+
+    /// Every file the answer around `row` shows, in order, for the large view to step through.
+    func answerMedia(around row: ProseRowView) -> [URL] {
+        guard let id = mountedViews.first(where: { $0.value === row })?.key,
+              let index = indexOfItem(id: id) else { return [] }
+        // Only prompts carry their turn, so the answer is what lies between two of them.
+        func isPrompt(_ item: TranscriptItem) -> Bool { item.kind == .prompt }
+        let start = items[..<index].lastIndex(where: isPrompt) ?? items.startIndex
+        let end = items[index...].firstIndex(where: isPrompt) ?? items.endIndex
+        return items[start..<end].flatMap { item -> [URL] in
+            guard case .prose(let markdown, let definitions, _, _, let indent, _) = item.payload,
+                  markdown.contains("![") else { return [] }
+            let text = cachedProseAttributedString(
+                for: item.id, markdown: markdown, referenceDefinitions: definitions, indent: indent)
+            let files = MarkdownImage.files(in: text, directory: pathLinkBaseDirectories.first)
+            return imagePreviews(files, row: item.id).filter { $0.extent != .unavailable }.map(\.file)
+        }
+    }
+
+    /// Whether `item` can expand horizontally past the prose column at `column`.
+    func canExpandRowWidth(for item: TranscriptItem, column: Column) -> Bool {
+        let isLiveWork = indexOfItem(id: item.id).map { $0 >= liveWorkStart } ?? false
+        let indent = item.leadingIndent(typography: typography) + (isLiveWork ? TranscriptItem.depthIndent : 0)
+        guard indent == 0, item.depth == 0 else { return false }
+        if isWidthExpanded(item) { return true }
+        if case .table = item.payload {
+            guard item.usesWideMeasure, let metrics = naturalMeasure(for: item).tableMetrics else { return false }
+            // Check raw unwrapped width (without expandReserve) so a borderline table that already
+            // fits cleanly inside `proseWidth` is never forced to wrap just to host an Expand icon.
+            return min(column.wideWidth, metrics.naturalRowWidth) > column.proseWidth + Self.minWidthExpandGain
+        }
+        guard let target = expandedRowWidth(for: item, column: column) else { return false }
+        return target > column.proseWidth + Self.minWidthExpandGain
+    }
+
+    /// Target width when the reader expands `item` inline, or `nil` for rows that do not
+    /// have an inline width expansion.
+    func expandedRowWidth(for item: TranscriptItem, column: Column) -> CGFloat? {
+        if let figure = item.figure {
+            guard item.usesWideMeasure else { return nil }
+            return figureExpandedWidth(for: figure, itemID: item.id, column: column)
+        }
+        switch item.payload {
+        case .codeBlock:
+            guard item.usesWideMeasure else { return nil }
+            return column.width(fitting: naturalWidth(for: item))
+        case .diff(_, let isExpanded):
+            guard isExpanded, item.usesWideMeasure else { return nil }
+            return column.width(fitting: naturalWidth(for: item))
+        case .table:
+            guard item.usesWideMeasure, let metrics = naturalMeasure(for: item).tableMetrics else { return nil }
+            let expandReserve = metrics.trailingReserve > 0
+                ? TableBlockView.expandExtraReserve : TableBlockView.chartReserve
+            return min(column.wideWidth, max(column.proseWidth, metrics.naturalRowWidth + expandReserve))
+        default:
+            return nil
+        }
+    }
+
+    /// Whether `item` is a top-level single standalone image that can widen on a roomy display.
+    func canExpandStandaloneImage(for item: TranscriptItem, column: Column) -> Bool {
+        guard column.wideWidth > column.proseWidth + Self.minWidthExpandGain,
+              item.depth == 0,
+              case .prose(let markdown, _, _, _, let mdIndent, let quoteCopyText) = item.payload,
+              mdIndent == .none, quoteCopyText?.isEmpty != false, markdown.contains("![")
+        else { return false }
+        let isLiveWork = indexOfItem(id: item.id).map { $0 >= liveWorkStart } ?? false
+        return !isLiveWork
+    }
+
     private func columnSpan(for item: TranscriptItem, column: Column) -> (x: CGFloat, width: CGFloat) {
         let isLiveWork = indexOfItem(id: item.id).map { $0 >= liveWorkStart } ?? false
         let indent = item.leadingIndent(typography: typography) + (isLiveWork ? TranscriptItem.depthIndent : 0)
-        if let figure = item.figure {
-            guard item.usesWideMeasure, indent == 0 else {
-                return (column.originX + indent, max(1, column.proseWidth - indent))
-            }
-            let width = figureRowWidth(for: figure, itemID: item.id, column: column)
-            return (column.centeredMinX(forWidth: width), width)
-        }
+        // A top-level single standalone image widens symmetrically when the reader expands it in place.
         if case .prose(let markdown, let refDefs, _, _, let mdIndent, let quoteCopyText) = item.payload,
            indent == 0, mdIndent == .none, quoteCopyText?.isEmpty != false, markdown.contains("![")
         {
@@ -159,6 +307,7 @@ extension TranscriptDocumentView {
             if files.count == 1 {
                 let previews = imagePreviews(files, row: item.id)
                 if MarkdownImage.replacesText(attr, with: previews),
+                   previews[0].isExpanded,
                    case .size = previews[0].extent
                 {
                     let insetX = ProseRowView.textInsetX * 2
@@ -169,22 +318,18 @@ extension TranscriptDocumentView {
                 }
             }
         }
-        guard item.usesWideMeasure else {
-            return (column.originX + indent, max(1, column.proseWidth - indent))
+        if indent == 0, item.depth == 0, isWidthExpanded(item),
+           let width = expandedRowWidth(for: item, column: column),
+           width > column.proseWidth
+        {
+            return (column.centeredMinX(forWidth: width), width)
         }
-        let width = column.width(fitting: naturalWidth(for: item) + indent)
-        if indent > 0 || draftedCodeIDs.contains(item.id) {
-            // Nested rows (lists, quotes, sub-agents) keep the column's edge, so their
-            // indent and quote bars line up with the prose around them; they scroll instead.
-            // So does code seen being written, which a longer line would slide sideways.
-            return (column.originX + indent, max(1, min(width, column.maxX - column.originX) - indent))
-        }
-        return (column.minX(forWidth: width), width)
+        return (column.originX + indent, max(1, column.proseWidth - indent))
     }
 
-    /// Preferred width for a top-level `chart` or `compare` figure: charts take `chartWidth`,
-    /// while comparisons hug their fitted pictures between `proseWidth` and `figureWidth`.
-    private func figureRowWidth(for figure: TranscriptFigure, itemID: String, column: Column) -> CGFloat {
+    /// Expanded width for a top-level `chart` or `compare` figure: charts take `chartWidth`,
+    /// while comparisons hug their fitted pictures up to `figureWidth`.
+    func figureExpandedWidth(for figure: TranscriptFigure, itemID: String, column: Column) -> CGFloat {
         switch figure {
         case .chart:
             return column.chartWidth
@@ -199,8 +344,17 @@ extension TranscriptDocumentView {
             return min(column.figureWidth, max(column.proseWidth, fitted))
         case .comparison:
             let sizes = imagePreviews.sizes(in: figure, row: itemID)
-            let layout = imagePreviews.layout(of: figure, row: itemID, width: column.figureWidth, isDrawn: false)
-            let fitted = ComparisonView.fitted(sizes, width: column.figureWidth, layout: layout).width
+            let layout = imagePreviews.layout(of: figure, row: itemID, width: column.proseWidth, isDrawn: false)
+            var fitted = ComparisonView.fitted(sizes, width: column.figureWidth, layout: layout).width
+            // When a two-image slider barely grows at wide width (height-capped), expanding
+            // promotes it to side-by-side if the reader has not pinned slider.
+            if layout == .slider,
+               imagePreviews.chosenLayouts[itemID] == nil,
+               ComparisonView.canChoose(sizes),
+               fitted <= column.proseWidth + Self.minWidthExpandGain
+            {
+                fitted = max(fitted, ComparisonView.fitted(sizes, width: column.figureWidth, layout: .sideBySide).width)
+            }
             return min(column.figureWidth, max(column.proseWidth, fitted))
         }
     }

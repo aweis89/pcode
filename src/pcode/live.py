@@ -698,16 +698,16 @@ class AgentRuntime:
         headless: bool = False,
         allow_conductor: bool | None = None,
         steers: list[str] | None = None,
+        thread: str = "",
     ) -> SideReply:
         """Answer `question` beside the conversation, recording nothing.
 
         Returns the answer with the run's messages, conversation id, model and
         settings: everything `after` needs to ask a follow-up to it.
 
-        Nothing here touches conversation state: no journal record, no tree
-        node, no plan, and `self.history` is only read. The run is billed to the
-        session's token totals, because the tokens were really spent. `report`
-        receives `(answer_so_far, activity)` as the answer streams.
+        No journal record, tree node or plan; `self.history` is only read.
+        The session pays for the run. `report` receives `(answer_so_far, activity)`
+        as the answer streams.
 
         The run is set up the way `_stream` sets up a turn -- same agent, MCP
         toolsets, server list, conversation id, and model settings -- because
@@ -809,7 +809,7 @@ class AgentRuntime:
                 allow_read_self=allow_read_self,
             )
         pending = [framed_question]
-        guard = AsideGuard(headless=headless, allow_conductor=allow_conductor)
+        guard = AsideGuard(thread=thread, headless=headless, allow_conductor=allow_conductor)
         capabilities = [guard, TokenAccounting(record=self.totals.add)]
         if joined:
             capabilities.append(Steering(lambda: [pending.pop()] if pending else []))

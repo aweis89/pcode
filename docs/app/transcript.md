@@ -50,7 +50,9 @@ When you open an unread session after the turn finishes, the transcript shows th
 
 Prompts keep your literal text, style inline `` `code` `` spans, and link workspace file paths. Change how prompts are framed (**Right Soft Pill** by default, **Left Soft Wash**, **Full-Bleed Band**, or **Accent Bar**) via `/prompt-style` or the context menu. Hover any prompt to edit it and start a new branch; when sibling branches exist, an inline `‹ 2/3 ›` switcher lets you flip between them right in place.
 
-Automated messages use **event cards** instead of your prompt style. Click a card header to expand or collapse it. Finished jobs, scheduled follow-ups, and agent reports start compact; questions and instructions from Conductor or a side thread open with their text visible. A job that exits non-zero looks like any other, with its exit code in the row, because an exit code alone doesn't mean something went wrong. Adjacent routine results share a summary you can expand to see each one. Use the action on a card to inspect output or answer a worker without losing your place.
+Messages from `/btw`, other sessions and Conductor, plus questions and messages exchanged with sub-agents, appear in **left-aligned bubbles**. Click the source label to reopen the side thread, go to the sending session, or open the sub-agent’s card in the split below. The chevron folds the message without following the link. Older messages may not identify their sender: you may see a choice of side threads or a link to Conductor instead.
+
+Finished jobs, scheduled follow-ups and agent reports start compact. Click a report to open the worker’s thread. A job that exits non-zero looks like any other, with its exit code in the row, because an exit code alone doesn't mean something went wrong. Adjacent routine job results share a summary you can expand to see each one.
 
 Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy, branch, and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
 
@@ -82,10 +84,12 @@ A long stretch of work would otherwise alternate between those rows and the summ
 *Clicking a folded tool group expands its individual calls (file edits with +/− counts and shell commands) without shifting text above.*
 
 - Click any folded tool group, shell command, or edit row to expand full output or a color-coded inline unified diff (long cards include a **Collapse** bar at the bottom so you do not have to scroll back up).
-- Hover a collapsed row for a moment to float a non-blocking preview card (the calls inside a tool group, the start of a command's output, or a sub-agent's report) without shifting the transcript.
+- Hover a collapsed row for a moment to float a non-blocking preview card (the calls inside a tool group, or the start of a command's output) without shifting the transcript.
 - Hover a collapsed edit to read its diff: line numbers, syntax colors and changed words marked, in a card that widens to fit the code and scrolls when it is long.
 - Hover a running command to watch the end of its output live, background jobs included. Progress bars redraw in place, and the card stays on the result when the command finishes. Some programs hide their progress bar because they aren't writing to a terminal; those show only what they print.
-- Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md). On a sub-agent row, the inspect button opens that worker in the [Sub-agent Overview](agents.md#sub-agent-overview).
+- Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md).
+- Click a sub-agent's row to open its card in a split below the conversation. Click another to put it beside the first, and click an open one again to close it. The rows stay highlighted while their cards are open. See the [Sub-agent Overview](agents.md#sub-agent-overview).
+- Click a sub-agent's **Report** line to read the report in **Threads**, below the conversation, with the brief and replies that led to it.
 
 ## Pictures, video, sound and documents
 

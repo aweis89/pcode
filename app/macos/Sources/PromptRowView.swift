@@ -66,11 +66,14 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     private let accentBar = NSView()
     let eventDisclosure = NSButton(title: "", target: nil, action: nil)
     let eventAction = NSButton(title: "", target: nil, action: nil)
+    private let eventIcon = NSImageView()
     private var eventTint: NSColor?
+    /// This is a worker's report on one line: a click anywhere on it opens the worker's thread.
+    private var lastIsReportLink = false
     private var toggleEvent: (() -> Void)?
     private var openEvent: (() -> Void)?
 
-    @objc private func discloseEvent() { toggleEvent?() }
+    @objc private func discloseEvent() { lastIsReportLink ? openEvent?() : toggleEvent?() }
     @objc private func visitEvent() { openEvent?() }
 
     // Hover action bar (`Edit`, `Copy`, `⋯`)
@@ -110,6 +113,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
     private var lastTheme: TranscriptTheme?
     private var lastIsSide = false
+    private var isRelay = false
     private var lastStyle: PromptStyle = .defaultStyle
     private var lastBandSize: CGSize = .zero
     private var promptPayload: String = ""
@@ -142,6 +146,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         addSubview(textView)
         addSubview(imageGrid)
         addSubview(lineCards)
+        eventIcon.isHidden = true
+        addSubview(eventIcon)
         for button in [eventDisclosure, eventAction] {
             button.isBordered = false
             button.isHidden = true
@@ -217,7 +223,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     func playArrival(startedAt start: CFTimeInterval, reduceMotion: Bool = Motion.appKitReduceMotion) {
         // Grow from the side the bubble hugs. Scaling a full-width row (a band, an event card)
         // reads as a wobble.
-        let anchor = CGPoint(x: lastStyle == .rightPill ? bounds.maxX : bounds.minX, y: bounds.maxY)
+        let anchor = CGPoint(x: lastStyle == .rightPill && !isRelay ? bounds.maxX : bounds.minX, y: bounds.maxY)
         let hugsText = lastStyle == .rightPill || lastStyle == .leftWash
         // The top of a long paste would otherwise travel much further than its bottom.
         let scale = max(Motion.promptArrivalScale, 1 - Motion.promptArrivalMaxGrowth / max(1, bounds.height))
@@ -237,6 +243,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             hoveredButton = nil
         }
         applyActionAppearance()
+        if lastIsReportLink { applyLayerColors() }
     }
 
     func resetForTranscriptReuse() {
@@ -381,17 +388,24 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         onToggleEvent: (() -> Void)? = nil,
         onOpenEvent: (() -> Void)? = nil
     ) -> CGFloat {
-        let style: PromptStyle = event == nil ? style : .bar
+        isRelay = event?.isRelay == true
+        let style: PromptStyle = event == nil ? style : (isRelay ? .rightPill : .bar)
         toggleEvent = onToggleEvent
         openEvent = onOpenEvent
         eventTint = event.flatMap { $0.neutral ? nil : $0.role.map(theme.palette.color) ?? theme.accent }
+        lastIsReportLink = event?.isReportLine == true && onOpenEvent != nil
         eventDisclosure.isHidden = event == nil
+        eventDisclosure.alignment = .left
         eventAction.isHidden = true
+        eventAction.image = nil
+        eventAction.toolTip = nil
+        eventAction.setAccessibilityLabel(nil)
+        eventIcon.isHidden = true
         // Pictures alone have no words above them.
         let hasText = attributedText.length > 0
         textView.isHidden = !hasText
         lastTheme = theme
-        lastIsSide = isSidePrompt
+        lastIsSide = isSidePrompt || isRelay
         lastStyle = style
         self.promptPayload = promptText ?? turnActions?.promptText ?? ""
         self.turnActions = turnActions
@@ -444,21 +458,29 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let padY = Self.pillPadY
             let maxPillWidth = Self.maxPillWidth(rowWidth: width)
             let maxTextWidth = max(1, maxPillWidth - padX * 2)
-            let naturalWidth = ceil(attributedText.boundingRect(
+            let folded = event?.expanded == false
+            let naturalWidth = folded ? 0 : ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
-            let textHeight = configureText(width: textWidth)
-            textView.selectedRange = selectedRange
+            let textHeight = folded ? 0 : configureText(width: textWidth)
+            textView.isHidden = folded || !hasText
+            textView.selectedRange = folded ? nil : selectedRange
             let attachmentsWidth = widestAttachment(in: maxTextWidth)
             // Hug the text as laid out, not the measured width with its slack, so both sides
             // get the same padding. Indented blocks (fenced code) fill the width they were given.
             let hugWidth = indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX))
-            let pillWidth = min(width, max(hugWidth, attachmentsWidth) + padX * 2)
-            let pillX = max(0, width - pillWidth)
+            var bodyWidth = max(hugWidth, attachmentsWidth)
+            var header: CGFloat = 0
+            if let event {
+                bodyWidth = layoutRelayHeader(event, theme: theme, inset: padX, bodyWidth: bodyWidth, limit: maxTextWidth)
+                header = 24
+            }
+            let pillWidth = min(width, bodyWidth + padX * 2)
+            let pillX = isRelay ? 0 : max(0, width - pillWidth)
             // Line spacing sits above the glyphs, so even padding reads a point low.
-            textView.frame = CGRect(x: pillX + padX, y: padY - 1, width: textWidth, height: textHeight)
-            promptHeight = textHeight + padY * 2
+            textView.frame = CGRect(x: pillX + padX, y: header + padY - 1, width: textWidth, height: textHeight)
+            promptHeight = header + textHeight + padY * 2
                 + placeAttachments(x: pillX + padX, below: padY + textHeight, width: maxTextWidth)
             accentBar.isHidden = true
             accentBar.frame = .zero
@@ -512,6 +534,42 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             contentMinX = columnX
             contentMaxX = columnX + textWidth
 
+        case .bar where lastIsReportLink:
+            let card = event!
+            promptHeight = ToolRowHeader.height
+            textView.isHidden = true
+            accentBar.isHidden = true
+            // The icon, the words and the highlight keep the edges of the sub-agent rows above.
+            let right = max(ToolRowHeader.textX, width - ToolRowHeader.trailingInset - ToolRowHeader.controlsWidth(count: 1))
+            surfaceRect = CGRect(
+                x: ToolRowHeader.hugMinX, y: 0, width: right - ToolRowHeader.hugMinX, height: promptHeight)
+            let typography = Typography.shared.snapshot
+            let font = ToolRowHeader.labelFont(typography)
+            // The button is the whole highlight, icon included; its title starts past the icon.
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.firstLineHeadIndent = ToolRowHeader.textX - surfaceRect.minX
+            paragraph.lineBreakMode = .byTruncatingTail
+            let label = NSMutableAttributedString(string: card.title, attributes: [
+                .font: font, .foregroundColor: ToolRowHeader.primaryColor(theme)])
+            let detail = [card.target, card.preview].filter { !$0.isEmpty }.joined(separator: " · ")
+            if !detail.isEmpty {
+                label.append(NSAttributedString(string: " · ", attributes: [
+                    .font: font, .foregroundColor: ToolRowHeader.separatorColor(theme)]))
+                label.append(NSAttributedString(string: detail, attributes: [
+                    .font: font, .foregroundColor: ToolRowHeader.secondaryColor(theme)]))
+            }
+            label.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: label.length))
+            eventIcon.isHidden = false
+            eventIcon.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+            eventIcon.contentTintColor = ToolRowHeader.secondaryColor(theme)
+            eventIcon.frame = ToolRowHeader.glyphFrame(headerHeight: promptHeight, typography: typography)
+            eventDisclosure.attributedTitle = label
+            eventDisclosure.image = nil
+            eventDisclosure.toolTip = "Open this sub-agent's thread"
+            eventDisclosure.setAccessibilityLabel("\(card.title), open thread")
+            eventDisclosure.frame = surfaceRect
+            contentMaxX = right
         case .bar where event != nil:
             let card = event!
             let header: CGFloat = 32
@@ -575,7 +633,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         CATransaction.commit()
 
         let totalHeight = layoutActionsAndBranchSwitcher(
-            style: style,
+            style: isRelay ? .leftWash : style,
             width: width,
             promptHeight: promptHeight,
             surfaceRect: surfaceRect,
@@ -586,6 +644,43 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         applyActionAppearance()
         updateTrackingAreas()
         return totalHeight
+    }
+
+    /// Keep the source link and the fold target separate even in a narrow split.
+    private func layoutRelayHeader(
+        _ card: TranscriptEventCard, theme: TranscriptTheme, inset: CGFloat, bodyWidth: CGFloat, limit: CGFloat
+    ) -> CGFloat {
+        let tint = theme.palette.color(.sideThread)
+        let linked = openEvent != nil
+        let label = linked ? "  \(card.title) ↗" : "  \(card.title)"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: tint]
+        let link = linked ? eventAction : eventDisclosure
+        link.attributedTitle = NSAttributedString(string: label, attributes: attrs)
+        link.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)
+        link.contentTintColor = tint
+        link.isHidden = false
+        let desired = ceil(link.fittingSize.width) + 6
+        let width = card.expanded ? min(limit, max(bodyWidth, desired + 28)) : limit
+        var start = inset
+        if linked {
+            eventAction.toolTip = card.action + (card.target.isEmpty ? "" : ": " + card.target)
+            eventAction.setAccessibilityLabel(card.title + ", " + card.action)
+            eventAction.frame = CGRect(x: inset, y: 8, width: max(1, min(desired, width - 24)), height: 26)
+            start = eventAction.frame.maxX
+            if card.expanded { eventDisclosure.alignment = .right }
+            eventDisclosure.image = nil
+            eventDisclosure.attributedTitle = NSAttributedString(string: "", attributes: attrs)
+        }
+        let arrow = card.expanded ? "  ⌄" : "  ▸  " + card.preview
+        let title = NSMutableAttributedString(attributedString: eventDisclosure.attributedTitle)
+        title.append(NSAttributedString(string: arrow, attributes: [
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: theme.secondaryForeground]))
+        eventDisclosure.attributedTitle = title
+        eventDisclosure.frame = CGRect(x: start, y: 8, width: max(1, inset + width - start), height: 26)
+        eventDisclosure.toolTip = (card.expanded ? "Collapse " : "Expand ") + card.title
+        eventDisclosure.setAccessibilityLabel(eventDisclosure.toolTip)
+        return width
     }
 
     private func layoutActionsAndBranchSwitcher(
@@ -721,6 +816,12 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                     let x = max(0, surfaceRect.maxX - pillWidth - 4)
                     actionBarView.frame = CGRect(x: x, y: 4, width: pillWidth, height: pillHeight)
                 }
+            case .leftWash where isRelay && surfaceRect.maxX + 6 + pillWidth > width:
+                needsOpaqueActionBackdrop = false
+                let compact = layoutActionButtons(insetY: 0)
+                actionBarView.frame = CGRect(x: max(0, surfaceRect.maxX - compact.width), y: promptHeight,
+                                             width: compact.width, height: compact.height)
+                return promptHeight + compact.height
             case .leftWash:
                 let outsideX = surfaceRect.maxX + 6
                 if outsideX + pillWidth <= width {
@@ -760,7 +861,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
         let showBar = isRowHovered || copyButton.isFlashingCopied || isMoreMenuOpen || hoveredButton != nil
         // At rest as quiet as an answer's actions; hidden where they would cover the prompt.
-        actionBarView.alphaValue = showBar ? 1.0 : needsOpaqueActionBackdrop ? 0.0 : Self.restingBarAlpha
+        actionBarView.alphaValue = showBar ? 1.0 : (isRelay || needsOpaqueActionBackdrop) ? 0.0 : Self.restingBarAlpha
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             if needsOpaqueActionBackdrop {
@@ -884,6 +985,10 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 surfaceLayer.cornerRadius = 0
                 surfaceLayer.borderWidth = 0
                 surfaceLayer.borderColor = nil
+            case .bar where lastIsReportLink:
+                surfaceLayer.backgroundColor = isRowHovered ? ToolRowHeader.hoverColor(theme).cgColor : nil
+                surfaceLayer.cornerRadius = ToolRowHeader.hugCornerRadius
+                surfaceLayer.borderWidth = 0
             case .bar:
                 if let eventTint {
                     accentBar.layer?.backgroundColor = eventTint.cgColor

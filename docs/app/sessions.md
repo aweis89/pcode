@@ -82,7 +82,7 @@ Sessions that you dismissed or marked done, or that you haven't used for a few d
 
 Ask two or three models the same thing and read each answer yourself, instead of trusting one of them to sum up the rest. It suits questions where a second opinion matters: a design choice, a stubborn bug, a review.
 
-In a new session, click **Compare** beside the project, pick another model, and send your message. Each model gets its own session, side by side. They answer independently, so no model is swayed by another's answer. To take a model out before you send, open **Compare** and pick it again.
+In a new session, click **+** right after the model's name, pick another model, and send your message. The button then shows how many you added, such as **+1**. Each model gets its own session, side by side. They answer independently, so no model is swayed by another's answer. To take a model out before you send, click the button again and pick that model.
 
 Each column has its own editor, so you can follow up with one model as usual. The bar above the columns acts on all of them:
 

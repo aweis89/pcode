@@ -224,6 +224,7 @@ struct DrawerSurface: View {
                             .offset(x: drawer.visible ? 0 : drawerWidth + 16)
                             .opacity(drawer.visible ? 1 : 0)
                             .allowsHitTesting(drawer.visible)
+                            .accessibilityHidden(!drawer.visible)
                             .transition(reduceMotion ? .identity : .move(edge: .trailing))
                             .zIndex(1)
                         }

@@ -36,6 +36,7 @@ from pcode.gateway import send_nowait, wait_for_session_id
 from pcode.host_protocol import HostEntry, host_dir, list_stopped
 from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.notifications import publish_traffic
+from pcode.prompt_source import linked_source
 from pcode.remote import HostError
 from pcode.rpc import RemoteError
 from pcode.session_paths import workspace_present
@@ -646,9 +647,11 @@ def setup(pcode) -> None:
         if is_self:
             assert guard is not None
             round_trip = guard.consume_self_round_trip()
+            prompt_source = linked_source("side", guard.thread)
+        else:
+            prompt_source = linked_source("conductor", my_session)
         env_note = _env_note(entry, own_workspace) if resumed else ""
 
-        prompt_source = "side" if is_self else "conductor"
         target_id = entry.session_id
 
         async def announce_send(*, wait_seconds: float = 0.5) -> None:

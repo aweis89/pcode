@@ -250,6 +250,7 @@ struct NativeActivityStrip: View {
                 ) {
                     session.toggleBtw()
                 }
+                .quickCornerBadge(.quick(.sideChat), in: interactive ? pane.commandWorkspace : nil, pane: pane)
                 .allowsHitTesting(interactive)
                 .layoutPriority(0.85)
             }
