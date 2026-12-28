@@ -88,19 +88,23 @@ struct CommitCI: Decodable, Equatable, Sendable {
     struct Entry: Equatable {
         let check: Check
         var ci: CommitCI?
+        /// Nothing is pushed, or not to GitHub: there was nobody to ask.
+        var hasNowhereToAsk = false
         let since: Date
         var attemptedAt: Date
 
         /// Checks take some seconds to appear after a push; after a while there are none.
         /// `prompted` when the user came back to the app.
         func wait(now: Date, isActive: Bool, prompted: Bool) -> TimeInterval {
-            if prompted { return 5 }
             let isFresh = now.timeIntervalSince(since) < 180
+            // Each asking starts pcode, so not for what has settled.
+            if hasNowhereToAsk { return isActive ? (prompted ? 30 : 300) : .infinity }
+            if prompted, ci?.finished == nil || ci?.state == .failed && ci?.isNews(now: now) == true { return 5 }
             // Behind another app it can still be in view: follow what is moving, and no more.
             guard isActive else { return ci?.state == .running || ci == nil && isFresh ? 60 : .infinity }
             return switch ci?.state {
             case .running: 20
-            case .failed: 60
+            case .failed: ci?.isNews(now: now) == true ? 60 : 600
             case .passed, .cancelled: 600
             case nil: isFresh ? 15 : 120
             }
@@ -110,7 +114,8 @@ struct CommitCI: Decodable, Equatable, Sendable {
     private let run: BranchPRs.Run
     private let trusted: @Sendable (String) -> Bool
     private var entries: [String: Entry] = [:]
-    private var asking = Set<Check>()
+    /// By session, so a slow answer about an older commit can't replace a newer one's.
+    private var asking = Set<String>()
 
     init(run: @escaping BranchPRs.Run = { NativeCommands.runPcode($0, directory: $1, timeout: 30) },
          trusted: @escaping @Sendable (String) -> Bool = { FolderTrust.shared.isTrusted($0) }) {
@@ -124,23 +129,25 @@ struct CommitCI: Decodable, Equatable, Sendable {
     }
 
     func refreshIfDue(_ check: Check, isActive: Bool = NSApp.isActive, prompted: Bool = false, now: Date = Date()) async {
-        guard trusted(check.project), !asking.contains(check) else { return }
+        guard trusted(check.project), !asking.contains(check.sessionID) else { return }
         let known = entry(for: check)
         if let known, now.timeIntervalSince(known.attemptedAt) < known.wait(now: now, isActive: isActive, prompted: prompted) {
             return
         }
-        asking.insert(check)
-        defer { asking.remove(check) }
-        let run = self.run
+        asking.insert(check.sessionID)
+        defer { asking.remove(check.sessionID) }
+        let run = self.run, started = Date()
         let result = await Task.detached(priority: .utility) {
             run(["--commit-ci", check.project, check.sessionID], check.project)
         }.value
         var entry = known ?? Entry(check: check, since: now, attemptedAt: now)
-        entry.attemptedAt = now
+        // From when it answered: one that took long isn't due again at once.
+        entry.attemptedAt = now + Date().timeIntervalSince(started)
         // A failure keeps the last answer.
         if result.status == 0 {
             entry.ci = result.output.split(separator: "\n").lazy
                 .compactMap { try? JSONDecoder().decode(CommitCI.self, from: Data($0.utf8)) }.first
+            entry.hasNowhereToAsk = entry.ci == nil && !result.output.contains(#"{"none":"#)
         }
         entries[check.sessionID] = entry
     }

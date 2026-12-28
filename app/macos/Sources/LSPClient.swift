@@ -245,13 +245,11 @@ actor LSPClient {
         var dataContinuation: AsyncStream<Data>.Continuation!
         let dataSequence = AsyncStream<Data> { dataContinuation = $0 }
         let dataSink = dataContinuation!
-        let gate = gate
-        gate.onClose { dataSink.finish() }
         stdout.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
-                gate.close()
+                dataSink.finish()
             } else {
                 dataSink.yield(chunk)
             }
@@ -270,12 +268,15 @@ actor LSPClient {
             }
         }
 
-        let box = process
+        let box = process, gate = gate
         let onExit = self.onExit
         let outgoing = outgoingContinuation
         let stdinHandle = stdin.fileHandleForWriting
         proc.terminationHandler = { finished in
-            gate.close()
+            dataSink.finish()
+            // The framing gives up on a server that prints anything else, such as why it is about
+            // to crash, and then never ends: its requests would wait out their time limits.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1) { gate.close() }
             // End our pump (resolving pending flushes) and release the stdin descriptor.
             outgoing.finish()
             try? stdinHandle.close()
@@ -294,9 +295,8 @@ actor LSPClient {
         )
 
         let writer = LSPPipeWriter(handle: stdin.fileHandleForWriting)
-        let channel = DataChannel(
-            writeHandler: { data in try await gate.write { try await writer.write(data) } }, dataSequence: dataSequence)
-        return JSONRPCServerConnection(dataChannel: channel)
+        let channel = DataChannel(writeHandler: { data in try await writer.write(data) }, dataSequence: dataSequence)
+        return JSONRPCServerConnection(dataChannel: gate.framed(channel), addMessageFraming: false)
     }
 
     // MARK: - Server → client
@@ -486,6 +486,21 @@ final class LSPChannelGate: @unchecked Sendable {
     private var held = 0
     private var isClosing = false
     private var finish: (@Sendable () -> Void)?
+
+    /// `channel` with LSP's message framing, its messages passed on until the gate closes: when
+    /// the framing ends with the output, all of which has been passed on by then.
+    func framed(_ channel: DataChannel) -> DataChannel {
+        let framed = channel.withMessageFraming()
+        let (messages, end) = AsyncStream<Data>.makeStream()
+        onClose { end.finish() }
+        Task {
+            for await message in framed.dataSequence { end.yield(message) }
+            close()
+        }
+        return DataChannel(
+            writeHandler: { data in try await self.write { try await framed.writeHandler(data) } },
+            dataSequence: messages)
+    }
 
     func onClose(_ finish: @escaping @Sendable () -> Void) {
         lock.withLock { self.finish = finish }

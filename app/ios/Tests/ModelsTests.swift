@@ -296,13 +296,21 @@ struct ModelsTests {
         #expect(LastSeen.text(then, now: then + 300).contains("5 min"))
     }
 
+    @Test func whyThereIsNoAnswerIsSaidInWords() {
+        #expect(NoAnswer.reason(for: URLError(.cannotConnectToHost)) == NoAnswer.notPcode)
+        #expect(NoAnswer.reason(for: URLError(.timedOut)) == NoAnswer.silent)
+        #expect(NoAnswer.reason(for: URLError(.dnsLookupFailed)).contains("Turn on Tailscale"))
+        #expect(NoAnswer.reason(for: URLError(.notConnectedToInternet)).contains("offline"))
+        #expect(NoAnswer.reason(for: URLError(.unknown)) == NoAnswer.other)
+    }
+
     @MainActor @Test func nothingIsGreenBeforeItAnswers() async throws {
         let suite = "test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         // For whichever reason: on a busy machine the refusal can come after the time limit.
         func isUnreachable(_ state: MachineState) -> Bool {
-            if case .unreachable = state { true } else { false }
+            state == .unreachable(NoAnswer.notPcode) || state == .unreachable(NoAnswer.silent)
         }
         let gateway = Gateway(machines: Machines(defaults: defaults))
         let gone = try #require(Server(address: "ws://127.0.0.1:9", token: "t"))

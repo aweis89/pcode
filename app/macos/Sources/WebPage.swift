@@ -12,11 +12,11 @@ enum WebPage {
     /// The window a page asks for, as a mockup of a phone or a dialog does:
     /// `<meta name="viewport" content="width=390, height=844">`. Both must be numbers.
     static func namedSize(in page: Data) -> CGSize? {
-        let head = String(decoding: page.prefix(headBytes), as: UTF8.self)
+        let head = String(decoding: page.prefix(headBytes), as: UTF8.self).replacing(/<!--.*?-->/.dotMatchesNewlines(), with: "")
         guard let tag = head.matches(of: /<meta\s[^>]*>/.ignoresCase()).map(\.output)
-            .first(where: { $0.contains(/name\s*=\s*["']?viewport\b/.ignoresCase()) }),
-            let width = tag.firstMatch(of: /[\s,;"'=]width\s*=\s*(\d{1,5})\b/.ignoresCase()).flatMap({ Double($0.1) }),
-            let height = tag.firstMatch(of: /[\s,;"'=]height\s*=\s*(\d{1,5})\b/.ignoresCase()).flatMap({ Double($0.1) }),
+            .first(where: { $0.contains(/\sname\s*=\s*["']?viewport["'\s\/>]/.ignoresCase()) }),
+            let width = tag.firstMatch(of: /[\s,;"'=]width\s*=\s*(\d{1,5})(?![\d.])/.ignoresCase()).flatMap({ Double($0.1) }),
+            let height = tag.firstMatch(of: /[\s,;"'=]height\s*=\s*(\d{1,5})(?![\d.])/.ignoresCase()).flatMap({ Double($0.1) }),
             sizes.contains(width), sizes.contains(height)
         else { return nil }
         return CGSize(width: width, height: height)

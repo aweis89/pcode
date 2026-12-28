@@ -1,6 +1,7 @@
 """What CI says of the commit a session's work was pushed in, for Pcode.app."""
 
 import json
+from pathlib import Path
 
 import pytest
 from test_worktree import commit, git
@@ -37,6 +38,15 @@ def test_a_check_run_again_replaces_its_earlier_run():
     said = commit_ci.verdict([run("test", number=9), run("test", "FAILURE", number=4)])
     assert said["state"] == "passed" and said["total"] == 1
     assert said["finishedAt"] == "2026-12-28T10:05:00Z"
+
+
+def test_a_failed_job_waiting_to_run_again_is_running():
+    waiting = run("test", number=4, done=False, status="QUEUED", startedAt=None)
+    for nodes in (
+        [run("test", "FAILURE", number=4), waiting],
+        [waiting, run("test", "FAILURE", number=4)],
+    ):
+        assert commit_ci.verdict(nodes)["state"] == "running"
 
 
 @pytest.mark.parametrize(
@@ -89,7 +99,21 @@ def test_nothing_that_is_not_pushed(pushed):
     assert commit_ci.candidates(_Checks(repo), record) == []
     # Unless it is out on its own branch.
     git(repo, "update-ref", "refs/remotes/origin/topic", mine)
-    assert commit_ci.candidates(_Checks(repo), record | {"landed": []}) == [mine]
+    assert commit_ci.candidates(_Checks(repo), record) == [mine]
+
+
+def test_newer_work_is_not_shown_ci_on_older_work(pushed):
+    repo, record, _ = pushed
+    commit(Path(record["root"]), "more")
+    more = git(record["root"], "rev-parse", "HEAD").strip()
+    grown = record | {"commits": [*record["commits"], more]}
+    assert commit_ci.candidates(_Checks(repo), grown) == []
+
+
+def test_a_record_that_does_not_know_its_base(pushed):
+    repo, record, _ = pushed
+    assert commit_ci.candidates(_Checks(repo), record | {"base": "", "branch": ""}) == []
+    assert commit_ci.candidates(_Checks(repo), {}) == []
 
 
 @pytest.fixture
@@ -130,6 +154,16 @@ def test_the_first_commit_with_checks_speaks_for_the_work(ask):
     code, said = status()
     assert code == 0 and said["sha"] == landing and said["state"] == "passed"
     assert said["url"] == f"https://github.com/Example/Project/commit/{landing}/checks"
+
+
+def test_the_newest_of_several_worktrees_speaks(ask, pushed):
+    status, ran, (mine, landing, _) = ask
+    repo, record, _ = pushed
+    first = git(repo, "rev-list", "--max-parents=0", "HEAD").split()[0]
+    older = record | {"commits": [first]}
+    file = session_root() / "s1" / "changes.json"
+    file.write_text(json.dumps({"version": 1, "worktrees": [older, record]}))
+    assert status() == (0, {"none": mine})
 
 
 def test_a_link_elsewhere_is_not_followed(ask):

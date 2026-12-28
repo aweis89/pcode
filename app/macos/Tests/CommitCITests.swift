@@ -59,14 +59,17 @@ import Testing
         let watch = WorkWatch()
         let passed = try Self.ci("passed")
         watch.showCI(passed, now: Self.now)
-        #expect(watch.showsCommitCI)
+        #expect(watch.ciLine == passed)
         // Old news by now, but the answer above it is being read.
         watch.showCI(passed, now: Self.now + 7200)
-        #expect(watch.showsCommitCI)
+        #expect(watch.ciLine == passed)
+        // Pushed again, and that has no checks yet: only the status knows of the new commit.
+        watch.showCI(nil, now: Self.now + 7200)
+        #expect(watch.ciLine == passed && watch.commitCI == nil)
         watch.showCI(passed, isRunning: true, now: Self.now + 7200)
-        #expect(!watch.showsCommitCI && watch.commitCI == passed)
+        #expect(watch.ciLine == nil && watch.commitCI == passed)
         watch.showCI(passed, now: Self.now + 7200)
-        #expect(!watch.showsCommitCI)
+        #expect(watch.ciLine == nil)
     }
 
     /// Whatever it says, or the answer above it would move.
@@ -104,12 +107,21 @@ import Testing
         await store.refreshIfDue(first, isActive: false, now: Self.now + 70)
         await store.refreshIfDue(first, isActive: false, now: Self.now + 9000)
         #expect(asked.times == 2 && store.entry(for: first)?.ci?.state == .passed)
+        // Coming back to the app asks again about what may have moved, not about a pass.
+        await store.refreshIfDue(first, isActive: true, prompted: true, now: Self.now + 80)
+        #expect(asked.times == 2)
         // Another commit: what is known isn't about it.
         let next = try check(commits: ["a", "b"])
         #expect(store.entry(for: next) == nil)
         asked.answer = ""
         await store.refreshIfDue(next, isActive: true, now: Self.now + 9001)
         #expect(asked.times == 3 && store.entry(for: next)?.ci == nil)
+        // Nothing pushed, so it is asked about seldom; pushed with no checks yet, soon.
+        await store.refreshIfDue(next, isActive: true, now: Self.now + 9100)
+        #expect(asked.times == 3)
+        asked.answer = "{\"none\": \"abc\"}"
+        await store.refreshIfDue(next, isActive: true, now: Self.now + 9400)
+        #expect(asked.times == 4 && store.entry(for: next)?.hasNowhereToAsk == false)
     }
 
     @Test func aFailedRequestKeepsTheLastAnswerAndAnUntrustedFolderIsNotAsked() async throws {

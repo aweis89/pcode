@@ -159,13 +159,11 @@ _FORMAT_INSTRUCTIONS = (
     # carry the answer back by hand.
     # Still mockups stay SVG: tried on three models, HTML ones looked no better, took up to four
     # times as long, and don't follow the reader's theme.
-    "Show an HTML page the same way, for what no block above can do, such as a clickable mockup, "
-    "3D, maps or other chart types: one self-contained file, with libraries only from jsDelivr, "
-    "unpkg, cdnjs, Tailwind's CDN or Google Fonts and no other network access. One shaped like a "
-    "small screen or dialog names its size: "
-    '`<meta name="viewport" content="width=390, height=844">`. '
+    "Show an HTML page the same way, for what no block above can do (a clickable mockup, 3D, "
+    "maps, other charts): one file, with no network but jsDelivr, unpkg, cdnjs, "
+    "Tailwind's CDN and Google Fonts. `width=390, height=844` in its viewport `<meta>` sizes it. "
     "Ask for decisions with `ask_user`, not a page. "
-    "Use tables for lookups, and a `> [!WARNING]` callout only for real danger. "
+    "Use tables for lookups, `> [!WARNING]` only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
     "Open the final reply with the outcome in a sentence or two that make sense "

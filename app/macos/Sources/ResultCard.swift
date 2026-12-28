@@ -947,7 +947,7 @@ struct PaneResultView: View {
         // Follow-ups belong to a finished turn: nothing is built under a running one.
         let results = scope == .followUps && pane.isTurnInFlight ? nil : results
         return VStack(alignment: .leading, spacing: 10) {
-            if scope == .followUps, !pane.isTurnInFlight, watch.showsCommitCI, let ci = watch.commitCI {
+            if scope == .followUps, !pane.isTurnInFlight, let ci = watch.ciLine {
                 CommitCIRow(ci: ci).environment(\.colorScheme, theme.isDark ? .dark : .light)
             }
             if let results, scope != .followUps || !results.followUps.isEmpty {

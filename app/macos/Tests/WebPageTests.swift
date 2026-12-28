@@ -157,6 +157,9 @@ import WebKit
         #expect(size("<meta name=\"viewport\" content=\"width=9, height=99999\">") == nil)
         #expect(size("<meta name=\"viewport\" content=\"max-width=390, min-height=844\">") == nil)
         #expect(size("<meta name=\"description\" content=\"width=390, height=844\">") == nil)
+        #expect(size("<meta name=\"viewport-x\" content=\"width=390, height=844\">") == nil)
+        #expect(size("<!-- <meta name=\"viewport\" content=\"width=390, height=844\"> --><p>a") == nil)
+        #expect(size("<meta name=\"viewport\" content=\"width=390.5, height=844\">") == nil)
 
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = try write("phone.html", "<meta name=viewport content='width=390, height=844'><body style='background:#f00'>")

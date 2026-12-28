@@ -254,9 +254,11 @@ final class WorkWatch: ObservableObject {
     @Published private(set) var created = CreatedPRs()
     @Published private(set) var createdPRs: [SessionResults.CreatedPR] = []
 
-    /// What CI says of the session's pushed work, and whether the line under the answer shows it.
+    /// What CI says of the session's pushed work.
     @Published private(set) var commitCI: CommitCI?
-    @Published private(set) var showsCommitCI = false
+    /// What the line under the answer says of it, if there is one.
+    @Published private(set) var ciLine: CommitCI?
+    private var ciSession: String?
 
     /// The one watcher doing the checks: the title bar and Peek can show the same pane.
     @Published private(set) var leader: UUID?
@@ -453,10 +455,15 @@ final class WorkWatch: ObservableObject {
     /// Follow CI during a turn too, so what it says is known when the answer lands and the line
     /// under it is there from the start.
     func followCommitCI(_ follow: CICheck, store: CommitCIs = .shared) async {
-        if follow.isRunning { showsCommitCI = false }
-        guard let check = follow.check else { return showCI(nil) }
+        if follow.isRunning { ciLine = nil }
+        if follow.check?.sessionID != ciSession {
+            ciSession = follow.check?.sessionID
+            (commitCI, ciLine) = (nil, nil)
+        }
+        guard let check = follow.check else { return }
+        // An answer about the commit before isn't about this one.
+        showCI(store.entry(for: check)?.ci, isRunning: follow.isRunning)
         while !Task.isCancelled {
-            showCI(store.entry(for: check)?.ci, isRunning: follow.isRunning)
             await store.refreshIfDue(check)
             guard !Task.isCancelled else { return }
             showCI(store.entry(for: check)?.ci, isRunning: follow.isRunning)
@@ -464,12 +471,13 @@ final class WorkWatch: ObservableObject {
         }
     }
 
-    /// Once there, the line stays until the next turn: one that left when its news got old
-    /// would move the answer being read.
+    /// Once there, the line stays until the next turn, saying the last thing known: one that left
+    /// when its news got old, or while a newer push has no checks yet, would move the answer
+    /// being read. It names its commit, so it stays true.
     func showCI(_ ci: CommitCI?, isRunning: Bool = false, now: Date = Date()) {
         if ci != commitCI { commitCI = ci }
-        let shows = ci != nil && !isRunning && (showsCommitCI || ci?.isNews(now: now) == true)
-        if shows != showsCommitCI { showsCommitCI = shows }
+        let line = isRunning ? nil : ciLine != nil || ci?.isNews(now: now) == true ? ci ?? ciLine : nil
+        if line != ciLine { ciLine = line }
     }
 
     struct PRCheck: Hashable {

@@ -123,7 +123,7 @@ struct DrawingCasesTests {
         #expect(await renderer.draw(good, pixels: size) != nil)
         renderer.secondsAllowed = 1.5
         let started = Date(), slow = Self.hostile.replacingOccurrences(of: "#g12", with: "#g8")
-        _ = await renderer.draw(Data(slow.utf8), pixels: size)
+        #expect(await renderer.draw(Data(slow.utf8), pixels: size) == nil)
         #expect(Date().timeIntervalSince(started) < 30)
         renderer.secondsAllowed = 90
         #expect(await renderer.draw(good, pixels: size) != nil)

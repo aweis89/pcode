@@ -100,11 +100,11 @@ class _Fence(_BlockCodeBlock):
         return fence
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        if self.lexer_name == "compare" and (sides := compare_block.parse(str(self.text))):
+        if self.lexer_name.lower() == "compare" and (sides := compare_block.parse(str(self.text))):
             yield from row_mark(MARK_BLOCK)
             yield compare_block.render(sides, hyperlinks=self.hyperlinks)
             return
-        block = {"chart": chart_block, "svg": drawing_block}.get(self.lexer_name)
+        block = {"chart": chart_block, "svg": drawing_block}.get(self.lexer_name.lower())
         figure = block.parse(str(self.text)) if block else None
         if figure is None:
             yield from super().__rich_console__(console, options)

@@ -46,39 +46,51 @@ fragment Checks on Commit {
 
 def candidates(checks: _Checks, tree: dict[str, Any]) -> list[str]:
     """The commits CI may have run on for this worktree's work, the likeliest first."""
-    commits, landed = tree.get("commits") or [], tree.get("landed") or []
-    remote = "refs/remotes/origin/"
-
-    def holds(ref: str, commit: str) -> bool:
-        return bool(checks.git("for-each-ref", "--contains", commit, "--format=%(refname)", ref))
-
-    # Work that is out on a branch of its own is newer than what has landed.
-    newest, branch = commits[-1] if commits else "", tree.get("branch") or ""
-    if newest and newest not in landed and branch and holds(remote + branch, newest):
-        return [checks.git("rev-parse", remote + branch)]
-    base = remote + str(tree.get("base") or "")
-    if not landed or not holds(base, landed[-1]):
+    commits = tree.get("commits") or []
+    if not commits:
         return []
-    forward = checks.git(
-        "rev-list", "--reverse", "--ancestry-path", "--first-parent", f"{landed[-1]}..{base}"
-    )
-    return [landed[-1], *forward.split()][:MAX_COMMITS]
+    # Asked of Git, not of the record: nobody writes that down when the user pushes later. And
+    # only of the newest: CI on earlier work says nothing of what the last answer was about.
+    newest = commits[-1]
+
+    def pushed(name: object) -> str:
+        ref = f"refs/remotes/origin/{name}"
+        held = checks.git("for-each-ref", "--contains", newest, "--format=%(refname)", ref)
+        return ref if name and ref in held.split() else ""
+
+    if base := pushed(tree.get("base")):
+        forward = checks.git(
+            "rev-list", "--reverse", "--ancestry-path", "--first-parent", f"{newest}..{base}"
+        )
+        return [newest, *forward.split()][:MAX_COMMITS]
+    if branch := pushed(tree.get("branch")):
+        return [checks.git("rev-parse", branch)]
+    return []
+
+
+def _made(checks: _Checks, tree: dict[str, Any]) -> int:
+    """When the worktree's newest commit was made, 0 for one that is gone."""
+    try:
+        return int(checks.git("log", "-1", "--format=%ct", tree["commits"][-1]))
+    except _Blocked, KeyError, IndexError, TypeError, ValueError:
+        return 0
 
 
 def _latest(nodes: list[dict[str, Any]]) -> list[dict[str, str]]:
     """Each check as it stands now: one that was run again replaces its earlier run."""
-    found: dict[tuple[str, str], tuple[tuple[int, str], dict[str, str]]] = {}
+    found: dict[tuple[str, str], tuple[tuple[int, bool, str], dict[str, str]]] = {}
     for node in nodes:
         if node["__typename"] == "CheckRun":
             run = (node.get("checkSuite") or {}).get("workflowRun") or {}
             workflow, name = (run.get("workflow") or {}).get("name") or "", str(node["name"])
-            order = (int(run.get("runNumber") or 0), str(node.get("startedAt") or ""))
             done = node["status"] == "COMPLETED"
+            # Failed jobs run again keep their run's number, and wait without a start time.
+            order = (int(run.get("runNumber") or 0), not done, str(node.get("startedAt") or ""))
             result = str(node.get("conclusion") or "") if done else "PENDING"
             url, ended = node.get("detailsUrl"), node.get("completedAt") if done else ""
         else:
             workflow, name = "", str(node["context"])
-            order = (0, str(node.get("createdAt") or ""))
+            order = (0, False, str(node.get("createdAt") or ""))
             result, url, ended = str(node["state"]), node.get("targetUrl"), node.get("createdAt")
         label = f"{workflow} / {name}" if workflow and workflow != name else name
         row = {"name": label, "result": result, "url": str(url or ""), "ended": str(ended or "")}
@@ -136,12 +148,14 @@ def commit_status(args: list[str]) -> int:
         origin = checks.github_origin(required=False)
         if not record or not origin:
             return 0
-        shas: list[str] = []
-        for tree in [record, *(record.get("worktrees") or [])]:
-            # Another repository's checks need that project's own trust and account.
-            if (main := tree.get("main")) and Path(main).exists() and project.samefile(main):
-                shas = shas or candidates(checks, tree)
-        shas = [sha for sha in shas if _SHA.fullmatch(sha)]
+        # Another repository's checks need that project's own trust and account.
+        trees = [
+            tree
+            for tree in [record, *(record.get("worktrees") or [])]
+            if (main := tree.get("main")) and Path(main).exists() and project.samefile(main)
+        ]
+        newest = max(reversed(trees), key=lambda tree: _made(checks, tree), default={})
+        shas = [sha for sha in candidates(checks, newest) if _SHA.fullmatch(sha)]
         if not shas:
             return 0
         login = _select_account(checks, project_policy(project))

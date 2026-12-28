@@ -313,6 +313,22 @@ struct LSPSettingsTests {
         await #expect(throws: LSPClientError.notRunning) { try await gate.request {} }
     }
 
+    /// A server that prints an error where messages belong ends the framing for good, without a
+    /// word to anyone. Its request fails when it exits, not after the time limit.
+    @Test func aServerThatPrintsAnErrorFailsItsRequestAsItExits() async throws {
+        let dir = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let server = try Self.writeExecutable("server", in: dir, script: "echo 'Traceback: no such module'; echo; read line; exit 1")
+        let client = LSPClient(
+            key: LSPServerKey(serverID: "chatty", root: dir.path),
+            launch: LSPLaunch(
+                executablePath: server, arguments: [], environment: ["PATH": "/usr/bin:/bin"], workingDirectory: dir.path),
+            onExit: { _, _ in })
+        let started = Date()
+        await #expect(throws: (any Error).self) { _ = try await client.start() }
+        #expect(Date().timeIntervalSince(started) < 30)
+    }
+
     /// One that has started keeps the connection's output open until it is written.
     @Test func theOutputEndsAfterRequestsOnTheirWay() async throws {
         let gate = LSPChannelGate(), ended = LSPCounter()
