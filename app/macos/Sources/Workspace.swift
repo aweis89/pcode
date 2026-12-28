@@ -2483,7 +2483,13 @@ final class Workspace: ObservableObject {
             if request.switchToFork {
                 select(pane)
             } else {
-                selectedPane?.composer.showToast("Forked in background — check the sidebar.")
+                let what = prompt.isEmpty
+                    ? "Forked in the background."
+                    : "Your prompt is running in a new fork."
+                selectedPane?.composer.showToast(what, action: .init(title: "Open Fork") { [weak self, weak pane] in
+                    guard let self, let pane, self.panes.contains(where: { $0 === pane }) else { return NSSound.beep() }
+                    self.select(pane)
+                })
             }
             createdPane = pane
         }

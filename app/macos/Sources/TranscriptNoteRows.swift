@@ -194,12 +194,13 @@ final class NoteRowView: NSView, TranscriptRowHosting {
 // MARK: - Turn Continuation Divider Row
 
 /// Lightweight inline marker separating a failed/interrupted attempt from a `/continue`
-/// or background resumption without repeating the user's prompt bubble.
+/// or background resumption without repeating the user's prompt bubble. Also marks where a
+/// fork's copied conversation ends (`ForkOrigin`).
 final class ContinuationRowView: NSView, TranscriptRowHosting {
     static let fontScale: CGFloat = 0.82
     static let estimatedHeight: CGFloat = 22
 
-    let itemKind: TranscriptItem.Kind = .continuation
+    let itemKind: TranscriptItem.Kind
     let textView = TextKit2BlockView()
     private let iconView = NSImageView()
     private let ruleLayer = CALayer()
@@ -209,8 +210,9 @@ final class ContinuationRowView: NSView, TranscriptRowHosting {
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
     override var isFlipped: Bool { true }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(kind: TranscriptItem.Kind = .continuation) {
+        itemKind = kind
+        super.init(frame: .zero)
         wantsLayer = true
         layer?.addSublayer(ruleLayer)
         iconView.imageScaling = .scaleProportionallyDown
@@ -232,13 +234,35 @@ final class ContinuationRowView: NSView, TranscriptRowHosting {
         typography: TypographySnapshot,
         theme: TranscriptTheme
     ) -> NSAttributedString {
+        attributedText(kind.label, typography: typography, theme: theme)
+    }
+
+    static func attributedText(
+        for mark: ForkOrigin,
+        typography: TypographySnapshot,
+        theme: TranscriptTheme
+    ) -> NSAttributedString {
+        let text = NSMutableAttributedString(
+            attributedString: attributedText(mark.label, typography: typography, theme: theme))
+        if let url = mark.sourceURL {
+            text.addAttributes([.link: url, .foregroundColor: theme.linkColor], range: NSRange(
+                location: (ForkOrigin.lead as NSString).length, length: (mark.sourceName as NSString).length))
+        }
+        return text
+    }
+
+    private static func attributedText(
+        _ label: String,
+        typography: TypographySnapshot,
+        theme: TranscriptTheme
+    ) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         let lineHeight = typography.lineHeight(scale: Self.fontScale)
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
         paragraph.lineBreakMode = .byWordWrapping
         return NSAttributedString(
-            string: kind.label,
+            string: label,
             attributes: [
                 .font: typography.proseNSFont(scale: Self.fontScale, weight: .medium),
                 .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
@@ -262,7 +286,7 @@ final class ContinuationRowView: NSView, TranscriptRowHosting {
             lastIconPointSize = symbolSize
             let config = NSImage.SymbolConfiguration(pointSize: symbolSize, weight: .medium)
             iconView.image = NSImage(
-                systemSymbolName: "arrow.clockwise",
+                systemSymbolName: itemKind == .fork ? ForkTree.symbol : "arrow.clockwise",
                 accessibilityDescription: nil)?
                 .withSymbolConfiguration(config)
         }
