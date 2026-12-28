@@ -215,7 +215,7 @@ private struct WorkspaceShortcutKeys: View {
         .showSessions, .splitSessions,
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
-        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .reviewChanges,
+        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .openFork, .reviewChanges,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .inspectorApps, .toggleLiveBrowser, .conversationTree,
         .previousAgent, .nextAgent, .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,

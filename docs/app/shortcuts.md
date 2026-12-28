@@ -156,6 +156,7 @@ first use of the gesture.
 | `⇧⌘O` | Search sessions by title and content in **This Space**, **All Spaces**, or a single project |
 | `⇧⌘B` | Fork the current session from any turn |
 | `⌃⌘B` | Show the current session's [fork family](sessions.md#forking-sessions-into-git-worktrees) |
+| `⌃⌘O` | Open the fork that `/fork PROMPT` started in the background, while its line is above the editor |
 | `⌘O` | Open the current session's folder in your external editor |
 | `⌥`-hover | Open a **Peek** card on a sidebar row immediately (`Esc` closes it) |
 | `↑` / `↓` in session search | Move through the results and **Peek** at each match beside the list |
