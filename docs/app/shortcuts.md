@@ -63,7 +63,8 @@ model, attachments, the microphone, sub-agents, **Side**, the shell drawer, a ba
 Tap `⌃` and press `f`, and everything a click would act on in the window gets a letter.
 Press the letter to click it. In a shell and on the Board, where `f` searches, it is `⇧F`.
 
-- **In the conversation:** folded work, tool calls, diffs, links, file references and pictures.
+- **In the conversation:** folded work, tool calls, diffs, links, file references,
+  questions in answers and pictures.
   These come first, so they have the shortest labels.
 - **Everywhere else:** buttons, menus, switches, tabs, fields and rows, in the title bar, the
   sidebar, the side panel, the editor and the Board.

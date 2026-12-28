@@ -185,6 +185,8 @@ For formatted copies, use the answer copy button (raw Markdown), **Copy** on blo
 
 Select text with the mouse and click **Add to Message**, or right-click the selection. The passage appears above the editor for you to answer, correct or ask about, and your next message takes it along with a note of where it came from ("your reply to …"). In the conversation it shows as a quote with what you wrote. Quote as many passages as you like, and click **×** to drop one. Quotes are part of your message, so the agent still knows which passage you meant after the conversation is compacted. Up to 4,000 characters of quotes go with a message; longer ones are shortened in the middle.
 
+When the agent asks you something in its answer, click the question to quote it. Questions look like the rest of the text until you point at one, which highlights it. With several in one answer, click each one you want to reply to. Dragging and double-clicking still select text.
+
 Quotes go with messages and `/btw` questions. Other commands and `!` shell lines leave them above the editor for the next message.
 
 ## Edit a prompt

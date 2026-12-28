@@ -384,6 +384,20 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     /// Where `markedTerms` are in the current text, once drawn.
     private var markedRanges: [NSRange]?
 
+    /// The questions in the current text, once asked for.
+    private var foundQuestions: [NSRange]?
+    var questionRanges: [NSRange] {
+        if let foundQuestions { return foundQuestions }
+        let ranges = textContentStorage.attributedString.map(AnswerQuestions.ranges(in:)) ?? []
+        foundQuestions = ranges
+        return ranges
+    }
+    /// The question under the pointer, drawn on `highlightColor`.
+    var hoveredQuestion: NSRange? {
+        didSet { if hoveredQuestion != oldValue { needsDisplay = true } }
+    }
+    var highlightColor: NSColor = .clear
+
     /// Which of the text's reference markers name something real, and so get an underline.
     var confirmedReferences: Set<URL> {
         get { (textLayoutManager as? TextLayoutManager)?.confirmedReferences ?? [] }
@@ -432,6 +446,8 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         let widthChanged = abs(lastLayoutWidth - clampedWidth) > 0.25
 
         if textChanged {
+            foundQuestions = nil
+            hoveredQuestion = nil
             let immutableCopy = (attributedText.copy() as? NSAttributedString) ?? attributedText
             let storage: NSTextStorage
             if let existing = textContentStorage.textStorage {
@@ -692,13 +708,20 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         configure(attributedText: attributedText, width: width)
     }
 
-    private func fill(_ range: NSRange, color: NSColor, in context: CGContext, dirtyRect: NSRect) {
+    private func fill(
+        _ range: NSRange, color: NSColor, type: NSTextLayoutManager.SegmentType = .selection,
+        in context: CGContext, dirtyRect: NSRect
+    ) {
         guard let textRange = textRange(fromUTF16: range) else { return }
-        context.setFillColor(color.cgColor)
-        textLayoutManager.enumerateTextSegments(in: textRange, type: .selection, options: []) { _, segment, _, _ in
-            if segment.intersects(dirtyRect) { context.fill(segment) }
+        // One shape: standard segments can repeat a line, which would show in a see-through colour.
+        let shape = CGMutablePath()
+        textLayoutManager.enumerateTextSegments(in: textRange, type: type, options: []) { _, segment, _, _ in
+            if segment.intersects(dirtyRect) { shape.addRect(segment) }
             return true
         }
+        context.setFillColor(color.cgColor)
+        context.addPath(shape)
+        context.fillPath()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -713,6 +736,9 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
             for range in ranges {
                 fill(range, color: SearchTerms.markColor, in: context, dirtyRect: dirtyRect)
             }
+        }
+        if let hoveredQuestion {
+            fill(hoveredQuestion, color: highlightColor, type: .standard, in: context, dirtyRect: dirtyRect)
         }
         if let range = selectedRange, range.length > 0 {
             fill(range, color: .selectedTextBackgroundColor, in: context, dirtyRect: dirtyRect)
@@ -905,6 +931,15 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     /// Return an allowed link URL (`http`, `https`, or local `file`) strictly under `point`,
     /// ignoring margins and trailing whitespace.
     func linkURL(at point: CGPoint) -> URL? {
+        guard let offset = characterIndex(under: point),
+              let raw = textContentStorage.attributedString?.attribute(.link, at: offset, effectiveRange: nil),
+              let url = raw as? URL ?? (raw as? String).flatMap(URL.init(string:))
+        else { return nil }
+        return ReferenceLink.resolvedLinkURL(url, in: self)
+    }
+
+    /// The UTF-16 index of the character strictly under `point`, or nil off the text.
+    func characterIndex(under point: CGPoint) -> Int? {
         guard bounds.contains(point),
               let attr = textContentStorage.attributedString,
               attr.length > 0
@@ -928,18 +963,7 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
             let idx = line.characterIndex(for: ptInLine)
             guard NSLocationInRange(idx, line.characterRange) else { return nil }
             let offset = baseOffset + idx
-            guard offset >= 0, offset < attr.length else { return nil }
-            let raw = attr.attribute(.link, at: offset, effectiveRange: nil)
-            let url: URL?
-            if let u = raw as? URL {
-                url = u
-            } else if let s = raw as? String {
-                url = URL(string: s)
-            } else {
-                url = nil
-            }
-            guard let url else { return nil }
-            return ReferenceLink.resolvedLinkURL(url, in: self)
+            return offset >= 0 && offset < attr.length ? offset : nil
         }
         return nil
     }
