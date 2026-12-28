@@ -286,6 +286,8 @@ struct SettingsView: View {
                 SettingsSearchField(query: $searchQuery, move: moveSelection, submit: openSelection)
                 Toggle(isOn: $showsChanges) {
                     Image(systemName: "line.3.horizontal.decrease")
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
                 .toggleStyle(.button)
                 .buttonStyle(.borderless)

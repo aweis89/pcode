@@ -62,7 +62,7 @@ struct SettingsChangesTests {
             "transcript.groupTools#Group tool calls": "On → Off",
             "transcript.pace#Streaming pace": "Typed → Off",
             "editor.keyBindings#Key bindings": "Emacs → Vi",
-            "editor.composerStyle#Style": "Classic → Pill",
+            "editor.composerStyle#Composer style": "Classic → Pill",
             "editor.leader#Leader key": "Off → Space",
             "editor.escape#Leave insert mode": "Escape → Escape or jj",
             "speech.cleanup#Fix names and filler words": "On → Off",

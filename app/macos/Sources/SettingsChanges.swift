@@ -231,7 +231,7 @@ enum SettingsChanges {
         }
         list.add("editor.keyBindings", keys(now), default: keys(base))
         let style = saved.defaults.string(forKey: ComposerStyle.key).flatMap(ComposerStyle.init) ?? .classic
-        list.add("editor.composerStyle", style.label, default: ComposerStyle.classic.label)
+        list.add("editor.composerStyle", style.label, default: ComposerStyle.classic.label, title: "Composer style")
         let placement = saved.defaults.string(forKey: ModelPlacement.key).flatMap(ModelPlacement.init) ?? .aboveEditor
         list.add("editor.modelPlacement", placement.label, default: ModelPlacement.aboveEditor.label)
         list.add("editor.leader", leader(now), default: leader(base))
