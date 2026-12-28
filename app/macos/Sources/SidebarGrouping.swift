@@ -517,11 +517,9 @@ enum SidebarGrouping {
             workStatus: candidate.workStatus, isUnread: candidate.isUnread, inProject: inProject
         )
         var position = sticky?.key == candidate.key ? sticky?.promoting(to: live) : live
-        // Status has a tray for what is running now. The open session leaves it as its turn ends
-        // and waits with the unread replies, read or not, until another is selected.
-        if !inProject, position?.reason == .running, live?.reason != .running {
-            position = .init(key: candidate.key, reason: .unread, arrivedAt: candidate.finishedAt ?? candidate.recencyDate)
-        }
+        // Status keeps the open session's place only while it had asked for something. A reply
+        // goes to Read once read, open or not, so that is where to find it after leaving.
+        if !inProject, let reason = position?.reason, reason == .unread || reason == .running { position = live }
         return position.map { Attention(reason: $0.reason, date: $0.arrivedAt, offset: offset) }
     }
 

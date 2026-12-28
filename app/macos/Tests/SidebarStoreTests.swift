@@ -181,8 +181,8 @@ struct SidebarStoreTests {
         #expect(workspace.selected == pane.id)
     }
 
-    /// An opened reply stays in Unread once read, and is seen leaving for Read on the next selection.
-    @Test func leavingAReadReplyShowsItMovingToRead() throws {
+    /// An opened reply stays in Unread until it is read, then is seen leaving for Read while still open.
+    @Test func readingAnOpenReplyShowsItMovingToRead() throws {
         let fixture = try Fixture(mode: .status)
         defer { fixture.tearDown() }
         let (workspace, list) = (fixture.workspace, fixture.list)
@@ -198,16 +198,27 @@ struct SidebarStoreTests {
 
         list.willSelect(pane)
         workspace.selected = pane.id
-        pane.unseen = false
-        readState.forgetUnread(id)
         move.sync(list.flatSections())
         #expect(list.flatSections().first { $0.kind == .unread }?.entries.map(\.row.sessionID) == [id])
         #expect(move.arrivals == 0)
 
+        pane.unseen = false
+        readState.forgetUnread(id)
+        move.sync(list.flatSections())
+        let key = Unread.key(sessionID: id, paneID: pane.id)
+        #expect(move.key == key)
+        #expect(move.arrivals == 1)
+        func folded() -> String? {
+            let read = list.flatSections().first { $0.kind == .read }?.entries ?? []
+            return move.foldedRow(of: read, open: list.selectedRowKey)?.row.key
+        }
+        #expect(folded() == key)
+
+        // Left, it is still where it was.
+        move.note(key)
         list.willSelect(other)
         workspace.selected = other.id
         move.sync(list.flatSections())
-        #expect(move.key == Unread.key(sessionID: id, paneID: pane.id))
         #expect(move.arrivals == 1)
     }
 

@@ -148,6 +148,9 @@ final class SidebarStore: ObservableObject {
         nothingUnreadSignal += 1
     }
 
+    /// The rows as an unread one was selected in Status, which moves it away once read.
+    private(set) var orderWhenSelected: [String] = []
+
     /// `pane` is about to be selected: keep its row where it was clicked.
     func willSelect(_ pane: SessionPane) {
         if let leaving = selectedRowKey { readMove.note(leaving) }
@@ -156,6 +159,8 @@ final class SidebarStore: ObservableObject {
                 afterSelecting: Unread.key(sessionID: pane.sessionID, paneID: pane.id),
                 shown: unreadFilterRows.map(\.row.key))
         }
+        let row = SidebarRow.pane(pane)
+        orderWhenSelected = groupMode == .status && rowFacts().isUnread(row) ? rows.map(\.key) : []
         holdPosition(of: pane)
         pruneExpandedActiveForkParents()
     }

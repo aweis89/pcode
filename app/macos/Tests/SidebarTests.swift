@@ -1560,7 +1560,7 @@ struct SidebarTests {
         #expect(!SidebarRowLayout.showsUnreadDot(activity: .idle, unread: true, runningCommands: 1))
     }
 
-    @Test func selectedUnreadKeepsQueueOrderUntilDeselectionInBothStatusViews() {
+    @Test func anOpenReplyMovesToReadInStatusAndKeepsItsPlaceInProjects() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
         let t3 = Date(timeIntervalSince1970: 300)
@@ -1581,7 +1581,7 @@ struct SidebarTests {
         let flat = SidebarGrouping.flatSections(rows, sticky: sticky)
         #expect(flat.map(\.kind) == [.unread, .read])
         #expect(flat.map(\.liveCount) == [2, 2])
-        #expect(flat.first?.ids == ["late", "mid", "early"])
+        #expect(flat.map(\.ids) == [["late", "early"], ["mid", "idle"]])
         #expect(SidebarGrouping.sections(rows, sticky: sticky) == [
             .init(kind: .needsYou, ids: ["late", "mid", "early"]),
             .init(kind: .inactive, ids: ["idle"]),
@@ -2496,11 +2496,11 @@ extension SidebarTests {
                 makeGroupCandidate("early", activity: .running, runningSince: start.addingTimeInterval(-10)),
             ]
             let flat = SidebarGrouping.flatSections(rows, sticky: sticky)
-            // Status moves it out of the Running tray, to wait with the unread replies.
-            #expect(flat == [
-                .init(kind: .unread, ids: ["mid"], countAdjustment: unread ? 0 : -1),
-                .init(kind: .running, ids: ["early", "late"]),
-            ])
+            // Status moves it out of the Running tray, to wait with the unread replies or, seen
+            // as it came in, straight to Read.
+            let mid = SidebarGrouping.FlatSection(kind: unread ? .unread : .read, ids: ["mid"])
+            let running = SidebarGrouping.FlatSection(kind: .running, ids: ["early", "late"])
+            #expect(flat == (unread ? [mid, running] : [running, mid]))
             #expect(SidebarGrouping.sections(rows, sticky: sticky) == [
                 .init(kind: .running, ids: ["early", "mid", "late"]),
             ])
@@ -2520,7 +2520,8 @@ extension SidebarTests {
         #expect(section(pinned: false, unread: true) == .unread)
         #expect(section(pinned: true, unread: true) == .pinned)
         #expect(section(pinned: true, unread: false) == .pinned)
-        #expect(section(pinned: false, unread: false) == .unread)
+        // Read while open: it goes where it will be found later.
+        #expect(section(pinned: false, unread: false) == .read)
     }
 
     @Test func readingOldReplyReturnsItToItsConversationDate() {

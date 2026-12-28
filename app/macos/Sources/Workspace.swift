@@ -3850,7 +3850,9 @@ final class Workspace: ObservableObject {
         let rows = sidebarList.unreadFilterOn ? sidebarList.unreadFilterRows.map(\.row) : sidebarList.rows
         let unread = Set(rows.filter(isUnread).map(\.key))
         guard let key = Unread.neighbour(
-            in: rows.map(\.key), unread: unread, current: sidebarList.selectedRowKey, forward: forward),
+            in: Unread.order(
+                rows.map(\.key), placing: sidebarList.selectedRowKey, asIn: sidebarList.orderWhenSelected),
+            unread: unread, current: sidebarList.selectedRowKey, forward: forward),
             let row = rows.first(where: { $0.key == key })
         else {
             sidebarList.signalNothingUnread()
