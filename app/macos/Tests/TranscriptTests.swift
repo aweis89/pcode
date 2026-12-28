@@ -1190,12 +1190,26 @@ struct TranscriptTests {
         ], pinToBottom: false)
         scrollView.layoutSubtreeIfNeeded()
 
-        // Tables that fit the prose measure stay on it, wrapping their cells if need be;
-        // crowded tables grow up to their unwrapped natural width, clamped to the wide measure.
+        // At rest, every table shares the prose column's clean vertical edges.
         #expect(doc.rowSpan(at: 0).width == column.proseWidth)
         #expect(doc.rowSpan(at: 1).width == column.proseWidth)
-        #expect(doc.rowSpan(at: 2).width == column.wideWidth)
+        #expect(doc.rowSpan(at: 2).width == column.proseWidth)
         #expect(Set((0..<4).map { doc.rowSpan(at: $0).x }).count == 1)
+
+        // Small tables have no expand button; wrapping/crowded tables offer inline expansion.
+        let tableViews = doc.subviews.compactMap { $0 as? TableBlockView }
+            .sorted { $0.frame.minY < $1.frame.minY }
+        try #require(tableViews.count == 3)
+        #expect(tableViews[0].expandButton.isHidden)
+        #expect(!tableViews[2].expandButton.isHidden)
+
+        // Clicking Expand widens the crowded table centered up to `wideWidth`, and clicking again restores proseWidth.
+        tableViews[2].expandButton.performClick(nil)
+        #expect(doc.rowSpan(at: 2).width == column.wideWidth)
+        #expect(doc.rowSpan(at: 2).x == column.centeredMinX(forWidth: column.wideWidth))
+        tableViews[2].expandButton.performClick(nil)
+        #expect(doc.rowSpan(at: 2).width == column.proseWidth)
+        #expect(doc.rowSpan(at: 2).x == column.originX)
 
         // A medium-wide table that overflows prose but fits unwrapped inside `wideWidth`
         // hugs its natural width instead of stretching all the way to `wideWidth`.
@@ -1212,14 +1226,11 @@ struct TranscriptTests {
         #expect(preferred < column.wideWidth)
         #expect(preferred == mediumMetrics.naturalRowWidth)
 
-        // A small table hugs its content; a wrapping one fills its row to the edge.
-        let grids = doc.subviews.compactMap { $0 as? TableBlockView }
-            .sorted { $0.frame.minY < $1.frame.minY }
-            .map { $0.scrollView.documentView?.frame.width ?? 0 }
-        try #require(grids.count == 3)
+        // A small table hugs its content inside the prose column.
+        let grids = tableViews.map { $0.scrollView.documentView?.frame.width ?? 0 }
         #expect(grids[0] < column.proseWidth / 2)
-        #expect(grids[1] == column.proseWidth)
-        #expect(grids[2] >= column.wideWidth)
+        #expect(grids[1] <= column.proseWidth)
+        #expect(grids[2] >= column.proseWidth)
     }
 
     @Test func unalignedNumericTableColumnsAlignRight() {
@@ -3660,7 +3671,7 @@ struct TranscriptTests {
         #expect(narrowCol.proseWidth == 500 - TranscriptDocumentView.horizontalPadding * 2)
     }
 
-    @Test @MainActor func proseAndCodeRowsShareLeftEdgeAndRelayoutOnFontAndResize() {
+    @Test @MainActor func proseAndCodeRowsShareLeftEdgeAndRelayoutOnFontAndResize() throws {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let small = TypographySnapshot(style: .sansAndMono, size: 12, weight: .regular, codeFamilyAvailable: false)
         let large = TypographySnapshot(style: .sansAndMono, size: 18, weight: .regular, codeFamilyAvailable: false)
@@ -3687,12 +3698,19 @@ struct TranscriptTests {
             return
         }
         let smallColumn = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        // At rest prose and code share both edges; expanding inline widens code centered to wideWidth.
         #expect(before.prose.minX == before.code.minX)
-        #expect(before.code.width > before.prose.width)
-        #expect(before.code.width == smallColumn.wideWidth)
         #expect(before.prose.width == smallColumn.proseWidth)
-        #expect(doc.rowSpan(at: 0).width == before.prose.width)
-        #expect(doc.rowSpan(at: 1).width == before.code.width)
+        #expect(before.code.width == smallColumn.proseWidth)
+        let codeView = try #require(doc.subviews.first(where: { $0 is CodeBlockView }) as? CodeBlockView)
+        #expect(!codeView.expandButton.isHidden)
+        codeView.expandButton.performClick(nil)
+        guard let expanded = frames() else {
+            Issue.record("Expected rows after inline expand")
+            return
+        }
+        #expect(expanded.code.width == smallColumn.wideWidth)
+        #expect(expanded.code.minX == smallColumn.centeredMinX(forWidth: smallColumn.wideWidth))
 
         doc.updateAppearance(typography: large, theme: theme)
         scrollView.layoutSubtreeIfNeeded()
@@ -3700,9 +3718,10 @@ struct TranscriptTests {
             Issue.record("Expected rows after font change")
             return
         }
+        let largeColumn = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
         #expect(grown.prose.width > before.prose.width)
-        #expect(grown.code.width > before.code.width)
-        #expect(grown.prose.minX == grown.code.minX)
+        #expect(grown.code.width > expanded.code.width)
+        #expect(grown.code.minX == largeColumn.centeredMinX(forWidth: largeColumn.wideWidth))
 
         // Narrow window: everything clamps to the usable width.
         scrollView.frame = CGRect(x: 0, y: 0, width: 600, height: 900)
@@ -3757,43 +3776,41 @@ struct TranscriptTests {
 
         let midWidth = CodeBlockView.naturalWidth(code: mid, typography: typography)
         #expect(midWidth > column.proseWidth && midWidth < column.wideWidth)
-        #expect(doc.rowSpan(at: 0).width == column.proseWidth)
-        #expect(doc.rowSpan(at: 1).width == midWidth)
-        #expect(doc.rowSpan(at: 2).width == column.wideWidth)
-        // Chunks of one code block share the widest chunk's width.
-        #expect(doc.rowSpan(at: 3).width == midWidth)
-        #expect(doc.rowSpan(at: 4).width == midWidth)
-        // Tool cards stay on the prose measure even with long output; they start a
-        // little left so their chevron sits on the prose's edge, and end where the column ends.
+        // At rest, every top-level code block, table, and tool card aligns to the prose column.
+        for i in [0, 1, 2, 3, 4, 6] {
+            #expect(doc.rowSpan(at: i).width == column.proseWidth)
+            #expect(doc.rowSpan(at: i).x == column.originX)
+        }
+        // Tool cards stay on the prose measure; they start a little left so their chevron
+        // sits on the prose's edge, and end where the column ends.
         let hang = ToolRowHeader.hang
         #expect(doc.rowSpan(at: 5).width == column.proseWidth + hang)
         #expect(doc.rowSpan(at: 5).x == doc.rowSpan(at: 0).x - hang)
-        #expect(doc.rowSpan(at: 6).width == column.proseWidth)
-        #expect(Set([0, 1, 2, 3, 4, 6].map { doc.rowSpan(at: $0).x }).count == 1)
-        #expect(doc.rowSpan(at: 0).x == floor((doc.bounds.width - column.proseWidth) * 0.5))
 
-        // Medium window: prose stays centered; a full-width code row slides left to fit,
-        // while a nested one keeps the column's edge and is capped at the right padding.
-        doc.setItems([
-            code("prose-width", "let x = 1"),
-            code("long", long),
-            TranscriptItem(id: "nested", payload: .codeBlock(language: nil, code: long, fullCopyCode: long, showHeader: false, groupID: nil), spacingAfter: 10, depth: 1),
-        ], pinToBottom: true)
-        // Usable width between `wideWidth` (so it isn't clamped) and `2 * wide - prose`
-        // (past which the centered prose column leaves room for a wide row on its right).
-        let usable = column.wideWidth + floor((column.wideWidth - column.proseWidth) * 0.5)
-        scrollView.frame = CGRect(x: 0, y: 0, width: usable + TranscriptDocumentView.horizontalPadding * 2, height: 900)
+        // Expanding overflowing code rows inline centers them at their fitted width;
+        // chunks sharing a codeBlockGroupID expand together as one block.
+        doc.toggleRowWidth(for: "mid")
+        doc.toggleRowWidth(for: "long")
+        doc.toggleRowWidth(for: "chunk1")
+        #expect(doc.rowSpan(at: 0).width == column.proseWidth)
+        #expect(doc.rowSpan(at: 1).width == midWidth)
+        #expect(doc.rowSpan(at: 1).x == column.centeredMinX(forWidth: midWidth))
+        #expect(doc.rowSpan(at: 2).width == column.wideWidth)
+        #expect(doc.rowSpan(at: 2).x == column.centeredMinX(forWidth: column.wideWidth))
+        #expect(doc.rowSpan(at: 3).width == midWidth)
+        #expect(doc.rowSpan(at: 4).width == midWidth)
+
+        // Nested code rows stay inside their indented prose column and never offer inline width expand.
+        let nestedItem = TranscriptItem(
+            id: "nested",
+            payload: .codeBlock(language: nil, code: long, fullCopyCode: long, showHeader: true, groupID: nil),
+            spacingAfter: 10, depth: 1)
+        doc.setItems([code("prose-width", "let x = 1"), code("long", long), nestedItem], pinToBottom: true)
         scrollView.layoutSubtreeIfNeeded()
-        let medium = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
-        #expect(medium.originX > TranscriptDocumentView.horizontalPadding)
-        #expect(doc.rowSpan(at: 0).x == medium.originX)
-        let wide = doc.rowSpan(at: 1)
-        #expect(wide.width == medium.wideWidth)
-        #expect(wide.x < medium.originX)
-        #expect(wide.x + wide.width == medium.maxX)
+        #expect(!doc.canExpandRowWidth(for: nestedItem, column: column))
         let nested = doc.rowSpan(at: 2)
-        #expect(nested.x == medium.originX + 16)
-        #expect(nested.x + nested.width == medium.maxX)
+        #expect(nested.x == column.originX + 16)
+        #expect(nested.width == column.proseWidth - 16)
     }
 
     @Test @MainActor func stackedSettledToolsCollapseGapsAndRestoreOnExpand() {

@@ -215,7 +215,7 @@ extension TranscriptTests {
                                      turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
         // Room for the drawer beside the conversation; without it nothing moves.
         for spare: CGFloat in [700, 480] {
-            let width = TranscriptDocumentView.maxBreakoutWidth(for: typography) + spare
+            let width = TranscriptDocumentView.readingMeasures(for: typography).prose + spare
             let placement = PeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
                                                          canSplit: true, canCover: true, typography: typography)
             let reserved = placement.leadingReserve
@@ -880,6 +880,7 @@ extension TranscriptTests {
         ], pinToBottom: true)
         let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
         func x() throws -> CGFloat { try doc.rowSpan(at: #require(doc.indexOfItem(id: "edit"))).x }
+        doc.toggleRowWidth(for: "edit")
         #expect(try x() < column.originX - ToolRowHeader.hang)
         Self.goLive(doc)
         #expect(doc.liveHeadingID == LiveHeading.rowID)
@@ -2699,7 +2700,7 @@ extension TranscriptTests {
         let typography = Typography.shared.snapshot
         let target = PeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
                                 turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
-        let width = TranscriptDocumentView.maxBreakoutWidth(for: typography) + 700
+        let width = TranscriptDocumentView.readingMeasures(for: typography).prose + 700
         let placement = PeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
                                               canSplit: true, canCover: true, typography: typography)
         #expect(placement.leadingReserve > 0)
@@ -2714,7 +2715,8 @@ extension TranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let initialY = try #require(Self.screenY("answer", doc, scrollView))
         let initialCmpH = try #require(doc.mountedRow(forItemID: "cmp")).frame.height
-        // Sliding Peek open beside a wide comparison keeps both the comparison and answer below steady.
+        // At rest the comparison sits cleanly inside proseWidth, so sliding Peek open beside
+        // the conversation keeps both the comparison and answer below rock-solid.
         for progress: CGFloat in [0.5, 1, 0.5, 0] {
             scrollView.frame.size.width = width - placement.leadingReserve * progress
             scrollView.layoutSubtreeIfNeeded()

@@ -228,6 +228,11 @@ enum MarkdownImage {
             return shown != layout
         }
 
+        /// Drop an automatic layout override so the row falls back to its initial layout.
+        func clearChosen(row: String) {
+            chosenLayouts.removeValue(forKey: row)
+        }
+
         func toggleExpanded(_ index: Int, row: String) {
             guard rows[row]?.indices.contains(index) == true else { return }
             rows[row]?[index].isExpanded.toggle()

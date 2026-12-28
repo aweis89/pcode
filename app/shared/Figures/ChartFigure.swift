@@ -18,6 +18,8 @@ struct ChartFigure: View {
     var isLarge = false
     /// On a phone the heading and the legend don't fit on one line.
     var isPhone = false
+    /// Trailing space reserved in the desktop header for an inline action button.
+    var trailingHeaderReserve: CGFloat = 0
 
     /// In the transcript, whatever the data: a row must have its height before it is drawn.
     static let height: CGFloat = 268
@@ -25,7 +27,9 @@ struct ChartFigure: View {
     var body: some View {
         // Its size is set outside, so reading it moves nothing.
         GeometryReader { place in
-            ChartDrawing(spec: spec, style: style, isLarge: isLarge, isPhone: isPhone, room: place.size)
+            ChartDrawing(
+                spec: spec, style: style, isLarge: isLarge, isPhone: isPhone,
+                trailingHeaderReserve: trailingHeaderReserve, room: place.size)
         }
     }
 }
@@ -36,6 +40,7 @@ private struct ChartDrawing: View {
     let style: ChartStyle
     let isLarge: Bool
     let isPhone: Bool
+    let trailingHeaderReserve: CGFloat
     let room: CGSize
     /// The label under the pointer, or the one tapped.
     @State private var hovered: String?
@@ -72,6 +77,7 @@ private struct ChartDrawing: View {
                 Spacer(minLength: 12)
                 legend
             }
+            .padding(.trailing, isLarge ? 0 : trailingHeaderReserve)
             .frame(height: isLarge ? 24 : 18)
         } else {
             // Too narrow for both on one line.
