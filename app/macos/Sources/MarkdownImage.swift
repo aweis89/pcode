@@ -344,7 +344,7 @@ enum MarkdownImage {
         case .vector: return vectorData(file).flatMap(vector)?.size
         case .video: return videoSize(file)
         case .pdf: return document(file)?.page(at: 0).flatMap(pageSize)
-        case .page: return isPageFile(file) ? WebPage.size : nil
+        case .page: return isPageFile(file) ? WebPage.size(of: file) : nil
         case .audio, .other: return nil
         }
     }

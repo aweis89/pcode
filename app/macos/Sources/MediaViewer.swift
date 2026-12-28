@@ -604,7 +604,11 @@ final class MediaViewer: NSView {
         case is AVPlayerView:
             guard let naturalSize else { return area }
             size = MarkdownImage.enlarged(naturalSize, in: area.size)
-        case is WebPageView: size = CGSize(width: min(1400, area.width), height: area.height)
+        case let page as WebPageView:
+            // At the size it asks for, never scaled: a page too large for the window scrolls.
+            size = CGSize(
+                width: min(page.namedSize?.width ?? 1400, area.width),
+                height: min(page.namedSize?.height ?? area.height, area.height))
         default: size = CGSize(width: min(1000, area.width), height: area.height)
         }
         return CGRect(

@@ -146,6 +146,26 @@ import WebKit
         #expect(button.clickName == "Open a.html")
     }
 
+    @Test func aPageCanNameItsOwnSize() async throws {
+        func size(_ html: String) -> CGSize? { WebPage.namedSize(in: Data(html.utf8)) }
+        let phone = CGSize(width: 390, height: 844)
+        #expect(size("<meta charset=utf-8><meta name=\"viewport\" content=\"width=390, height=844\">") == phone)
+        #expect(size("<META content='width=390,height=844,initial-scale=1' name='viewport'/>") == phone)
+        // What nearly every page has says nothing about its size.
+        #expect(size("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">") == nil)
+        #expect(size("<meta name=\"viewport\" content=\"width=390\">") == nil)
+        #expect(size("<meta name=\"viewport\" content=\"width=9, height=99999\">") == nil)
+        #expect(size("<meta name=\"viewport\" content=\"max-width=390, min-height=844\">") == nil)
+        #expect(size("<meta name=\"description\" content=\"width=390, height=844\">") == nil)
+
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try write("phone.html", "<meta name=viewport content='width=390, height=844'><body style='background:#f00'>")
+        #expect(MarkdownImage.Previews()([file], row: "r").map(\.extent) == [.size(phone)])
+        let store = WebPage.PictureStore(folder.appendingPathComponent("kept"))
+        let picture = try #require(await Task.detached { WebPage.picture(of: file, store: store) }.value)
+        #expect(abs(CGFloat(picture.width) / CGFloat(picture.height) - 390.0 / 844) < 0.01)
+    }
+
     @Test func aLinkToALineIsToTheSource() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = try write("a.html", "<p>a")

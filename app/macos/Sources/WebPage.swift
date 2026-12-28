@@ -6,8 +6,33 @@ import WebKit
 /// CDNs libraries come from: a page draws itself in an answer before anyone chose to open it, so
 /// it must not send out what is in it, or reach this Mac's files and servers.
 enum WebPage {
-    /// The window a page is laid out in for its picture, in points.
+    /// The window a page is laid out in for its picture, in points, unless it names its own.
     static let size = CGSize(width: 1000, height: 625)
+
+    /// The window a page asks for, as a mockup of a phone or a dialog does:
+    /// `<meta name="viewport" content="width=390, height=844">`. Both must be numbers.
+    static func namedSize(in page: Data) -> CGSize? {
+        let head = String(decoding: page.prefix(headBytes), as: UTF8.self)
+        guard let tag = head.matches(of: /<meta\s[^>]*>/.ignoresCase()).map(\.output)
+            .first(where: { $0.contains(/name\s*=\s*["']?viewport\b/.ignoresCase()) }),
+            let width = tag.firstMatch(of: /[\s,;"'=]width\s*=\s*(\d{1,5})\b/.ignoresCase()).flatMap({ Double($0.1) }),
+            let height = tag.firstMatch(of: /[\s,;"'=]height\s*=\s*(\d{1,5})\b/.ignoresCase()).flatMap({ Double($0.1) }),
+            sizes.contains(width), sizes.contains(height)
+        else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    /// Where a page's `<meta>` is looked for.
+    private static let headBytes = 16 * 1024
+    /// Smaller is a mistake, and larger wouldn't be read at the width of an answer.
+    private static let sizes: ClosedRange<Double> = 100...2000
+
+    /// Read from the file itself, for the room the picture needs before it is drawn.
+    static func size(of file: URL) -> CGSize {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return size }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: headBytes)).flatMap(namedSize) ?? size
+    }
 
     /// Public hosts of libraries, styles and fonts, and the one way out left to a page. Some serve
     /// anyone's packages, and jsDelivr publishes how often each file is fetched, so a hostile page
@@ -201,7 +226,7 @@ enum WebPage {
             // Not `resourceValues`, which a URL remembers after the file has changed.
             guard let values = try? FileManager.default.attributesOfItem(atPath: file.path),
                   let changed = values[.modificationDate] as? Date, let size = values[.size] as? Int else { return nil }
-            let key = "1|\(file.path)|\(changed.timeIntervalSince1970)|\(size)|\(isDark)"
+            let key = "2|\(file.path)|\(changed.timeIntervalSince1970)|\(size)|\(isDark)"
             return SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".png"
         }
 
@@ -306,7 +331,7 @@ enum WebPage {
     }
 
     private init(_ page: Data, done: @escaping (CGImage?, Bool) -> Void) {
-        let frame = CGRect(origin: NSScreen.main?.frame.origin ?? .zero, size: WebPage.size)
+        let frame = CGRect(origin: NSScreen.main?.frame.origin ?? .zero, size: WebPage.namedSize(in: page) ?? WebPage.size)
         view = WKWebView(frame: CGRect(origin: .zero, size: frame.size), configuration: WebPage.configuration(serving: page))
         window = NSPanel(
             contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -397,7 +422,11 @@ final class WebPageView: WKWebView, WKNavigationDelegate, WKUIDelegate {
     /// Dialogs the page may still open, so one that never stops asking can't trap the reader.
     private var dialogsLeft = 20
 
+    /// The window the page asks for, if it does.
+    let namedSize: CGSize?
+
     init(_ page: Data) {
+        namedSize = WebPage.namedSize(in: page)
         super.init(frame: .zero, configuration: WebPage.configuration(serving: page))
         navigationDelegate = self
         uiDelegate = self
