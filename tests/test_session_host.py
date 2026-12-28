@@ -3822,6 +3822,8 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
     async def run():
         host = await start_host("obs11111", tmp_path, Script())
         try:
+            # Or the first context, read off the event loop, arrives at any point below.
+            await host._context_read
             host.entry.unseen = True
             # Buffer a data call and a terminal-only call before the observer connects.
             host.emit("turn_event", (Message("buffered prose"),), {})

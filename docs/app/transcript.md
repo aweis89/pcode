@@ -28,6 +28,8 @@ Click the **changes** for the details:
 
 A work item appears under the answer by itself only when it asks you something or one of its checks failed.
 
+**CI** has a line of its own there when the session has pushed work, so you don't have to ask whether it passed. It says whether checks are running, passed or failed, names the ones that failed, and **Open** goes to them on GitHub. While they run, or after a failure, the status in the title bar says so too instead of **Merged**. It keeps itself up to date and goes away with your next message; an old pass isn't shown at all. It needs a session in its own [worktree](../workspace.md#one-git-worktree-per-session), a trusted folder and `gh` signed in.
+
 Commands don't appear there on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, **Ran, result not captured** when its output was piped or its status discarded (`make lint | tail`), or **Not observed** if that exact command never ran in this session.
 
 Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
@@ -151,13 +153,13 @@ A table of numbers has a small chart button beside its header. Click it, or righ
 
 Diagrams are drawn in the answer too, in your theme's colors: flows, states, decision trees, message sequences, database schemas, system pictures and mockups. Double-click one for a larger view. In the terminal, a flow or a tree appears as its words and what leads where.
 
-Charts, diagrams and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
+Charts, diagrams and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table and a comparison as what each picture shows, with a link to its file.
 
 The iPhone app draws charts, diagrams and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share. Comparisons show as their text there, because the pictures are on your Mac.
 
 ### Web pages
 
-Ask for something you can use, such as a report you can filter or a clickable prototype, and the agent can make a web page for it. The answer shows how the page looks; click it and the working page opens in the large view.
+Ask for something you can use, such as a report you can filter or a clickable prototype, and the agent can make a web page for it. The answer shows how the page looks; click it and the working page opens in the large view. Something shaped like a phone screen or a dialog can say its size, and then shows at that size in both places.
 
 - A page can load libraries, styles and fonts from jsDelivr, unpkg, cdnjs, Tailwind and Google Fonts. It can't reach any other site, servers on your Mac or your other files, and it keeps nothing once closed. Those hosts do see which files it asks for, so treat a page from someone you don't trust like any other download. A link in it asks before opening in your browser.
 - **Open in Browser**, at the top of the large view, opens it without those limits. Use it for a page that has to download a file or load data.

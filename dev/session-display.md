@@ -54,7 +54,7 @@ The result is what came out of the session, and nothing else. It should be reada
 
 1. **The final answer**, in the transcript: the model's own text, drawn like any other. A finished turn is its prompt, a "Worked for" row and the answer, so the answer needs no heading, recap or tint; an earlier version had all three and repeated what was already on screen. Only when finished work is left open (**Settings > Transcript**) does a plain grey line mark where the answer starts.
 2. **The changes**, beside the session's name (below).
-3. **Follow-ups**, under the answer, and usually nothing: a tracked work item that asks a question, or whose named check failed.
+3. **Follow-ups**, under the answer, and usually nothing: a tracked work item that asks a question, or whose named check failed, and what CI says of the work just pushed (below).
 
 An answer is mostly a short report that points at files, commits and pull requests, so those are where the app adds to the Markdown (`ReferenceLink`, `LinkPeek.swift`). A reference looks like prose until the pointer is on it: a faint underline once it is known to be real, never a pill or a card in the text. The underline is drawn over text already laid out, so its arrival moves nothing.
 
@@ -108,6 +108,16 @@ The agent names the criterion; the app supplies the outcome. A check is never up
 ### Claims and verified state
 
 A completed plan step and a work item marked done are claims. A merged PR and a check's exit code are facts. The result labels which is which and never upgrades one to the other. The answer is a historical record; PR status is live and stays current without another agent turn.
+
+### CI on pushed work
+
+An answer that ends "CI is still running" is soon wrong, and nothing corrects it. So one line under the answer, and the status by the session's name, say what GitHub's checks say now (`CommitCI.swift`, `src/pcode/commit_ci.py`). Both are filled in by pcode; the model has no part in them.
+
+- **Which commit.** The session's record (`changes.json`) names its commits. CI runs on the commit that was pushed, often a merge made after the session's last one, so `candidates` looks from that commit forward along the default branch and takes the first that has checks. Work pushed to a branch of its own is newer, so it comes first. A session in a shared checkout has no record, and shows nothing: its commits can't be told from others'.
+- **When it shows.** While checks run, for 30 minutes after they pass, and for a day after they fail: later, a fix has likely gone out elsewhere. Once there it stays until the next turn, always one line high, because a line that left by itself would move the answer being read. It is followed during a turn too, so that it is there when the answer lands.
+- **A cancelled check** is neither a pass nor a failure. Here it usually means a newer push.
+- **By the name**, "CI running" and "CI failed" replace "Merged", which would read as finished. A pull request's own status already says it, and is left alone.
+- **Nothing is saved.** A reopened session says nothing until GitHub has answered.
 
 ## Three independent states
 

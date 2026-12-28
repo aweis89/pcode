@@ -95,13 +95,14 @@ struct CommitCI: Decodable, Equatable, Sendable {
         /// `prompted` when the user came back to the app.
         func wait(now: Date, isActive: Bool, prompted: Bool) -> TimeInterval {
             if prompted { return 5 }
-            // Behind another app it can still be in view, so "running" must not go stale.
-            guard isActive else { return ci?.state == .running ? 60 : .infinity }
+            let isFresh = now.timeIntervalSince(since) < 180
+            // Behind another app it can still be in view: follow what is moving, and no more.
+            guard isActive else { return ci?.state == .running || ci == nil && isFresh ? 60 : .infinity }
             return switch ci?.state {
             case .running: 20
             case .failed: 60
             case .passed, .cancelled: 600
-            case nil: now.timeIntervalSince(since) < 180 ? 15 : 120
+            case nil: isFresh ? 15 : 120
             }
         }
     }
