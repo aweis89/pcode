@@ -1236,7 +1236,7 @@ struct ComposerCompletionLayer: View {
         Color.clear
             .frame(width: 0, height: 0)
             .overlay(alignment: .topLeading) {
-                if completion.isOpen {
+                if !completion.rows.isEmpty {
                     // Read so a typography change redraws; fonts and colors are cached.
                     let _ = typography.snapshot
                     let style = CardStyle.current(ghostty.config, in: palette)
@@ -1272,8 +1272,8 @@ struct ComposerCompletionLayer: View {
                 }
             }
             .animation(
-                CompletionLayer.visibilityAnimation(isOpen: completion.isOpen, reduceMotion: reduceMotion),
-                value: completion.isOpen)
+                CompletionLayer.visibilityAnimation(isOpen: !completion.rows.isEmpty, reduceMotion: reduceMotion),
+                value: !completion.rows.isEmpty)
     }
 
     /// One dense inline row: a line of the card's body font and a little air.
