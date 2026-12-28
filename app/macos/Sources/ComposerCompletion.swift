@@ -75,8 +75,7 @@ final class ComposerCompletion: ObservableObject {
                 // refresh lands in the background, and `didUpdate` ranks again.
                 files.refreshIfStale(maxAge: Self.openRefreshAge)
             }
-            // A cold index would rank an empty snapshot. Wait for didUpdate;
-            // a key can also resolve a listing that finished empty (no notification).
+            // A cold index would rank an empty snapshot. Wait for the first didUpdate.
             let loaded = files.isLoaded
             if !loaded { show([]) }
             pendingFile = token

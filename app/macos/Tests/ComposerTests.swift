@@ -979,6 +979,20 @@ struct ComposerTests {
         #expect(view.string == "@a")
     }
 
+    @Test @MainActor func emptyFirstListingReleasesCompletionKeys() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let index = FileIndex(root: dir)
+        let menu = ComposerCompletion(catalog: catalog(), files: index)
+        menu.update(text: "@", caret: 1)
+        let deadline = Date().addingTimeInterval(5)
+        while menu.isOpen, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(index.isLoaded)
+        #expect(!menu.isOpen)
+        #expect(!menu.handleReturn(in: NSTextView(frame: .zero)))
+    }
+
     @Test func fileTokenNeedsAnIndex() {
         let menu = ComposerCompletion(catalog: catalog(), files: nil)
         menu.update(text: "look at @ui", caret: 11)
