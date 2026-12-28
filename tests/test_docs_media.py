@@ -54,6 +54,10 @@ def test_a_missing_file_names_the_page_and_path(check, html, path):
     assert f"{Path('app/page/index.html')}: {path}" in err
 
 
+def test_an_embedded_page_is_not_media(check):
+    assert check('<iframe src="../"></iframe>') == (0, "")
+
+
 def test_no_built_site_fails(tmp_path, capsys):
     config = tmp_path / "zensical.toml"
     config.write_text('[project]\nsite_dir = "site"\nsite_url = "https://x.example/"\n')

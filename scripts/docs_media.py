@@ -16,13 +16,15 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 class MediaPaths(HTMLParser):
-    """Collects every `src` and `poster` on a page."""
+    """Collects every `src` and `poster` on a page, but an iframe's, which is a page."""
 
     def __init__(self) -> None:
         super().__init__()
         self.found: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "iframe":
+            return
         self.found += [value for name, value in attrs if name in ("src", "poster") and value]
 
 
