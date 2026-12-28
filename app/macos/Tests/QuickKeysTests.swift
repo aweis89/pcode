@@ -65,7 +65,7 @@ struct QuickKeysTests {
 
     @Test func rebindingRejectsKeysThatWouldHideAnother() throws {
         let store = QuickKeysStore(defaults: freshDefaults())
-        let find = try binding("sessions.f")
+        let find = try binding("sessions.y")
         #expect(store.set("n", for: find) != nil)  // Workspace: new session.
         #expect(store.set("w", for: find) != nil)  // A group.
         #expect(store.set("m", for: find) != nil)  // Another Sessions key.
@@ -76,52 +76,60 @@ struct QuickKeysTests {
         #expect(store.set("i?", for: find) != nil)
         #expect(try store.set("g1", for: binding("workspace.gu")) != nil)  // Space 1.
         #expect(store.map.overrides.isEmpty)
-        // Free in Sessions, though the Browser uses it.
-        #expect(store.set("[", for: find) == nil)
+        // Free in Sessions, though the Board uses it.
+        #expect(store.set("ii", for: find) != nil)
+        #expect(store.set("~", for: find) == nil)
         // A workspace key has to be free on every surface.
-        #expect(try store.set("y", for: binding("workspace.n")) != nil)
+        #expect(try store.set("a", for: binding("workspace.n")) != nil)
     }
 
     @Test func rebindingsPersistAndUnbindAndReset() throws {
         let defaults = freshDefaults()
         let store = QuickKeysStore(defaults: defaults)
-        let find = try binding("sessions.f"), fork = try binding("sessions.y")
+        let find = try binding("sessions.o"), fork = try binding("sessions.y")
         #expect(store.set("", for: fork) == nil)
         #expect(store.set("y", for: find) == nil)
 
         let reloaded = QuickKeysStore(defaults: defaults)
         #expect(reloaded.map.match("y", surface: .sessions) == .command(find))
         #expect(reloaded.map.keys(for: fork) == "")
-        #expect(reloaded.map.match("f", surface: .sessions) == nil)
+        #expect(reloaded.map.match("o", surface: .sessions) == nil)
         reloaded.resetBindings()
         #expect(QuickKeysStore(defaults: defaults).map == Map())
     }
 
     @Test func savedClashesFallBackToDefaults() {
-        let map = QuickKeysStore.map(from: ["sessions.f": "n", "sessions.gone": "z", "board.a": "z"])
+        let map = QuickKeysStore.map(from: ["sessions.y": "n", "sessions.gone": "z", "board.a": "z"])
         #expect(map.overrides == ["board.a": "z"])
     }
 
     /// Plan used to be on `v`: a change saved then is still Plan's, not Dictate's.
     @Test func savedPlanKeyStaysWithPlan() throws {
-        let map = QuickKeysStore.map(from: ["sessions.v": "z"])
+        let map = QuickKeysStore.map(from: ["sessions.v": "~"])
         let plan = try #require(Map.defaults.first { $0.command == .app(.togglePlan) })
         let dictate = try #require(Map.defaults.first { $0.command == .app(.dictate) })
-        #expect(map.keys(for: plan) == "z")
+        #expect(map.keys(for: plan) == "~")
         #expect(map.keys(for: dictate) == "v")
+    }
+
+    /// `f` used to find a session: a key saved for that must not move Click by letter.
+    @Test func savedFindKeyDoesNotMoveClickByLetter() throws {
+        let map = QuickKeysStore.map(from: ["sessions.f": "~"])
+        let click = try #require(Map.defaults.first { $0.command == .quick(.clickByLetter) })
+        #expect(map.keys(for: click) == "f")
     }
 
     @Test func hintsShowTheShortestSequenceFromAnywhere() {
         let store = QuickKeysStore(defaults: freshDefaults())
-        #expect(store.label(for: .app(.showTerminal)) == "⌃ T")
-        #expect(store.label(for: .app(.splitBoard)) == "⌃ W K")
-        #expect(store.label(for: .app(.moveSplitLeft)) == "⌃ W ⇧H")
-        #expect(store.label(for: .app(.modelPicker)) == "⌃ M")
-        #expect(store.label(for: .app(.dictate)) == "⌃ V")
-        #expect(store.label(for: .app(.togglePlan)) == "⌃ I P")
+        #expect(store.label(for: .app(.showTerminal)) == "tap ⌃, T")
+        #expect(store.label(for: .app(.splitBoard)) == "tap ⌃, W K")
+        #expect(store.label(for: .app(.moveSplitLeft)) == "tap ⌃, W ⇧H")
+        #expect(store.label(for: .app(.modelPicker)) == "tap ⌃, M")
+        #expect(store.label(for: .app(.dictate)) == "tap ⌃, V")
+        #expect(store.label(for: .app(.togglePlan)) == "tap ⌃, I P")
         #expect(store.label(for: .app(.commandPalette)) == nil)
         store.trigger = .command
-        #expect(store.label(for: .app(.showTerminal)) == "⌘ T")
+        #expect(store.label(for: .app(.showTerminal)) == "tap ⌘, T")
     }
 
     // MARK: Tap
@@ -141,6 +149,17 @@ struct QuickKeysTests {
         // ⌃⇧, whichever goes down or up first.
         #expect(!tapped([(59, .control, 0), (56, [.control, .shift], 0.02), (56, .control, 0.05), (59, [], 0.1)]))
         #expect(!tapped([(56, .shift, 0), (59, [.control, .shift], 0.02), (56, .control, 0.05), (59, [], 0.1)]))
+    }
+
+    /// Every length of press does something: a tap up to where a hold starts talking.
+    @Test func aTapLastsUntilAHoldTalks() {
+        let hold = DictationHoldKey.quickKeys.threshold
+        #expect(tapped([(59, .control, 0), (59, [], hold - 0.01)]))
+        #expect(!tapped([(59, .control, 0), (59, [], hold)]))
+        // ⌥ under its own name talks sooner, so its tap is shorter; another key's is not.
+        #expect(DictationHoldKey.option.longestTap(trigger: .option) == DictationHoldKey.option.threshold)
+        #expect(DictationHoldKey.option.longestTap(trigger: .control) == hold)
+        #expect(DictationHoldKey.off.longestTap(trigger: .control) == hold)
     }
 
     @Test func aKeyOrClickInBetweenIsNotATap() {
@@ -253,8 +272,63 @@ struct QuickKeysTests {
         }
     }
 
-    @MainActor @Test func lettersShowAndSplitSurfaces() throws {
+    @MainActor private func withExtension(_ item: AppExtension, added: Bool, _ body: () throws -> Void) rethrows {
+        let was = ExtensionStore.shared.isAdded(item)
+        ExtensionStore.shared.set(item, added: added)
+        defer { ExtensionStore.shared.set(item, added: was) }
+        try body()
+    }
+
+    /// With no extension there is one page: no keys for the others, and none for this one.
+    @MainActor @Test func pagesAreOfferedOnlyOnceAdded() throws {
+        try withExtension(.terminal, added: false) { try withExtension(.board, added: false) { try withKeys { keys, workspace in
+            @MainActor func menu(_ path: String) -> QuickMenu {
+                workspace.quickMenu(after: path, surface: workspace.quickSurface, map: Map())
+            }
+            for path in ["", "w"] {
+                #expect(menu(path).surfaces.isEmpty)
+                #expect(!menu(path).all.contains { ["s", "t", "k"].contains($0.key) })
+            }
+            // The shell drawer is not the Terminal page.
+            #expect(menu("").local.contains { $0.key == "d" })
+            keys.begin(in: workspace)
+            #expect(keys.press(.character("t")))
+            #expect(keys.state?.misses == 1)
+            workspace.performShortcut(.showTerminal)
+            workspace.performShortcut(.toggleSpaceSplit)
+            #expect(workspace.spaceLayout.visible == [.sessions])
+            #expect(!ShortcutAction.showTerminal.isOffered && !GlobalAction.space(.board).isOffered)
+            #expect(ShortcutAction.toggleShell.isOffered && GlobalAction.space(.sessions).isOffered)
+            // Open, it can always be left and closed.
+            workspace.activateSurface(.terminal)
+            #expect(menu("").surfaces.map(\.key) == ["s", "t"])
+        } } }
+    }
+
+    /// ⌃C with the ⌃ let go a moment early is still ⌃C.
+    @MainActor @Test func aLetterRightAfterTheTapWasAShortcut() throws {
         try withKeys { keys, workspace in
+            func key(_ time: TimeInterval) throws -> NSEvent {
+                try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: time, windowNumber: 0, context: nil,
+                    characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
+            }
+            keys.begin(in: workspace)
+            keys.tapEnded(at: 10)
+            #expect(try keys.lateChord(key(10.12)) == nil)
+            #expect(keys.state != nil)
+            let chord = try #require(try keys.lateChord(key(10.02)))
+            #expect(chord.modifierFlags.contains(.control))
+            #expect(chord.characters == "\u{3}")
+            #expect(keys.state == nil)
+            // Started by the button or ⌘;, there was no tap to be late for.
+            keys.begin(in: workspace, immediately: true)
+            #expect(try keys.lateChord(key(10.02)) == nil)
+        }
+    }
+
+    @MainActor @Test func lettersShowAndSplitSurfaces() throws {
+        try withExtension(.terminal, added: true) { try withKeys { keys, workspace in
             keys.begin(in: workspace)
             #expect(keys.state?.visible == false)
             #expect(keys.press(.character("t")))
@@ -272,7 +346,7 @@ struct QuickKeysTests {
             _ = keys.press(.character("w"))
             _ = keys.press(.character("s"))
             #expect(workspace.spaceLayout.sameArrangement(as: before))
-        }
+        } }
     }
 
     @MainActor @Test func unknownKeysNeitherTypeNorClose() throws {

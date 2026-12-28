@@ -313,8 +313,9 @@ async def test_accepting_lapses_unused_or_when_the_user_takes_over(dialogs):
 @pytest.mark.parametrize("how", ["leaves", "vanishes", "hands back", "never shows it"])
 async def test_a_dialog_the_user_cannot_answer_is_cancelled(dialogs, viewer, how, monkeypatch):
     live = dialogs.live
-    if how == "never shows it":
-        monkeypatch.setattr(live_browser, "DIALOG_SHOWN_SECONDS", 0.1)
+    # Out of reach for the others, or it would answer in place of what they test.
+    shown_seconds = 0.1 if how == "never shows it" else 60
+    monkeypatch.setattr(live_browser, "DIALOG_SHOWN_SECONDS", shown_seconds)
     await drives(live, viewer)
     answer = await dialogs.opens()
     # The short wait can be over before a slow runner has looked.

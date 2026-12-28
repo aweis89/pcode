@@ -1077,6 +1077,17 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// The saved or open session a `pcode://session/<id>` link names, by its ID or a prefix of
+    /// 8 or more characters that only one has. Reads the folder, since the history isn't
+    /// loaded yet when a link launches the app.
+    func linkedSessionID(_ id: String, root: URL = SessionInfo.root) -> String? {
+        let saved = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        let known = Set(saved).union(panes.compactMap(\.sessionID))
+        if known.contains(id) { return id }
+        let matches = id.count >= 8 ? known.filter { $0.hasPrefix(id) } : []
+        return matches.count == 1 ? matches.first : nil
+    }
+
     func notificationInfo(sessionID: String) -> SessionInfo? {
         if let info = resources.sessionHistory.historyByID[sessionID] ?? resources.sessionHistory.allHistory.first(where: { $0.id == sessionID }) { return info }
         if SessionAttention.isSafeSessionID(sessionID) {

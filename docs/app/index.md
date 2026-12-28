@@ -56,7 +56,7 @@ attaches the window to it.
 - **[Spaces and windows](sessions.md#spaces-and-windows):** group projects and
   tabs into Spaces like Work and Personal. Switch Spaces at the bottom of the
   sidebar or open them in separate windows. At the top, **Add Extension**
-  puts Board or Terminal beside Sessions (`⌃⌘1`, `⌃⌘3`, `⌃⌘4`).
+  puts Board or Terminal beside Sessions (then `⌃⌘1`, `⌃⌘3`, `⌃⌘4`).
 - **Sidebar (`⌥⌘S`):** projects, status-grouped sessions, Unread filter
   (`⌃⌘U`), session search (`⇧⌘O`), and floating **Peek** cards. See
   [projects and sessions](sessions.md).
@@ -72,10 +72,10 @@ attaches the window to it.
   - **Activity (`⌥⌘2`):** live plan progress, cross-provider sub-agents you can
     answer or steer directly, and full shell/job output. See
     [activity and sub-agents](activity.md).
-- **Shared terminal (`⌘J` / `⌃⌘4`):** Space-scoped Ghostty terminal tabs that
+- **Shared terminal (`⌘J`):** Space-scoped Ghostty terminal tabs that
   stay put as you switch sessions and survive closing a session (`⌘J` toggles
-  the bottom drawer under Sessions without ending it; `⌃⌘4` or `⌃⌥⌘4` shows it
-  full width or side by side; `⌘W` inside it closes the active tab).
+  the bottom drawer under Sessions without ending it; with the Terminal extension
+  added, `⌃⌘4` or `⌃⌥⌘4` shows it full width or side by side; `⌘W` inside it closes the active tab).
 - **Quick access:** [Conductor](conductor.md) (`⌥⌘K`),
   [Task Board](board.md) (`⌥⌘B`, once added), and [browser](browser.md) (`⌥⌘L`).
 
