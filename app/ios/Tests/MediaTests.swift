@@ -15,14 +15,25 @@ struct MediaReferenceTests {
         var testDescription: String { name }
     }
 
+    struct Comparison: Decodable, Sendable, CustomTestStringConvertible {
+        let name, code: String
+        /// The label, path and description of each.
+        let sides: [[String]]?
+        var testDescription: String { name }
+    }
+
     private struct Fixture: Decodable { let cases: [Case] }
+    private struct Comparisons: Decodable { let blocks: [Comparison] }
     private final class Anchor {}
 
-    static let cases: [Case] = {
-        guard let url = Bundle(for: Anchor.self).url(forResource: "media_cases", withExtension: "json"),
-              let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode(Fixture.self, from: data).cases) ?? []
-    }()
+    private static func load<Value: Decodable>(_ name: String) -> Value? {
+        guard let url = Bundle(for: Anchor.self).url(forResource: name, withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Value.self, from: data)
+    }
+
+    static let cases = (load("media_cases") as Fixture?)?.cases ?? []
+    static let comparisons = (load("compare_cases") as Comparisons?)?.blocks ?? []
 
     private static func files(_ blocks: [MarkdownBlock]) -> [String] {
         blocks.flatMap { block -> [String] in
@@ -37,7 +48,14 @@ struct MediaReferenceTests {
         }
     }
 
-    @Test func theFixtureLoads() { #expect(Self.cases.count > 8) }
+    @Test func theFixturesLoad() { #expect(Self.cases.count > 8 && Self.comparisons.count > 4) }
+
+    /// As `compare_block.py` reads it, which is how the Mac knows whose files to send.
+    @Test(arguments: comparisons)
+    func readsAComparisonAsTheMacDoes(_ example: Comparison) {
+        let sides = ComparisonSpec(lines: ChartSpec.lines(of: example.code))?.sides
+        #expect(sides?.map { [$0.label, $0.path, $0.description ?? ""] } == example.sides)
+    }
 
     /// As `mobile_files.py` reads it, or the phone would ask for what the Mac doesn't know.
     @Test(arguments: cases)

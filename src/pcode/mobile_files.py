@@ -22,7 +22,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from urllib.parse import unquote
 
-from pcode import mac_privacy
+from pcode import compare_block, mac_privacy
+from pcode.compare_block import CLIPS, PICTURES
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +33,6 @@ MAX_FILE_BYTES = 100_000_000
 # What one answer to the phone carries, so pings get through between them.
 PIECE_BYTES = 192 * 1024
 # As `MediaKind.swift` has them, without the ones only Quick Look on a Mac can show.
-PICTURES = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".avif", ".tiff", ".tif", ".bmp",
-    ".svg",
-}  # fmt: skip
-CLIPS = {".mp4", ".m4v", ".mov"}
 SOUNDS = {".mp3", ".m4a", ".aac", ".wav", ".aif", ".aiff", ".flac", ".caf"}
 PAGES = {".html", ".htm"}
 KINDS = PICTURES | CLIPS | SOUNDS | PAGES | {".pdf"}
@@ -60,50 +56,43 @@ def shown_files(markdown: str) -> list[str]:
     `![caption](/path)`, and the sides of each `compare` block."""
     if "![" not in markdown and "compare" not in markdown.lower():
         return []
-    found: dict[str, None] = {}
-    fence, language, is_quoted = "", "", False
+    found: list[str] = []
+    fence, is_quoted = "", False
+    # The lines of the `compare` block it is in.
+    compared: list[str] | None = None
+
+    def end_block() -> None:
+        found.extend(side.path for side in compare_block.parse("\n".join(compared or ())) or ())
+
     for line in markdown.split("\n"):
         text = line.strip()
         in_quote = text.startswith(">")
         while text.startswith(">"):
             text = text[1:].lstrip()
-        if fence and not (is_quoted and not in_quote):
+        if fence and (in_quote or not is_quoted):
             if text.startswith(fence) and not text.strip(fence[0]):
-                fence = ""
-            elif language == "compare" and (path := _side(text)):
-                found[path] = None
+                end_block()
+                fence, compared = "", None
+            elif compared is not None:
+                compared.append(text)
             continue
-        fence = ""
+        end_block()
+        fence, compared = "", None
         if text.startswith("~~~") or (text.startswith("```") and "`" not in text.lstrip("`")):
             fence = text[: len(text) - len(text.lstrip(text[0]))]
             language = (text[len(fence) :].split() or [""])[0].lower()
-            is_quoted = in_quote
+            compared, is_quoted = [] if language == "compare" else None, in_quote
             continue
         # As many characters as before, so nothing next to it joins up.
         text = _CODE.sub(lambda code: " " * len(code[0]), text)
-        for image in _IMAGE.finditer(text):
-            path = image[1] or image[2]
-            if _is_local(path):
-                found[path] = None
-    return list(found)
+        paths = (image[1] or image[2] for image in _IMAGE.finditer(text))
+        found += (path for path in paths if _is_local(path))
+    end_block()
+    return list(dict.fromkeys(found))
 
 
 def _is_local(path: str) -> bool:
     return path.startswith(("/", "~/", "file:///")) and not path.startswith("//")
-
-
-def _side(line: str) -> str | None:
-    """The file one side of a `compare` block names, as `ComparisonSpec` reads it."""
-    label, colon, rest = line.partition(":")
-    if not colon or not 0 < len(label.strip()) <= 40:
-        return None
-    # A bar starts the note about the picture, but may also be in the file's own name.
-    ends = [index for index, character in enumerate(rest) if character == "|"]
-    for end in [*ends, len(rest)]:
-        path = rest[:end].strip(' \t<>"')
-        if path.startswith(("/", "~/")) and Path(path).suffix.lower() in PICTURES | CLIPS:
-            return path
-    return None
 
 
 class FileRefused(Exception):
