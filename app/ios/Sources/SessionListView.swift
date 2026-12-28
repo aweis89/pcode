@@ -13,17 +13,13 @@ struct SessionListView: View {
                 if isOffline, let server = store.selected {
                     ConnectionNotice(server: server)
                 }
-                ForEach(SessionGroup.allCases, id: \.self) { group in
-                    let sessions = sessions(in: group)
-                    if !sessions.isEmpty {
-                        Section(group.title) {
-                            ForEach(sessions) { session in
-                                NavigationLink(value: session.id) {
-                                    SessionRow(session: session, group: group, isLive: gateway.isListCurrent)
-                                }
-                                .accessibilityIdentifier("session")
-                            }
+                // One list with no headers: each row's mark says which group it is in.
+                Section {
+                    ForEach(rows, id: \.session.id) { row in
+                        NavigationLink(value: row.session.id) {
+                            SessionRow(session: row.session, group: row.group, isLive: gateway.isListCurrent)
                         }
+                        .accessibilityIdentifier("session")
                     }
                 }
             }
@@ -45,7 +41,10 @@ struct SessionListView: View {
                     }
                 }
             }
+            // Only the back button and VoiceOver need the title: this is the app's first page.
             .navigationTitle("Sessions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
             .navigationDestination(for: String.self) { TranscriptView(session: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { computers }
@@ -79,12 +78,14 @@ struct SessionListView: View {
         if case .failed = gateway.status { true } else { false }
     }
 
-    private func sessions(in group: SessionGroup) -> [Session] {
-        gateway.sessions.filter { session in
-            gateway.group(of: session) == group
-                && (search.isEmpty || session.title.localizedCaseInsensitiveContains(search)
-                    || session.project.localizedCaseInsensitiveContains(search))
+    /// The sessions the search matches, a group at a time.
+    private var rows: [(session: Session, group: SessionGroup)] {
+        let matches = gateway.sessions.filter {
+            search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)
+                || $0.project.localizedCaseInsensitiveContains(search)
         }
+        let groups = Dictionary(grouping: matches, by: gateway.group(of:))
+        return SessionGroup.allCases.flatMap { group in (groups[group] ?? []).map { ($0, group) } }
     }
 
     /// The computer this list is from and whether it is live. Opens the others.
@@ -146,10 +147,14 @@ private struct StateMark: View {
         Image(systemName: symbol)
             .font(.system(size: group == .needs ? 13 : 9))
             .foregroundStyle(color)
-            .symbolEffect(.pulse, isActive: group == .running && isLive)
+            .overlay { if isSpinning { ProgressView().controlSize(.mini).tint(.primary) } }
             .frame(width: 14)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
     }
+
+    /// Not while disconnected: it may have finished since.
+    private var isSpinning: Bool { group == .running && isLive }
 
     private var symbol: String {
         guard group == .needs else { return "circle.fill" }
@@ -160,7 +165,7 @@ private struct StateMark: View {
         switch group {
         case .needs: hasFailed ? .red : .orange
         case .unread: .blue
-        case .running: isLive ? .green : .secondary
+        case .running: isSpinning ? .clear : .secondary
         case .read: .clear
         }
     }

@@ -140,9 +140,12 @@ relay that needs more than the bearer token also needs a change to the link and 
   profile, model and worktree setting. A project whose launch code is not trusted yet
   has to be opened on the Mac first. The phone picks from projects with saved
   sessions; it cannot name another folder.
-- **The list has the Mac's Status groups, without its read marks.** Those (and To Do's
-  done marks and pins) are Pcode.app's own settings, so the phone remembers which turn
-  it has seen of each session instead (`mark`).
+- **The list is the Mac's Status groups with no headers.** The marks tell them apart: a spinner
+  for running, a blue dot for unread, nothing for read. Running comes before unread, so the
+  spinners stay together at the top; only what waits for you is above them.
+- **Read marks are the phone's own.** The Mac's (and To Do's done marks and pins) are
+  Pcode.app's own settings, so the phone remembers which turn it has seen of each session
+  instead (`mark`).
 - **A stopped session is shown from its journal** and starts again only when it is
   sent something. A look starts nothing.
 - **`pcode mobile` keeps the sessions a phone uses running** for an hour after it

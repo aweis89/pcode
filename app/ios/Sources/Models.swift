@@ -20,18 +20,10 @@ struct Session: Decodable, Identifiable, Hashable {
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
 }
 
-/// A section of the session list, in the order they are shown: what the Mac's Status view has.
+/// What a session is listed by, in the order they are shown. The Mac's Status view has the same
+/// groups, but with running after unread.
 enum SessionGroup: CaseIterable {
-    case needs, unread, running, read
-
-    var title: String {
-        switch self {
-        case .needs: "Needs You"
-        case .unread: "Unread"
-        case .running: "Running"
-        case .read: "Read"
-        }
-    }
+    case needs, running, unread, read
 }
 
 /// A folder on the Mac where a session can start.
