@@ -26,15 +26,21 @@ struct ThemedDrawing: Equatable, Sendable {
     init?(_ source: String) {
         guard source.utf8.count <= Self.maxBytes, source.contains("{{") else { return nil }
         // "--" in a comment is an error in XML, and an easy one to make: `<!-- a --> b -->`.
-        var svg = source.replacing(/<!--[\s\S]*?-->/, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !svg.contains("<!DOCTYPE"), !svg.contains("<!ENTITY") else { return nil }
-        let names = svg.matches(of: /\{\{(.*?)\}\}/).map { String($0.output.1) }
-        guard !names.isEmpty, Set(names).isSubset(of: Self.colorNames) else { return nil }
+        guard var svg = Self.withoutComments(source), !svg.contains("<!DOCTYPE"), !svg.contains("<!ENTITY"),
+              // Left in, a brace that names nothing would reach WebKit.
+              !svg.replacing(/\{\{\w{1,16}\}\}/, with: "").contains("{{"),
+              case let names = Set(svg.matches(of: /\{\{(\w{1,16})\}\}/).map { String($0.output.1) }),
+              !names.isEmpty, names.isSubset(of: Self.colorNames) else { return nil }
+        // Often forgotten, and WebKit draws nothing at all without it.
+        if svg.contains("xlink:"), !svg.contains("xmlns:xlink"), let root = svg.range(of: "<svg") {
+            svg.insert(contentsOf: " xmlns:xlink=\"http://www.w3.org/1999/xlink\"", at: root.upperBound)
+        }
         let reader = Reader(), parser = XMLParser(data: Data(svg.utf8))
         parser.delegate = reader
-        guard parser.parse(), let box = reader.box, 20...4000 ~= box.width, 20...4000 ~= box.height else { return nil }
-        if !reader.isNamed, let root = svg.range(of: "<svg") {
-            svg.insert(contentsOf: " xmlns=\"http://www.w3.org/2000/svg\"", at: root.upperBound)
+        guard parser.parse(), reader.isWellNamed, let box = reader.box, 20...4000 ~= box.width, 20...4000 ~= box.height,
+              SVGWeight.isBearable(Data(svg.utf8)) else { return nil }
+        if reader.namespace == nil, let root = svg.range(of: "<svg") {
+            svg.insert(contentsOf: " xmlns=\"\(Reader.svgNamespace)\"", at: root.upperBound)
         }
         self.source = source
         self.svg = svg
@@ -59,41 +65,80 @@ struct ThemedDrawing: Equatable, Sendable {
         return filled.replacingCharacters(in: root.range.upperBound..<root.range.upperBound, with: paper)
     }
 
+    /// Nil if one is never closed.
+    private static func withoutComments(_ source: String) -> String? {
+        var result = "", rest = source[...]
+        while let start = rest.range(of: "<!--") {
+            guard let end = rest.range(of: "-->", range: start.upperBound..<rest.endIndex) else { return nil }
+            result += rest[..<start.lowerBound]
+            rest = rest[end.upperBound...]
+        }
+        return (result + rest).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private final class Reader: NSObject, XMLParserDelegate {
-        var box: CGRect?, title: String?, words: [String] = [], isNamed = false
-        private var depth = 0, text: String?
+        static let svgNamespace = "http://www.w3.org/2000/svg"
+
+        var box: CGRect?, title: String?, words: [String] = [], namespace: String?
+        private var prefixes: Set<String> = [], declared: Set<String> = ["xml", "xmlns"]
+        private var depth = 0
+        /// The label or title being read, and how deep it started.
+        private var text: String?, textDepth = 0
+        /// How deep a tooltip or description started, whose words aren't in the picture.
+        private var skipped: Int?
+
+        /// WebKit draws nothing if a prefix is undeclared or the root isn't SVG.
+        var isWellNamed: Bool { prefixes.isSubset(of: declared) && (namespace ?? Self.svgNamespace) == Self.svgNamespace }
 
         func parser(
             _ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
             attributes: [String: String] = [:]
         ) {
             depth += 1
-            if name == "text" || name == "title" { text = "" }
-            // Lines of one label.
-            if name == "tspan" { text?.append(" ") }
-            guard depth == 1 else { return }
-            guard name == "svg" else { return parser.abortParsing() }
-            isNamed = attributes["xmlns"] != nil
-            let numbers = (attributes["viewBox"] ?? "").split { $0 == "," || $0.isWhitespace }.compactMap { Double($0) }
-            func length(_ name: String) -> Double? {
-                attributes[name].flatMap { Double($0.hasSuffix("px") ? String($0.dropLast(2)) : $0) }
+            for name in [name] + attributes.keys {
+                guard let colon = name.firstIndex(of: ":") else { continue }
+                prefixes.insert(String(name[..<colon]))
+                if name.hasPrefix("xmlns:") { declared.insert(String(name[name.index(after: colon)...])) }
             }
-            if numbers.count == 4 {
-                box = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
-            } else if let width = length("width"), let height = length("height") {
-                box = CGRect(x: 0, y: 0, width: width, height: height)
+            if depth == 1 {
+                guard name == "svg" else { return parser.abortParsing() }
+                namespace = attributes["xmlns"]
+                box = Self.box(attributes)
+            }
+            guard skipped == nil else { return }
+            if name == "title" || name == "desc" {
+                if name == "title", depth == 2, title == nil { (text, textDepth) = ("", depth) } else { skipped = depth }
+            } else if text != nil {
+                // Each part of a label is a word or a line of its own.
+                text?.append(" ")
+            } else if name == "text" {
+                (text, textDepth) = ("", depth)
             }
         }
 
-        func parser(_ parser: XMLParser, foundCharacters string: String) { text?.append(string) }
+        private static func box(_ attributes: [String: String]) -> CGRect? {
+            let numbers = (attributes["viewBox"] ?? "").split { $0 == "," || $0.isWhitespace }.compactMap { Double($0) }
+            if numbers.count == 4 { return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]) }
+            func length(_ name: String) -> Double? {
+                attributes[name].flatMap { Double($0.hasSuffix("px") ? String($0.dropLast(2)) : $0) }
+            }
+            guard let width = length("width"), let height = length("height") else { return nil }
+            return CGRect(x: 0, y: 0, width: width, height: height)
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if skipped == nil { text?.append(string) }
+        }
 
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-            depth -= 1
-            guard name == "text" || name == "title", let said = text?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            else { return }
-            text = nil
+            defer { depth -= 1 }
+            if skipped == depth { skipped = nil }
+            guard skipped == nil, let text else { return }
+            guard depth == textDepth else { return self.text = text + " " }
+            self.text = nil
+            let said = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             guard !said.isEmpty else { return }
-            if name == "title", depth == 1 { title = title ?? said } else { words.append(said) }
+            if name == "title" { title = said } else { words.append(said) }
         }
     }
 }

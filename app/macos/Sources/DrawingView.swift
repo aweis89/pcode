@@ -30,6 +30,8 @@ final class DrawingView: NSView, TranscriptControl {
     private var drawing: ThemedDrawing?
     private var colors: [String: String] = [:]
     private(set) var image: CGImage?
+    private(set) var isMissing = false
+    private var ink = NSColor.secondaryLabelColor
     /// The drawing in its colours, which also names it in `cache`.
     private var svg = ""
 
@@ -46,10 +48,12 @@ final class DrawingView: NSView, TranscriptControl {
         let isSame = self.drawing == drawing
         self.drawing = drawing
         colors = ThemedDrawing.colors(theme)
+        ink = theme.secondaryForeground
         toolTip = "Double-click to enlarge"
         let svg = drawing.filled(colors)
         guard svg != self.svg else { return }
         self.svg = svg
+        isMissing = false
         if let known = Self.cache.object(forKey: svg as NSString) {
             image = known.image
             needsDisplay = true
@@ -61,12 +65,13 @@ final class DrawingView: NSView, TranscriptControl {
         let size = drawing.size, scale = min(2, 4096 / max(size.width, size.height))
         let pixels = CGSize(width: size.width * scale, height: size.height * scale)
         SVGRenderer.shared.draw(Data(svg.utf8), pixels: pixels) { [weak self] drawn in
-            let drawn = drawn ?? NSImage(data: Data(svg.utf8))?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let drawn = try? drawn.get()
             if let drawn {
                 Self.cache.setObject(Picture(drawn), forKey: svg as NSString, cost: drawn.bytesPerRow * drawn.height)
             }
             guard let self, self.svg == svg else { return }
             image = drawn
+            isMissing = drawn == nil
             needsDisplay = true
         }
     }
@@ -77,11 +82,18 @@ final class DrawingView: NSView, TranscriptControl {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if isMissing {
+            let words = NSAttributedString(string: "Couldn’t draw this", attributes: [
+                .font: NSFont.systemFont(ofSize: 12), .foregroundColor: ink,
+            ])
+            let size = words.size()
+            return words.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+        }
         guard let drawing, let image, let context = NSGraphicsContext.current?.cgContext else { return }
         let size = drawing.fitted(bounds.width)
         context.saveGState()
         context.interpolationQuality = .high
-        context.translateBy(x: ((bounds.width - size.width) / 2).rounded(), y: size.height)
+        context.translateBy(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height + size.height) / 2).rounded())
         context.scaleBy(x: 1, y: -1)
         context.draw(image, in: CGRect(origin: .zero, size: size))
         context.restoreGState()

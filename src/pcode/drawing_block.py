@@ -24,9 +24,39 @@ class Drawing:
     words: list[str]
 
 
+def _name(element: ElementTree.Element) -> str:
+    return element.tag.rpartition("}")[2]
+
+
 def _said(element: ElementTree.Element) -> str:
-    # Each `tspan` is a line of the same label.
-    return " ".join(" ".join(element.itertext()).split())
+    """A label's words. Each `tspan` is a word or a line of its own; a tooltip isn't in it."""
+    parts = [element.text or ""]
+    for child in element:
+        if _name(child) not in {"title", "desc"}:
+            parts.append(_said(child))
+        parts.append(child.tail or "")
+    return " ".join(" ".join(parts).split())
+
+
+def _labels(element: ElementTree.Element) -> list[str]:
+    if _name(element) == "text":
+        return [_said(element)]
+    if _name(element) in {"title", "desc"}:
+        return []
+    return [said for child in element for said in _labels(child)]
+
+
+def _without_comments(text: str) -> str | None:
+    """None if one is never closed."""
+    first, *rest = text.split("<!--")
+    kept = [first]
+    for comment in rest:
+        # A second `<!--` inside a comment is part of it, but nobody writes that.
+        _, end, after = comment.partition("-->")
+        if not end:
+            return None
+        kept.append(after)
+    return "".join(kept).strip()
 
 
 def _size(root: ElementTree.Element) -> list[float]:
@@ -48,25 +78,25 @@ def _size(root: ElementTree.Element) -> list[float]:
 def parse(text: str) -> Drawing | None:
     if len(text.encode()) > MAX_BYTES:
         return None
-    svg = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).strip()
-    names = set(re.findall(r"\{\{(.*?)\}\}", svg))
-    if not names or not names <= COLOR_NAMES or "<!DOCTYPE" in svg or "<!ENTITY" in svg:
+    svg = _without_comments(text)
+    if svg is None or "<!DOCTYPE" in svg or "<!ENTITY" in svg:
         return None
+    names = set(re.findall(r"\{\{(\w{1,16})\}\}", svg))
+    if not names or not names <= COLOR_NAMES or "{{" in re.sub(r"\{\{\w{1,16}\}\}", "", svg):
+        return None
+    if "xlink:" in svg and "xmlns:xlink" not in svg:
+        svg = svg.replace("<svg", '<svg xmlns:xlink="http://www.w3.org/1999/xlink"', 1)
     try:
         root = ElementTree.fromstring(svg)
-    except ElementTree.ParseError:
+        size = _size(root)
+        if root.tag not in {"svg", "{http://www.w3.org/2000/svg}svg"} or not size:
+            return None
+        if not all(20 <= n <= 4000 for n in size):
+            return None
+        titles = [_said(child) for child in root if _name(child) == "title"]
+        return Drawing(next(filter(None, titles), ""), [said for said in _labels(root) if said])
+    except ElementTree.ParseError, RecursionError:
         return None
-    size = _size(root)
-    if root.tag.rpartition("}")[2] != "svg" or not size or not all(20 <= n <= 4000 for n in size):
-        return None
-    title, words = "", []
-    for element in root.iter():
-        name = element.tag.rpartition("}")[2]
-        if name == "text" and (said := _said(element)):
-            words.append(said)
-        elif name == "title" and not title and element in list(root):
-            title = _said(element)
-    return Drawing(title, words)
 
 
 def render(drawing: Drawing) -> Panel:

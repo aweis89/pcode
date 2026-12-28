@@ -18,10 +18,18 @@ import WebKit
     /// More for the first one, which waits for WebKit's processes to start.
     private static let secondsToStart: TimeInterval = 15
 
+    enum Failure: Error {
+        /// WebKit makes nothing of it. Something less strict might.
+        case unreadable
+        /// It takes too long or too much memory: don't try it anywhere else.
+        case tooMuch
+    }
+    typealias Answer = Result<CGImage, Failure>
+
     private struct Job {
         let svg: Data
         let pixels: CGSize
-        let done: (CGImage?) -> Void
+        let done: (Answer) -> Void
     }
 
     private var waiting: [Job] = []
@@ -30,33 +38,34 @@ import WebKit
     private var ticket = 0
     private(set) var view: WKWebView?
 
-    /// `pixels` is the picture's size in pixels, in the SVG's own proportions. Nil if WebKit
-    /// can't draw it in time.
-    func draw(_ svg: Data, pixels: CGSize, done: @escaping (CGImage?) -> Void) {
-        guard pixels.width >= 1, pixels.height >= 1 else { return done(nil) }
+    /// `pixels` is the picture's size in pixels, in the SVG's own proportions.
+    /// The caller has asked `SVGWeight` about it.
+    func draw(_ svg: Data, pixels: CGSize, done: @escaping (Answer) -> Void) {
+        guard pixels.width >= 1, pixels.height >= 1 else { return done(.failure(.unreadable)) }
         waiting.append(Job(svg: svg, pixels: pixels, done: done))
         startNext()
     }
 
     func draw(_ svg: Data, pixels: CGSize) async -> CGImage? {
-        await withCheckedContinuation { answer in draw(svg, pixels: pixels) { answer.resume(returning: $0) } }
+        await withCheckedContinuation { answer in draw(svg, pixels: pixels) { answer.resume(returning: try? $0.get()) } }
     }
 
-    private final class Answer: @unchecked Sendable { var image: CGImage? }
+    private final class Box: @unchecked Sendable { var answer: Answer = .failure(.unreadable) }
 
-    /// `draw` for a background thread, which it holds until the picture is there. Nil on the
-    /// main thread, where waiting for WebKit would never end.
-    nonisolated static func drawAndWait(_ svg: Data, pixels: CGSize) -> CGImage? {
-        guard !Thread.isMainThread else { return nil }
-        let answer = Answer(), isDone = DispatchSemaphore(value: 0)
+    /// `draw` for a background thread, which it holds until the picture is there. Never
+    /// draws on the main thread, where waiting for WebKit would never end.
+    nonisolated static func drawAndWait(_ svg: Data, pixels: CGSize) -> Answer {
+        guard SVGWeight.isBearable(svg) else { return .failure(.tooMuch) }
+        guard !Thread.isMainThread else { return .failure(.unreadable) }
+        let box = Box(), isDone = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
             shared.draw(svg, pixels: pixels) {
-                answer.image = $0
+                box.answer = $0
                 isDone.signal()
             }
         }
         isDone.wait()
-        return answer.image
+        return box.answer
     }
 
     private func startNext() {
@@ -87,15 +96,15 @@ import WebKit
         DispatchQueue.main.asyncAfter(deadline: .now() + allowed) { [weak self] in
             guard let self, self.ticket == ticket, current != nil else { return }
             self.view = nil
-            finish(nil)
+            finish(.failure(.tooMuch))
         }
     }
 
-    private func finish(_ image: CGImage?) {
+    private func finish(_ answer: Answer) {
         let job = current
         current = nil
         startNext()
-        job?.done(image)
+        job?.done(answer)
     }
 
     /// What a web view outside any window draws at.
@@ -128,25 +137,32 @@ import WebKit
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === view, current != nil else { return }
         let ticket = ticket
-        webView.takeSnapshot(with: nil) { [weak self] image, _ in
+        // The page loads all the same around an SVG WebKit couldn't read. Our own question
+        // is answered though the page's scripts are off.
+        webView.evaluateJavaScript("document.images[0].naturalWidth") { [weak self] width, _ in
             guard let self, self.ticket == ticket, current != nil else { return }
-            #if canImport(AppKit)
-            finish(image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
-            #else
-            finish(image?.cgImage)
-            #endif
+            guard let width = width as? Double, width > 0 else { return finish(.failure(.unreadable)) }
+            webView.takeSnapshot(with: nil) { [weak self] image, _ in
+                guard let self, self.ticket == ticket, current != nil else { return }
+                #if canImport(AppKit)
+                let drawn = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                #else
+                let drawn = image?.cgImage
+                #endif
+                finish(drawn.map(Answer.success) ?? .failure(.unreadable))
+            }
         }
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(webView) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(webView, .unreadable) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        fail(webView)
+        fail(webView, .unreadable)
     }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { fail(webView) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { fail(webView, .tooMuch) }
 
-    private func fail(_ webView: WKWebView) {
+    private func fail(_ webView: WKWebView, _ failure: Failure) {
         guard webView === view else { return }
         view = nil
-        if current != nil { finish(nil) }
+        if current != nil { finish(.failure(failure)) }
     }
 }

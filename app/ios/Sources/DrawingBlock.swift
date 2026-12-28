@@ -9,6 +9,7 @@ struct DrawingBlock: View {
     @State private var isMissing = false
     @State private var isLarge = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var phase
 
     struct Picture {
         let image: UIImage
@@ -44,8 +45,9 @@ struct DrawingBlock: View {
             .accessibilityLabel(drawing.title ?? "Drawing")
             .accessibilityValue(drawing.words)
             .accessibilityAddTraits([.isImage, .isButton])
-            .task(id: scheme) {
-                guard picture?.scheme != scheme else { return }
+            // Again on coming back: iOS stops WebKit partway when the app leaves the screen.
+            .task(id: "\(scheme) \(phase == .background)") {
+                guard phase != .background, picture?.scheme != scheme else { return }
                 let drawn = await draw()
                 guard !Task.isCancelled else { return }
                 if let drawn { picture = Picture(image: drawn, scheme: scheme) }

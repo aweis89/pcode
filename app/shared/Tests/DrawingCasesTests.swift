@@ -80,22 +80,40 @@ struct DrawingCasesTests {
         #expect(sizes == [nil, 40, 60])
     }
 
-    /// Nested filters WebKit would work on for hours.
-    @MainActor @Test func aHostileOneIsGivenUpOn() async {
+    /// Ten copies of ten copies, twelve deep.
+    private static let hostile: String = {
         let uses = (1...12).map { level in
             "<g id='g\(level)'>" + String(repeating: "<use href='#g\(level - 1)'/>", count: 10) + "</g>"
         }.joined()
-        let svg = """
-        <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><defs><g id='g0'><rect width='9' height='9'/></g>\(uses)</defs>\
-        <use href='#g12'/></svg>
-        """
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><defs><g id='g0'><rect width='9' height='9' "
+            + "fill='{{text}}'/></g>\(uses)</defs><use href='#g12'/></svg>"
+    }()
+
+    @Test func oneThatCopiesItselfOverAndOverIsRefused() {
+        #expect(ThemedDrawing(Self.hostile) == nil)
+        #expect(!SVGWeight.isBearable(Data(Self.hostile.utf8)))
+        #expect(ThemedDrawing(Self.hostile.replacingOccurrences(of: "#g12", with: "#g2")) != nil)
+        let filled = Self.hostile.replacingOccurrences(of: "<use href='#g12'/></svg>", with: "<defs><pattern id='p'><use href='#g12'/></pattern></defs></svg>")
+        #expect(ThemedDrawing(filled) == nil)
+        // One in a circle draws nothing twice.
+        #expect(SVGWeight.isBearable(Data("<svg><g id='a'><use href='#b'/></g><g id='b'><use href='#a'/></g></svg>".utf8)))
+        let chain = (1...5000).map { "<g id='c\($0)'><use href='#c\($0 - 1)'/></g>" }.joined()
+        #expect(!SVGWeight.isBearable(Data("<svg>\(chain)<use href='#c5000'/></svg>".utf8)))
+    }
+
+    @MainActor @Test func aSlowOneIsGivenUpOn() async {
         let good = Data("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><rect width='20' height='20'/></svg>".utf8)
-        let renderer = SVGRenderer()
-        #expect(await renderer.draw(good, pixels: CGSize(width: 40, height: 40)) != nil)
+        let renderer = SVGRenderer(), size = CGSize(width: 40, height: 40)
+        #expect(await renderer.draw(good, pixels: size) != nil)
         renderer.secondsAllowed = 1.5
-        let started = Date()
-        _ = await renderer.draw(Data(svg.utf8), pixels: CGSize(width: 40, height: 40))
+        let started = Date(), slow = Self.hostile.replacingOccurrences(of: "#g12", with: "#g8")
+        _ = await renderer.draw(Data(slow.utf8), pixels: size)
         #expect(Date().timeIntervalSince(started) < 6)
-        #expect(await renderer.draw(good, pixels: CGSize(width: 40, height: 40)) != nil)
+        #expect(await renderer.draw(good, pixels: size) != nil)
+    }
+
+    @MainActor @Test func oneWebKitCannotReadIsAFailureNotABlank() async {
+        let broken = Data("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><use xlink:href='#a'/></svg>".utf8)
+        #expect(await SVGRenderer.shared.draw(broken, pixels: CGSize(width: 40, height: 40)) == nil)
     }
 }

@@ -376,8 +376,12 @@ enum MarkdownImage {
             guard let data = vectorData(file), let image = vector(data) else { return nil }
             let scale = CGFloat(maxPixels) / max(image.size.width, image.size.height)
             let pixels = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            if let drawn = SVGRenderer.drawAndWait(data, pixels: pixels) { return drawn }
-            // Without its arrowheads, but there.
+            switch SVGRenderer.drawAndWait(data, pixels: pixels) {
+            case .success(let drawn): return drawn
+            case .failure(.tooMuch): return nil
+            case .failure(.unreadable): break
+            }
+            // AppKit forgives more. Without its arrowheads, but there.
             return draw(image.size, maxPixels: maxPixels) { image.draw(in: CGRect(origin: .zero, size: image.size)) }
         case .video:
             return frame(of: file, at: .zero, maxPixels: maxPixels)

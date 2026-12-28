@@ -52,7 +52,9 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     ) -> CGFloat {
         switch figure {
         case .chart: return ChartFigure.height
-        case .drawing(let drawing): return drawing.fitted(max(1, width - padding.width * 2)).height + padding.height * 2
+        case .drawing(let drawing):
+            // Never lower than the row that held its place.
+            return max(PendingDrawingView.height, drawing.fitted(max(1, width - padding.width * 2)).height + padding.height * 2)
         case .pending: return PendingDrawingView.height
         case .comparison(let spec) where spec.hasClips:
             return ClipComparisonView.fitted(sizes, width: width).height
