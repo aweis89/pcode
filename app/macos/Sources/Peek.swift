@@ -200,7 +200,7 @@ struct PeekToolCall: Identifiable, Equatable {
     let failed: Bool
     private(set) var elapsedSeconds: Double?
     let command: String
-    let output: String
+    private(set) var output: String
     let isRunning: Bool
     let startedAt: Date?
     let isBackgroundJob: Bool
@@ -227,7 +227,7 @@ struct PeekToolCall: Identifiable, Equatable {
     let jobID: String?
     /// Real line count of a live `CommandOutput` snapshot before `capTailLines` clipped
     /// `output` to the tail window, so the trailing label never stalls at the cap.
-    let outputLineCount: Int?
+    private(set) var outputLineCount: Int?
     /// Where the picture this call showed the agent is kept, or empty.
     var picture = ""
 
@@ -298,6 +298,15 @@ struct PeekToolCall: Identifiable, Equatable {
 
     /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
     /// already settled is drawn while its running look is held (`isClockFrozen`).
+    /// A running job with the end of what it has printed so far (`TranscriptDocumentView.followOpenJobs`).
+    func withFollowedOutput(_ text: String, lineCount: Int) -> PeekToolCall {
+        var copy = self
+        copy.output = text
+        copy.outputLineCount = lineCount
+        copy.streamsOutput = true
+        return copy
+    }
+
     func withFrozenClock(elapsedSeconds: Double) -> PeekToolCall {
         var copy = self
         copy.elapsedSeconds = elapsedSeconds

@@ -97,7 +97,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         syncTitlebarMetrics(for: window)
         workspace.followAppearance()
         workspace.windowVisible = { [weak window] in
-            window?.occlusionState.contains(.visible) ?? false
+            guard let window else { return false }
+            return MainActor.assumeIsolated { WindowActivityMonitor.forWindow(window).state.isVisible }
         }
         let activityMonitor = WindowActivityMonitor.forWindow(window)
         windowActivityMonitor = activityMonitor

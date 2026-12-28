@@ -119,6 +119,11 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     private let bottomCollapseButton = NSButton()
     private let bottomDivider = CALayer()
     let delegateAccentRail = CALayer()
+    /// Quiet vertical rail drawn beside an opened shell command's body (`CommandCard`).
+    private let commandRail = CALayer()
+    /// Shows the lines a long command or output holds back, or hides them again.
+    private let moreButton = NSButton()
+    private var onShowAll: (() -> Void)?
     /// The picture this call showed the agent: small beside the line, larger once expanded.
     let pictures = RowPictures()
     private let cardPicture = CardPicture()
@@ -162,6 +167,10 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         delegateAccentRail.isHidden = true
         delegateAccentRail.zPosition = 5
         layer?.addSublayer(delegateAccentRail)
+        commandRail.isHidden = true
+        commandRail.cornerCurve = .continuous
+        commandRail.cornerRadius = 1
+        layer?.addSublayer(commandRail)
         addSubview(textView)
         addSubview(glyphView)
 
@@ -213,6 +222,12 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         bottomCollapseButton.action = #selector(togglePressed)
         bottomCollapseButton.isHidden = true
         addSubview(bottomCollapseButton)
+
+        moreButton.isBordered = false
+        moreButton.target = self
+        moreButton.action = #selector(showAllPressed)
+        moreButton.isHidden = true
+        addSubview(moreButton)
     }
 
     @available(*, unavailable)
@@ -250,13 +265,6 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         return hugRect.contains(point) || controlsRect.contains(point)
     }
 
-    var peekAnchorRect: CGRect? {
-        guard !lastIsExpanded, lastCanExpand, let call = currentCall,
-              !Self.isEffectivelyRunning(call) || RowPeekContent.isLiveCommand(call)
-        else { return nil }
-        return hugRect
-    }
-
     func resetForTranscriptReuse() {
         lastHovered = false
         relayout = nil
@@ -290,11 +298,14 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         hugRect = .zero
         controlsRect = .zero
         bottomCollapseButton.isHidden = true
+        moreButton.isHidden = true
+        onShowAll = nil
         bottomDivider.isHidden = true
         delegateAccentRail.removeAllAnimations()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         delegateAccentRail.isHidden = true
+        commandRail.isHidden = true
         CATransaction.commit()
     }
 
@@ -369,6 +380,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         }
         // Last, so it keeps its place beside the clock when hovering reveals the rest.
         if !isExpanded, let exit = collapsedExitTag(for: call) { parts.append(exit) }
+        if isExpanded, CommandCard.applies(to: call), !call.isRunning, !call.wasStopped,
+           let code = call.exitCode, code != 0 { parts.append("exit \(code)") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -516,9 +529,13 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     static func attributedText(
         for call: PeekToolCall,
         isExpanded: Bool,
+        showsAll: Bool = false,
         typography: TypographySnapshot,
         theme: TranscriptTheme
     ) -> NSAttributedString {
+        if isExpanded, CommandCard.applies(to: call) {
+            return CommandCard.attributedText(for: call, showsAll: showsAll, typography: typography, theme: theme)
+        }
         let out = NSMutableAttributedString()
         let lineHeight = typography.lineHeight(scale: ToolRowHeader.lineScale)
         let style = NSMutableParagraphStyle()
@@ -649,10 +666,14 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         trailingMeta precomputedMeta: String?? = nil,
         typography: TypographySnapshot? = nil,
         onToggle: @escaping () -> Void,
-        onInspect: (() -> Void)? = nil
+        onInspect: (() -> Void)? = nil,
+        showsAll: Bool = false,
+        onShowAll: (() -> Void)? = nil
     ) -> CGFloat {
         let header = ToolRowHeader.self
         let typography = typography ?? Typography.shared.snapshot
+        let isCommand = isExpanded && CommandCard.applies(to: call)
+        self.onShowAll = onShowAll
         let expansionChanged = currentCall?.id == call.id && lastIsExpanded != isExpanded
         let compactDelegate = call.isDelegate && !isExpanded
         // Only the text changes; leave the clock and spinning glyph undisturbed.
@@ -671,7 +692,12 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         // The same call going from running to settled: fade between the two looks.
         let settlesInPlace = currentCall.map { $0.id == call.id && Self.isEffectivelyRunning($0) } ?? false
         self.currentCall = call
-        self.textToCopy = !call.output.isEmpty ? call.output : call.summaryText
+        if CommandCard.applies(to: call) {
+            let printed = CommandCard.output(of: call)
+            self.textToCopy = printed.isEmpty ? CommandCard.command(of: call) : printed
+        } else {
+            self.textToCopy = !call.output.isEmpty ? call.output : call.summaryText
+        }
 
         let canExpand = call.canExpand
         lastCanExpand = canExpand
@@ -699,13 +725,13 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         let wantsMeta = badgeIdentity != nil || metaText != nil
         // Beside metadata, a collapsed row's clock takes the standard slot (even before it
         // has a time to show), so stacked rows end their metadata on one edge.
-        let durationWidth: CGFloat? = wantsMeta && !isExpanded
+        let durationWidth: CGFloat? = wantsMeta && (!isExpanded || isCommand)
             ? header.clockSlotWidth(clockText)
             : clockText.map(header.durationWidth)
         let copyWidth: CGFloat = showsCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let controlCount = onInspect != nil ? 1 : 0
         let controlsWidth = header.controlsWidth(count: controlCount)
-            + (showsCopy ? copyWidth + header.controlGap : 0)
+            + (showsCopy && !isCommand ? copyWidth + header.controlGap : 0)
 
         let picturesWidth = isExpanded || call.picture.isEmpty ? 0 : RowPictures.width(count: 1)
         let textX = header.textX
@@ -752,9 +778,12 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         let textTop = topPad - header.baselineShift(of: textView, typography: typography)
         textView.frame = CGRect(x: textX, y: textTop, width: textWidth, height: textHeight)
 
-        let showBottomCollapse = canExpand && isExpanded
+        // A command's own line closes it again; its window keeps that line in view.
+        let showBottomCollapse = canExpand && isExpanded && !isCommand
         let contentHeight = isExpanded
-            ? max(header.height, textHeight + topPad + Self.expandedBottomPad)
+            ? max(header.height, textHeight + topPad + (isCommand
+                ? CommandCard.bottomPad + (showsAll ? Self.bottomCollapseBarHeight : 0)
+                : Self.expandedBottomPad))
             : max(header.height, textHeight + topPad * 2)
         let pictureHeight = cardPicture.show(
             isExpanded ? call.picture : "", in: self, at: CGPoint(x: textX, y: contentHeight), width: textWidth)
@@ -781,8 +810,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         }
         CATransaction.commit()
 
-        let pinsTrailing = !isExpanded && (durationWidth != nil || metaWidth != nil)
-        let usedWidth = pinsTrailing ? textWidth : header.usedWidth(of: textView)
+        // An opened command keeps its clock where its closed row had it.
+        let pinsTrailing = (!isExpanded || isCommand) && (durationWidth != nil || metaWidth != nil)
+        let usedWidth = pinsTrailing ? maxTextWidth : header.usedWidth(of: textView)
         let layout = header.layout(
             usedTextWidth: usedWidth,
             metaWidth: metaWidth,
@@ -857,7 +887,12 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             controls = inspectButton.frame
             controlsX = inspectButton.frame.maxX + header.controlGap
         }
-        if showsCopy {
+        if isCommand {
+            layOutCommand(width: width, height: totalHeight, showsAll: showsAll, copyWidth: copyWidth, theme: theme)
+        } else {
+            hideCommandShapes()
+        }
+        if showsCopy, !isCommand {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 copyButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
             }
@@ -916,6 +951,72 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         return totalHeight
     }
 
+    private func hideCommandShapes() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        commandRail.isHidden = true
+        CATransaction.commit()
+        moreButton.isHidden = true
+    }
+
+    /// The part of the laid-out text marked `part`, in this view's coordinates.
+    private func commandRect(_ part: CommandCard.Part) -> CGRect? {
+        guard let text = textView.textContentStorage.attributedString else { return nil }
+        var found: NSRange?
+        text.enumerateAttribute(CommandCard.partKey, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard value as? String == part.rawValue else { return }
+            found = found.map { NSUnionRange($0, range) } ?? range
+        }
+        return found.flatMap { textView.boundingRect(forUTF16: $0) }?
+            .offsetBy(dx: textView.frame.minX, dy: textView.frame.minY)
+    }
+
+    /// Place the quiet vertical rail and controls for an opened shell command.
+    private func layOutCommand(
+        width: CGFloat, height: CGFloat, showsAll: Bool, copyWidth: CGFloat, theme: TranscriptTheme
+    ) {
+        let textX = ToolRowHeader.textX
+        let output = commandRect(.output)
+        let top = (commandRect(.command) ?? output)?.minY ?? ToolRowHeader.height
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        commandRail.isHidden = false
+        commandRail.frame = CGRect(x: textX, y: top + 2, width: 2, height: max(1, height - top - 6))
+        CATransaction.commit()
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            copyButton.applyTheme(foreground: theme.secondaryForeground, background: theme.background)
+        }
+        let size = ToolRowHeader.controlSize
+        copyButton.frame = CGRect(
+            x: width - copyWidth - 8, y: (output?.minY ?? top) - 2, width: copyWidth, height: size)
+
+        let holdsBack = currentCall.map(CommandCard.hidesText) ?? false
+        moreButton.isHidden = !holdsBack || onShowAll == nil
+        guard !moreButton.isHidden else { return }
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        moreButton.attributedTitle = NSAttributedString(
+            string: showsAll ? "Show less" : "Show all",
+            attributes: [.font: font, .foregroundColor: theme.linkColor])
+        moreButton.sizeToFit()
+        if showsAll {
+            moreButton.frame.origin = CGPoint(x: textX + CommandCard.textIndent, y: height - Self.bottomCollapseBarHeight - 4)
+        } else if let output {
+            moreButton.frame.origin = CGPoint(x: textX + CommandCard.textIndent + moreButtonOffset(), y: output.minY + 2.5)
+        } else {
+            moreButton.isHidden = true
+        }
+    }
+
+    /// Where the `41 earlier lines` (or `Long command`) caption ends, for the button that follows it.
+    private func moreButtonOffset() -> CGFloat {
+        guard let text = textView.textContentStorage.attributedString else { return 0 }
+        let line = (text.string as NSString).range(
+            of: #"(?m)^(?:\d+ earlier lines?|Long command)$"#, options: .regularExpression)
+        guard line.location != NSNotFound, let rect = textView.boundingRect(forUTF16: line) else { return 0 }
+        return rect.width + 10
+    }
+
     private func updateHoverControls() {
         inspectButton.isHidden = onInspect == nil || !lastHovered
         copyButton.isHidden = !showsCopy || !lastHovered
@@ -948,6 +1049,11 @@ final class ToolCardView: NSView, TranscriptRowHosting {
                 railColor = tint.withAlphaComponent(theme.isDark ? 0.62 : 0.56)
                 bgColor = tint.withAlphaComponent(theme.isDark ? 0.07 : 0.05)
                 borderColor = tint.withAlphaComponent(theme.isDark ? 0.20 : 0.16)
+            } else if let call = currentCall, CommandCard.applies(to: call) {
+                // Quiet vertical rail frames the command body (`layOutCommand`).
+                railColor = nil
+                bgColor = nil
+                borderColor = nil
             } else {
                 railColor = nil
                 bgColor = theme.toolBackground
@@ -973,7 +1079,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             Motion.runLayerTransaction(animated: animated) {
                 layer?.backgroundColor = bgColor?.cgColor
-                layer?.cornerRadius = 6
+                layer?.cornerRadius = lastIsExpanded && !isDelegate ? 8 : 6
+                commandRail.backgroundColor = theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.18 : 0.22).cgColor
                 layer?.borderWidth = borderColor == nil ? 0 : 1
                 layer?.borderColor = borderColor?.cgColor
                 delegateAccentRail.backgroundColor = railColor?.cgColor
@@ -984,6 +1091,10 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
     @objc private func inspectPressed() {
         onInspect?()
+    }
+
+    @objc private func showAllPressed() {
+        onShowAll?()
     }
 
     @objc private func togglePressed() {
@@ -1000,146 +1111,6 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 }
 
 // MARK: - Tool Group Summary Row (Folded Consecutive Settled Tools & Edits)
-
-/// Invisible hit target over a disclosure row's header: a click without a drag toggles
-/// the row, as native disclosure rows do; the second click of a double-click doesn't
-/// toggle it again, and a click on a link opens the link instead. Mouse events are forwarded to the transcript
-/// document view, so a drag that starts on the header still makes a model-owned text
-/// selection, and right-clicks get the transcript's context menu. Without a document
-/// view (standalone or in tests) it behaves as a plain button. Being an `NSButton` keeps
-/// it in the document view's hit-test pass-through list and gives it a button role and
-/// press action for accessibility.
-final class DisclosureHeaderButton: NSButton {
-    /// Movement (in points) beyond which a press counts as a drag rather than a click.
-    static let clickSlop: CGFloat = 3
-
-    private var mouseDownLocation: NSPoint?
-    private var isDragging = false
-    private var isMultiClick = false
-    /// The document view that took this press's mouseDown. Held for the whole gesture so a
-    /// row unmounted mid-press still finishes the document's drag state on mouseUp.
-    private weak var gestureDocument: TranscriptDocumentView?
-    /// When set, only the top `hitHeight` points take clicks; the rest of the frame (still
-    /// tinted on hover) passes clicks through to the text below.
-    var hitHeight: CGFloat?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        isBordered = false
-        title = ""
-        wantsLayer = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private var transcriptDocumentView: TranscriptDocumentView? {
-        var ancestor = superview
-        while let current = ancestor {
-            if let doc = current as? TranscriptDocumentView { return doc }
-            ancestor = current.superview
-        }
-        return nil
-    }
-
-    /// The link under `point` (in this button's coordinates) in the enclosing row's text,
-    /// using the same lookup the document view uses to open links on click.
-    func linkURL(at point: NSPoint) -> URL? {
-        var ancestor = superview
-        while let current = ancestor {
-            if let row = current as? TranscriptRowHosting {
-                return row.linkURL(at: row.convert(point, from: self))
-            }
-            ancestor = current.superview
-        }
-        return nil
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        guard hit === self, let hitHeight else { return hit }
-        let local = convert(point, from: superview)
-        let fromTop = isFlipped ? local.y : bounds.height - local.y
-        return fromTop <= hitHeight ? self : nil
-    }
-
-    /// Whether a press from `start` to `end` with `clickCount` is a toggle click.
-    static func isToggleClick(from start: NSPoint, to end: NSPoint, clickCount: Int) -> Bool {
-        clickCount <= 1 && hypot(end.x - start.x, end.y - start.y) <= clickSlop
-    }
-
-    /// Subtle header highlight; `nil` clears it.
-    func setHoverTint(
-        _ color: NSColor?,
-        cornerRadius: CGFloat = 6,
-        maskedCorners: CACornerMask = [],
-        animated: Bool = false
-    ) {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            Motion.runLayerTransaction(animated: animated) {
-                layer?.backgroundColor = color?.cgColor
-                layer?.cornerRadius = cornerRadius
-                layer?.maskedCorners = maskedCorners
-            }
-        }
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        gestureDocument = transcriptDocumentView
-        guard let doc = gestureDocument else {
-            super.mouseDown(with: event)
-            return
-        }
-        mouseDownLocation = event.locationInWindow
-        isDragging = false
-        isMultiClick = event.clickCount > 1
-        doc.mouseDown(with: event)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let doc = gestureDocument else {
-            if mouseDownLocation == nil { super.mouseDragged(with: event) }
-            return
-        }
-        if !isDragging, let start = mouseDownLocation,
-           !Self.isToggleClick(from: start, to: event.locationInWindow, clickCount: 1) {
-            isDragging = true
-        }
-        // Small jitter inside the slop is still a click: don't let it start a selection.
-        if isDragging {
-            doc.mouseDragged(with: event)
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard let doc = gestureDocument else {
-            if mouseDownLocation == nil { super.mouseUp(with: event) }
-            mouseDownLocation = nil
-            return
-        }
-        let start = mouseDownLocation
-        // Toggle only if the row is still mounted in the same document (not recycled
-        // mid-press). A click on a link opens it (the document view's mouseUp does that)
-        // instead of toggling.
-        let shouldToggle = !doc.textSelection.pressOpenedPreview && !isDragging && !isMultiClick && transcriptDocumentView === doc && start.map {
-            Self.isToggleClick(from: $0, to: event.locationInWindow, clickCount: event.clickCount)
-        } == true && linkURL(at: convert(event.locationInWindow, from: nil)) == nil
-        mouseDownLocation = nil
-        isDragging = false
-        isMultiClick = false
-        gestureDocument = nil
-        doc.mouseUp(with: event)
-        if shouldToggle, let action {
-            NSApp.sendAction(action, to: target, from: self)
-        }
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        transcriptDocumentView?.menu(for: event) ?? super.menu(for: event)
-    }
-}
 
 final class ToolGroupCardView: NSView, TranscriptRowHosting {
     let itemKind: TranscriptItem.Kind = .toolGroup
@@ -1233,14 +1204,6 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
 
     func hoverRegionContains(_ point: CGPoint) -> Bool {
         hugRect.contains(point) || controlsRect.contains(point)
-    }
-
-    var peekAnchorRect: CGRect? {
-        guard let payload = lastPayload, !payload.isExpanded,
-              (payload.runningCount == 0 && payload.windowEntries.isEmpty)
-                || RowPeekContent.liveCall(in: .toolGroup(payload)) != nil
-        else { return nil }
-        return hugRect
     }
 
     func resetForTranscriptReuse() {

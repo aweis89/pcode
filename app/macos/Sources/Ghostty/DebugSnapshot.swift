@@ -539,11 +539,13 @@ enum DebugSnapshot {
             wakes[key] = nil
             let visible = window.occlusionState.contains(.visible)
             views.compactMap(\.surface).forEach { ghostty_surface_set_occlusion($0, visible) }
+            MainActor.assumeIsolated { WindowActivityMonitor.forWindow(window).setStateForTesting(nil) }
         }
         guard first else {
             body(finish)
             return
         }
+        MainActor.assumeIsolated { WindowActivityMonitor.forWindow(window).setStateForTesting(.active) }
         views.compactMap(\.surface).forEach {
             ghostty_surface_set_occlusion($0, true)
             ghostty_surface_refresh($0)

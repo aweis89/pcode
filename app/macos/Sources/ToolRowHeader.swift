@@ -773,3 +773,143 @@ final class DelegateModelBadgeView: NSButton {
         resolveMouseTarget()?.menu(for: event) ?? super.menu(for: event)
     }
 }
+
+/// Invisible hit target over a disclosure row's header: a click without a drag toggles
+/// the row, as native disclosure rows do; the second click of a double-click doesn't
+/// toggle it again, and a click on a link opens the link instead. Mouse events are forwarded to the transcript
+/// document view, so a drag that starts on the header still makes a model-owned text
+/// selection, and right-clicks get the transcript's context menu. Without a document
+/// view (standalone or in tests) it behaves as a plain button. Being an `NSButton` keeps
+/// it in the document view's hit-test pass-through list and gives it a button role and
+/// press action for accessibility.
+final class DisclosureHeaderButton: NSButton {
+    /// Movement (in points) beyond which a press counts as a drag rather than a click.
+    static let clickSlop: CGFloat = 3
+
+    private var mouseDownLocation: NSPoint?
+    private var isDragging = false
+    private var isMultiClick = false
+    /// The document view that took this press's mouseDown. Held for the whole gesture so a
+    /// row unmounted mid-press still finishes the document's drag state on mouseUp.
+    private weak var gestureDocument: TranscriptDocumentView?
+    /// When set, only the top `hitHeight` points take clicks; the rest of the frame (still
+    /// tinted on hover) passes clicks through to the text below.
+    var hitHeight: CGFloat?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        title = ""
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private var transcriptDocumentView: TranscriptDocumentView? {
+        var ancestor = superview
+        while let current = ancestor {
+            if let doc = current as? TranscriptDocumentView { return doc }
+            ancestor = current.superview
+        }
+        return nil
+    }
+
+    /// The link under `point` (in this button's coordinates) in the enclosing row's text,
+    /// using the same lookup the document view uses to open links on click.
+    func linkURL(at point: NSPoint) -> URL? {
+        var ancestor = superview
+        while let current = ancestor {
+            if let row = current as? TranscriptRowHosting {
+                return row.linkURL(at: row.convert(point, from: self))
+            }
+            ancestor = current.superview
+        }
+        return nil
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        guard hit === self, let hitHeight else { return hit }
+        let local = convert(point, from: superview)
+        let fromTop = isFlipped ? local.y : bounds.height - local.y
+        return fromTop <= hitHeight ? self : nil
+    }
+
+    /// Whether a press from `start` to `end` with `clickCount` is a toggle click.
+    static func isToggleClick(from start: NSPoint, to end: NSPoint, clickCount: Int) -> Bool {
+        clickCount <= 1 && hypot(end.x - start.x, end.y - start.y) <= clickSlop
+    }
+
+    /// Subtle header highlight; `nil` clears it.
+    func setHoverTint(
+        _ color: NSColor?,
+        cornerRadius: CGFloat = 6,
+        maskedCorners: CACornerMask = [],
+        animated: Bool = false
+    ) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            Motion.runLayerTransaction(animated: animated) {
+                layer?.backgroundColor = color?.cgColor
+                layer?.cornerRadius = cornerRadius
+                layer?.maskedCorners = maskedCorners
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        gestureDocument = transcriptDocumentView
+        guard let doc = gestureDocument else {
+            super.mouseDown(with: event)
+            return
+        }
+        mouseDownLocation = event.locationInWindow
+        isDragging = false
+        isMultiClick = event.clickCount > 1
+        doc.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let doc = gestureDocument else {
+            if mouseDownLocation == nil { super.mouseDragged(with: event) }
+            return
+        }
+        if !isDragging, let start = mouseDownLocation,
+           !Self.isToggleClick(from: start, to: event.locationInWindow, clickCount: 1) {
+            isDragging = true
+        }
+        // Small jitter inside the slop is still a click: don't let it start a selection.
+        if isDragging {
+            doc.mouseDragged(with: event)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let doc = gestureDocument else {
+            if mouseDownLocation == nil { super.mouseUp(with: event) }
+            mouseDownLocation = nil
+            return
+        }
+        let start = mouseDownLocation
+        // Toggle only if the row is still mounted in the same document (not recycled
+        // mid-press). A click on a link opens it (the document view's mouseUp does that)
+        // instead of toggling.
+        let shouldToggle = !doc.textSelection.pressOpenedPreview && !isDragging && !isMultiClick && transcriptDocumentView === doc && start.map {
+            Self.isToggleClick(from: $0, to: event.locationInWindow, clickCount: event.clickCount)
+        } == true && linkURL(at: convert(event.locationInWindow, from: nil)) == nil
+        mouseDownLocation = nil
+        isDragging = false
+        isMultiClick = false
+        gestureDocument = nil
+        doc.mouseUp(with: event)
+        if shouldToggle, let action {
+            NSApp.sendAction(action, to: target, from: self)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        transcriptDocumentView?.menu(for: event) ?? super.menu(for: event)
+    }
+}

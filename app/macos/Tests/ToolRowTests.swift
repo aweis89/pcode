@@ -221,10 +221,10 @@ extension TranscriptTests {
         #expect(row.glyphView.frame.minX == ToolRowHeader.glyphX)
         #expect(row.glyphView.frame.maxX <= row.textView.frame.minX)
         #expect(row.glyphView.showsChevron)
-        // The click target hugs the note, chevron through text.
+        // The click target hugs the note, chevron through text; notes open on click rather than peeking.
         #expect(row.tapButton.frame == row.hugRect)
         #expect(row.hugRect.minX < row.glyphView.frame.minX)
-        #expect(row.peekAnchorRect != nil)
+        #expect(row.peekAnchorRect == nil)
     }
 
     @Test @MainActor func peekSchedulerWaitsOutTheDwellAndClosesAfterAGraceOnLeave() {
@@ -298,84 +298,72 @@ extension TranscriptTests {
         #expect(scheduler.shownItemID == nil)
         #expect(scheduler.pendingItemID == nil)
         #expect(activity.last == false)
+        #expect(RowPeekScheduler.dwellDelay == 0.55)
     }
 
-    @Test func peekContentShowsWhatTheRowHolds() {
+    @Test func peekContentOnlyCoversCollapsedEditDiffs() {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let snap = Typography.shared.snapshot
 
-        // A group: the whole breakdown, then each call with its own duration.
-        let entries = [Self.entry(1, "shell", elapsed: 1.2), Self.entry(2, "read_file"), Self.entry(3, "edit_file"), Self.entry(4, "write_file")]
+        // Collapsed edit diffs hover-peek (as a structured FileDiff, or raw patch when hunkless).
+        let diffPayload = DiffPayload(
+            callID: "e1", path: "Sources/A.swift", operation: "edit",
+            patch: "@@ -1,1 +1,1 @@\n-old\n+new\n", added: 1, removed: 1,
+            isPreview: false, truncated: false, depth: 0)
+        let collapsedDiff = TranscriptItem(id: "d1", payload: .diff(diffPayload, isExpanded: false), spacingAfter: 4)
+        #expect(RowPeekContent.fileDiff(for: collapsedDiff) != nil)
+        #expect(RowPeekContent.attributedText(for: collapsedDiff, typography: snap, theme: theme) != nil)
+
+        // Expanded and preview diffs don't peek.
+        let expandedDiff = TranscriptItem(id: "d1", payload: .diff(diffPayload, isExpanded: true), spacingAfter: 4)
+        #expect(RowPeekContent.fileDiff(for: expandedDiff) == nil)
+        #expect(RowPeekContent.attributedText(for: expandedDiff, typography: snap, theme: theme) == nil)
+        let previewDiff = TranscriptItem(
+            id: "d2",
+            payload: .diff(DiffPayload(
+                callID: "e2", path: "Sources/A.swift", operation: "edit",
+                patch: "@@ -1,1 +1,1 @@\n-a\n+b\n", added: 1, removed: 1,
+                isPreview: true, truncated: false, depth: 0), isExpanded: false),
+            spacingAfter: 4)
+        #expect(RowPeekContent.fileDiff(for: previewDiff) == nil)
+        #expect(RowPeekContent.attributedText(for: previewDiff, typography: snap, theme: theme) == nil)
+
+        // Groups, shell commands, other tools, and collapsed notes open on click instead of peeking.
+        let entries = [Self.entry(1, "shell", elapsed: 1.2), Self.entry(2, "read_file")]
         let group = TranscriptItem(
             id: "g", payload: .toolGroup(ToolGroupPayload(entries: entries, isExpanded: false)), spacingAfter: 4)
-        let groupText = RowPeekContent.attributedText(for: group, typography: snap, theme: theme)?.string ?? ""
-        #expect(groupText.hasPrefix("4 tools · 1 edit · 1 write · 1 shell · 1 read"))
-        #expect(groupText.contains("$ shell 1  1.2s"))
-        #expect(groupText.contains("read read_file 2"))
-        #expect(groupText.components(separatedBy: "\n").count == 5)
+        #expect(RowPeekContent.attributedText(for: group, typography: snap, theme: theme) == nil)
 
-        // A single call: its summary, then the first lines of output.
-        let total = RowPeekContent.maxOutputLines + 20
-        let output = (1...total).map { "line \($0)" }.joined(separator: "\n")
         let call = PeekToolCall(
             id: 9, name: "shell", detail: "make test", failed: false, elapsedSeconds: 3.0,
-            command: "make test", output: output)
+            command: "make test", output: "line 1\nline 2")
         let tool = TranscriptItem(id: "call-9", payload: .tool(call, isExpanded: false), spacingAfter: 4)
-        let toolText = RowPeekContent.attributedText(for: tool, typography: snap, theme: theme)?.string ?? ""
-        #expect(toolText.contains("make test"))
-        #expect(toolText.contains("line 1\n"))
-        #expect(toolText.contains("line \(RowPeekContent.maxOutputLines)"))
-        #expect(!toolText.contains("line \(RowPeekContent.maxOutputLines + 1)\n"))
-        #expect(toolText.contains("\(total - RowPeekContent.maxOutputLines) more lines"))
+        #expect(RowPeekContent.attributedText(for: tool, typography: snap, theme: theme) == nil)
 
-        // A sub-agent's report drops the model-facing YAML frontmatter.
-        let delegate = PeekToolCall(
-            id: 11, name: "delegate_task", detail: "worker", failed: false, elapsedSeconds: 5,
-            command: "", output: "---\nworker_id: w7\nworkspace_mode: shared\n---\n\nEdited the docs.")
-        let delegateItem = TranscriptItem(id: "call-11", payload: .tool(delegate, isExpanded: false), spacingAfter: 4)
-        let delegateText = RowPeekContent.attributedText(for: delegateItem, typography: snap, theme: theme)?.string ?? ""
-        #expect(delegateText.contains("Edited the docs."))
-        #expect(!delegateText.contains("worker_id"))
-        #expect(!delegateText.contains("workspace_mode"))
-
-        // What loading a capability added is Markdown, peeked or expanded.
         let load = PeekToolCall(
             id: 12, name: "load_capability", detail: "sea", failed: false, elapsedSeconds: 0.1,
             command: "", output: "Look up tides.\n\n**Tools (1)**\n\n- `tides`: Read the tide table.")
         let loadItem = TranscriptItem(id: "call-12", payload: .tool(load, isExpanded: false), spacingAfter: 4)
-        let loadPeek = RowPeekContent.attributedText(for: loadItem, typography: snap, theme: theme)?.string ?? ""
+        #expect(RowPeekContent.attributedText(for: loadItem, typography: snap, theme: theme) == nil)
         let loadCard = ToolCardView.attributedText(for: load, isExpanded: true, typography: snap, theme: theme).string
-        for text in [loadPeek, loadCard] {
-            #expect(text.contains("Tools (1)"))
-            #expect(!text.contains("**"))
-        }
-        // An older transcript's JSON result stays code.
+        #expect(loadCard.contains("Tools (1)"))
+        #expect(!loadCard.contains("**"))
         let oldLoad = PeekToolCall(
             id: 13, name: "load_capability", detail: "sea", failed: false, elapsedSeconds: 0.1,
             command: "", output: "{\n  \"message\": \"loaded\"\n}")
         #expect(!oldLoad.outputIsMarkdown)
 
-        // A collapsed note: more of its text than the two collapsed lines.
-        let long = String(repeating: "word ", count: 120)
         let note = TranscriptItem(
             id: "narration-m",
             payload: .narration(NarrationPayload(
-                messageID: "m", markdown: long, excerpt: "word word", referenceDefinitions: "", hasMore: true,
-                isExpanded: false)),
+                messageID: "m", markdown: String(repeating: "word ", count: 120), excerpt: "word word",
+                referenceDefinitions: "", hasMore: true, isExpanded: false)),
             spacingAfter: 4)
-        let noteText = RowPeekContent.attributedText(for: note, typography: snap, theme: theme)?.string ?? ""
-        #expect(noteText.count > 400)
-
-        // Expanded rows (already showing everything) and rows with nothing hidden don't peek.
-        let expanded = TranscriptItem(id: "call-9", payload: .tool(call, isExpanded: true), spacingAfter: 4)
-        #expect(RowPeekContent.attributedText(for: expanded, typography: snap, theme: theme) == nil)
-        let tiny = PeekToolCall(id: 10, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: "")
-        let tinyItem = TranscriptItem(id: "call-10", payload: .tool(tiny, isExpanded: false), spacingAfter: 4)
-        #expect(RowPeekContent.attributedText(for: tinyItem, typography: snap, theme: theme) == nil)
+        #expect(RowPeekContent.attributedText(for: note, typography: snap, theme: theme) == nil)
     }
 
-    /// A windowed transcript: a peekable settled group, a running call, a windowed running
-    /// group, then enough prose to scroll.
+    /// A windowed transcript: a peekable collapsed edit diff, plus non-peeking rows (settled
+    /// group, running command, windowed group, collapsed note) and enough prose to scroll.
     @MainActor private func peekHarness() -> (NSWindow, TranscriptScrollView, TranscriptDocumentView) {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
@@ -386,16 +374,25 @@ extension TranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = false
+        let diff = DiffPayload(
+            callID: "d", path: "Sources/A.swift", operation: "edit",
+            patch: "@@ -1,1 +1,2 @@\n let a = 1\n+let b = 2\n", added: 1, removed: 0,
+            isPreview: false, truncated: false, depth: 0)
         let group = ToolGroupPayload(entries: (1...4).map { Self.entry($0, "shell") }, isExpanded: false)
         let running = PeekToolCall(
             id: 50, name: "shell", detail: "make", failed: false, elapsedSeconds: nil, command: "make",
             output: "a\nb", isRunning: true, startedAt: Date())
         let windowed = ToolGroupPayload(
             entries: [Self.entry(60, "read_file")], isExpanded: false, windowRows: 1)
+        let note = NarrationPayload(
+            messageID: "n1", markdown: String(repeating: "word ", count: 120), excerpt: "word word",
+            referenceDefinitions: "", hasMore: true, isExpanded: false)
         var items: [TranscriptItem] = [
+            TranscriptItem(id: "d", payload: .diff(diff, isExpanded: false), spacingAfter: 8),
             TranscriptItem(id: "g", payload: .toolGroup(group), spacingAfter: 8),
             TranscriptItem(id: "call-50", payload: .tool(running, isExpanded: false), spacingAfter: 8),
             TranscriptItem(id: "w", payload: .toolGroup(windowed), spacingAfter: 8),
+            TranscriptItem(id: "n", payload: .narration(note), spacingAfter: 8),
         ]
         for n in 0..<40 {
             items.append(TranscriptItem(
@@ -407,7 +404,7 @@ extension TranscriptTests {
         return (window, scrollView, doc)
     }
 
-    @MainActor private func showPeek(_ doc: TranscriptDocumentView, _ id: String = "g") {
+    @MainActor private func showPeek(_ doc: TranscriptDocumentView, _ id: String = "d") {
         doc.rowPeek.hoverChanged(to: id)
         doc.rowPeek.fireOpen()
     }
@@ -421,9 +418,9 @@ extension TranscriptTests {
             Issue.record("Expected a peek on the scroll view")
             return
         }
-        #expect(doc.rowPeek.shownItemID == "g")
+        #expect(doc.rowPeek.shownItemID == "d")
         // Below its row, inside the unobscured transcript.
-        if let row = doc.mountedRow(forItemID: "g"), let anchor = row.peekAnchorRect {
+        if let row = doc.mountedRow(forItemID: "d"), let anchor = row.peekAnchorRect {
             let peekInDoc = doc.convert(peek.frame, from: scrollView)
             #expect(peekInDoc.minY >= row.convert(anchor, to: doc).maxY)
             #expect(scrollView.bounds.contains(peek.frame))
@@ -556,7 +553,7 @@ extension TranscriptTests {
 
         // A window-scoped event monitor lives exactly while a peek is pending or shown.
         #expect(doc.rowPeekEventMonitor == nil)
-        doc.rowPeek.hoverChanged(to: "g")
+        doc.rowPeek.hoverChanged(to: "d")
         #expect(doc.rowPeekEventMonitor != nil)
         doc.rowPeek.fireOpen()
         #expect(doc.rowPeekEventMonitor != nil)
@@ -576,7 +573,7 @@ extension TranscriptTests {
 
         // Scrolling closes it.
         showPeek(doc)
-        #expect(doc.rowPeek.shownItemID == "g")
+        #expect(doc.rowPeek.shownItemID == "d")
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: 120))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.handleBoundsDidChange()
@@ -588,14 +585,14 @@ extension TranscriptTests {
 
         // A width change closes it.
         showPeek(doc)
-        #expect(doc.rowPeek.shownItemID == "g")
+        #expect(doc.rowPeek.shownItemID == "d")
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 420)
         scrollView.layoutSubtreeIfNeeded()
         #expect(doc.rowPeek.shownItemID == nil)
 
         // The window losing key closes it (no mouseExited arrives then).
         showPeek(doc)
-        #expect(doc.rowPeek.shownItemID == "g")
+        #expect(doc.rowPeek.shownItemID == "d")
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
         #expect(doc.rowPeek.shownItemID == nil)
 
@@ -608,85 +605,19 @@ extension TranscriptTests {
         #expect(doc.rowPeek.shownItemID == nil)
 
         // Leaving the window tears the monitor down.
-        doc.rowPeek.hoverChanged(to: "g")
+        doc.rowPeek.hoverChanged(to: "d")
         #expect(doc.rowPeekEventMonitor != nil)
         doc.viewWillMove(toWindow: nil)
         #expect(doc.rowPeekEventMonitor == nil)
     }
 
-    @Test @MainActor func runningCommandPeekFollowsItsOutput() async throws {
+    @Test @MainActor func nonDiffRowsNeverHoverPeek() {
         let (window, _, doc) = peekHarness()
         _ = window
-        func set(_ output: String, running: Bool = true, jobID: String? = nil) {
-            let call = PeekToolCall(
-                id: 50, name: "shell", detail: "make", failed: false, elapsedSeconds: nil, command: "make",
-                output: output, isRunning: running, startedAt: Date(), jobID: jobID)
-            doc.upsertItem(TranscriptItem(id: "call-50", payload: .tool(call, isExpanded: false), spacingAfter: 8))
-            doc.layoutSubtreeIfNeeded()
-        }
-        func shown() -> String {
-            doc.rowPeekView?.textView.textContentStorage.attributedString?.string ?? ""
-        }
-        #expect(doc.mountedRow(forItemID: "call-50")?.peekAnchorRect != nil)
-        showPeek(doc, "call-50")
-        #expect(shown().hasSuffix("a\nb"))
-
-        // New output replaces what the open card shows, at its end.
-        set((1...200).map { "line \($0)" }.joined(separator: "\n"))
-        #expect(doc.rowPeek.shownItemID == "call-50")
-        #expect(shown().hasSuffix("line 200"))
-        #expect(!shown().contains("line 160\n"))
-        let clip = try #require(doc.rowPeekView?.scrollView.contentView)
-        let text = try #require(doc.rowPeekView?.textView)
-        #expect(clip.bounds.maxY >= text.frame.height - 1)
-
-        // Scrolled back by the reader, it stays where they are.
-        clip.scroll(to: .zero)
-        set((1...201).map { "line \($0)" }.joined(separator: "\n"))
-        #expect(clip.bounds.minY == 0)
-
-        // Finishing leaves the card up on the result.
-        set("all done", running: false)
-        #expect(doc.rowPeek.shownItemID == "call-50")
-        #expect(shown().hasSuffix("all done"))
-        doc.rowPeek.cancel()
-
-        // A background job is asked about while its card is open, and only then.
-        var asked = 0
-        doc.jobTail = { id in
-            #expect(id == "j3")
-            asked += 1
-            // One missed answer doesn't end it.
-            return asked == 1 ? nil : HostControlRPC.JobTail(output: "50%", isRunning: true)
-        }
-        set("", jobID: "j3")
-        showPeek(doc, "call-50")
-        for _ in 0..<100 where !shown().hasSuffix("50%") { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(shown().hasSuffix("50%"))
-        doc.rowPeek.cancel()
-        #expect(doc.livePeekTask == nil)
-        let before = asked
-        try await Task.sleep(for: .milliseconds(700))
-        #expect(asked == before)
-
-        // The job's end does.
-        asked = 0
-        doc.jobTail = { _ in
-            asked += 1
-            return HostControlRPC.JobTail(output: "100%", isRunning: false)
-        }
-        showPeek(doc, "call-50")
-        try await Task.sleep(for: .milliseconds(700))
-        #expect(shown().hasSuffix("100%") && asked == 1)
-    }
-
-    @Test @MainActor func liveGroupRowsWithoutACommandNeverPeek() {
-        let (window, _, doc) = peekHarness()
-        _ = window
-        #expect(doc.mountedRow(forItemID: "g")?.peekAnchorRect != nil)
-        #expect(doc.mountedRow(forItemID: "w")?.peekAnchorRect == nil)
+        #expect(doc.mountedRow(forItemID: "d")?.peekAnchorRect != nil)
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
-        for id in ["w"] {
+        for id in ["g", "call-50", "w", "n"] {
+            #expect(doc.mountedRow(forItemID: id)?.peekAnchorRect == nil)
             guard let item = doc.item(withID: id) else {
                 Issue.record("Missing \(id)")
                 continue
@@ -696,6 +627,74 @@ extension TranscriptTests {
             #expect(doc.rowPeek.shownItemID == nil)
             #expect(doc.rowPeekView?.superview == nil)
         }
+    }
+
+    @Test @MainActor func commandCardShowsTailWindowStripsEnvelopeAndFollowsOpenBackgroundJob() async throws {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let snap = Typography.shared.snapshot
+
+        // Shell command tokenization preserves the command text verbatim.
+        let cmd = "APP_ENV=test python3 -q \"quoted \\\"arg\\\"\" | tee 'out.log' 2>&1"
+        #expect(CommandCard.tokens(cmd).map(\.text).joined() == cmd)
+
+        // Trailing job envelope and model guidance are stripped, and output is windowed to its last lines.
+        let lines = (1...30).map { "line \($0)" }.joined(separator: "\n")
+        let call = PeekToolCall(
+            id: 51, name: "shell", detail: "suite", failed: false, elapsedSeconds: 2.0,
+            command: "pytest -q tests/test_all.py", output: "\(lines)\n[j2 · exit 0 · 2s]",
+            purpose: "running the suite", jobID: "j2")
+        #expect(CommandCard.hidesText(call))
+        let windowed = CommandCard.attributedText(for: call, showsAll: false, typography: snap, theme: theme).string
+        #expect(windowed.hasPrefix("$ running the suite\n$ pytest -q tests/test_all.py\n"))
+        #expect(windowed.contains("16 earlier lines"))
+        #expect(windowed.contains("line 30"))
+        #expect(!windowed.contains("line 1\n"))
+        #expect(!windowed.contains("[j2 · exit 0"))
+
+        let full = CommandCard.attributedText(for: call, showsAll: true, typography: snap, theme: theme).string
+        #expect(full.contains("line 1\n") && full.contains("line 30"))
+        #expect(!full.contains("earlier lines"))
+
+        // An open, mounted running background job polls `jobTail` and updates its row live.
+        let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 420)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        _ = window
+        let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
+        doc.groupTools = false
+        let bg = PeekToolCall(
+            id: 52, name: "shell", detail: "build", failed: false, elapsedSeconds: nil,
+            command: "docker build .",
+            output: "[j3 · running · pid 10 · 1ms]\nIts exit status will reach you automatically.",
+            isRunning: true, startedAt: Date(), isBackgroundJob: true, purpose: "building image", jobID: "j3")
+        doc.setItems([TranscriptItem(id: "call-52", payload: .tool(bg, isExpanded: true), spacingAfter: 8)], pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+
+        var asked = 0
+        doc.jobTail = { id in
+            #expect(id == "j3")
+            asked += 1
+            return HostControlRPC.JobTail(output: "step 1\nstep 2\nstep 3", isRunning: true)
+        }
+        doc.followOpenJobs()
+        for _ in 0..<100 {
+            if case .tool(let current, true) = doc.item(withID: "call-52")?.payload,
+               current.output.contains("step 3") { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(asked == 1)
+        guard case .tool(let updated, true) = doc.item(withID: "call-52")?.payload else {
+            Issue.record("Expected expanded background job")
+            return
+        }
+        #expect(updated.output.contains("step 3"))
+        #expect(updated.outputLineCount == 3)
+        let cardText = ToolCardView.attributedText(for: updated, isExpanded: true, typography: snap, theme: theme).string
+        #expect(cardText.contains("step 3"))
+        #expect(!cardText.contains("Its exit status"))
     }
 
     @Test @MainActor func hoverOnlyControlsAreAccessibilityActions() {
@@ -768,113 +767,6 @@ extension TranscriptTests {
             #expect(card.elapsedLabel.frame.maxY <= ToolRowHeader.height)
             #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + ToolRowHeader.hugTrailingPad)) < 0.5)
             #expect(card.headerText.frame.minX == ToolRowHeader.textX)
-        }
-    }
-
-    @Test func peekContentForWorkGroupShowsChronologicalNotesAndTools() {
-        let theme = TranscriptTheme.make(background: .black, foreground: .white)
-        let snap = Typography.shared.snapshot
-        let editEntry = ToolGroupEntry(
-            id: "call-e1",
-            content: .diff(DiffPayload(
-                callID: "e1", path: "Sidebar.swift", operation: "edit",
-                patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, removed: 1,
-                isPreview: false, truncated: false, depth: 0,
-                toolName: "edit_file", elapsedSeconds: 0.02)),
-            depth: 0)
-        let steps: [ToolGroupPayload.WorkStep] = [
-            .note(id: "narration-1", excerpt: "Checking the **grouping** rules."),
-            .toolGroup(id: "tool-group-call-1", summary: "4 reads", elapsed: "0.4s", failedCount: 0, succeededCount: 4),
-            .note(id: "narration-2", excerpt: "Applying the edit now."),
-            .entry(editEntry),
-        ]
-        let entries = [Self.entry(1, "read_file"), Self.entry(2, "read_file"), Self.entry(3, "read_file"), Self.entry(4, "read_file"), editEntry]
-        let payload = ToolGroupPayload(entries: entries, isExpanded: false, noteCount: 2, workSteps: steps)
-        let item = TranscriptItem(id: "work-group-narration-1", payload: .toolGroup(payload), spacingAfter: 6)
-
-        let text = RowPeekContent.attributedText(for: item, typography: snap, theme: theme)?.string ?? ""
-        #expect(text.hasPrefix("5 tools · 1 edit · 4 reads · 2 notes"))
-        #expect(text.contains("Checking the grouping rules."))
-        #expect(!text.contains("**grouping**"))
-        #expect(text.contains("✓ 4 reads  0.4s"))
-        #expect(text.contains("Applying the edit now."))
-        #expect(text.contains("✓ edit Sidebar.swift +1 −1  0.02s"))
-
-        // Work steps past maxEntries fold into `+N more`.
-        let manySteps = (1...(RowPeekContent.maxEntries + 5)).map {
-            ToolGroupPayload.WorkStep.note(id: "narration-\($0)", excerpt: "Step \($0)")
-        }
-        let capped = ToolGroupPayload(entries: [editEntry], isExpanded: false, noteCount: manySteps.count, workSteps: manySteps)
-        let cappedText = RowPeekContent.attributedText(
-            for: TranscriptItem(id: "work-group-cap", payload: .toolGroup(capped), spacingAfter: 6),
-            typography: snap,
-            theme: theme)?.string ?? ""
-        #expect(cappedText.contains("Step \(RowPeekContent.maxEntries)"))
-        #expect(!cappedText.contains("Step \(RowPeekContent.maxEntries + 1)"))
-        #expect(cappedText.contains("+5 more"))
-    }
-
-    @Test func workGroupPeekSanitizesMarkdownClampsHeadingsAndUsesStepGlyphs() {
-        let theme = TranscriptTheme.make(background: .black, foreground: .white)
-        let snap = Typography.shared.snapshot
-        let baseFont = snap.proseNSFont(scale: 0.82)
-        let longMarkdown = String(repeating: "word ", count: 47) + "**important** trailing clause"
-        let steps: [ToolGroupPayload.WorkStep] = [
-            .note(id: "n-heading", excerpt: "# Big heading"),
-            .note(id: "n-quote", excerpt: "> Quoted text\n> second line"),
-            .note(id: "n-list", excerpt: "- First item\n- Second item"),
-            .note(id: "n-break", excerpt: "---\n\nAfter break"),
-            .note(id: "n-ref", excerpt: "See [the docs][d] now.", referenceDefinitions: "[d]: https://example.com"),
-            .note(id: "n-clip", excerpt: longMarkdown),
-            .toolGroup(id: "g-partial", summary: "2 shells · 1 failed", elapsed: "1.0s", failedCount: 1, succeededCount: 1),
-            .toolGroup(id: "g-fail", summary: "2 shells · 2 failed", elapsed: "2.0s", failedCount: 2, succeededCount: 0),
-        ]
-        let payload = ToolGroupPayload(
-            entries: [Self.entry(1, "shell", failed: true)],
-            isExpanded: false,
-            noteCount: 6,
-            workSteps: steps)
-        let item = TranscriptItem(id: "work-group-sanitized", payload: .toolGroup(payload), spacingAfter: 6)
-        guard let attr = RowPeekContent.attributedText(for: item, typography: snap, theme: theme) else {
-            Issue.record("Expected work group peek text")
-            return
-        }
-        let text = attr.string
-        #expect(text.contains("Big heading"))
-        #expect(text.contains("Quoted text second line"))
-        #expect(text.contains("First item"))
-        #expect(!text.contains("\t"))
-        #expect(text.contains("After break"))
-        #expect(!text.contains("\u{00A0}"))
-        #expect(text.contains("See the docs now."))
-        #expect(!text.contains("[d]"))
-        #expect(!text.contains("**important**"))
-        #expect(text.contains("…"))
-        #expect(text.contains("• 2 shells · 1 failed  1.0s"))
-        #expect(text.contains("✗ 2 shells · 2 failed  2.0s"))
-
-        let full = NSRange(location: 0, length: attr.length)
-        var hasBlockquote = false
-        var hasLink = false
-        var hasBreak = false
-        attr.enumerateAttributes(in: full, options: []) { attrs, _, _ in
-            if attrs[.pcodeBlockquoteDepth] != nil { hasBlockquote = true }
-            if attrs[.link] != nil { hasLink = true }
-            if attrs[.pcodeThematicBreak] != nil { hasBreak = true }
-        }
-        #expect(!hasBlockquote)
-        #expect(!hasLink)
-        #expect(!hasBreak)
-
-        let headingRange = (text as NSString).range(of: "Big heading")
-        #expect(headingRange.location != NSNotFound)
-        if let headingFont = attr.attribute(.font, at: headingRange.location, effectiveRange: nil) as? NSFont {
-            #expect(headingFont.pointSize <= baseFont.pointSize + 0.5)
-        }
-        let refRange = (text as NSString).range(of: "the docs")
-        #expect(refRange.location != NSNotFound)
-        if let fg = attr.attribute(.foregroundColor, at: refRange.location, effectiveRange: nil) as? NSColor {
-            #expect(fg != theme.linkColor)
         }
     }
 

@@ -316,8 +316,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var appliedStates: [String: AppliedRowState] = [:] {
         didSet { lastMountedState = nil }
     }
-    private var rawItemIndexByID: [String: Int] = [:]
-    private var itemIndexByID: [String: Int] = [:]
+    var rawItemIndexByID: [String: Int] = [:]
+    var itemIndexByID: [String: Int] = [:]
     /// What is open, held open or folded.
     let folding = TranscriptFolding()
     var autoExpand = TranscriptPreferences.shared.autoExpand {
@@ -386,7 +386,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private(set) var projectionCount = 0
     private var lastMountedRange: Range<Int> = 0..<0
     private var isApplyingDocumentHeight = false
-    private var hoveredItemID: String?
+    var hoveredItemID: String?
     /// Dwell-to-peek on collapsed rows (`RowPeek.swift`).
     lazy var rowPeek: RowPeekScheduler = {
         let scheduler = RowPeekScheduler()
@@ -398,14 +398,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var rowPeekView: RowPeekView?
     /// The shown peek's row as it was when the peek opened (`validateRowPeek`).
     var rowPeekShownState: (id: String, revision: UInt64, frame: CGRect)?
-    /// The command whose output the shown peek follows (`RowPeekContent.liveCall`), with what
-    /// its job last printed if it is one the host has to be asked about.
-    var livePeek: (callID: Int, output: String?)?
-    var livePeekTask: Task<Void, Never>?
+    /// Open commands showing all of their text rather than its end (`CommandCard`).
+    var fullCommandIDs: Set<String> = []
+    /// Asks for the output of the open rows' running jobs (`followOpenJobs`).
+    var openJobsTask: Task<Void, Never>?
     /// Closes the peek on any click or key press in the window while one is pending or shown.
     var rowPeekEventMonitor: Any?
     private var liveRunningTimer: Timer?
-    private var runningToolIDs: Set<String> = []
+    var runningToolIDs: Set<String> = []
 
     /// The turn and message being written, and the rows they become.
     let liveTurn = LiveTurn()
@@ -645,6 +645,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     private func refreshRunningCards() {
         let now = Date()
+        followOpenJobs()
         for id in runningToolIDs {
             (mountedViews[id] as? ToolCardView)?.updateLiveElapsed(now: now)
         }
@@ -653,6 +654,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private func stopLiveRunningTimer() {
         liveRunningTimer?.invalidate()
         liveRunningTimer = nil
+        openJobsTask?.cancel()
+        openJobsTask = nil
     }
 
     override func updateTrackingAreas() {
@@ -736,35 +739,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         setHoveredItemID(nil)
         rowPeek.hoverChanged(to: nil)
         NSCursor.arrow.set()
-    }
-
-    /// Tell the peek scheduler what the pointer rests on: a link with something to show, or a
-    /// collapsed row with something to peek, and never while a mouse button is down
-    /// (drag-selecting).
-    private func updateRowPeekHover(at point: CGPoint) {
-        guard !textSelection.isDragging, NSEvent.pressedMouseButtons == 0 else {
-            rowPeek.hoverChanged(to: nil)
-            return
-        }
-        if let shown = rowPeek.shownItemID,
-           let location = window?.mouseLocationOutsideOfEventStream,
-           isPointerOverRowPeek(location)
-        {
-            rowPeek.hoverChanged(to: shown)
-            return
-        }
-        if let target = linkPeekTarget(at: point) {
-            // A shown card keeps its own target until it closes.
-            if target.id != rowPeek.shownItemID { linkPeekTarget = target }
-            rowPeek.hoverChanged(to: target.id)
-            return
-        }
-        guard let id = hoveredItemID, mountedViews[id]?.peekAnchorRect != nil
-        else {
-            rowPeek.hoverChanged(to: nil)
-            return
-        }
-        rowPeek.hoverChanged(to: id)
     }
 
     // MARK: Row secondary actions (hover controls and accessibility)
@@ -1033,6 +1007,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             mountViews(in: pcodeClipViewportRect)
         }
+        fullCommandIDs.removeAll(keepingCapacity: true)
+        openJobsTask?.cancel()
+        openJobsTask = nil
         runningToolIDs.removeAll(keepingCapacity: true)
         for item in items {
             if case .tool(let call, _) = item.payload, call.isRunning && call.startedAt != nil {
@@ -4611,7 +4588,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    private func mountViews(in requestedRect: NSRect, pass: Int = 0) {
+    func mountViews(in requestedRect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
         guard !isReloadingHistory, !defersMounts else { return }
         // Parked off screen with its rows let go: they come back when it joins a window again.
@@ -5319,7 +5296,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 onToggle: { [weak self] in
                     self?.toggleToolExpansion(id: item.id)
                 },
-                onInspect: inspectAction)
+                onInspect: inspectAction,
+                showsAll: fullCommandIDs.contains(item.id),
+                onShowAll: { [weak self] in self?.toggleFullCommand(id: item.id) })
 
         case (let view as ToolGroupCardView, .toolGroup(let payload)):
             let attr = cachedToolGroupAttributedString(for: item.id, payload: payload)
@@ -5575,6 +5554,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
+    func bumpItemRevision(at index: Int) {
+        let item = items[index]
+        items[index] = TranscriptItem(
+            id: item.id, payload: item.payload, spacingAfter: item.spacingAfter,
+            revision: item.revision &+ 1, depth: item.depth)
+    }
+
     private func toggleToolExpansion(id: String) {
         guard let index = itemIndexByID[id],
               items.indices.contains(index),
@@ -5585,6 +5571,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // output stays in view; unpin for historical settled cards.
         if !isExpanded && !call.isRunning {
             unpinFromBottom()
+        }
+        if isExpanded {
+            fullCommandIDs.remove(id)
         }
         find.contentWillChange()
         removeAttributedCache(for: id)
@@ -5616,6 +5605,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             find.contentDidChange()
             mountViews(in: pcodeClipViewportRect)
             updatedIndex = index
+        }
+        if !isExpanded, call.isRunning, call.isBackgroundJob {
+            followOpenJobs()
         }
         if let proxy = accessibilityRowProxies[id], items.indices.contains(updatedIndex) {
             let meta = accessibilityMetadata(for: items[updatedIndex])
@@ -6394,7 +6386,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     // MARK: - Row Text Caches
 
-    private func removeAttributedCache(for id: String) {
+    func removeAttributedCache(for id: String) {
         naturalWidthCache.removeValue(forKey: id)
         toolTrailingMetaCache.removeValue(forKey: id)
         attributedCache.remove(for: id)
@@ -6558,6 +6550,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let built = ToolCardView.attributedText(
             for: call,
             isExpanded: isExpanded,
+            showsAll: fullCommandIDs.contains(id),
             typography: typography,
             theme: theme)
         attributedCache.store(built, for: id)
