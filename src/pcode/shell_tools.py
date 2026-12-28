@@ -43,7 +43,14 @@ from pydantic_ai_harness.shell import (
 # Private: pcode's job tools turn errors into retries exactly as Harness's do.
 from pydantic_ai_harness.shell._policy import recoverable
 
-from pcode import change_events, direnv_env, inherited_secrets, own_worktrees, session_prs
+from pcode import (
+    change_events,
+    direnv_env,
+    inherited_secrets,
+    mac_privacy,
+    own_worktrees,
+    session_prs,
+)
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
 from pcode.review_bot import _TOKEN as BOT_TOKEN
 from pcode.review_bot import BotShell
@@ -72,6 +79,23 @@ _MATCH_BUDGET_CHARS = 262_144
 # Every preview update carries the whole tail, so a command that never stops
 # printing updates it this often at most once it has printed a tail's worth.
 _BUSY_EMIT_SECONDS = 0.25
+
+# How long a command runs before `job_output` wonders what holds it up.
+_SLOW_SECONDS = 10.0
+
+
+async def _prompt_note(job: Job) -> str:
+    """What to say of a running command that macOS is likely holding up; "" for any other."""
+    if job.queued or job.cwd is None:
+        return ""
+    name = await anyio.to_thread.run_sync(mac_privacy.waiting_on, job.command, job.cwd)
+    if name is None:
+        return ""
+    return (
+        f" It may be stuck, not slow: macOS blocks reads of ~/{name} until the user answers a "
+        "permission prompt on this Mac. Ask them to look for it, behind other windows too. Once "
+        "allowed, the command carries on by itself; starting it again only hangs again."
+    )
 
 
 class JobShellToolset(ShellToolset[AgentDepsT]):
@@ -281,7 +305,10 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         self._jobs.refresh()
         if not job.running:
             return self._result(job)
-        return self._handle(job, reason="Queued." if job.queued else "Still running.")
+        if job.queued:
+            return self._handle(job, reason="Queued.")
+        note = await _prompt_note(job) if job.elapsed >= _SLOW_SECONDS else ""
+        return self._running(job, reason=f"Still running.{note}")
 
     @recoverable
     async def stop_job(self, job_id: str) -> str:
@@ -333,6 +360,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         matched = False
         released = False
         holding_back = False
+        hint = ""
         generation = self._jobs.release_generation
         job.waiting = True
         try:
@@ -356,6 +384,9 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                         break
                     await anyio.sleep(_POLL_INTERVAL)
             await stream.drain()
+            # Still inside the wait: an interrupt here has to reach the command too.
+            if job.running and not (matched or released or holding_back):
+                hint = await _prompt_note(job)
         except BaseException:
             if self._jobs.cancel_policy == "stop":
                 self._jobs.stop(job)
@@ -385,7 +416,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 )
             else:
                 reason = f"The wait ended after {format_duration(timeout)}, not the command."
-            return self._handle(job, reason=f"{reason} It was not killed.")
+            return self._running(job, reason=f"{reason} It was not killed.{hint}")
         return self._result(job)
 
     async def _emit_finished(
@@ -424,6 +455,11 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             status += f"\nEarlier output was dropped; the full log is at {job.output_path}"
         lines.append(status)
         return "\n".join(lines)
+
+    def _running(self, job: Job, *, reason: str) -> str:
+        """Its handle, or its result if it ended while working out the reason."""
+        self._jobs.refresh()
+        return self._handle(job, reason=reason) if job.running else self._result(job)
 
     def _handle(self, job: Job, *, reason: str) -> str:
         """A running job: what it has printed, plus how to get back to it."""

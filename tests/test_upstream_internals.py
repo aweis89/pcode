@@ -182,6 +182,7 @@ OWN_HELPERS = {
         "_permitted",
         "_require",
         "_result",
+        "_running",
         "_wait",
         "_wait_seconds",
         "_with_bot",

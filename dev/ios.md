@@ -140,6 +140,11 @@ relay that needs more than the bearer token also needs a change to the link and 
   profile, model and worktree setting. A project whose launch code is not trusted yet
   has to be opened on the Mac first. The phone picks from projects with saved
   sessions; it cannot name another folder.
+- **A project in `~/Desktop`, `~/Documents` or `~/Downloads` is tried before a host starts there**
+  (`mac_privacy.py`). macOS judges the service as its own Python, not as Pcode.app, and a read it
+  hasn't been allowed hangs until someone answers on the Mac. Trying raises that prompt, which
+  outlives the try, so the phone can say to allow it. That Python is signed ad hoc, so expect
+  macOS to ask again after an update of it.
 - **The list is the Mac's Status groups with no headers.** The marks tell them apart: a spinner
   for running, a blue dot for unread, nothing for read. Running comes before unread, so the
   spinners stay together at the top; only what waits for you is above them.
