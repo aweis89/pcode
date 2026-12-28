@@ -79,6 +79,8 @@ struct MediaFile: Decodable, Equatable, Identifiable {
     /// Why the phone can't have it, and whether that won't change.
     var missing: String?
     var refused: Bool?
+    /// The Mac hasn't looked at it yet. The row comes again once it has.
+    var pending: Bool?
 
     var id: String { "\(stamp ?? "")|\(path)" }
     var kind: MediaKind { MediaKind(URL(fileURLWithPath: path)) }

@@ -60,6 +60,8 @@ finished, an `answer` row that shows any has `media`, one entry for each:
                                                         # picture says, "title" for a page
     {"path": as written, "missing": why}                # "refused": true when it is no use
                                                         # to try again
+    {"path": as written, "pending": true}               # not looked at yet: the row comes
+                                                        # again once it was
 
 The app asks for the next piece once it has the one before. `stamp` changes with the
 file, and asking with an old one gets an `error` and the file's `media` entry as it is
@@ -105,7 +107,7 @@ from pcode.host_protocol import (
 )
 from pcode.host_protocol import _alive as alive
 from pcode.mobile_changes import SessionChanges, follow
-from pcode.mobile_files import AnswerFiles, describe_all
+from pcode.mobile_files import AnswerFiles, describe
 from pcode.mobile_network import CHALLENGE, REFUSAL, proof
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
@@ -140,6 +142,8 @@ TUNE_SECONDS = 60.0
 SEEN_SECONDS = 60.0
 # How long an answer waits for what is known of its files. A disk can be asleep.
 LOOK_SECONDS = 1.0
+# After this a disk isn't going to answer.
+READ_SECONDS = 20.0
 # A phone answers a ping only after what was sent before it, which can be a long conversation.
 PONG_SECONDS = 60.0
 
@@ -516,6 +520,7 @@ class _Connection:
         self._uploads = Uploads()
         # What the open session's answers show, which is all the phone may ask for.
         self._files = AnswerFiles("")
+        self._looking = asyncio.Semaphore(4)
 
     async def send(self, **message) -> None:
         await self.socket.send(json.dumps(message, ensure_ascii=False))
@@ -759,7 +764,11 @@ class _Connection:
         await self.send(type="done", tag=tag, error=error, patch=patch, cut=cut)
 
     async def _send_file(self, message: dict) -> None:
-        answer = await asyncio.to_thread(self._files.answer, message)
+        try:
+            read = asyncio.to_thread(self._files.answer, message)
+            answer = await asyncio.wait_for(read, READ_SECONDS)
+        except TimeoutError:
+            answer = {"error": "Your Mac took too long to read this file."}
         await self.send(type="done", tag=str(message.get("tag", "")), **answer)
 
     async def _send_saved(self, identity: str, found: Found, working: bool) -> None:
@@ -836,51 +845,67 @@ class _Connection:
         shown = self._files.take(transcript.rows)
         truncated = transcript.trim(ROW_LIMIT)
         transcript.take_changed()
-        await self._add_media(identity, transcript, shown)
+        left = {row["id"] for row in transcript.rows}
+        shown = [(row, names) for row, names in shown if row["id"] in left]
+        await self._look(identity, transcript, shown, transcript.rows)
         rows = transcript.rows
         await self.send(type="transcript", session=identity, rows=rows, truncated=truncated)
 
     async def _send_changed(self, identity: str, transcript: Transcript) -> None:
         if rows := transcript.take_changed():
             files = self._files
-            await self._add_media(identity, transcript, files.take(rows))
+            await self._look(identity, transcript, files.take(rows), rows)
             # Else the conversation was replaced meanwhile, and these are of the old one.
             if files is self._files:
                 await self.send(type="rows", session=identity, rows=rows)
 
-    async def _add_media(
-        self, identity: str, transcript: Transcript, shown: list[tuple[dict, list[str]]]
+    async def _look(
+        self,
+        identity: str,
+        transcript: Transcript,
+        shown: list[tuple[dict, list[str]]],
+        rows: list[dict],
     ) -> None:
-        """Say in each answer's row what the files it shows are. Those that take long to
-        look at follow later, as a change to the row."""
-
-        def left() -> list[tuple[dict, list[str]]]:
-            ids = {row["id"] for row in transcript.rows}
-            return [(row, names) for row, names in shown if row["id"] in ids]
-
-        if not (names := {name for _, row_names in left() for name in row_names}):
-            return
+        """Say in the rows of the answers `shown` what their files are, before `rows` are
+        sent. Those that take long to look at follow later, as a change to the row."""
         files = self._files
-        looking = asyncio.create_task(asyncio.to_thread(describe_all, names))
+        looks: dict[str, asyncio.Task[dict]] = {}
 
-        def add() -> list[dict]:
-            found = looking.result()
-            rows = []
-            for row, row_names in left():
-                row["media"] = [found[name] for name in row_names]
-                rows.append(row)
-            return rows
+        def fill(row: dict, names: list[str]) -> bool:
+            row["media"] = [
+                looks[name].result() if looks[name].done() else {"path": name, "pending": True}
+                for name in names
+            ]
+            return all(looks[name].done() for name in names)
 
-        async def add_late() -> None:
-            await looking
-            if files is self._files and (rows := add()):
-                await self.send(type="rows", session=identity, rows=rows)
+        async def follow_up(row: dict, names: list[str]) -> None:
+            await asyncio.wait([looks[name] for name in names])
+            fill(row, names)
+            if files is self._files and any(row is known for known in transcript.rows):
+                await self.send(type="rows", session=identity, rows=[row])
 
-        await asyncio.wait({looking}, timeout=LOOK_SECONDS)
-        if looking.done():
-            add()
-        else:
-            self._spawn(add_late())
+        def start(answers: list[tuple[dict, list[str]]]) -> None:
+            for name in {name for _, names in answers for name in names} - looks.keys():
+                looks[name] = asyncio.create_task(self._describe(name))
+
+        start(shown)
+        if looks:
+            await asyncio.wait(looks.values(), timeout=LOOK_SECONDS)
+            # An answer among them can have finished while waiting.
+            if files is self._files:
+                late = files.take(rows)
+                start(late)
+                shown = shown + late
+        for row, names in shown:
+            if not fill(row, names):
+                self._spawn(follow_up(row, names))
+
+    async def _describe(self, name: str) -> dict:
+        async with self._looking:
+            try:
+                return await asyncio.wait_for(asyncio.to_thread(describe, name), READ_SECONDS)
+            except TimeoutError:
+                return {"path": name, "missing": "Your Mac took too long to read this file."}
 
     async def _flush(
         self, identity: str, entry: HostEntry, transcript: Transcript, leave: Callable[[], None]

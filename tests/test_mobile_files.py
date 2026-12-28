@@ -3,6 +3,8 @@ import base64
 import json
 import os
 import struct
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ from websockets.asyncio.client import connect
 from pcode import mac_privacy, mobile, mobile_files
 from pcode.mobile_files import AnswerFiles, describe, picture_size, shown_files
 from pcode.mobile_transcript import Transcript
+from pcode.rpc import encode
 from pcode.runtime import Message, TextDelta
 
 CASES = json.loads((Path(__file__).parent / "data" / "media_cases.json").read_text())["cases"]
@@ -73,6 +76,8 @@ def test_the_files_an_answer_shows(case):
         (b"\xff\xd8\xff\xe0", None),
         (png(9, 9)[:20], None),
         (b"<svg>", None),
+        (b'<svg width="99999999999999999999" height="1">', None),
+        (b'<svg width="' + b"9" * 400 + b'" height="1">', None),
         (b"plain text", None),
     ],
 )  # fmt: skip
@@ -80,7 +85,14 @@ def test_a_pictures_size_is_read_from_its_header(head, size):
     assert picture_size(head) == size
 
 
-def test_a_file_is_described_before_it_is_fetched(tmp_path):
+def test_a_page_full_of_unfinished_titles_is_read_quickly():
+    started = time.monotonic()
+    assert mobile_files.page_title(b"<title>" * 30_000) == ""
+    assert mobile_files.page_title(b"<title" * 30_000) == ""
+    assert time.monotonic() - started < 1
+
+
+def test_a_file_is_described_before_it_is_fetched(tmp_path, monkeypatch):
     (tmp_path / "a b.png").write_bytes(png(1200, 800))
     page = tmp_path / "report.html"
     page.write_text("<!doctype html><title>\n Sales &amp; costs</title><p>x")
@@ -88,6 +100,10 @@ def test_a_file_is_described_before_it_is_fetched(tmp_path):
     assert (found["width"], found["height"], found["bytes"]) == (1200, 800, len(png(1, 1)))
     assert describe(f"file://{tmp_path}/a%20b.png")["stamp"] == found["stamp"]
     assert describe(str(page))["title"] == "Sales & costs"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "a%20b.png").write_bytes(png(7, 7))
+    assert describe("~/a%20b.png")["width"] == 7
+    assert describe("~/a b.png")["width"] == 1200
     gone = describe(str(tmp_path / "gone.png"))
     assert "no longer" in gone["missing"] and "refused" not in gone and "stamp" not in gone
 
@@ -158,9 +174,12 @@ def test_a_folder_macos_guards_is_not_read_until_it_is_allowed(tmp_path, monkeyp
     answers = [mac_privacy.WAITING, mac_privacy.READABLE]
     monkeypatch.setattr(mac_privacy, "guarded", lambda path: "Documents")
     monkeypatch.setattr(mac_privacy, "access", lambda path: answers.pop(0))
-    monkeypatch.setattr(mobile_files, "_readable", set())
+    monkeypatch.setattr(mobile_files, "_answers", {})
     entry = describe(str(path))
     assert "Documents" in entry["missing"] and "refused" not in entry
+    # Another file there doesn't ask again right away.
+    assert describe(str(path)) == entry and len(answers) == 1
+    monkeypatch.setattr(mobile_files, "_REFUSED_SECONDS", -1)
     assert "stamp" in describe(str(path)) and "stamp" in describe(str(path))
 
 
@@ -252,29 +271,60 @@ def test_an_answer_too_old_to_be_sent_still_counts(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-def test_files_that_are_slow_to_look_at_do_not_hold_up_the_answer(tmp_path, monkeypatch):
-    (tmp_path / "a.png").write_bytes(png(4, 3))
-    monkeypatch.setattr(mobile, "LOOK_SECONDS", 0.05)
+def test_a_file_slow_to_look_at_holds_up_nothing_else(tmp_path, monkeypatch):
+    for name in ("fast.png", "slow.png", "next.png"):
+        (tmp_path / name).write_bytes(png(4, 3))
+    monkeypatch.setattr(mobile, "LOOK_SECONDS", 0.2)
+    release = threading.Event()
+
+    def look(name):
+        if name.endswith("slow.png"):
+            release.wait(10)
+        return describe(name)
+
+    monkeypatch.setattr(mobile, "describe", look)
 
     async def run():
-        release = asyncio.Event()
-        real = asyncio.to_thread
-
-        async def slowly(function, *args):
-            await release.wait()
-            return await real(function, *args)
-
-        monkeypatch.setattr(asyncio, "to_thread", slowly)
         phone = mobile._Connection(Phone(), mobile._Keeper(), mobile.SessionIndex())
         sent = phone.socket.sent
         transcript = Transcript()
-        transcript.load([{"kind": "Message", "markdown": f"![x]({tmp_path}/a.png)"}])
+        texts = [f"![x]({tmp_path}/{name}.png)" for name in ("fast", "slow")]
+        transcript.load([{"kind": "Message", "markdown": text} for text in texts])
+        transcript.call("turn_event", [encode(TextDelta("Then"))], {})
+        # One finishes while the others are looked at.
+        finished = Message(f"![x]({tmp_path}/next.png)")
+        asyncio.get_running_loop().call_later(
+            0.05, lambda: transcript.call("turn_event", [encode(finished)], {})
+        )
         await phone._send_transcript("s", transcript)
-        assert sent[0]["type"] == "transcript" and "media" not in sent[0]["rows"][0]
+        [fast], [slow], [late] = (row["media"] for row in sent[0]["rows"])
+        assert fast["width"] == 4 and slow == {"path": f"{tmp_path}/slow.png", "pending": True}
+        assert late.get("pending") or late["width"] == 4
         release.set()
         async with asyncio.timeout(5):
-            while len(sent) < 2:
+            while not any(
+                row["media"][0]["path"] == slow["path"] and "width" in row["media"][0]
+                for message in sent[1:]
+                for row in message["rows"]
+            ):
                 await asyncio.sleep(0.01)
-        assert sent[1]["type"] == "rows" and sent[1]["rows"][0]["media"][0]["width"] == 4
+
+    asyncio.run(run())
+
+
+def test_a_disk_that_never_answers_is_given_up_on(tmp_path, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(mobile, "READ_SECONDS", 0.05)
+    monkeypatch.setattr(mobile, "describe", lambda name: release.wait(10))
+    monkeypatch.setattr(AnswerFiles, "answer", lambda self, message: release.wait(10))
+
+    async def run():
+        phone = mobile._Connection(Phone(), mobile._Keeper(), mobile.SessionIndex())
+        try:
+            assert "too long" in (await phone._describe("/a.png"))["missing"]
+            await phone._send_file({"tag": "t"})
+            assert "too long" in phone.socket.sent[0]["error"]
+        finally:
+            release.set()
 
     asyncio.run(run())

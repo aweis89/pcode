@@ -432,9 +432,16 @@ final class Gateway {
     private func request(_ message: [String: Any]) async -> Reply {
         guard status == .connected else { return Reply(error: "Not connected to your Mac.", wasDropped: true) }
         let tag = UUID().uuidString
-        return await withCheckedContinuation { continuation in
-            waiting[tag] = continuation
-            send(message.merging(["tag": tag]) { $1 })
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waiting[tag] = continuation
+                send(message.merging(["tag": tag]) { $1 })
+            }
+        } onCancel: {
+            // Whoever asked no longer waits, even if the Mac never answers.
+            Task { @MainActor [weak self] in
+                self?.waiting.removeValue(forKey: tag)?.resume(returning: Reply(error: "This was stopped.", wasDropped: true))
+            }
         }
     }
 

@@ -18,7 +18,9 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Iterable, Iterator
+import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -38,6 +40,8 @@ PAGES = {".html", ".htm"}
 KINDS = PICTURES | CLIPS | SOUNDS | PAGES | {".pdf"}
 # How much of a file is read to learn its size or title.
 _HEAD_BYTES = 256 * 1024
+# Of a picture. More is a mistake, and may not fit the numbers a phone counts with.
+_MAX_SIDE = 1_000_000
 # iCloud has it and this Mac doesn't: reading it would wait for a download.
 _DATALESS = 0x40000000
 
@@ -83,6 +87,8 @@ def shown_files(markdown: str) -> list[str]:
             language = (text[len(fence) :].split() or [""])[0].lower()
             compared, is_quoted = [] if language == "compare" else None, in_quote
             continue
+        if "![" not in text:
+            continue
         # As many characters as before, so nothing next to it joins up.
         text = _CODE.sub(lambda code: " " * len(code[0]), text)
         paths = (image[1] or image[2] for image in _IMAGE.finditer(text))
@@ -107,27 +113,34 @@ class FileRefused(Exception):
 def _location(name: str) -> Path:
     """Where the file is that an answer calls `name`."""
     name = name.removeprefix("file://")
-    path = Path(name)
-    if "%" in name and not os.path.lexists(path):
-        path = Path(unquote(name))
-    return path.expanduser() if name.startswith("~/") else path
+    if name.startswith("~/"):
+        name = f"{Path.home()}{name[1:]}"
+    # Either way of writing a space or the like, but a real `%` first.
+    return Path(unquote(name) if "%" in name and not os.path.lexists(name) else name)
 
 
-# Guarded folders this process was let into, so each piece doesn't ask again.
-_readable: set[str] = set()
+# What macOS last said of each guarded folder, and when. One it lets this process into
+# stays so; otherwise each file in it would ask again, and wait again.
+_answers: dict[str, tuple[str, float]] = {}
+_asking = threading.Lock()
+_REFUSED_SECONDS = 5.0
 
 
 def _check_privacy(real: Path) -> None:
     """Refuse a file in a folder macOS keeps this service from, where reading would hang."""
     folder = mac_privacy.guarded(real)
-    if folder is None or folder in _readable:
+    if folder is None:
         return
-    if mac_privacy.access(Path.home() / folder) != mac_privacy.READABLE:
+    with _asking:
+        answer, asked = _answers.get(folder, ("", 0.0))
+        if answer != mac_privacy.READABLE and time.monotonic() - asked > _REFUSED_SECONDS:
+            answer = mac_privacy.access(Path.home() / folder)
+            _answers[folder] = answer, time.monotonic()
+    if answer != mac_privacy.READABLE:
         raise FileRefused(
             f"macOS doesn't let pcode's phone service read your {folder} folder. Allow it on your "
             "Mac, then try again."
         )
-    _readable.add(folder)
 
 
 @contextlib.contextmanager
@@ -191,10 +204,6 @@ def describe(name: str) -> dict:
         return {"path": name, "missing": "Your Mac could not read this file."}
 
 
-def describe_all(names: Iterable[str]) -> dict[str, dict]:
-    return {name: describe(name) for name in names}
-
-
 class AnswerFiles:
     """What the answers of the session a phone has open show."""
 
@@ -205,7 +214,8 @@ class AnswerFiles:
 
     def take(self, rows: list[dict]) -> list[tuple[dict, list[str]]]:
         """The answers among `rows` that finished since the last call and show files, with
-        their names. The phone may ask for those from now on."""
+        their names. The phone may ask for those from now on. Each gets its `media`, where
+        nothing is known of the files yet."""
         found = []
         for row in rows:
             if row["kind"] != "answer" or row.get("state") != "done" or row["id"] in self._taken:
@@ -213,6 +223,7 @@ class AnswerFiles:
             self._taken.add(row["id"])
             if names := shown_files(row["text"]):
                 self._names.update(names)
+                row["media"] = [{"path": name, "pending": True} for name in names]
                 found.append((row, names))
         return found
 
@@ -244,8 +255,13 @@ class AnswerFiles:
 
 
 def page_title(head: bytes) -> str:
-    found = re.search(r"<title[^>]*>(.*?)</title", head.decode(errors="replace"), re.I | re.S)
-    return " ".join(html.unescape(found[1]).split())[:120] if found else ""
+    # Not one pattern, which takes minutes over a page with thousands of unfinished ones.
+    lower = head.lower()
+    start = lower.find(b">", lower.find(b"<title")) if b"<title" in lower else -1
+    end = lower.find(b"</title", start)
+    if start < 0 or end < 0:
+        return ""
+    return " ".join(html.unescape(head[start + 1 : end].decode(errors="replace")).split())[:120]
 
 
 def picture_size(head: bytes) -> tuple[int, int] | None:
@@ -262,7 +278,7 @@ def picture_size(head: bytes) -> tuple[int, int] | None:
         size = _webp_size(head)
     elif b"<svg" in head[:4096]:
         size = _svg_size(head)
-    return size if size and size[0] > 0 and size[1] > 0 else None
+    return size if size and all(0 < side <= _MAX_SIDE for side in size) else None
 
 
 def _big(data: bytes) -> int:
@@ -319,24 +335,24 @@ def _is_sideways(exif: bytes) -> bool:
 
 
 def _svg_size(head: bytes) -> tuple[int, int] | None:
-    tag = re.search(r"<svg\b[^>]*>", head.decode(errors="replace"))
-    if tag is None:
-        return None
+    start = head.find(b"<svg")
+    tag = head[start : start + 4096].partition(b">")[0].decode(errors="replace")
     sides = [
-        re.search(rf"""\s{side}\s*=\s*["']\s*([\d.]+)(?:px)?\s*["']""", tag[0])
+        re.search(rf"""\s{side}\s*=\s*["']\s*([\d.]+)(?:px)?\s*["']""", tag)
         for side in ("width", "height")
     ]
     box = re.search(
         r"""\sviewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']""",
-        tag[0],
+        tag,
     )
-    try:
-        if all(sides):
-            width, height = (float(side[1]) for side in sides)
-        elif box:
-            width, height = float(box[1]), float(box[2])
-        else:
-            return None
-    except ValueError:
+    if all(sides):
+        shape = [side[1] for side in sides]
+    elif box:
+        shape = [box[1], box[2]]
+    else:
         return None
-    return round(width), round(height)
+    try:
+        width, height = (round(float(side)) for side in shape)
+    except ValueError, OverflowError:
+        return None
+    return width, height

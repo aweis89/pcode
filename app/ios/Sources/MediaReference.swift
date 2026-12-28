@@ -15,9 +15,11 @@ struct MediaReference: Equatable {
     private static let image = try! NSRegularExpression(pattern: #"(?<!\\)!\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\])*)\]"#
         + #"\([ \t]*(?:<([^<>]+)>|([^\s<>()]+(?:\([^\s()]*\)[^\s()]*)*))"#
         + #"(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*\)"#)
-    /// The start of one at the end of a text.
-    private static let start = try! NSRegularExpression(
-        pattern: #"(?<!\\)!\[[^\]]*(?:\](?:\((?:[ \t]*<[^<>]*(?:>[^)]*)?|[^<)]*)?)?)?$|(?<!\S)!$"#)
+    /// The start of one at the end of a text: the same, broken off at any point.
+    private static let start = try! NSRegularExpression(pattern: #"(?<!\S)!$|"#
+        + #"(?<!\\)!\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*(?:\\|\[[^\[\]]*|\](?:\([ \t]*(?:<[^<>]*"#
+        + #"|[^\s<>()]*(?:\([^\s()]*\)[^\s()]*)*(?:\([^\s()]*)?"#
+        + #"|(?:<[^<>]+>|[^\s<>()]+(?:\([^\s()]*\)[^\s()]*)*)(?:[ \t]+(?:"[^"]*"?|'[^']*'?)?)?[ \t]*)?)?)?$"#)
 
     /// The files `line` shows, and where.
     static func all(in line: String) -> [(range: Range<String.Index>, reference: MediaReference)] {

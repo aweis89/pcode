@@ -90,6 +90,15 @@ struct MediaReferenceTests {
                 == [.list([.init(depth: 0, marker: "•", text: "So: ")])], "\(count)")
         }
         #expect(MarkdownBlock.parse("So:\n" + whole, isStreaming: true).count == 2)
+        for link in [
+            "![the [new] one](/tmp/a.png)", #"![a \] b](/tmp/a.png)"#, #"![a](/tmp/a.png "The (old) title")"#,
+            "![c](/tmp/d(1).png)", "![](file:///tmp/a%20b.png)",
+        ] {
+            #expect(MediaReference.all(in: link).count == 1 && MediaReference.withoutUnfinished(link) == link)
+            for count in 2..<link.count {
+                #expect(MediaReference.withoutUnfinished("a " + link.prefix(count)) == "a ", "\(link.prefix(count))")
+            }
+        }
         // What only starts like one is text.
         for text in ["Done!", "a [link](/tmp/x", "![x] and so on", "Finished ![x](/a.png) and"] {
             #expect(MarkdownBlock.parse(text, isStreaming: true).first == .text(text))
@@ -103,6 +112,8 @@ struct MediaReferenceTests {
         let known = MediaFile(path: "/a.png", bytes: 3, stamp: "1")
         #expect(AnswerFiles([known], isStreaming: false).place(of: reference) == .file(known))
         #expect(AnswerFiles(nil, isStreaming: true).place(of: reference) == .expected)
+        // Not looked at yet, on a slow disk.
+        #expect(AnswerFiles([MediaFile(path: "/a.png", pending: true)], isStreaming: false).place(of: reference) == .expected)
         // From a pcode that can't send files.
         #expect(AnswerFiles(nil, isStreaming: false).place(of: reference) == nil)
         let spec = try #require(ComparisonSpec(lines: ["A: /a.png", "B: /b.png"]))

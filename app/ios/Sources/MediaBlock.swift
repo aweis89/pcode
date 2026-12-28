@@ -3,7 +3,7 @@ import SwiftUI
 
 /// What an answer's Markdown needs to know to show the files in it.
 struct AnswerFiles: Equatable {
-    /// A file as the Mac describes it, or one it will once the answer is whole.
+    /// A file as the Mac describes it, or one it is still to describe.
     enum Place: Equatable {
         case file(MediaFile)
         case expected
@@ -26,12 +26,14 @@ struct AnswerFiles: Equatable {
 
     /// Nil for one to show as text: from a pcode that can't send files.
     func place(of reference: MediaReference) -> Place? {
-        known[reference.path].map(Place.file) ?? (isStreaming ? .expected : nil)
+        guard let file = known[reference.path] else { return isStreaming ? .expected : nil }
+        return file.pending == true ? .expected : .file(file)
     }
 
     func place(of spec: ComparisonSpec) -> Places? {
         let files = spec.sides.compactMap { known[$0.path] }
-        return files.count == spec.sides.count ? .files(files) : isStreaming ? .expected : nil
+        guard files.count == spec.sides.count else { return isStreaming ? .expected : nil }
+        return files.contains { $0.pending == true } ? .expected : .files(files)
     }
 }
 
@@ -150,6 +152,7 @@ private struct PictureTile: View {
     @State private var isUnreadable = false
 
     private struct Look: Equatable {
+        let file: String
         let place: URL?
         let isVisible: Bool
     }
@@ -177,15 +180,16 @@ private struct PictureTile: View {
         .accessibilityValue(spoken)
         .accessibilityAddTraits([.isImage, .isButton])
         .accessibilityAction { act() }
-        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
-            self.isVisible = isVisible
-            guard isVisible else { return }
-            gateway.media.recall(file)
-            if state == .waiting, !isLarge { gateway.media.load(file) }
-        }
+        .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
         // Let go of while it is out of sight: an answer can have dozens.
-        .task(id: Look(place: place, isVisible: isVisible)) {
-            guard isVisible, let place else { return picture = nil }
+        .task(id: Look(file: file.id, place: place, isVisible: isVisible)) {
+            guard isVisible else { return picture = nil }
+            // Here and not as it comes into sight: it can change while it is there.
+            if place == nil {
+                gateway.media.recall(file)
+                if state == .waiting, !isLarge { gateway.media.load(file) }
+            }
+            guard let place else { return picture = nil }
             let pixels = Int(min(2400, max(size.width, size.height) * displayScale))
             let made = await Thumbnail.of(place, maxPixels: pixels)
             guard !Task.isCancelled else { return }
@@ -307,7 +311,7 @@ private struct FileCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .onAppear { gateway.media.recall(file) }
+        .task(id: file.id) { gateway.media.recall(file) }
         .onChange(of: state) { _, now in
             guard isWanted, case .ready(let place) = now else { return }
             isWanted = false
