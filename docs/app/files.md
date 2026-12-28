@@ -76,6 +76,8 @@ Switch the viewer to **Source**, open a file from the **All** tree or Quick Open
 
 *Switching to Source opens the file directly in Pcode.app's native editor with tabs, syntax highlighting, and a Trust Folder prompt before starting language servers.*
 
+Long lines scroll horizontally by default. Click the wrap arrow beside **Source** to wrap lines for this session, or choose **Wrap Lines** under `…` when the toolbar is narrow. This setting is separate from diff wrapping.
+
 A few things built specifically around working alongside an agent:
 
 - Turn on **Follow Files the Agent Reads** in `…` (off by default) to have the editor open files and jump to the exact line range as the agent reads them. It never switches away from a buffer with unsaved edits.

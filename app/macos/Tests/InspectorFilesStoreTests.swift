@@ -85,27 +85,13 @@ struct InspectorFilesStoreTests {
         #expect(swiftBuf?.isMarkdown == false)
     }
 
-    @Test @MainActor func wrapSourceLinesDefaultsOffAndPersists() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let key = InspectorFilesStore.wrapSourceLinesKey
-        let savedDefault = UserDefaults.standard.object(forKey: key)
-        defer {
-            if let savedDefault {
-                UserDefaults.standard.set(savedDefault, forKey: key)
-            } else {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
-        }
-        UserDefaults.standard.removeObject(forKey: key)
-
-        let store = InspectorFilesStore(sessionDirectory: tempDir.path)
-        #expect(store.wrapSourceLines == false)
+    @Test @MainActor func sourceWrappingIsOptInPerSession() {
+        let directory = FileManager.default.temporaryDirectory.path
+        let store = InspectorFilesStore(sessionDirectory: directory)
+        #expect(!store.effectiveSourceWrap)
         store.wrapSourceLines = true
-        #expect(UserDefaults.standard.bool(forKey: key) == true)
-        #expect(InspectorFilesStore(sessionDirectory: tempDir.path).wrapSourceLines == true)
+        #expect(store.effectiveSourceWrap)
+        #expect(!InspectorFilesStore(sessionDirectory: directory).wrapSourceLines)
     }
 
     @Test func inspectorFileLinkTargetPreservesLineRanges() {
@@ -188,8 +174,6 @@ struct InspectorFilesStoreTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).html")
         defer { try? FileManager.default.removeItem(at: file) }
         let store = InspectorFilesStore(sessionDirectory: file.deletingLastPathComponent().path)
-        let previous = store.wrapSourceLines
-        defer { store.wrapSourceLines = previous }
         store.wrapSourceLines = true
         let long = "<script>\n" + String(repeating: "a", count: 1_527_273) + "\n</script>"
         try long.write(to: file, atomically: true, encoding: .utf8)
