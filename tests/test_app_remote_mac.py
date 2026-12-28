@@ -119,17 +119,54 @@ def test_it_builds_here_when_github_cannot(tmp_path):
     assert (done.returncode, done.stdout, done.stderr) == (3, "here\n", "")
 
 
-def test_no_free_mac_cancels_the_run_and_deletes_its_branch(monkeypatch):
-    ran = []
-    monkeypatch.setattr(remote_mac, "run", lambda *command, **_: ran.append(command) or "")
+@pytest.fixture
+def github(monkeypatch):
+    """GitHub, whose runs get the status `statuses` gives them; what was run is in `ran`."""
+    ran, statuses, clock = [], {}, [0.0]
 
-    def start(remote):
-        remote.pushed, remote.run_id = True, "7"
+    def run(*command, **_):
+        ran.append(command)
+        if command[:3] == ("gh", "run", "view"):
+            return "https://run"
+        asked = sum("POST" in earlier for earlier in ran)
+        if "/runs?branch=" in command[-3]:
+            return "\n".join(str(number) for number in range(asked, 0, -1))
+        if command[-1].endswith("/jobs"):
+            status = statuses.get(asked, {"status": "queued", "conclusion": None})
+            skipped = {"status": "completed", "conclusion": "skipped"}
+            return remote_mac.json.dumps({"jobs": [skipped, {"id": 9, "steps": []} | status]})
+        return (
+            "2026Z ##[group]Run app/scripts/build.sh\n2026Z built" if "/logs" in command[2] else ""
+        )
 
-    monkeypatch.setattr(remote_mac.Remote, "start", start)
-    monkeypatch.setattr(remote_mac.Remote, "job", lambda self: {"status": "queued"})
-    monkeypatch.setattr(remote_mac.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(remote_mac, "run", run)
+    monkeypatch.setattr(remote_mac, "snapshot", lambda: "c0ffee")
+    monkeypatch.setattr(remote_mac.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        remote_mac.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+    return ran, statuses
+
+
+def cancelled(ran):
+    return [command[3] for command in ran if command[:3] == ("gh", "run", "cancel")]
+
+
+def deletes_branch(command):
+    return command[:2] == ("git", "push") and command[-1].startswith(":refs/heads/remote-mac/")
+
+
+def test_no_free_mac_cancels_every_run_and_deletes_the_branch(github):
+    ran, _ = github
     with pytest.raises(remote_mac.Unavailable, match="no Mac was free"):
-        remote_mac.on_github("app-test", "", 0)
-    assert ran[0] == ("gh", "run", "cancel", "7")
-    assert ran[1][:4] == ("git", "push", "--quiet", "origin") and ran[1][4].startswith(":refs/")
+        remote_mac.on_github("app-test", "", 60)
+    assert cancelled(ran) == ["1", "2", "3"]
+    assert deletes_branch(ran[-1])
+
+
+def test_a_mac_got_by_asking_again_runs_the_build(github, capsys):
+    ran, statuses = github
+    statuses[2] = {"status": "completed", "conclusion": "success"}
+    assert remote_mac.on_github("app-build", "", 60) == 0
+    assert capsys.readouterr().out == "built\n"
+    assert cancelled(ran) == ["1"] and deletes_branch(ran[-1])

@@ -29,9 +29,9 @@ permissions:
   contents: read
 
 # As in macos.yml: master's current run finishes, and then the newest commit's runs.
-# Requested runs are each on a branch of their own.
+# Requested runs wait for nothing: one may replace another that got no Mac.
 concurrency:
-  group: app-tests-${{ github.ref }}
+  group: app-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

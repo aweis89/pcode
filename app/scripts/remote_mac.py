@@ -16,7 +16,7 @@ only `PATHS`, on top of origin/master: nothing else of the checkout leaves this 
 
 Env:
   PCODE_BUILD_ON        "local" to build here, "github" to never do so (default: either)
-  PCODE_REMOTE_WAIT     seconds to wait for a Mac before building here (default 90)
+  PCODE_REMOTE_WAIT     seconds to try for a Mac before building here (default 90)
 """
 
 from __future__ import annotations
@@ -39,6 +39,9 @@ PATHS = ("app", "tests/data", "scripts/swift_boundaries.py")
 # The workflow's steps whose failure is the code's, not the machine's.
 VERDICTS = ("Build", "Test")
 POLL_SECONDS = 10
+# A job gets a Mac within seconds of being asked for, or else 5 or 10 minutes later, or
+# never. So one that hasn't by now is cancelled and asked for again.
+TRY_SECONDS = 25
 # Longer than the workflow's own limit: only for a run GitHub lost track of.
 RUN_SECONDS = 90 * 60
 RUNNER_CHECKOUT = "/Users/runner/work/pcode/pcode/"
@@ -138,13 +141,16 @@ class Remote:
         self.target, self.only = target, only
         self.branch = f"remote-mac/{target}-{secrets.token_hex(4)}"
         self.pushed = False
-        self.run_id = ""
-        self.over = False
+        self.run_id = ""  # The current run, while it needs cancelling.
+        self.asked: set[str] = set()
 
-    def start(self) -> None:
+    def push(self) -> None:
         commit = snapshot()
         run("git", "push", "--quiet", "origin", f"{commit}:refs/heads/{self.branch}")
         self.pushed = True
+
+    def ask(self) -> None:
+        """Start a run, and find out which it is."""
         fields = ["-f", f"ref={self.branch}", "-f", f"inputs[target]={self.target}"]
         api(
             f"actions/workflows/{WORKFLOW}/dispatches",
@@ -155,21 +161,32 @@ class Remote:
             if time.monotonic() > deadline:
                 raise Unavailable("the run never appeared")
             time.sleep(2)
-            self.run_id = api(
-                f"actions/runs?branch={self.branch}", "--jq", ".workflow_runs[0].id // empty"
-            )
+            runs = api(f"actions/runs?branch={self.branch}", "--jq", ".workflow_runs[].id")
+            self.run_id = next((run for run in runs.split() if run not in self.asked), "")
+        self.asked.add(self.run_id)
+
+    def cancel(self) -> None:
+        if self.run_id:
+            run("gh", "run", "cancel", self.run_id)
+            self.run_id = ""
 
     def job(self) -> dict:
         """The one job this run doesn't skip."""
         jobs = json.loads(api(f"actions/runs/{self.run_id}/jobs"))["jobs"]
         return next((job for job in jobs if job["conclusion"] != "skipped"), {"status": "queued"})
 
-    def wait_for_mac(self, seconds: float) -> None:
+    def get_mac(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
-        while self.job()["status"] in ("queued", "waiting", "pending"):
+        while True:
+            self.ask()
+            next_try = time.monotonic() + TRY_SECONDS
+            while time.monotonic() < next_try:
+                if self.job()["status"] not in ("queued", "waiting", "pending"):
+                    return
+                time.sleep(5)
             if time.monotonic() > deadline:
                 raise Unavailable(f"no Mac was free within {seconds:.0f}s")
-            time.sleep(5)
+            self.cancel()
 
     def finish(self) -> int:
         deadline = time.monotonic() + RUN_SECONDS
@@ -184,7 +201,7 @@ class Remote:
                     raise
                 job = {"status": "unknown"}
             if job["status"] == "completed":
-                self.over = True
+                self.run_id = ""
                 status = verdict(job)
                 step = VERDICTS[0] if self.target == "app-build" else VERDICTS[1]
                 log = api(f"actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
@@ -198,23 +215,23 @@ class Remote:
         raise Unavailable("the run took too long")
 
     def close(self) -> None:
-        for wanted, command in (
-            (self.run_id and not self.over, ("gh", "run", "cancel", self.run_id)),
-            (self.pushed, ("git", "push", "--quiet", "origin", f":refs/heads/{self.branch}")),
-        ):
-            if wanted:
-                try:
-                    run(*command)
-                except Unavailable as error:
-                    say(f"not cleaned up: {error}")
+        def drop_branch() -> None:
+            if self.pushed:
+                run("git", "push", "--quiet", "origin", f":refs/heads/{self.branch}")
+
+        for clean in (self.cancel, drop_branch):
+            try:
+                clean()
+            except Unavailable as error:
+                say(f"not cleaned up: {error}")
 
 
 def on_github(target: str, only: str, wait: float) -> int:
     remote = Remote(target, only)
     try:
-        remote.start()
-        say(f"waiting up to {wait:.0f}s for a Mac")
-        remote.wait_for_mac(wait)
+        remote.push()
+        say(f"trying up to {wait:.0f}s for a Mac")
+        remote.get_mac(wait)
         url = run("gh", "run", "view", remote.run_id, "--json", "url", "--jq", ".url")
         say(f"running {target} {only}".rstrip() + f": {url}")
         return remote.finish()
