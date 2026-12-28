@@ -350,6 +350,9 @@ final class Workspace: ObservableObject {
         }
         peek.handleEscape = { [weak self] in
             guard let self else { return .dismissPeek }
+            if let win = self.window, WorkspacePreview.active(in: win) != nil {
+                return .passThrough
+            }
             // Or the next result's preview would reopen what Escape is closing.
             MainActor.assumeIsolated { self.sessionSearch.cancelPreview() }
             if let win = self.window,

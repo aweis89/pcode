@@ -2722,4 +2722,39 @@ extension TranscriptTests {
             #expect(abs(try #require(Self.screenY("answer", doc, scrollView)) - initialY) < 0.5)
         }
     }
+
+    /// A wide-strip comparison defaults to stacked from the start and keeps prose below it steady.
+    @Test @MainActor func stackedStripComparisonReservesHeightBeforeDecode() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("strip-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func saveStrip(_ name: String) throws -> URL {
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 1580, pixelsHigh: 320, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0))
+            let url = folder.appendingPathComponent(name)
+            try #require(rep.representation(using: .png, properties: [:])).write(to: url)
+            return url
+        }
+        let a = try saveStrip("running.png")
+        let b = try saveStrip("finished.png")
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        let compare = "Running: \(a.path)\nFinished: \(b.path)"
+        doc.setItems([
+            TranscriptItem(id: "strip", payload: .codeBlock(
+                language: "compare", code: compare, fullCopyCode: compare, showHeader: true, groupID: nil)),
+            Self.prose("answer", "While it runs you see a spinner."),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+        let row = try #require(doc.mountedRow(forItemID: "strip") as? FigureRowView)
+        #expect(row.comparison?.arrangement == .stacked)
+        let answerY = doc.layoutEngine.entries[1].yOffset
+        let rowHeight = row.frame.height
+        try await Task.sleep(for: .milliseconds(100))
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.layoutEngine.entries[1].yOffset == answerY)
+        #expect(row.frame.height == rowHeight)
+    }
 }

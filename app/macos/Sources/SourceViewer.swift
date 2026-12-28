@@ -846,16 +846,29 @@ struct MarkdownReaderView: View {
                         )
                     }
                 case .codeBlock(let language, _, let fullCode, _, _, let indent):
-                    MarkdownReaderCodeBlock(
-                        language: language,
-                        code: fullCode,
-                        typography: typography,
-                        foregroundColor: foregroundColor,
-                        surfaceBackground: NSColor(surfaceBackground),
-                        isDark: isDark,
-                        onCopy: { onCopyCode(fullCode) }
-                    )
-                    .padding(.leading, indent.leadingInset(typography: typography))
+                    if previewsAnswerImages, let figure = TranscriptFigure.of(language: language, code: fullCode) {
+                        let rowID = "\(index)\n\(fullCode)"
+                        AnswerFigure(
+                            figure: figure,
+                            sourceLength: (fullCode as NSString).length,
+                            rowID: rowID,
+                            imagePreviews: imagePreviews,
+                            theme: resolvedTheme
+                        )
+                        .id(rowID)
+                        .padding(.leading, indent.leadingInset(typography: typography))
+                    } else {
+                        MarkdownReaderCodeBlock(
+                            language: language,
+                            code: fullCode,
+                            typography: typography,
+                            foregroundColor: foregroundColor,
+                            surfaceBackground: NSColor(surfaceBackground),
+                            isDark: isDark,
+                            onCopy: { onCopyCode(fullCode) }
+                        )
+                        .padding(.leading, indent.leadingInset(typography: typography))
+                    }
                 case .table(let table):
                     MarkdownReaderTableBlock(
                         table: table,

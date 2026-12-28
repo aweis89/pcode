@@ -142,6 +142,7 @@ import Testing
         #expect(try #require(comparison(sides)).layout == nil)
         #expect(comparison("view: side-by-side\n" + sides)?.layout == .sideBySide)
         #expect(comparison("View: Side by Side\n" + sides)?.layout == .sideBySide)
+        #expect(comparison("view: stacked\n" + sides)?.layout == .stacked)
         #expect(comparison(sides + "\nview: slider")?.layout == .slider)
         // An unknown view still shows the pictures.
         let unknown = try #require(comparison("view: hologram\n" + sides))
@@ -223,7 +224,7 @@ import Testing
         #expect(control.convert(control.bounds, to: doc) == place)
         let after = doc.layoutEngine.entries.map(\.height)
         #expect(after[0] < before[0] && after[1] == before[1])
-        #expect(doc.rowAccessibilityActions(at: 0).map(\.name) == ["Open large view", "Show Slider"])
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name) == ["Open large view", "Show Slider", "Show Stacked"])
     }
 
     @Test func pickingTheViewAlreadyShownKeepsFollowing() throws {
@@ -389,6 +390,7 @@ import Testing
         let scroll = TranscriptScrollView(
             typography: .shared, theme: .make(background: .black, foreground: .white))
         scroll.frame = CGRect(x: 0, y: 0, width: 2280, height: 1200)
+        scroll.scrollerStyle = .overlay
         scroll.layoutSubtreeIfNeeded()
         let doc = scroll.transcriptDocumentView
         doc.updateAppearance(
@@ -472,5 +474,140 @@ import Testing
         let imgButton = try #require(imgRow.imageButtons.first)
         #expect(imgButton.columnWidth == column.wideWidth - ProseRowView.textInsetX * 2)
         #expect(imgButton.preview.canExpand(fitting: imgButton.columnWidth))
+    }
+
+    @Test func wideStripsDefaultToStackedAndStackInLargeView() throws {
+        let sides = "Before: /a.png\nAfter: /b.png"
+        let plain = try #require(comparison(sides))
+        let beside = try #require(comparison("view: side-by-side\n" + sides))
+        let slider = try #require(comparison("view: slider\n" + sides))
+        let stacked = try #require(comparison("view: stacked\n" + sides))
+        let banner: [CGSize?] = [CGSize(width: 1580, height: 320), CGSize(width: 1580, height: 320)]
+        let smallBadge: [CGSize?] = [CGSize(width: 200, height: 60), CGSize(width: 200, height: 60)]
+        let regular: [CGSize?] = [CGSize(width: 1200, height: 800), CGSize(width: 1200, height: 800)]
+
+        #expect(ComparisonView.isWideStrip(banner))
+        #expect(!ComparisonView.isWideStrip(regular))
+        #expect(!ComparisonView.isWideStrip([nil, nil]))
+        #expect(ComparisonView.layout(for: plain, sizes: banner, width: 448, chosen: nil) == .stacked)
+        #expect(ComparisonView.layout(for: plain, sizes: banner, width: 700, chosen: nil) == .stacked)
+        // Explicit writer choices stay honored; narrow side-by-side falls back to stacked for strips.
+        #expect(ComparisonView.layout(for: slider, sizes: banner, width: 448, chosen: nil) == .slider)
+        #expect(ComparisonView.layout(for: stacked, sizes: regular, width: 700, chosen: nil) == .stacked)
+        #expect(ComparisonView.layout(for: beside, sizes: banner, width: 400, chosen: nil) == .stacked)
+        // Tiny strips that fit side by side without shrinking still sit side by side.
+        #expect(ComparisonView.layout(for: plain, sizes: smallBadge, width: 700, chosen: nil) == .sideBySide)
+
+        // Fitted size keeps stacked panes within width and maxHeight.
+        let fitted = ComparisonView.fitted(banner, width: 448, layout: .stacked)
+        #expect(fitted.width <= 448 + 1)
+        #expect(fitted.height <= ComparisonView.maxHeight + 1)
+        let stackedView = ComparisonView(plain)
+        stackedView.sizes = banner
+        stackedView.show(.stacked)
+        stackedView.frame = CGRect(origin: .zero, size: fitted)
+        stackedView.layoutSubtreeIfNeeded()
+        #expect(stackedView.canvas.frame.width == fitted.width)
+        #expect(stackedView.canvas.frame.maxY + ComparisonView.gap <= fitted.height)
+
+        // Large view stacks its two paired ZoomViews vertically, places labels in each pane,
+        // pairs zoom/pan, and flips cleanly with left/right arrows.
+        let (stage, viewer, picked) = try largeView(.stacked)
+        defer { withExtendedLifetime(viewer) {} }
+        try #require(stage.zooms.count == 2)
+        #expect(stage.zooms[0].frame.minX == stage.zooms[1].frame.minX)
+        #expect(stage.zooms[0].frame.maxY < stage.zooms[1].frame.minY)
+        #expect(stage.labels.map(\.isHidden) == [false, false])
+        #expect(stage.labels[0].frame.maxY < stage.labels[1].frame.minY)
+        stage.zooms[0].zoom(by: 2.5)
+        #expect(abs(stage.zooms[1].magnification - stage.zooms[0].magnification) < 0.001)
+        #expect(viewer.handles(try arrow(123)))
+        viewer.layoutSubtreeIfNeeded()
+        #expect(stage.arrangement == .slider && stage.labels.map(\.isHidden) == [false, true])
+        stage.pick(.stacked)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(stage.arrangement == .stacked && picked() == [.stacked])
+    }
+
+    @Test func answerFigureRendersInlineInPeekAndDetectsMissingFiles() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let bannerA = try picture(CGSize(width: 1580, height: 320), in: folder, named: "running.png")
+        let bannerB = try picture(CGSize(width: 1580, height: 320), in: folder, named: "finished.png")
+        let darkTheme = TranscriptTheme.make(background: .black, foreground: .white)
+        let lightTheme = TranscriptTheme.make(background: .white, foreground: .black)
+        let previews = MarkdownImage.Previews()
+
+        // Missing comparison files (images or videos) are detected for Peek's quiet fallback,
+        // while a comparison with one existing side still renders.
+        let missingSpec = try #require(comparison("Old: /gone/a.png\nNew: /gone/b.png"))
+        #expect(AnswerFigure.isUnavailable(missingSpec, rowID: "missing", imagePreviews: previews))
+        let missingClips = try #require(comparison("Old: /gone/a.mp4\nNew: /gone/b.mp4"))
+        #expect(missingClips.hasClips)
+        #expect(AnswerFigure.isUnavailable(missingClips, rowID: "missing-clips", imagePreviews: previews))
+        let halfMissing = try #require(comparison("Old: \(bannerA.path)\nNew: /gone/b.png"))
+        #expect(!AnswerFigure.isUnavailable(halfMissing, rowID: "half-missing", imagePreviews: previews))
+
+        // Existing comparison renders inline and defaults wide strips to stacked.
+        let bannerCode = "Running: \(bannerA.path)\nFinished: \(bannerB.path)"
+        let bannerFigure = try #require(figure("compare", bannerCode))
+        guard case .comparison(let bannerSpec) = bannerFigure else { return #expect(Bool(false)) }
+        #expect(!AnswerFigure.isUnavailable(bannerSpec, rowID: "banner", imagePreviews: previews))
+
+        // Zero width probe never inflates to a 480 pt minimum; nil falls back to 480.
+        let zeroFit = AnswerFigure.fittedSize(
+            for: bannerFigure, proposedWidth: 0, rowID: "banner", imagePreviews: previews)
+        #expect(zeroFit.width == 1)
+        let idealFit = AnswerFigure.fittedSize(
+            for: bannerFigure, proposedWidth: nil, rowID: "banner", imagePreviews: previews)
+        #expect(idealFit.width == 480)
+        let stackedFit = AnswerFigure.fittedSize(
+            for: bannerFigure, proposedWidth: 448, rowID: "banner", imagePreviews: previews)
+
+        let host = AnswerFigureHostView(frame: CGRect(x: 0, y: 0, width: 448, height: stackedFit.height))
+        var chosen: ComparisonLayout?
+        func push(theme: TranscriptTheme = darkTheme) {
+            host.update(
+                figure: bannerFigure, sourceLength: bannerCode.count, rowID: "banner",
+                imagePreviews: previews, theme: theme, chosenLayout: chosen
+            ) { layout in
+                _ = previews.choose(layout, row: "banner")
+                chosen = layout
+                push(theme: theme)
+            }
+        }
+        push()
+        host.layoutSubtreeIfNeeded()
+        #expect(host.appearance?.name == .darkAqua)
+        #expect(host.figureRow.comparison?.arrangement == .stacked)
+        let control = try #require(host.figureRow.layoutControl)
+        #expect(control.segmentCount == ComparisonLayout.allCases.count)
+        control.selectedSegment = 0
+        control.sendAction(control.action, to: control.target)
+        #expect(chosen == .slider)
+        #expect(host.figureRow.comparison?.arrangement == .slider)
+        let sliderFit = AnswerFigure.fittedSize(
+            for: bannerFigure, proposedWidth: 448, rowID: "banner", imagePreviews: previews)
+        #expect(sliderFit.height < stackedFit.height)
+
+        // Recreating a host view while `imagePreviews` persists keeps `isChosen` / `largeLayout`.
+        let recreated = AnswerFigureHostView(frame: CGRect(x: 0, y: 0, width: 448, height: sliderFit.height))
+        recreated.update(
+            figure: bannerFigure, sourceLength: bannerCode.count, rowID: "banner",
+            imagePreviews: previews, theme: lightTheme, chosenLayout: nil, onChoose: { _ in })
+        recreated.layoutSubtreeIfNeeded()
+        #expect(recreated.appearance?.name == .aqua)
+        #expect(recreated.figureRow.comparison?.arrangement == .slider)
+        #expect(recreated.figureRow.comparison?.largeLayout == .slider)
+
+        // Chart figures render inline and survive narrow widths without null geometry.
+        let chartFigure = try #require(figure("chart", chart))
+        let chartHost = AnswerFigureHostView(frame: CGRect(x: 0, y: 0, width: 20, height: ChartFigure.height))
+        chartHost.update(
+            figure: chartFigure, sourceLength: chart.count, rowID: "chart",
+            imagePreviews: previews, theme: darkTheme, chosenLayout: nil, onChoose: { _ in })
+        chartHost.layoutSubtreeIfNeeded()
+        #expect(chartHost.figureRow.comparison == nil && chartHost.figureRow.clips == nil)
+        #expect(chartHost.figureRow.frame.height == ChartFigure.height)
     }
 }
