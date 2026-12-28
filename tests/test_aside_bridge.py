@@ -541,9 +541,15 @@ def test_a_summary_sent_mid_turn_steers_it(tmp_path):
         await asyncio.gather(*app.controller.side_questions._summaries)
 
     asyncio.run(run())
-    assert sent_on == [(summary_message("Summary: the parser is LL(1)."), "steering", "side")]
+    assert sent_on == [
+        (
+            summary_message("Summary: the parser is LL(1)."),
+            "steering",
+            f"side:{app.asides.items[0].thread}",
+        )
+    ]
     assert app.asides.items[0].bridged == "summarized"
-    # Provenance travels on the submitted prompt (`source="side"`), not as a detached note.
+    # Provenance travels on the submitted prompt, not as a detached note.
     assert "Sent the side thread's summary" not in app.transcript.console.file.getvalue()
 
 

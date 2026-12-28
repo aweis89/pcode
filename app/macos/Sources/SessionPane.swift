@@ -81,13 +81,14 @@ final class SessionPane: ObservableObject, Identifiable {
             return
         }
         let colors = ThemedDrawing.colors(theme)
-        SessionAssets.checkQueue.async {
-            let resolved = assets.compactMap { asset -> SessionAsset? in
-                guard let drawing = asset.drawing else { return asset }
-                guard let exported = DrawingView.exportFile(for: drawing, colors: colors) else { return nil }
-                return SessionAsset(file: exported, title: asset.title, rowID: asset.rowID, drawing: drawing)
+        Task { @MainActor in
+            var resolved: [SessionAsset] = []
+            for asset in assets {
+                if let ready = await asset.resolved(colors: colors) {
+                    resolved.append(ready)
+                }
             }
-            DispatchQueue.main.async { present(resolved) }
+            present(resolved)
         }
     }
     /// The transcript this pane has on screen.
@@ -721,16 +722,16 @@ final class SessionPane: ObservableObject, Identifiable {
         return true
     }
 
-    /// Open Threads below the conversation on one worker, named by its call or by its worker ID
-    /// (`w4`). False when it isn't known.
+    /// Reports open Threads; questions and messages open the worker's card in the same split.
     @MainActor
-    func showAgentThread(worker id: String, in workspace: Workspace?) -> Bool {
+    func showAgentThread(worker id: String, in workspace: Workspace?, asCard: Bool = false) -> Bool {
         guard !id.isEmpty else { return false }
         flushDeferredInspectorEvents()
-        guard let agent = agentsStore.agent(for: id) ?? agentsStore.agents.last(where: { $0.workerID == id })
+        guard let agent = agentsStore.agent(for: id) ?? TranscriptEventTarget.worker(id, in: agentsStore.agents)
         else { return false }
         makeRoomForAgentOverview(in: workspace)
-        agentsStore.overview.openThread(agent.id)
+        if asCard { agentsStore.overview.openCard(agent.id) }
+        else { agentsStore.overview.openThread(agent.id) }
         return true
     }
 

@@ -355,7 +355,8 @@ extension TranscriptDocumentView {
             if let card = shownEventCard(item) {
                 let state = card.isReportLine && onOpenEvent != nil && !eventIsExpanded(item)
                     ? "opens thread" : eventIsExpanded(item) ? "expanded" : "collapsed"
-                return (.group, "Event", "\(card.title) \(card.target)\(card.spokenOutcome) (\(state))", true)
+                let target = card.isRelay || card.target.isEmpty ? "" : " " + card.target
+                return (.group, "Event", "\(card.title)\(target)\(card.spokenOutcome) (\(state))", true)
             }
             return (.staticText, "Prompt", label.isEmpty ? "You" : label, false)
         case .prose:

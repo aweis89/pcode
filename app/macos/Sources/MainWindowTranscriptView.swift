@@ -396,7 +396,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                     }
                     state.openCommand(callID: call)
                 case "worker", "worker_message", "worker_question":
-                    if source != "worker_question", pane.showAgentThread(worker: id, in: pane.commandWorkspace) { return }
+                    if pane.showAgentThread(worker: id, in: pane.commandWorkspace, asCard: source != "worker") { return }
                     prepareActivity(pane)
                     let agent = TranscriptEventTarget.worker(id, in: pane.agentsStore.agents)
                     if agent == nil { state.activityFilter = .agents }
@@ -414,7 +414,9 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                     }
                     workspace.presentSchedule(schedule, projectPath: path)
                 case "conductor":
-                    pane.commandWorkspace?.showConductor()
+                    guard let workspace = pane.commandWorkspace else { return }
+                    if id.isEmpty { workspace.showConductor() }
+                    else { SystemURLHandler.shared.show(.session(id), workspace) }
                 case "side":
                     let composer = pane.composer
                     if id.isEmpty {

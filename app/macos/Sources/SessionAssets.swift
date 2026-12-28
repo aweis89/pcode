@@ -2,30 +2,30 @@ import AppKit
 import SwiftUI
 
 /// One media asset or attachment that appeared in a session's transcript: a prompt image,
-/// an inline picture/video/PDF/audio, a comparison side, or an inline SVG drawing.
+/// an inline picture/video/PDF/audio, a comparison side, or an inline SVG/Mermaid drawing.
 struct SessionAsset: Equatable, Identifiable {
     let file: URL
     let title: String
     let rowID: String
     let kind: MarkdownImage.Kind
-    /// Present for inline `svg` drawings, materialized to a cached `.svg` file when opened.
-    let drawing: ThemedDrawing?
+    /// Present for inline `svg`/`mermaid` drawings, materialized to a cached file when opened.
+    let drawing: Drawing?
 
     var id: String { "\(rowID)|\(file.path)" }
 
-    init(file: URL, title: String? = nil, rowID: String, drawing: ThemedDrawing? = nil) {
+    init(file: URL, title: String? = nil, rowID: String, drawing: Drawing? = nil) {
         self.file = file
         let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.title = (cleanTitle?.isEmpty == false) ? cleanTitle! : file.lastPathComponent
         self.rowID = rowID
-        self.kind = drawing != nil ? .vector : MarkdownImage.Kind(file)
+        self.kind = drawing.map { $0.format == "SVG" ? .vector : .image } ?? MarkdownImage.Kind(file)
         self.drawing = drawing
     }
 
-    /// Resolve inline SVG drawings to temporary files before handing off to `MediaViewer`.
-    func resolved(theme: TranscriptTheme) -> SessionAsset? {
+    /// Resolve inline drawings to temporary files before handing off to `MediaViewer`.
+    func resolved(colors: [String: String]) async -> SessionAsset? {
         guard let drawing else { return self }
-        guard let exported = DrawingView.exportFile(for: drawing, theme: theme) else { return nil }
+        guard let exported = await DrawingView.exportFile(for: drawing, colors: colors) else { return nil }
         return SessionAsset(file: exported, title: title, rowID: rowID, drawing: drawing)
     }
 }

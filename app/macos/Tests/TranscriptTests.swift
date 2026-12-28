@@ -8285,6 +8285,8 @@ struct TranscriptTests {
             }
         }
         let expected = ["worker_question", "worker_message", "worker_question", "worker"]
+        let links = doc.items.filter { $0.kind == .prompt && $0.hasWorkerPrompt }.map { doc.eventTarget(of: $0) }
+        #expect(links == ["d", "d", "d", "d"])
         #expect(doc.items.filter { $0.kind == .prompt && $0.hasWorkerPrompt }.map(\.promptSource) == expected)
         for raw in [history.rawItems, peek, doc.rawItems] {
             #expect(raw.filter { $0.kind == .tool }.count == 4)

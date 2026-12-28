@@ -18,6 +18,7 @@ from pcode.coordination import Coordination
 from pcode.gateway import send_nowait
 from pcode.host_protocol import list_hosts
 from pcode.profiles import active_profile_id
+from pcode.prompt_source import linked_source
 from pcode.remote import HostError
 from pcode.rpc import RemoteError
 
@@ -87,7 +88,9 @@ async def _notify_conductor(row: dict, profile_id: str) -> str:
         "work alone and coordinate compatible pending requests together."
     )
     try:
-        return await send_nowait(host, text, mode="queue", source="conductor")
+        return await send_nowait(
+            host, text, mode="queue", source=linked_source("conductor", row["session_id"])
+        )
     except (HostError, RemoteError, OSError, TimeoutError) as exc:
         # Never relaunch or resend when delivery may already have reached Conductor.
         return (
@@ -96,7 +99,7 @@ async def _notify_conductor(row: dict, profile_id: str) -> str:
         )
 
 
-async def _notify_requester(rows: list[dict], profile_id: str) -> str:
+async def _notify_requester(rows: list[dict], profile_id: str, caller: str | None) -> str:
     # One completion per requesting session. Never put free-form evidence or commands
     # into an unsolicited prompt: the owner can inspect the detailed stored report.
     row = rows[0]
@@ -130,7 +133,9 @@ async def _notify_requester(rows: list[dict], profile_id: str) -> str:
                 + ". Use my_requests(include_closed=True) for detailed evidence if needed. "
                 "Do not repeat completed work."
             )
-            return await send_nowait(host, text, mode="queue", source="conductor")
+            return await send_nowait(
+                host, text, mode="queue", source=linked_source("conductor", caller)
+            )
     except (HostError, RemoteError, OSError, TimeoutError) as exc:
         return f"delivery unconfirmed ({_error_detail(exc)}); check the saved request"
     return "offline; saved for later inspection"
@@ -300,8 +305,9 @@ def coordinator_tools() -> list[Tool]:
         grouped: dict[str, list[dict]] = {}
         for row in rows:
             grouped.setdefault(row["session_id"], []).append(row)
+        caller = base_conversation(getattr(ctx, "conversation_id", None))
         notices = await asyncio.gather(
-            *(_notify_requester(group, profile_id) for group in grouped.values())
+            *(_notify_requester(group, profile_id, caller) for group in grouped.values())
         )
         by_owner = dict(zip(grouped, notices, strict=True))
         return [{**row, "notification": by_owner[row["session_id"]]} for row in rows]

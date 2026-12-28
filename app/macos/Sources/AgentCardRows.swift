@@ -61,19 +61,30 @@ extension TranscriptDocumentView {
         return true
     }
 
+    private func workerCallID(for item: TranscriptItem) -> String? {
+        if let rowID = item.reportingRowID { return Self.callID(ofRow: rowID) }
+        guard item.hasWorkerPrompt, let index = rawItemIndexByID[item.id], rawItems.indices.contains(index),
+              case .tool(let call, _) = rawItems[index].payload else { return nil }
+        return call.workerPrompt?.delegateCallID
+    }
+
     /// What an event's link opens: the reporting call, a schedule by its prompt, or the ID it names.
     func eventTarget(of item: TranscriptItem) -> String {
-        if let rowID = item.reportingRowID { return Self.callID(ofRow: rowID) }
+        if let id = workerCallID(for: item) { return id }
         if item.promptSource == "schedule", case .prompt(_, let text, _) = item.payload { return text }
         return item.eventCard?.target ?? ""
     }
 
     /// The row's event card, a report named by the task of the sub-agent that wrote it.
     func shownEventCard(_ item: TranscriptItem) -> TranscriptEventCard? {
-        var card = item.eventCard
-        if let rowID = item.reportingRowID, let index = rawItemIndexByID[rowID], rawItems.indices.contains(index),
-           case .tool(let call, _) = rawItems[index].payload {
-            card?.nameReporter(call.delegateTitle)
+        guard var card = item.eventCard else { return nil }
+        if let id = workerCallID(for: item), let index = rawItemIndexByID[item.reportingRowID ?? "call-" + id],
+           rawItems.indices.contains(index), case .tool(let call, _) = rawItems[index].payload {
+            if card.source == "worker" {
+                card.nameReporter(call.delegateTitle)
+            } else if let model = call.workerIdentity?.model, !model.isEmpty {
+                card.title = TranscriptEventCard.workerTitle(card.source, WorkerIdentity.shortName(model) + " · " + card.target)
+            }
         }
         return card
     }

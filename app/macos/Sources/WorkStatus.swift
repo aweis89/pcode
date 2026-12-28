@@ -687,7 +687,9 @@ struct WorkStatusButton<Details: View>: View {
                 .help(glance.help)
                 .accessibilityLabel(glance.accessibilityLabel)
                 .accessibilityHint("Shows the changes")
-                .floatingCard(isPresented: $isShown, edge: .below, alignment: .leading) {
+                .floatingCard(
+                    isPresented: $isShown, edge: .below, alignment: .leading, growsLeftPast: WorkDetailsLayout.minWidth
+                ) {
                     details { isShown = false }
                 }
             }
@@ -891,21 +893,39 @@ extension TranscriptTheme {
     }
 }
 
-/// The card the status opens: as tall as its content, up to a limit, then it scrolls.
-struct WorkDetails<Content: View>: View {
-    static var width: CGFloat { 440 }
-    static var maxHeight: CGFloat { 420 }
+enum WorkDetailsLayout {
+    static let minWidth: CGFloat = 440
+    static let maxWidth: CGFloat = 800
+    static let maxHeight: CGFloat = 420
+    static let padding: CGFloat = 12
 
+    /// `filesWidth` is what the changed files need. Scroll bars that always show take room too.
+    static func width(
+        filesWidth: CGFloat, scrollerStyle: NSScroller.Style = NSScroller.preferredScrollerStyle
+    ) -> CGFloat {
+        let scroller = scrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        return min(max(filesWidth + 2 * padding + scroller, minWidth), maxWidth)
+    }
+}
+
+/// The card the status opens: as wide as its file names and as tall as its content, up to a
+/// limit. Past that the names are cut and the content scrolls.
+struct WorkDetails<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var contentHeight: CGFloat = 0
+    @State private var filesWidth: CGFloat = 0
 
     var body: some View {
         ScrollView(.vertical) {
             content()
-                .padding(12)
+                .padding(WorkDetailsLayout.padding)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(width: Self.width, height: min(max(contentHeight, 60), Self.maxHeight))
+        .onPreferenceChange(ChangedFilesWidthKey.self) { filesWidth = $0 }
+        .frame(
+            width: WorkDetailsLayout.width(filesWidth: filesWidth),
+            height: min(max(contentHeight, 60), WorkDetailsLayout.maxHeight))
     }
 }

@@ -28,6 +28,7 @@ from pcode.aside import (
     summary_message,
 )
 from pcode.error_report import error_message
+from pcode.prompt_source import linked_source
 from pcode.queue_holds import HoldKind
 from pcode.runtime import Message
 
@@ -166,7 +167,7 @@ class SideQuestions:
                         **await self.session_model.target_options(target),
                     }
                 result = await self.runtime.aside(
-                    question, report=report, steers=aside.steers, **chosen
+                    question, report=report, steers=aside.steers, thread=aside.thread, **chosen
                 )
             except BaseException:
                 retire_reply(temporary_after)
@@ -589,9 +590,9 @@ class SideQuestions:
         except ValueError as error:
             self.view.warning(f"Side thread summary not sent: {error}.")
             return
-        # The model reads it as a plain message; the transcript marks it with
-        # `source="side"` so it renders with the side-thread header and tint.
-        self.controller.submit(summary_message(summary), "steering", source="side")
+        self.controller.submit(
+            summary_message(summary), "steering", source=linked_source("side", follows.thread)
+        )
         follows.bridged = "summarized"
         if follows.recorded:
             self.runtime.mark_side(follows.id, "summarized")

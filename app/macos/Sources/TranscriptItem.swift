@@ -81,12 +81,13 @@ struct TranscriptItem: Identifiable, Equatable {
     let promptSource: String
     /// True when this main-thread prompt or steering message originated from a side thread
     /// (tinted like a side thread with a "From side thread" header while keeping main-turn actions).
-    var fromSide: Bool { promptSource == "side" }
+    var fromSide: Bool { PromptOrigin(promptSource).kind == "side" }
 
     static func promptLabel(forSource source: String) -> String {
-        switch source {
+        let origin = PromptOrigin(source)
+        switch origin.kind {
         case "side": return "From side thread"
-        case "conductor": return "From Conductor"
+        case "conductor": return origin.id.isEmpty ? "From Conductor" : "From session \(origin.id.prefix(8))"
         // pcode wrote this prompt, not the user: label it so it never reads as theirs.
         case "job": return "Job finished"
         case "handback": return "App handed back"
@@ -98,8 +99,9 @@ struct TranscriptItem: Identifiable, Equatable {
         }
     }
 
-    static func usesMarkdown(forSource source: String) -> Bool {
-        source == "side" || source == "conductor" || source == "worker"
+    static func usesMarkdown(forSource raw: String) -> Bool {
+        let source = PromptOrigin(raw).kind
+        return source == "side" || source == "conductor" || source == "worker"
             || source == "worker_question" || source == "worker_message"
     }
 

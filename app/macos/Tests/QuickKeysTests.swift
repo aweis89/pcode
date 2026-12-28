@@ -1,5 +1,7 @@
 import AppKit
+import Combine
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -99,8 +101,29 @@ struct QuickKeysTests {
     }
 
     @Test func savedClashesFallBackToDefaults() {
-        let map = QuickKeysStore.map(from: ["sessions.y": "n", "sessions.gone": "z", "board.a": "z"])
-        #expect(map.overrides == ["board.a": "z"])
+        let map = QuickKeysStore.map(from: [
+            "sessions.y": "w", "sessions.q": "/", "sessions.gone": "z",
+            "sessions.a": "~", "sessions.m": "~", "board.a": "z",
+        ])
+        #expect(map.overrides == ["sessions.a": "~", "board.a": "z"])
+    }
+
+    @Test func savedKeysBeatNewDefaults() throws {
+        let surfaceMap = QuickKeysStore.map(from: ["sessions.q": "b", "terminal.a": "F"])
+        let side = try binding("sessions.q"), fork = try binding("sessions.b")
+        let newTab = try binding("terminal.a"), termClick = try binding("terminal.F")
+        let boardClick = try binding("board.F")
+        #expect(surfaceMap.keys(for: side) == "b")
+        #expect(surfaceMap.keys(for: fork) == "")
+        #expect(surfaceMap.keys(for: newTab) == "F")
+        #expect(surfaceMap.keys(for: termClick) == "")
+        #expect(surfaceMap.keys(for: boardClick) == "F")
+
+        let workspaceMap = QuickKeysStore.map(from: ["workspace.p": "F"])
+        let project = try binding("workspace.p")
+        #expect(workspaceMap.keys(for: project) == "F")
+        #expect(workspaceMap.keys(for: termClick) == "")
+        #expect(workspaceMap.keys(for: boardClick) == "")
     }
 
     /// Plan used to be on `v`: a change saved then is still Plan's, not Dictate's.
@@ -642,5 +665,186 @@ struct QuickKeysTests {
         for binding in Map.defaults where binding.command.repeats {
             #expect(binding.defaultKeys.last?.isLetter == false, "\(binding.id)")
         }
+    }
+
+    @MainActor @Test func aFollowedForkHasItsOwnKey() {
+        guard case .command(let binding) = Map().match("b", surface: .sessions) else {
+            Issue.record("b is unbound")
+            return
+        }
+        #expect(binding.command == .quick(.openFork))
+        // Off the panel until there is a fork to open.
+        #expect(binding.command.needsLayout)
+    }
+
+    /// Controls that never opted in, drawn by SwiftUI, under a scroller.
+    private struct Controls: View {
+        let pressed: (String) -> Void
+
+        var body: some View {
+            VStack(spacing: 4) {
+                Button("One") { pressed("One") }.buttonStyle(.plain)
+                Button("Off") { pressed("Off") }.disabled(true)
+                Button("Unseen") { pressed("Unseen") }.opacity(0)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(0..<30, id: \.self) { index in
+                            Button("Row \(index)") { pressed("Row \(index)") }.buttonStyle(.plain).frame(height: 20)
+                        }
+                    }
+                }
+                .frame(height: 60)
+            }
+            .frame(width: 240, height: 200)
+        }
+    }
+
+    @MainActor @Test func everyControlInSightGetsALetter() async throws {
+        var pressed: [String] = []
+        let frame = NSRect(x: 0, y: 0, width: 240, height: 200)
+        let window = NSWindow(
+            contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: frame)
+        let hosting = NSHostingView(rootView: Controls { pressed.append($0) })
+        hosting.frame = frame
+        container.addSubview(hosting)
+        window.contentView = container
+        window.orderFront(nil)
+        defer { window.close() }
+        let content = try #require(window.contentView)
+
+        var controls: [QuickControl] = []
+        for _ in 0..<100 where controls.isEmpty {
+            try await Task.sleep(for: .milliseconds(30))
+            controls = QuickControl.inSight(in: content)
+        }
+        let titles = controls.map(\.title)
+        #expect(titles.first == "One" && titles.contains("Row 0"))
+        #expect(!titles.contains("Off") && !titles.contains("Unseen") && !titles.contains("Row 20"))
+
+        let row = try #require(controls.first { $0.title == "Row 1" }?.target(in: content))
+        #expect(content.bounds.contains(row.frame))
+        row.open()
+        #expect(pressed == ["Row 1"])
+
+        // Covered by a scrim or a file preview, controls don't get letters.
+        let scrim = NSView(frame: content.bounds)
+        content.addSubview(scrim)
+        #expect(QuickControl.inSight(in: content).isEmpty)
+        scrim.removeFromSuperview()
+
+        WorkspacePreview.show(NSAttributedString(string: "sample"), background: .white, from: content)
+        #expect(QuickControl.inSight(in: content).isEmpty)
+        #expect(WorkspacePreview.dismissActive(in: window))
+    }
+
+    private final class MutableControlsModel: ObservableObject {
+        @Published var showGone = true
+        @Published var send = true
+    }
+
+    private struct MutableControls: View {
+        @ObservedObject var model: MutableControlsModel
+        let pressed: (String) -> Void
+
+        var body: some View {
+            VStack(spacing: 4) {
+                Button("Keep") { pressed("Keep") }.buttonStyle(.plain)
+                if model.showGone {
+                    Button("Gone") { pressed("Gone") }.buttonStyle(.plain)
+                }
+                Button(model.send ? "Send" : "Stop") { pressed(model.send ? "Send" : "Stop") }.buttonStyle(.plain)
+            }
+            .frame(width: 240, height: 140)
+        }
+    }
+
+    @MainActor @Test func removedOrChangedControlsDropTheirLetters() async throws {
+        var pressed: [String] = []
+        let model = MutableControlsModel()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 140), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: MutableControls(model: model) { pressed.append($0) })
+        window.orderFront(nil)
+        defer { window.close() }
+        let content = try #require(window.contentView)
+
+        var click = QuickClick()
+        for _ in 0..<100 where click.tags.count < 3 {
+            try await Task.sleep(for: .milliseconds(30))
+            click = QuickClick(in: window)
+        }
+        #expect(click.tags.count == 3)
+        let goneTarget = try #require(QuickControl.inSight(in: content).first { $0.title == "Gone" }?.target(in: content))
+        let sendTarget = try #require(QuickControl.inSight(in: content).first { $0.title == "Send" }?.target(in: content))
+
+        model.showGone = false
+        model.send = false
+        for _ in 0..<100 where click.tags.count > 1 {
+            try await Task.sleep(for: .milliseconds(30))
+            click.follow()
+        }
+        #expect(click.tags.count == 1)
+        // Even with a previously captured target, pressing refuses to fire the removed or swapped button.
+        goneTarget.open()
+        sendTarget.open()
+        #expect(pressed.isEmpty)
+    }
+
+    @MainActor @Test func clickByLetterWaitsForTheVisiblePanelToLeave() async throws {
+        var pressed: [String] = []
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = Workspace(ghostty: ghostty)
+        let keys = QuickKeys(store: QuickKeysStore(defaults: freshDefaults()))
+        defer { keys.end() }
+
+        let frame = NSRect(x: 0, y: 0, width: 240, height: 200)
+        let window = NSWindow(
+            contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: frame)
+        let hosting = NSHostingView(rootView: Controls { pressed.append($0) })
+        hosting.frame = frame
+        container.addSubview(hosting)
+        window.contentView = container
+        window.orderFront(nil)
+        defer {
+            workspace.window = nil
+            window.close()
+        }
+        let content = try #require(window.contentView)
+        workspace.window = window
+
+        // Wait for SwiftUI to populate accessibility before starting.
+        for _ in 0..<100 where QuickControl.inSight(in: content).isEmpty {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+
+        let panel = NSView(frame: content.bounds)
+        content.addSubview(panel)
+        keys.panelView = panel
+
+        keys.begin(in: workspace, immediately: true)
+        #expect(keys.state?.visible == true)
+        #expect(keys.press(.character("f")))
+        #expect(keys.state?.clicking == true)
+        #expect(keys.click.tags.isEmpty)
+
+        // While waiting: arrows don't cancel the wait, and Delete edits buffered early keys.
+        #expect(keys.press(.down))
+        #expect(keys.click.tags.isEmpty)
+        #expect(keys.press(.character("z")))
+        #expect(keys.press(.delete))
+        #expect(keys.state?.clicking == true)
+        #expect(keys.press(.character("a")))
+        #expect(pressed.isEmpty)
+
+        panel.removeFromSuperview()
+        for _ in 0..<100 where keys.state != nil {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(pressed == ["One"])
     }
 }

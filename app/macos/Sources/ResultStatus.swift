@@ -122,9 +122,11 @@ struct ResultReplies: View {
     static func label(_ reply: SessionResults.Reply) -> String {
         if let question = reply.question {
             let sender: String
-            switch reply.questionSource {
+            let origin = PromptOrigin(reply.questionSource)
+            switch origin.kind {
             case "": sender = "You"
             case "side": sender = "Side thread"
+            case "conductor" where !origin.id.isEmpty: sender = "Session \(origin.id.prefix(8))"
             case let source where source.hasPrefix("worker"): sender = "Sub-agent"
             case let source: sender = source.capitalized
             }

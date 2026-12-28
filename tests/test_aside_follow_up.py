@@ -258,7 +258,9 @@ def test_the_app_asks_a_follow_up_in_the_thread_on_its_model():
         assert app.asides.items[-1].answer == "answer to one more?"
 
     asyncio.run(run())
-    assert calls[0] == ("why?", {})
+    thread = app.asides.items[0].thread
+    assert calls[0] == ("why?", {"thread": thread})
+    assert calls[1][1]["thread"] == thread
     question, options = calls[1]
     assert question == "and then?"
     assert options["after"].answer == "answer to why?"

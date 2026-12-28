@@ -13,11 +13,12 @@ where it was.
 
 | Keys | Action |
 | --- | --- |
-| `⌃` then `f` | [Click by letter](#click-by-letter): open anything you can see in the conversation |
+| `⌃` then `f` | [Click by letter](#click-by-letter): press any button, link or row you can see (`⇧F` in a shell and on the Board) |
 | `⌃` then `[` / `]` | Previous / next prompt, then the end of the conversation |
 | `⌃` then `z` | Fold or unfold the work of the turn you're reading |
 | `⌃` then `,` / `.` | Previous / next sub-agent, and `0` for Main |
 | `⌃` then `i` then `f` / `a` / `b` / `g` | Show or hide Files, Activity, the Browser or Apps |
+| `⌃` then `b` | Open the fork that `/fork PROMPT` started in the **b**ackground, while its line is above the editor |
 | `⌃` then `j` | [Jump to a session](#jump-to-a-session) you can see |
 | `⌃` then `n` | New session in the project you're looking at, which the panel names |
 | `⌃` then `p` | New session in another project |
@@ -51,17 +52,24 @@ panel sooner or later, and hide the hints.
 
 The `⌃` button lights up as soon as you tap. While the panel is open, the buttons it can
 press show their letters too: **New Conversation**, **Conductor**, the sidebar's list, the
-model, attachments, the microphone, sub-agents and, after `i`, the side panel's tabs.
+model, attachments, the microphone, sub-agents, **Side**, the shell drawer, a background fork and, after `i`,
+`g` or `w`, the side panel's tabs, Back and Forward, plan usage and the pane controls.
 
 **Add your own.** Anything you bind with [`/bind`](../keybindings.md) appears under `x`: after
 `/bind f /worktree finish`, `⌃` `x` `f` finishes the current session's worktree.
 
 ## Click by letter
 
-Tap `⌃` and press `f` in a session, and everything a click would act on in the conversation
-gets a letter: folded work, tool calls, diffs, links, file references and pictures. Press the
-letter to click it. The up and down arrows scroll and put letters on what comes up, and `Esc`
-cancels.
+Tap `⌃` and press `f`, and everything a click would act on in the window gets a letter.
+Press the letter to click it. In a shell and on the Board, where `f` searches, it is `⇧F`.
+
+- **In the conversation:** folded work, tool calls, diffs, links, file references and pictures.
+  These come first, so they have the shortest labels.
+- **Everywhere else:** buttons, menus, switches, tabs, fields and rows, in the title bar, the
+  sidebar, the side panel, the editor and the Board.
+
+With more than 26 things in sight, some take two letters. The up and down arrows scroll the
+conversation and put letters on what comes up, and `Esc` cancels.
 
 ## Jump to a session
 
@@ -156,7 +164,6 @@ first use of the gesture.
 | `⇧⌘O` | Search sessions by title and content in **This Space**, **All Spaces**, or a single project |
 | `⇧⌘B` | Fork the current session from any turn |
 | `⌃⌘B` | Show the current session's [fork family](sessions.md#forking-sessions-into-git-worktrees) |
-| `⌃⌘O` | Open the fork that `/fork PROMPT` started in the background, while its line is above the editor |
 | `⌘O` | Open the current session's folder in your external editor |
 | `⌥`-hover | Open a **Peek** card on a sidebar row immediately (`Esc` closes it) |
 | `↑` / `↓` in session search | Move through the results and **Peek** at each match beside the list |

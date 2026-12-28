@@ -6,4 +6,5 @@
 @_exported import JSONRPC
 @_exported import LanguageServerProtocol
 @_exported import Markdown
+@_exported import MermaidLayout
 @_exported import Textual

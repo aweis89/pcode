@@ -222,10 +222,13 @@ struct WindowTitleBar: View {
                         help: ShortcutAction.toggleSidebarAutoHide.help(
                             sidebar.autoHide ? "Keep sidebar visible" : "Auto-hide sidebar")
                     ) { sidebar.toggleAutoHide() }
+                        .quickCornerBadge(.app(.toggleSidebarAutoHide), in: workspace, rise: -2)
                     titleBarToggle("chevron.left", help: ShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
                         .disabled(!workspace.canNavigateBack)
+                        .quickCornerBadge(.app(.navigateBack), in: workspace.canNavigateBack ? workspace : nil, rise: -2)
                     titleBarToggle("chevron.right", help: ShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
                         .disabled(!workspace.canNavigateForward)
+                        .quickCornerBadge(.app(.navigateForward), in: workspace.canNavigateForward ? workspace : nil, rise: -2)
                 }
 
                 Spacer(minLength: 0)
@@ -235,6 +238,7 @@ struct WindowTitleBar: View {
                         "terminal", active: workspace.isTerminalDrawerMounted,
                         help: ShortcutAction.toggleShell.help("Toggle terminal drawer")
                     ) { workspace.toggleShell() }
+                        .quickCornerBadge(.app(.toggleShell), in: workspace, rise: -2)
                 }
                 if restoresSplit {
                     titleBarToggle(
@@ -969,6 +973,7 @@ private struct EmptyTitleContent: View {
                 activeModel: "",
                 clock: usageClock,
                 isPopoverPresented: $workspace.usagePopoverShown)
+            .quickCornerBadge(.app(.usage), in: workspace, rise: -2)
         }
         .padding(.leading, leadingClearance)
         .padding(.trailing, trailingClearance)
@@ -1051,6 +1056,7 @@ private struct SessionTitleControls: View {
             .help("\(side) (⌃Q) · \(sideStatus)")
             .accessibilityLabel(side)
             .accessibilityValue(sideStatus)
+            .quickCornerBadge(.quick(.sideChat), in: pane.commandWorkspace, pane: pane, rise: -2)
     }
 
     private func mcpButton(named: Bool = false) -> some View {
@@ -1327,6 +1333,7 @@ private struct ActiveSessionTitleContent: View {
             activeModel: pane.modelName,
             clock: usageClock,
             isPopoverPresented: $workspace.usagePopoverShown)
+            .quickCornerBadge(.app(.usage), in: workspace, rise: -2)
     }
 
     private var sessionControls: some View {

@@ -74,7 +74,7 @@ async def test_leave_active_deploy_alone_then_batch_pending(inbox, tmp_path):
         assert send.call_args.args[0].profile_id == active_profile_id()
         assert send.call_args.args[0].conductor is True
         assert "ensure live" not in send.call_args.args[1]
-        assert send.call_args.kwargs == {"mode": "queue", "source": "conductor"}
+        assert send.call_args.kwargs == {"mode": "queue", "source": f"conductor:{name}"}
         return row["id"]
 
     first = await submit("a")
@@ -101,6 +101,7 @@ async def test_leave_active_deploy_alone_then_batch_pending(inbox, tmp_path):
     await finish(ctx, active["batch_id"], True, "rollout healthy", "a")
     ensure.assert_not_awaited()
     assert send.call_args.args[0].id == "a"
+    assert send.call_args.kwargs["source"] == "conductor:global"
     assert "rollout healthy" not in send.call_args.args[1]
 
     batch = await claim(ctx, ids, "d", "approval D", coverage)

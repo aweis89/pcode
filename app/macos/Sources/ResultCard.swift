@@ -71,6 +71,8 @@ struct ResultCard: View {
     @State private var refreshing = false
     @State private var refreshError: String?
     @StateObject private var filePeek = ChangedFilePeek()
+    /// What the changed files need to show their whole paths.
+    @State private var filesWidth: CGFloat = 0
 
     private var isDark: Bool { theme.isDark }
     private var changedFilesExpanded: Bool { changedFilesChoice ?? (scope == .work) }
@@ -126,9 +128,11 @@ struct ResultCard: View {
         }
     }
 
+    private static let cardPadding: CGFloat = 12
+
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
-            .padding(.horizontal, 12)
+            .padding(.horizontal, Self.cardPadding)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
@@ -570,33 +574,8 @@ struct ResultCard: View {
                                 filePeek.close()
                                 actions.openChanges?(file.path)
                             } label: {
-                                HStack(spacing: 6) {
-                                    Text(file.kind.badge)
-                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(fileKindColor(file.kind))
-                                        .frame(width: 14, alignment: .center)
-                                    Text(file.path)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer(minLength: 6)
-                                    HStack(spacing: 4) {
-                                        if file.added > 0 {
-                                            Text(verbatim: "+\(file.added)").foregroundStyle(Color.green.opacity(0.9))
-                                        }
-                                        if file.removed > 0 {
-                                            Text(verbatim: "−\(file.removed)").foregroundStyle(Color.red.opacity(0.9))
-                                        }
-                                    }
-                                    .font(.system(size: 11).monospacedDigit())
-                                    // Its buttons take the counts' place, not room of their own.
-                                    .frame(minWidth: 42, alignment: .trailing)
-                                    .opacity(showsButtons ? 0 : 1)
-                                }
-                                .padding(.vertical, 3.5)
-                                .padding(.horizontal, 4)
-                                .contentShape(Rectangle())
+                                ResultFileRow(file: file, showsCounts: !showsButtons)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .disabled(actions.openChanges == nil)
@@ -618,13 +597,19 @@ struct ResultCard: View {
                         }
                     }
                 }
-                .padding(.horizontal, -4)
+                .padding(.horizontal, -ResultFileRow.horizontalPadding)
                 .background { ChangedFilePeekAnchor(peek: filePeek) }
                 .onDisappear { filePeek.close() }
                 .onChange(of: changes.files) { _, files in filePeek.filesChanged(files) }
                 .task(id: actions.fileDiffSource) { await actions.loadFileDiffs?() }
             }
         }
+        // Folded too, so the button that folds them stays where it was clicked.
+        .onChange(of: changes.files, initial: true) { _, files in
+            let widest = files.map(ResultFileRow.width(of:)).max() ?? 0
+            filesWidth = widest + 2 * (Self.cardPadding - ResultFileRow.horizontalPadding)
+        }
+        .preference(key: ChangedFilesWidthKey.self, value: filesWidth)
     }
 
     /// Where a file can be seen in the side panel, as on the transcript's edit rows.
@@ -666,15 +651,6 @@ struct ResultCard: View {
             .lineLimit(1)
             .truncationMode(.middle)
             .help(text)
-    }
-
-    private func fileKindColor(_ kind: FileChangeKind) -> Color {
-        switch kind {
-        case .added: return .green
-        case .deleted: return .red
-        case .renamed: return .blue
-        case .modified: return .orange
-        }
     }
 
     /// The rest of what the session opened: `besideOwn` when the branch's is above already.
@@ -1155,6 +1131,84 @@ extension MergeState {
         case .uncommitted: return .orange
         case .unmerged: return .secondary
         case .merged: return .green
+        }
+    }
+}
+
+/// The most a card's changed files need to show their whole paths, for a card that can widen.
+struct ChangedFilesWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// A changed file's kind, path and line counts. Without the room, its folders are cut before
+/// its name.
+struct ResultFileRow: View {
+    static let horizontalPadding: CGFloat = 4
+    private static let spacing: CGFloat = 6
+    private static let badgeWidth: CGFloat = 14
+    private static let countSpacing: CGFloat = 4
+    private static let countsMinWidth: CGFloat = 42
+    private static let pathFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+    private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+
+    let file: SessionResults.ChangedFile
+    var showsCounts = true
+
+    var body: some View {
+        HStack(spacing: Self.spacing) {
+            Text(file.kind.badge)
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(kindColor)
+                .frame(width: Self.badgeWidth, alignment: .center)
+            Text(file.path)
+                .font(Font(Self.pathFont as CTFont))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.head)
+            Spacer(minLength: Self.spacing)
+            HStack(spacing: Self.countSpacing) {
+                if let added = Self.added(file) {
+                    Text(verbatim: added).foregroundStyle(Color.green.opacity(0.9))
+                }
+                if let removed = Self.removed(file) {
+                    Text(verbatim: removed).foregroundStyle(Color.red.opacity(0.9))
+                }
+            }
+            .font(Font(Self.countFont as CTFont))
+            // Its buttons take the counts' place, not room of their own.
+            .frame(minWidth: Self.countsMinWidth, alignment: .trailing)
+            .opacity(showsCounts ? 1 : 0)
+        }
+        .padding(.vertical, 3.5)
+        .padding(.horizontal, Self.horizontalPadding)
+    }
+
+    /// What a row needs to show all of `file`'s path.
+    static func width(of file: SessionResults.ChangedFile) -> CGFloat {
+        func measure(_ text: String, _ font: NSFont) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        }
+        let counts = [added(file), removed(file)].compactMap { $0 }.map { measure($0, countFont) }
+        let countsWidth = counts.reduce(0, +) + countSpacing * CGFloat(max(0, counts.count - 1))
+        return 2 * horizontalPadding + badgeWidth + measure(file.path, pathFont)
+            + 4 * spacing + max(countsWidth, countsMinWidth)
+    }
+
+    private static func added(_ file: SessionResults.ChangedFile) -> String? {
+        file.added > 0 ? "+\(file.added)" : nil
+    }
+
+    private static func removed(_ file: SessionResults.ChangedFile) -> String? {
+        file.removed > 0 ? "−\(file.removed)" : nil
+    }
+
+    private var kindColor: Color {
+        switch file.kind {
+        case .added: .green
+        case .deleted: .red
+        case .renamed: .blue
+        case .modified: .orange
         }
     }
 }

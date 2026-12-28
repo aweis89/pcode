@@ -89,7 +89,9 @@ import Testing
 
     @Test func expandingGrowsThePictureInPlaceAndShrinksBack() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
-        _ = try png("phone.png", width: 400, height: 900)
+        // A row waits 50 ms for a picture's size, and the first PNG a process reads on a busy
+        // machine can take longer.
+        _ = MarkdownImage.naturalSize(try png("phone.png", width: 400, height: 900))
         let (scroll, doc) = transcript(["![Phone](phone.png)", "After"])
         defer { withExtendedLifetime(scroll) {} }
         let row = try #require(doc.mountedRow(forItemID: "p0") as? ProseRowView)

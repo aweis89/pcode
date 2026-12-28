@@ -55,9 +55,6 @@ struct QuickKeysOverlay: View {
                 if let state, state.visible, state.path.isEmpty {
                     QuickEditorTags(tags: keys.editors.tags).transition(.opacity)
                 }
-                if let state, state.clicking {
-                    QuickClickTags(tags: keys.click.tags, typed: keys.click.typed)
-                }
                 if let state, state.visible {
                     QuickKeysPanel(
                         state: state, menu: menu(state), store: store, workspace: workspace,
@@ -78,17 +75,20 @@ struct QuickKeysOverlay: View {
                         .padding(.top, top)
                         .transition(.opacity)
                 } else if let state, state.clicking {
-                    // Just above the composer, where it covers the fewest letters.
+                    // Just above the composer, where it covers the fewest letters, and a fork's line.
+                    let clearance: CGFloat = workspace.selectedPane?.composer.backgroundFork == nil ? 150 : 190
                     QuickHintPill(hints: [("A–Z", "Click"), ("↑↓", "Scroll"), ("esc", "Cancel")])
                         .modifier(QuickShake(phase: reduceMotion ? 0 : CGFloat(state.misses)))
                         .animation(reduceMotion ? nil : .linear(duration: 0.28), value: state.misses)
-                        .padding(.top, max(56, proxy.size.height - 150))
+                        .padding(.top, max(56, proxy.size.height - clearance))
                         .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .animation(Motion.overlay(isOpen: showing, reduceMotion: reduceMotion), value: showing)
+        // At once when letters come next: fading out, its own rows would get them.
+        .animation(
+            state?.clicking == true ? nil : Motion.overlay(isOpen: showing, reduceMotion: reduceMotion), value: showing)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: state?.repeating)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: state?.jumping)
         .allowsHitTesting(showing)
@@ -503,10 +503,13 @@ extension View {
 
     /// Put `command`'s key on the corner of a control with others close beside it. No workspace
     /// for a control the key never presses.
-    func quickCornerBadge(_ command: QuickCommand, in workspace: Workspace?, pane: SessionPane? = nil) -> some View {
+    /// `rise` is how far it stands above the control: less where the window ends just over it.
+    func quickCornerBadge(
+        _ command: QuickCommand, in workspace: Workspace?, pane: SessionPane? = nil, rise: CGFloat = 5, lead: CGFloat = 3
+    ) -> some View {
         overlay(alignment: .topTrailing) {
             if let workspace {
-                QuickBadge(workspace: workspace, command: command, pane: pane).fixedSize().offset(x: 3, y: -5)
+                QuickBadge(workspace: workspace, command: command, pane: pane).fixedSize().offset(x: lead, y: -rise)
             }
         }
     }
