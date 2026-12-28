@@ -77,6 +77,7 @@ from pathlib import Path
 
 from websockets.exceptions import ConnectionClosed
 
+from pcode import mac_privacy
 from pcode.host_protocol import (
     LINE_LIMIT,
     HostEntry,
@@ -271,6 +272,28 @@ class StartError(Exception):
     """Why a session could not be started, for the phone to show."""
 
 
+async def _check_readable(folder: Path) -> None:
+    """Refuse a project macOS keeps this service from reading, which would hang unexplained.
+
+    The permission is the service's own: Pcode.app may read the same folder. Trying
+    raises the prompt on the Mac, so the next try works once it is allowed.
+    """
+    if (name := await asyncio.to_thread(mac_privacy.guarded, folder)) is None:
+        return
+    found = await asyncio.to_thread(mac_privacy.access, folder)
+    if found == mac_privacy.WAITING:
+        raise StartError(
+            f"Your Mac is asking whether to let pcode's phone service read your {name} folder. "
+            "The prompt may call it Python. Click Allow there, then try again."
+        )
+    if found == mac_privacy.DENIED:
+        raise StartError(
+            f"macOS doesn't let pcode's phone service read your {name} folder. On your Mac, open "
+            "System Settings > Privacy & Security > Files & Folders, allow it for Python, then "
+            "try again."
+        )
+
+
 async def _spawn_host(folder: Path, *options: str) -> dict:
     """Start a host from `folder` as a pane in Pcode.app would; what it printed.
 
@@ -279,6 +302,7 @@ async def _spawn_host(folder: Path, *options: str) -> dict:
     """
     from pcode.remote import workspace_env
 
+    await _check_readable(folder)
     env, problem = await asyncio.to_thread(workspace_env, folder)
     if problem:
         # Without it the session would run on this process's keys and tokens.

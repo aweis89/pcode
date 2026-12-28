@@ -142,6 +142,8 @@ class Job:
     worktrees: Path | None = None
     # Names of the secrets in its environment, shared or inherited, never values.
     secrets: tuple[str, ...] = ()
+    # Where it was started, when this process started it.
+    cwd: Path | None = None
 
     @property
     def queued(self) -> bool:
@@ -369,6 +371,7 @@ class JobRegistry:
             session=self.session,
             pulls=pulls,
             secrets=tuple(hidden),
+            cwd=Path(cwd),
         )
         self.jobs[job.id] = job
         self._save()
