@@ -1077,6 +1077,19 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// Open the session a `pcode://session/<id>` link names, by its ID or a prefix of 8 or more
+    /// characters that only one session has.
+    @MainActor
+    func openLinkedSession(_ id: String) -> SessionPane? {
+        if let pane = openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false) { return pane }
+        guard id.count >= 8 else { return nil }
+        let history = resources.sessionHistory
+        let known = Set(panes.compactMap(\.sessionID) + (history.allHistory + history.archivedHistory).map(\.id))
+        let matches = known.filter { $0.hasPrefix(id) }
+        guard matches.count == 1, let match = matches.first else { return nil }
+        return openSessionFromNotification(sessionID: match, allowWorkspaceFallback: false)
+    }
+
     func notificationInfo(sessionID: String) -> SessionInfo? {
         if let info = resources.sessionHistory.historyByID[sessionID] ?? resources.sessionHistory.allHistory.first(where: { $0.id == sessionID }) { return info }
         if SessionAttention.isSafeSessionID(sessionID) {

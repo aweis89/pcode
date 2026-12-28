@@ -350,6 +350,11 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         return makeItem("Show in Tree", #selector(showTurnInTreeFromMenu(_:)), turn.turnID)
     }
 
+    /// Whether the context menu offers to open and copy `url`.
+    static func hasLinkItems(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased()) || SystemURLHandler.isSessionLink(url)
+    }
+
     private func addLinkItems(for url: URL, to menu: NSMenu) {
         menu.addItem(makeItem("Open Link", #selector(openLinkFromMenu(_:)), url))
         menu.addItem(makeItem("Copy Link", #selector(copyTextFromMenu(_:)), url.absoluteString))

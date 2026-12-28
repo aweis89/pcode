@@ -1,21 +1,30 @@
 import AppKit
 import Foundation
 
-/// Takes `pcode://space/<sessions|board|terminal>` (declared by `brand.sh` for the release
-/// bundle ID only), which brings the workspace window forward on that space, so a global
-/// hotkey tool can run `open pcode://space/board`.
+/// Takes `pcode://` links (declared by `brand.sh` for the release bundle ID only):
+/// `pcode://space/<sessions|board|terminal>` brings the workspace window forward on that space,
+/// so a global hotkey tool can run `open pcode://space/board`, and `pcode://session/<id>` opens
+/// that session. Agents link to sessions with the second (`_FORMAT_INSTRUCTIONS` in `agent.py`).
 @MainActor
 final class SystemURLHandler: NSObject {
     static let shared = SystemURLHandler()
 
-    /// The latest `pcode://space/...` that arrived before the workspace window existed.
-    private(set) var pendingSpace: WorkspaceSurface?
+    enum Destination: Equatable {
+        case space(WorkspaceSurface)
+        case session(String)
+    }
+
+    /// The latest link that arrived before the workspace window existed.
+    private(set) var pending: Destination?
 
     /// Overridable for tests.
     var workspaceModeEnabled: () -> Bool = { WorkspaceMode.enabled }
     var workspace: () -> Workspace? = { WorkspaceController.navigationWorkspace() }
-    var showSpace: (WorkspaceSurface, Workspace) -> Void = { space, workspace in
-        SystemURLHandler.show(space, in: workspace)
+    var show: (Destination, Workspace) -> Void = { destination, workspace in
+        switch destination {
+        case .space(let space): SystemURLHandler.show(space, in: workspace)
+        case .session(let id): SystemURLHandler.showSession(id, in: workspace)
+        }
     }
 
     /// Called from `applicationWillFinishLaunching`, so the Get URL event that
@@ -38,15 +47,15 @@ final class SystemURLHandler: NSObject {
 
     func open(_ url: URL) {
         if ["http", "https"].contains(url.scheme?.lowercased()) { return openInBrowser(url) }
-        guard let space = Self.space(from: url) else {
+        guard let destination = Self.destination(from: url) else {
             NSLog("pcode: unknown app URL %@", url.absoluteString)
             NSSound.beep()
             return
         }
         if let workspace = workspace() {
-            showSpace(space, workspace)
+            show(destination, workspace)
         } else if workspaceModeEnabled() {
-            pendingSpace = space
+            pending = destination
         }
     }
 
@@ -65,30 +74,35 @@ final class SystemURLHandler: NSObject {
     }
 
     func flushPending() {
-        guard let space = pendingSpace, let workspace = workspace() else { return }
-        pendingSpace = nil
-        showSpace(space, workspace)
+        guard let destination = pending, let workspace = workspace() else { return }
+        pending = nil
+        show(destination, workspace)
     }
 
     static let appScheme = "pcode"
 
-    /// The space a `pcode://space/<name>` URL names, or nil for anything else.
-    nonisolated static func space(from url: URL) -> WorkspaceSurface? {
-        guard url.scheme?.lowercased() == appScheme, url.host?.lowercased() == "space" else { return nil }
+    /// What a `pcode://` URL opens, or nil for anything else.
+    nonisolated static func destination(from url: URL) -> Destination? {
+        guard url.scheme?.lowercased() == appScheme else { return nil }
         let parts = url.path.split(separator: "/")
         guard parts.count == 1 else { return nil }
-        return WorkspaceSurface(rawValue: parts[0].lowercased())
+        let name = String(parts[0])
+        switch url.host?.lowercased() {
+        case "space": return WorkspaceSurface(rawValue: name.lowercased()).map(Destination.space)
+        case "session": return SessionAttention.isSafeSessionID(name) ? .session(name) : nil
+        default: return nil
+        }
+    }
+
+    nonisolated static func isSessionLink(_ url: URL) -> Bool {
+        if case .session = destination(from: url) { return true }
+        return false
     }
 
     /// Fronts the workspace window on `space`, the way its Show shortcut does.
     private static func show(_ space: WorkspaceSurface, in workspace: Workspace) {
         let action = space.showAction
-        NSApp.unhide(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        if let window = workspace.window {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-        }
+        bringForward(workspace)
         // Terminal can be asked for by name whether or not it is in the sidebar; the Board needs
         // its extension.
         guard space == .terminal || workspace.canPerform(action) else {
@@ -96,5 +110,24 @@ final class SystemURLHandler: NSObject {
             return
         }
         workspace.perform(action)
+    }
+
+    /// Opens the session in whichever window already shows it, or says it is missing.
+    private static func showSession(_ id: String, in workspace: Workspace) {
+        guard let pane = workspace.openLinkedSession(id) else {
+            bringForward(workspace)
+            NSSound.beep()
+            workspace.selectedPane?.composer.showToast("Session \(id.prefix(8)) not found.")
+            return
+        }
+        bringForward(workspace.presentation(for: pane))
+    }
+
+    private static func bringForward(_ workspace: Workspace) {
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        guard let window = workspace.window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
     }
 }

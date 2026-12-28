@@ -6257,7 +6257,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let point = convert(event.locationInWindow, from: nil)
         var click = TranscriptMenus.Click()
         click.canAskAboutSelection = onAskAbout != nil && selectedQuote() != nil
-        if let url = linkURL(at: point), ["http", "https"].contains(url.scheme?.lowercased()) { click.link = url }
+        if let url = linkURL(at: point), TranscriptMenus.hasLinkItems(url) { click.link = url }
         click.toolGroup = mountedViews.values.compactMap({ $0 as? ToolGroupCardView })
             .first(where: { $0.hasInspectAction && $0.frame.contains(point) })
         click.quote = quoteCopyText(at: point)
@@ -6403,6 +6403,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             if !ExternalEditor.open(fileURL: url) {
                 NSSound.beep()
             }
+        } else if SystemURLHandler.isSessionLink(url) {
+            // Not through macOS, which would hand it to the installed app from a test build.
+            SystemURLHandler.shared.open(url)
         } else {
             NSWorkspace.shared.open(url)
         }

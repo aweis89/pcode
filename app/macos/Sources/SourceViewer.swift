@@ -809,6 +809,7 @@ struct MarkdownReaderView: View {
             }
             return
         }
+        if SystemURLHandler.isSessionLink(url) { return SystemURLHandler.shared.open(url) }
         openURL(url)
     }
 

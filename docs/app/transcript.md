@@ -174,6 +174,12 @@ Move the pointer to the right edge, just beside the scrollbar, for marks showing
 
 `⌘[` goes back to where you were reading after a jump, whether you used a mark, Find, **Latest ↓** or a link, and `⌘]` goes forward again.
 
+### Links to other sessions
+
+When an answer mentions another session, its title is a link: click it to open that session. If a window already shows it, that window comes forward. Ask something like "which session fixed the login bug?" to get one.
+
+The address is `pcode://session/<session id>`, so you can also put one in your notes or run `open pcode://session/<session id>`. The first 8 or more characters of the ID are enough when no other session starts with them.
+
 ## Conversation tree (`⌥⌘T`)
 
 Press `⌥⌘T`, run `/tree`, or choose **Show in Tree** on any turn to open the **Conversation Tree**. It maps every turn, branch, `/btw` side thread, and **Compacted** checkpoint in the session as a visual rail graph, marking **HEAD**, **IN VIEW**, branch origins (`from #2`), tool counts, and failed or cancelled turns. Filter turns by text or toggle inactive branches, `/btw` rows, and compactions.
