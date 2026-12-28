@@ -206,8 +206,8 @@ struct MemorySettingsPane: View {
             center.pending, profiles: store.profiles, projectProfile: { store.profile(forProject: $0) })
         let disabled = target == nil || target?.isConductorRunning == true
         let helpText = target?.isConductorRunning == true
-            ? "Conductor is busy with another turn"
-            : "Ask Conductor to analyze pending requests, clear stale ones, and summarize the rest"
+            ? "The agent is busy with another turn"
+            : "Analyze pending requests, clear stale ones, and summarize the rest"
         if buckets.count > 1, !buckets.contains(where: { $0.count == center.pending.count }) {
             Menu {
                 ForEach(buckets, id: \.profile.id) { bucket in
@@ -216,7 +216,7 @@ struct MemorySettingsPane: View {
                     }
                 }
             } label: {
-                Label("Review with Conductor", systemImage: Conductor.systemImage)
+                Label("Review with Agent", systemImage: Conductor.systemImage)
             }
             .controlSize(.small)
             .disabled(disabled)
@@ -228,7 +228,7 @@ struct MemorySettingsPane: View {
                 profiles: store.profiles,
                 projectProfile: { store.profile(forProject: $0) })
             Button { reviewWithConductor(profileID: profileID) } label: {
-                Label("Review with Conductor", systemImage: Conductor.systemImage)
+                Label("Review with Agent", systemImage: Conductor.systemImage)
             }
             .controlSize(.small)
             .disabled(disabled)
