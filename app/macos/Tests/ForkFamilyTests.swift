@@ -195,6 +195,35 @@ struct PeekClearingTests {
         peek.dismiss()
     }
 
+    /// Leaving the tree beside Peek closes Peek once the pointer moves. A row's exit under a
+    /// still pointer is the list changing.
+    @MainActor @Test func leavingTheTreeBesidePeekClosesIt() {
+        let peek = PeekController()
+        var clock: TimeInterval = 100
+        var point = CGPoint(x: 100, y: 600)
+        var scheduled: [DispatchWorkItem] = []
+        func run(_ limit: Int = 200, until done: () -> Bool) {
+            for _ in 0..<limit where !done() && !scheduled.isEmpty { scheduled.removeFirst().perform() }
+        }
+        peek.now = { clock }
+        peek.pointerLocation = { point }
+        peek.scheduleAfter = { delay, work in clock += delay; scheduled.append(work) }
+        let target = PeekTarget(
+            sessionID: "a", title: "A", subtitle: nil, directory: "/tmp", turnsHint: nil, updatedDate: nil,
+            isOpen: false, paneID: nil, info: nil)
+        peek.rowHoverChanged(target, hovering: true, in: .besidePeek)
+        run { peek.target != nil }
+        #expect(peek.target == target)
+        clock += 1
+        peek.notePointerMoved()
+        peek.rowHoverChanged(target, hovering: false, in: .besidePeek)
+        run(20) { peek.target == nil }
+        #expect(peek.target == target)
+        point.y -= 200
+        run { peek.target == nil }
+        #expect(peek.target == nil)
+    }
+
     /// The card stays open while the pointer heads for it, whichever side it is on.
     @Test func headingForPeekIsRightwardWhereverItIs() {
         #expect(PeekClearing.Side.right.towardPeek(dx: 9, dy: 1).dx == 9)
