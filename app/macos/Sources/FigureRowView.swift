@@ -5,7 +5,7 @@ import SwiftUI
 /// A view in a row that takes its own clicks and pointer, rather than the transcript's.
 protocol TranscriptControl: NSView {}
 
-/// A drawn `chart` or `compare` block.
+/// A drawn `chart`, `compare` or `svg` block.
 final class FigureRowView: NSView, TranscriptRowHosting {
     let itemKind: TranscriptItem.Kind = .figure
     /// Nothing here is laid out as text; a selection across the row still copies its source.
@@ -16,11 +16,13 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     private var chart: ChartHost?
     private(set) var comparison: ComparisonView?
     private(set) var clips: ClipComparisonView?
+    private(set) var drawing: DrawingView?
+    private var pending: PendingDrawingView?
     private(set) var layoutControl: ComparisonLayoutControl?
     private var shown: (figure: TranscriptFigure, theme: TranscriptTheme)?
     private var controlOriginX: CGFloat = 0
 
-    private static let padding = CGSize(width: 16, height: 14)
+    static let padding = CGSize(width: 16, height: 14)
 
     override var isFlipped: Bool { true }
 
@@ -50,6 +52,8 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     ) -> CGFloat {
         switch figure {
         case .chart: return ChartFigure.height
+        case .drawing(let drawing): return drawing.fitted(max(1, width - padding.width * 2)).height + padding.height * 2
+        case .pending: return PendingDrawingView.height
         case .comparison(let spec) where spec.hasClips:
             return ClipComparisonView.fitted(sizes, width: width).height
         case .comparison:
@@ -81,18 +85,31 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         card.backgroundColor = theme.codeBackground.cgColor
         card.borderColor = borderColor
         CATransaction.commit()
+        card.isHidden = if case .comparison = figure { true } else { false }
+        let inner = CGRect(x: 0, y: 0, width: width, height: height).insetBy(dx: Self.padding.width, dy: Self.padding.height)
         switch figure {
+        case .drawing(let spec):
+            drop(chart: true, comparison: true, clips: true, pending: true)
+            let view = drawing ?? DrawingView()
+            if drawing == nil { addSubview(view); drawing = view }
+            view.ask = ask
+            view.frame = inner
+            if changed { view.show(spec, theme: theme) }
+        case .pending:
+            drop(chart: true, comparison: true, clips: true, drawing: true)
+            let view = pending ?? PendingDrawingView()
+            if pending == nil { addSubview(view); pending = view }
+            view.frame = card.frame
+            view.show(theme)
         case .chart(let spec):
-            drop(comparison: true, clips: true)
-            card.isHidden = false
+            drop(comparison: true, clips: true, drawing: true, pending: true)
             let host = chart ?? ChartHost()
             if chart == nil { addSubview(host); chart = host }
             if changed { host.show(spec, theme: theme) }
             host.ask = ask
-            host.frame = CGRect(x: 0, y: 0, width: width, height: height).insetBy(dx: Self.padding.width, dy: Self.padding.height)
+            host.frame = inner
         case .comparison(let spec) where spec.hasClips:
-            drop(chart: true, comparison: true)
-            card.isHidden = true
+            drop(chart: true, comparison: true, drawing: true, pending: true)
             let view = clips?.spec == spec ? clips! : ClipComparisonView(spec)
             if view !== clips {
                 drop(clips: true)
@@ -103,8 +120,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             view.sizes = sizes
             view.frame = CGRect(origin: .zero, size: ClipComparisonView.fitted(sizes, width: width))
         case .comparison(let spec):
-            drop(chart: true, clips: true)
-            card.isHidden = true
+            drop(chart: true, clips: true, drawing: true, pending: true)
             let view = comparison?.spec == spec ? comparison! : ComparisonView(spec)
             if view !== comparison {
                 drop(comparison: true)
@@ -156,12 +172,17 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     }
 
     /// What the row offers VoiceOver.
-    var namedActions: [(String, () -> Void)] { comparison?.namedActions ?? clips?.namedActions ?? [] }
+    var namedActions: [(String, () -> Void)] {
+        comparison?.namedActions ?? clips?.namedActions ?? drawing?.namedActions ?? []
+    }
 
     private func drop(
-        chart dropsChart: Bool = false, comparison dropsComparison: Bool = false, clips dropsClips: Bool = false
+        chart dropsChart: Bool = false, comparison dropsComparison: Bool = false, clips dropsClips: Bool = false,
+        drawing dropsDrawing: Bool = false, pending dropsPending: Bool = false
     ) {
         if dropsChart { chart?.removeFromSuperview(); chart = nil }
+        if dropsDrawing { drawing?.removeFromSuperview(); drawing = nil }
+        if dropsPending { pending?.removeFromSuperview(); pending = nil }
         if dropsClips { clips?.removeFromSuperview(); clips = nil }
         if dropsComparison {
             comparison?.removeFromSuperview()
@@ -172,7 +193,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     }
 
     func resetForTranscriptReuse() {
-        drop(chart: true, comparison: true, clips: true)
+        drop(chart: true, comparison: true, clips: true, drawing: true, pending: true)
         shown = nil
         controlOriginX = 0
         selectableTextLength = 0

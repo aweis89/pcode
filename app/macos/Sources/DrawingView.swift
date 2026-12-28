@@ -1,0 +1,176 @@
+import AppKit
+
+extension ThemedDrawing {
+    /// The colours a drawing's names stand for on this canvas.
+    static func colors(_ theme: TranscriptTheme) -> [String: String] {
+        func hex(_ color: NSColor) -> String {
+            var hex = "#808080"
+            NSAppearance(named: theme.isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+                guard let color = color.usingColorSpace(.sRGB) else { return }
+                hex = "#" + [color.redComponent, color.greenComponent, color.blueComponent]
+                    .map { String(format: "%02x", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
+            }
+            return hex
+        }
+        func faded(_ amount: CGFloat) -> String {
+            hex(theme.foreground.blended(withFraction: amount, of: theme.codeBackground) ?? theme.foreground)
+        }
+        return [
+            "text": hex(theme.foreground), "muted": faded(0.3), "line": faded(0.5), "card": hex(theme.codeBackground),
+            "accent": hex(theme.accent), "info": hex(theme.palette.color(.running)),
+            "success": hex(theme.palette.color(.success)), "warning": hex(theme.palette.color(.attention)),
+            "danger": hex(theme.palette.color(.error)),
+        ]
+    }
+}
+
+/// Shows an `svg` block in the transcript's colours and gives it a menu.
+final class DrawingView: NSView, TranscriptControl {
+    var ask: ((ComposerQuote) -> Void)?
+    private var drawing: ThemedDrawing?
+    private var colors: [String: String] = [:]
+    private(set) var image: CGImage?
+    /// The drawing in its colours, which also names it in `cache`.
+    private var svg = ""
+
+    private final class Picture { let image: CGImage; init(_ image: CGImage) { self.image = image } }
+    private static let cache: NSCache<NSString, Picture> = {
+        let cache = NSCache<NSString, Picture>()
+        cache.totalCostLimit = 128 * 1024 * 1024
+        return cache
+    }()
+
+    override var isFlipped: Bool { true }
+
+    func show(_ drawing: ThemedDrawing, theme: TranscriptTheme) {
+        let isSame = self.drawing == drawing
+        self.drawing = drawing
+        colors = ThemedDrawing.colors(theme)
+        toolTip = "Double-click to enlarge"
+        let svg = drawing.filled(colors)
+        guard svg != self.svg else { return }
+        self.svg = svg
+        if let known = Self.cache.object(forKey: svg as NSString) {
+            image = known.image
+            needsDisplay = true
+            return
+        }
+        // In new colours, the old picture stays until the new one is ready.
+        if !isSame { image = nil }
+        needsDisplay = true
+        let size = drawing.size, scale = min(2, 4096 / max(size.width, size.height))
+        let pixels = CGSize(width: size.width * scale, height: size.height * scale)
+        SVGRenderer.shared.draw(Data(svg.utf8), pixels: pixels) { [weak self] drawn in
+            let drawn = drawn ?? NSImage(data: Data(svg.utf8))?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            if let drawn {
+                Self.cache.setObject(Picture(drawn), forKey: svg as NSString, cost: drawn.bytesPerRow * drawn.height)
+            }
+            guard let self, self.svg == svg else { return }
+            image = drawn
+            needsDisplay = true
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsDisplay = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let drawing, let image, let context = NSGraphicsContext.current?.cgContext else { return }
+        let size = drawing.fitted(bounds.width)
+        context.saveGState()
+        context.interpolationQuality = .high
+        context.translateBy(x: ((bounds.width - size.width) / 2).rounded(), y: size.height)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(origin: .zero, size: size))
+        context.restoreGState()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard event.clickCount == 2 else { return super.mouseDown(with: event) }
+        openLarge()
+    }
+
+    /// The drawing as a file, on its own paper: the large view draws it again at its size.
+    private func file() -> URL? {
+        guard let drawing else { return nil }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Pcode Drawings")
+        let file = folder.appending(path: "Drawing \(UInt(bitPattern: svg.hashValue)).svg")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let written: Void? = try? Data(drawing.filled(colors, isBacked: true).utf8).write(to: file)
+        return written == nil ? nil : file
+    }
+
+    func openLarge() {
+        guard let file = file() else { return }
+        _ = WorkspacePreview.showMedia([file], at: 0, ask: ask, from: self)
+    }
+
+    /// What the row offers VoiceOver.
+    var namedActions: [(String, () -> Void)] { [("Enlarge drawing", { [weak self] in self?.openLarge() })] }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let drawing else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(BlockMenuItem("Open Large View") { [weak self] in self?.openLarge() })
+        menu.addItem(.separator())
+        if let ask {
+            menu.addItem(BlockMenuItem("Add to Message") {
+                let name = drawing.title.map { "the drawing “\($0)”" } ?? "the drawing"
+                ComposerQuote(text: "\(name)\n\(drawing.words)", origin: .reply).map(ask)
+            })
+        }
+        menu.addItem(BlockMenuItem("Copy Drawing") { [weak self] in self?.file().map { MediaActions.copy($0) } })
+        menu.addItem(BlockMenuItem("Copy SVG") { [weak self] in
+            guard let self else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(drawing.filled(colors), forType: .string)
+        })
+        return menu
+    }
+}
+
+/// Holds the place of a drawing while the model writes it, which can take a minute. Lower than
+/// any drawing, so the row only ever grows.
+final class PendingDrawingView: NSView {
+    static let height: CGFloat = 44
+
+    private let label = NSTextField(labelWithString: "Drawing…")
+    private let icon = NSImageView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        icon.image = NSImage(systemSymbolName: "scribble.variable", accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        label.font = .systemFont(ofSize: 12)
+        addSubview(icon)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    func show(_ theme: TranscriptTheme) {
+        label.textColor = theme.secondaryForeground
+        icon.contentTintColor = theme.secondaryForeground
+    }
+
+    override func layout() {
+        super.layout()
+        let left = FigureRowView.padding.width
+        icon.frame = CGRect(x: left, y: (bounds.height - 18) / 2, width: 20, height: 18)
+        label.sizeToFit()
+        label.setFrameOrigin(CGPoint(x: left + 28, y: (bounds.height - label.frame.height) / 2))
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            return icon.removeAllSymbolEffects()
+        }
+        icon.addSymbolEffect(.pulse, options: .repeating)
+    }
+}

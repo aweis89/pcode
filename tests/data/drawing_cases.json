@@ -1,0 +1,115 @@
+{
+  "about": "`svg` blocks that name their colours: what the apps (`ThemedDrawing.swift`) and the terminal (`drawing_block.py`) read in each.",
+  "blocks": [
+    {
+      "name": "a drawing",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><title>Relay</title><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text><path d=\"M0 100H640\" stroke=\"{{line}}\"/></svg>",
+      "drawing": {
+        "title": "Relay",
+        "words": [
+          "Mac to phone"
+        ],
+        "width": 640,
+        "height": 200
+      }
+    },
+    {
+      "name": "lines of a label",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><text fill=\"{{text}}\"><tspan x=\"0\">Forward</tspan><tspan x=\"0\" dy=\"14\">bytes &amp; more</tspan></text></svg>",
+      "drawing": {
+        "title": null,
+        "words": [
+          "Forward bytes & more"
+        ],
+        "width": 640,
+        "height": 200
+      }
+    },
+    {
+      "name": "size without a viewBox",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300px\" height=\"120\"><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text></svg>",
+      "drawing": {
+        "title": null,
+        "words": [
+          "Mac to phone"
+        ],
+        "width": 300,
+        "height": 120
+      }
+    },
+    {
+      "name": "no namespace",
+      "code": "<svg viewBox=\"0 0 640 200\"><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text></svg>",
+      "drawing": {
+        "title": null,
+        "words": [
+          "Mac to phone"
+        ],
+        "width": 640,
+        "height": 200
+      }
+    },
+    {
+      "name": "two hyphens in a comment",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><!-- Relay --x iPhone --><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text></svg>",
+      "drawing": {
+        "title": null,
+        "words": [
+          "Mac to phone"
+        ],
+        "width": 640,
+        "height": 200
+      }
+    },
+    {
+      "name": "no words",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><path d=\"M0 0H9\" stroke=\"{{accent}}\"/></svg>",
+      "drawing": {
+        "title": null,
+        "words": [],
+        "width": 640,
+        "height": 200
+      }
+    },
+    {
+      "name": "source to read",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><text x=\"20\" y=\"40\" fill=\"black\">Mac to phone</text></svg>",
+      "drawing": null
+    },
+    {
+      "name": "a colour no app has",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><text x=\"20\" y=\"40\" fill=\"{{mauve}}\">Mac to phone</text></svg>",
+      "drawing": null
+    },
+    {
+      "name": "cut short",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text>",
+      "drawing": null
+    },
+    {
+      "name": "not an svg",
+      "code": "<html><body>{{text}}</body></html>",
+      "drawing": null
+    },
+    {
+      "name": "entities",
+      "code": "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text></svg>",
+      "drawing": null
+    },
+    {
+      "name": "words around it",
+      "code": "Here: <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 200\"><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text></svg>",
+      "drawing": null
+    },
+    {
+      "name": "no size",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\"><title>Relay</title><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text><path d=\"M0 100H640\" stroke=\"{{line}}\"/></svg>",
+      "drawing": null
+    },
+    {
+      "name": "far too large",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64000 200\"><title>Relay</title><text x=\"20\" y=\"40\" fill=\"{{text}}\">Mac to phone</text><path d=\"M0 100H640\" stroke=\"{{line}}\"/></svg>",
+      "drawing": null
+    }
+  ]
+}

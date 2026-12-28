@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// A fenced block the app draws instead of printing: a `chart` or a `compare`. The row stays a
+/// A fenced block the app draws instead of printing: a `chart`, a `compare` or an `svg`. The row stays a
 /// code block underneath, so copying, searching, streaming and the terminal still have its text.
 enum TranscriptFigure: Equatable {
     case chart(ChartSpec)
     case comparison(ComparisonSpec)
+    case drawing(ThemedDrawing)
+    /// A drawing still being written.
+    case pending
 
     /// The figure `code` describes, or nil to show it as code: another language, or not in the
     /// format. Never reads a file, so a row can't change kind because one came or went.
@@ -18,13 +21,23 @@ enum TranscriptFigure: Equatable {
         case "compare":
             guard let comparison = ComparisonSpec(lines: lines) else { return nil }
             self = .comparison(comparison)
+        case "svg":
+            guard let drawing = ThemedDrawing(code) else { return nil }
+            self = .drawing(drawing)
+        case Self.pendingLanguage: self = .pending
         default: return nil
         }
     }
 
+    /// What the row of a drawing still being written has for a language: no fence can say this.
+    static let pendingLanguage = "\n"
+
+    /// Whether a fence in this language takes a while to write and shows nothing meanwhile.
+    static func isDrawn(by language: String) -> Bool { language.lowercased() == "svg" }
+
     /// Whether a fence in this language is meant as a figure, whatever its body holds.
     static func isNamed(by language: String) -> Bool {
-        (language.count == 5 || language.count == 7) && ["chart", "compare"].contains(language.lowercased())
+        language.utf8.count <= 7 && [pendingLanguage, "chart", "compare", "svg"].contains(language.lowercased())
     }
 
     /// `init`, remembered: every layout pass asks each row what kind it is.

@@ -361,6 +361,10 @@ extension TranscriptDocumentView {
             return (.staticText, "Response", "Assistant response", false)
         case .codeBlock where item.figure != nil:
             if case .chart(let spec)? = item.figure { return (.image, "Chart", spec.summary, false) }
+            if case .drawing(let drawing)? = item.figure {
+                return (.image, "Drawing", [drawing.title, drawing.words].compactMap { $0 }.joined(separator: ". "), false)
+            }
+            if case .pending? = item.figure { return (.image, "Drawing", "Being drawn", false) }
             let layout = (mountedViews[item.id] as? FigureRowView)?.comparison?.arrangement.title
             return (.image, "Figure", ["Before and after", layout].compactMap { $0 }.joined(separator: ", "), false)
         case .codeBlock(let lang, _, _, _, _, _):

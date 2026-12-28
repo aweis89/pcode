@@ -23,6 +23,7 @@ struct TranscriptMark: Equatable {
                 switch item.figure {
                 case .chart(let spec): return TranscriptMark(
                     kind: .picture, rowID: item.id, text: spec.title.isEmpty ? "Chart" : spec.title)
+                case .drawing(let drawing): return TranscriptMark(kind: .picture, rowID: item.id, text: line(drawing.title ?? "Drawing"))
                 case .comparison: return TranscriptMark(kind: .picture, rowID: item.id, text: "Before and after")
                 default: return nil
                 }

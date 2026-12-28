@@ -95,7 +95,8 @@ enum MarkdownDraft {
     }
 
     /// The complete lines of the code fence `tail` starts with, in the chunks they settle as, or
-    /// `nil` if it doesn't start with one or it has no code yet. A figure waits until it is whole.
+    /// `nil` if it doesn't start with one or it has no code yet. A figure waits until it is whole; one
+    /// that takes long to write (`isDrawn`) has a row that says so.
     static func codeChunks(of tail: String) -> [MarkdownBlock]? {
         guard let first = tail.first(where: { !$0.isWhitespace }), first == "`" || first == "~",
               let end = tail.utf8.lastIndex(of: UInt8(ascii: "\n"))
@@ -104,9 +105,14 @@ enum MarkdownDraft {
             if case .codeBlock = block { return true }
             return false
         }
-        guard case .codeBlock(let language, _, let fullCode, _, let count, _) = chunks.first,
-              !fullCode.isEmpty, !TranscriptFigure.isNamed(by: language ?? "")
-        else { return nil }
+        guard case .codeBlock(let language, _, let fullCode, _, let count, let indent) = chunks.first,
+              !fullCode.isEmpty else { return nil }
+        if TranscriptFigure.isDrawn(by: language ?? ""), indent.quoteDepth == 0 {
+            return [.codeBlock(
+                language: TranscriptFigure.pendingLanguage, code: " ", fullCode: " ", chunkIndex: 0, totalChunks: 1,
+                indent: indent)]
+        }
+        guard !TranscriptFigure.isNamed(by: language ?? "") else { return nil }
         // Past the closing fence is the next block's business.
         return Array(chunks.prefix(count))
     }
