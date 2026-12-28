@@ -133,7 +133,9 @@ Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the 
 
 macOS asks separately before the phone service may read your **Desktop**, **Documents** or **Downloads** folder, even if Pcode.app already can. When you open a project in one of them from your phone, the app tells you to click **Allow** on your Mac; then try again.
 
-Click **Show QR Code** and point your iPhone's camera at it to connect. Whoever has a connected phone can run commands on your Mac, so keep the code to yourself. If you lose a phone, **Reset Access** disconnects all of them until they scan a new code. While the tab is open, **Phones** shows whether one is connected now, or when one last was.
+Click **Show QR Code**, then tap **Scan the Code** in the iPhone app or point your iPhone's camera at it. There is nothing to type. Each code connects one phone, works for 10 minutes and disappears once it was used, so click again for the next phone.
+
+Every phone gets a key of its own, and **Phones** lists them with when each was last connected. Whoever has a connected phone can run commands on your Mac, so if you lose one, click **Remove…** beside it: it is cut off at once, and your other phones stay connected. **Reset Access** disconnects all of them. A phone you connected before phones had their own keys keeps working, and switches to one by itself once you update its app.
 
 In the iPhone app, the mark beside your computer's name says whether you can control it right now: a green dot means it is connected and what you see is up to date. If it stops answering, the app says so within about half a minute, grays out what it last received and keeps trying. Tap the name to see all your computers, when each was last seen, and to **Ping** one or switch to it. The app can't wake a sleeping Mac, so turn on [**Keep Mac awake**](sessions.md) on one you want to reach from elsewhere.
 

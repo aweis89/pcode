@@ -19,9 +19,10 @@ Both sign who they are, the public keys of both and both nonces, so an answer is
 to another computer or another time. That says who is there. It doesn't hide what follows:
 the network does (Tailscale's encryption).
 
-An app from before this sends the one token all phones shared (`old_token`). It works until
-the first phone with a key of its own connects, and no new one is ever made. An updated app
-that still has it hands in its key over that connection (`enroll`).
+An app from before this sends the one token all phones shared (`old_token`), and no new one is
+ever made. Once updated it hands in its key over that connection (`enroll`), and the token
+goes when it comes back with that key. A phone that was let in by a code leaves it be: it
+says nothing about whether the older ones were updated.
 """
 
 from __future__ import annotations
@@ -66,6 +67,8 @@ class Phone:
     # Its public key, in base64.
     key: str
     added: float
+    # It had the shared token before.
+    enrolled: bool = False
 
 
 @dataclass(frozen=True)
@@ -224,14 +227,14 @@ def allowed() -> set[str]:
     return {phone.id for phone in phones()} | ({OLD_PHONES} if old_token() else set())
 
 
-def _add(known: list[Phone], key: str, name: str) -> Phone:
+def _add(known: list[Phone], key: str, name: str, *, enrolled: bool = False) -> Phone:
     # iOS says only "iPhone" to an app, so a second one is told apart by a number.
     base = " ".join("".join(c for c in name if c.isprintable()).split())[:MAX_NAME] or "iPhone"
     taken, unique, number = {phone.name for phone in known}, base, 1
     while unique in taken:
         number += 1
         unique = f"{base} {number}"
-    phone = Phone(secrets.token_hex(8), unique, key, time.time())
+    phone = Phone(secrets.token_hex(8), unique, key, time.time(), enrolled)
     known.append(phone)
     return phone
 
@@ -244,7 +247,7 @@ def enroll(key: str, name: str) -> Phone:
         known, waiting = _read()
         found = next((phone for phone in known if phone.key == key), None)
         if found is None:
-            found = _add(known, key, name)
+            found = _add(known, key, name, enrolled=True)
             _write(known, waiting)
     return found
 
@@ -281,7 +284,7 @@ def _admit(answer: dict, mac: str, nonce: str) -> tuple[Phone | None, bytes]:
             phone = _add(known, key, name)
         if used:
             _write(known, [code for code in waiting if code is not used])
-        if phone:
+        if phone and phone.enrolled:
             old_token_path().unlink(missing_ok=True)
     return phone, _statement("mac", mac, key, nonce, phone_nonce)
 

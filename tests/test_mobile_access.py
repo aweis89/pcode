@@ -149,7 +149,7 @@ def test_removing_a_phone_cuts_off_that_one_alone():
     asyncio.run(run())
 
 
-def test_the_shared_token_works_until_a_phone_has_a_key(state):
+def test_the_shared_token_works_until_a_phone_that_had_it_uses_its_key(state):
     def write(token: str) -> None:
         state.mkdir(exist_ok=True)
         mobile_access.old_token_path().write_text(token)
@@ -165,6 +165,8 @@ def test_the_shared_token_works_until_a_phone_has_a_key(state):
                     assert refused.value.response.status_code == 401
             write("secret")
             assert mobile_setup._phones(running=True)[0]["id"] == mobile_access.OLD_PHONES
+            async with scanned("New").connected(url):
+                assert mobile_access.old_token() == "secret"
             phone = Phone()
             async with connect(url, additional_headers=bearer) as old:
                 phone.mac = (await hello(old))["key"]
@@ -175,7 +177,7 @@ def test_the_shared_token_works_until_a_phone_has_a_key(state):
                         while (reply := json.loads(await old.recv())).get("tag") != "t":
                             pass
                     assert (reply["error"] == "") is works
-                assert len(mobile_access.phones()) == 1
+                assert len(mobile_access.phones()) == 2
                 async with phone.connected(url):
                     assert not mobile_access.old_token()
                     await cut_off(old)

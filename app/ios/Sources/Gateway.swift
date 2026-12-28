@@ -466,7 +466,7 @@ final class Gateway {
                 // Nothing it says counts before it proved which computer it is.
                 if handshake != nil {
                     switch handshake?.step(decoded) {
-                    case .answer(let answer): send(answer)
+                    case .answer(let answer): Self.send(answer, over: socket)
                     case .proven:
                         handshake = nil
                         if case .key(let computer, _?) = server.access {
@@ -591,8 +591,12 @@ final class Gateway {
     }
 
     private func send(_ message: [String: String]) {
-        guard status == .connected, let socket,
-              let data = try? JSONEncoder().encode(message) else { return }
+        guard status == .connected, let socket else { return }
+        Self.send(message, over: socket)
+    }
+
+    private static func send(_ message: [String: String], over socket: URLSessionWebSocketTask) {
+        guard let data = try? JSONEncoder().encode(message) else { return }
         // A failed send also ends `receive`, which reports it and reconnects.
         socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
     }
