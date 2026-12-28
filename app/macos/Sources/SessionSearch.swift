@@ -512,6 +512,7 @@ final class SessionSearchModel: ObservableObject {
 
     func conversationSearchFailed() {
         // Don't keep snippets from the previous query when only titles can be searched.
+        cancelPreview()
         hits = []
         pending = 0
         searching = false
@@ -827,6 +828,11 @@ struct SessionSearchPanel: View {
         // A new search has no preview yet, even while the previous hits are still listed.
         .onChange(of: search.query) { dismissSearchPreview() }
         .onChange(of: search.scope) { dismissSearchPreview() }
+        .onChange(of: search.failed) { _, failed in
+            guard failed else { return }
+            workspace.peek.cancelHoverOpen()
+            if workspace.peek.target?.searchMatch != nil { dismissSearchPreview() }
+        }
         .onChange(of: search.focusRequest) { _ in fieldFocused = true }
         .onChange(of: fieldFocused) { search.fieldFocused = $0 }
     }

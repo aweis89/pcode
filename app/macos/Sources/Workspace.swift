@@ -2142,7 +2142,7 @@ final class Workspace: ObservableObject {
         // A session from another Space can't join this one's split; opening it goes there.
         guard selectedPane != nil, project.map(includesProject) != false else { return openPeekTarget(target) }
         navigator.supersede()
-        if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID) }
+        if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID, keepingFocus: true) }
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
         if let sessionID = target.sessionID { pendingSplit.insert(sessionID) }
@@ -3916,7 +3916,7 @@ final class Workspace: ObservableObject {
     /// Close session search. It remembers its query and selected row (`openedID` when a
     /// result was clicked open), so reopening it returns to the same match.
     @MainActor
-    func endSessionSearch(openedID: String? = nil) {
+    func endSessionSearch(openedID: String? = nil, keepingFocus: Bool = false) {
         guard sessionSearch.isActive else { return }
         // A matching result will promote the Peek in `select`; Done, a browser
         // result or a different session must not leave a preview behind.
@@ -3924,8 +3924,9 @@ final class Workspace: ObservableObject {
         let shown = sessionSearch.rows(sessions: resources.sessionHistory.allHistory).targets
         let origin = sessionSearch.end(targetIDs: shown.map(\.id), openedID: openedID)
         sidebar.scheduleHideIfPointerOutside()
-        // The opened result or an editor the user moved into owns focus now.
-        guard openedID == nil, spaceLayout.focused == origin?.surface,
+        // Opening alongside keeps the original pane selected. Restore its responder
+        // just as for Done, without losing the opened result in search history.
+        guard openedID == nil || keepingFocus, spaceLayout.focused == origin?.surface,
               sessionSearch.fieldFocused || !focusIsTextInput else { return }
         if let previous = origin?.responder, let window, previous.window === window,
            !previous.isHiddenOrHasHiddenAncestor, (previous as? NSTextView)?.isFieldEditor != true,
