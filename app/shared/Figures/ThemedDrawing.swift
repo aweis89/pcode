@@ -1,8 +1,10 @@
 import Foundation
 
 /// An `svg` block that names its colours (`{{text}}`, `{{accent}}`) and leaves them to the app.
-/// One that names none is SVG source someone wants to read, so it stays code. One written in
-/// `LayoutTags` is laid out first, and is then the same.
+/// One that names none is SVG source someone wants to read, such as an icon, so it stays code,
+/// unless it is large and has several labels: that is a picture, often a mockup in the real
+/// thing's colours, and is drawn in them on white. One written in `LayoutTags` is laid out
+/// first, and is then the same as any that names its colours.
 ///
 /// `drawing_block.py` reads the same blocks in the terminal.
 struct ThemedDrawing: Equatable, Sendable {
@@ -19,6 +21,8 @@ struct ThemedDrawing: Equatable, Sendable {
     let words: String
     /// `source` as WebKit will take it.
     private let svg: String
+    /// It names no colours of ours. Made for no background in particular, so it gets white.
+    private let hasOwnColors: Bool
 
     var size: CGSize { box.size }
 
@@ -34,13 +38,12 @@ struct ThemedDrawing: Equatable, Sendable {
     }
 
     private init?(svg source: String, writtenAs written: String, title: String? = nil, words: [String]? = nil) {
-        guard source.contains("{{") else { return nil }
         // "--" in a comment is an error in XML, and an easy one to make: `<!-- a --> b -->`.
         guard var svg = Self.withoutComments(source), !svg.contains("<!DOCTYPE"), !svg.contains("<!ENTITY"),
               // Left in, a brace that names nothing would reach WebKit.
               !svg.replacing(/\{\{\w{1,16}\}\}/, with: "").contains("{{"),
               case let names = Set(svg.matches(of: /\{\{(\w{1,16})\}\}/).map { String($0.output.1) }),
-              !names.isEmpty, names.isSubset(of: Self.colorNames) else { return nil }
+              names.isSubset(of: Self.colorNames) else { return nil }
         // Often forgotten, and WebKit draws nothing at all without it.
         if svg.contains("xlink:"), !svg.contains("xmlns:xlink"), let root = svg.range(of: "<svg") {
             svg.insert(contentsOf: " xmlns:xlink=\"http://www.w3.org/1999/xlink\"", at: root.upperBound)
@@ -48,22 +51,29 @@ struct ThemedDrawing: Equatable, Sendable {
         let reader = Reader(), parser = XMLParser(data: Data(svg.utf8))
         parser.delegate = reader
         guard parser.parse(), reader.isWellNamed, let box = reader.box, 20...4000 ~= box.width, 20...4000 ~= box.height,
+              !names.isEmpty || Self.isPicture(box, words: reader.words),
               SVGWeight.isBearable(Data(svg.utf8)) else { return nil }
         if reader.namespace == nil, let root = svg.range(of: "<svg") {
             svg.insert(contentsOf: " xmlns=\"\(Reader.svgNamespace)\"", at: root.upperBound)
         }
         self.source = written
         self.svg = svg
+        hasOwnColors = names.isEmpty
         self.box = box
         self.title = title ?? reader.title
         self.words = (words ?? reader.words).joined(separator: ". ")
+    }
+
+    /// `drawing_block.py` has the same numbers.
+    private static func isPicture(_ box: CGRect, words: [String]) -> Bool {
+        box.width >= 300 && box.height >= 100 && words.count >= 3
     }
 
     /// The drawing in these colours. `isBacked` puts its card's colour behind it, for when it
     /// is shown or pasted somewhere else.
     func filled(_ colors: [String: String], isBacked: Bool = false) -> String {
         let filled = svg.replacing(/\{\{(\w+)\}\}/) { colors[String($0.output.1)] ?? "currentColor" }
-        guard isBacked, let card = colors["card"], let root = filled.firstMatch(of: /<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/)
+        guard let card = hasOwnColors ? "#ffffff" : isBacked ? colors["card"] : nil, let root = filled.firstMatch(of: /<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/)
         else { return filled }
         let paper = "<rect x=\"\(box.minX)\" y=\"\(box.minY)\" width=\"\(box.width)\" height=\"\(box.height)\" fill=\"\(card)\"/>"
         return filled.replacingCharacters(in: root.range.upperBound..<root.range.upperBound, with: paper)

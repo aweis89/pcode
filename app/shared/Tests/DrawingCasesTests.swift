@@ -43,7 +43,10 @@ struct DrawingCasesTests {
         #expect(drawing.title == expected.title && drawing.words == expected.words.joined(separator: ". "))
         if let width = expected.width, let height = expected.height { #expect(drawing.size == CGSize(width: width, height: height)) }
         #expect(!drawing.filled(Self.colors).contains("{{"))
-        #expect(drawing.filled(Self.colors, isBacked: true).contains("fill=\"#ff0000\"/>"))
+        // One in its own colours was made for no background of ours: white, wherever it is.
+        let isItsOwn = block.name.hasPrefix("its own colours"), paper = isItsOwn ? "#ffffff" : "#ff0000"
+        #expect(drawing.filled(Self.colors, isBacked: true).contains("fill=\"\(paper)\"/>"))
+        #expect(!isItsOwn || drawing.filled(Self.colors).contains("fill=\"#ffffff\"/>"))
     }
 
     /// The red, green, blue and alpha of a pixel, from 0 to 255.

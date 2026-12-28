@@ -343,6 +343,30 @@
         "width": 640,
         "height": 90
       }
+    },
+    {
+      "name": "its own colours: a mockup",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 390 844\"><rect width=\"390\" height=\"844\" fill=\"#f5f5f7\"/><text x=\"20\" y=\"20\" fill=\"#111\">Sessions</text><text x=\"20\" y=\"40\" fill=\"#111\">Running</text><text x=\"20\" y=\"60\" fill=\"#111\">Done</text></svg>",
+      "drawing": {
+        "title": null,
+        "words": [
+          "Sessions",
+          "Running",
+          "Done"
+        ],
+        "width": 390,
+        "height": 844
+      }
+    },
+    {
+      "name": "its own colours: an icon",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect width=\"24\" height=\"24\" fill=\"#f5f5f7\"/><text x=\"20\" y=\"20\" fill=\"#111\">Sessions</text><text x=\"20\" y=\"40\" fill=\"#111\">Running</text><text x=\"20\" y=\"60\" fill=\"#111\">Done</text></svg>",
+      "drawing": null
+    },
+    {
+      "name": "its own colours: too few words",
+      "code": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 390 844\"><rect width=\"390\" height=\"844\" fill=\"#f5f5f7\"/><text x=\"20\" y=\"20\" fill=\"#111\">Sessions</text><text x=\"20\" y=\"40\" fill=\"#111\">Running</text></svg>",
+      "drawing": null
     }
   ]
 }

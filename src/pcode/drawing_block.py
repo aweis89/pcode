@@ -1,7 +1,8 @@
 """An `svg` block that names its colours (`{{text}}`), in the terminal: the words in it.
 
 Pcode.app and the iPhone app draw the same block; `ThemedDrawing.swift` in `app/shared/Figures`
-holds the full rules. An SVG that names no colours is source to read, and stays a code block.
+holds the full rules. An SVG that names no colours is source to read, and stays a code block,
+unless it is large and has several labels.
 One written in layout tags is read by `drawing_tags.py`.
 """
 
@@ -90,7 +91,7 @@ def parse(text: str) -> Drawing | None:
     if svg is None or "<!DOCTYPE" in svg or "<!ENTITY" in svg:
         return None
     names = set(re.findall(r"\{\{(\w{1,16})\}\}", svg))
-    if not names or not names <= COLOR_NAMES or "{{" in re.sub(r"\{\{\w{1,16}\}\}", "", svg):
+    if not names <= COLOR_NAMES or "{{" in re.sub(r"\{\{\w{1,16}\}\}", "", svg):
         return None
     if "xlink:" in svg and "xmlns:xlink" not in svg:
         svg = svg.replace("<svg", '<svg xmlns:xlink="http://www.w3.org/1999/xlink"', 1)
@@ -102,7 +103,10 @@ def parse(text: str) -> Drawing | None:
         if not all(20 <= n <= 4000 for n in size):
             return None
         titles = [_said(child) for child in root if _name(child) == "title"]
-        return Drawing(next(filter(None, titles), ""), [said for said in _labels(root) if said])
+        words = [said for said in _labels(root) if said]
+        if not names and not (size[0] >= 300 and size[1] >= 100 and len(words) >= 3):
+            return None
+        return Drawing(next(filter(None, titles), ""), words)
     except ElementTree.ParseError, RecursionError:
         return None
 

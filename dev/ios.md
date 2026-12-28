@@ -91,7 +91,8 @@ relay that needs more than the bearer token also needs a change to the link and 
   role (`{{text}}`, `{{accent}}`; the list is `ThemedDrawing.colorNames`), and the app fills in
   its own for light or dark. `SVGRenderer` draws them, and the Mac's `.svg` files, with WebKit:
   AppKit drops arrowheads and UIKit has no SVG. An `svg` block that names no colours is source
-  to read and stays code. `tests/data/drawing_cases.json` holds the format's cases.
+  to read and stays code, unless it is large and has several labels: models draw mockups in the
+  real thing's colours, and 10,000 characters of source is no answer. `tests/data/drawing_cases.json` holds the format's cases.
 - **Layout tags become an ordinary `svg` block.** One written in `<row>`, `<box>` and `<arrow>`
   is sized and routed by us (`LayoutTags.swift`, `LayoutPlacement.swift`, `LayoutRoutes.swift`,
   painted in `LayoutPainting.swift`), so models write a third of the tokens or less. The router
