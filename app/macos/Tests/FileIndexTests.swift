@@ -142,8 +142,7 @@ struct FileIndexTests {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         try touch(root, "a.txt")
-        // The first git on a new Mac can take longer than an index waits for it.
-        #expect(FileIndex.git(root: root, timeout: 60) == .unavailable)
+        #expect(FileIndex.git(root: root) == .unavailable)
         let result = FileIndex.listing(root: root, useGit: true)
         #expect(result.paths == ["a.txt"])
         #expect(result.gitUnavailable)

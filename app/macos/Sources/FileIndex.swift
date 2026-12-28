@@ -278,22 +278,25 @@ final class FileIndex: @unchecked Sendable {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
+        let deadline = DispatchTime.now() + timeout
+        let exited = DispatchSemaphore(value: 0), hasRead = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() } catch { return .unavailable }
         // Read concurrently so a large listing cannot fill the pipe and stall git.
         final class Box: @unchecked Sendable { var data = Data() }
         let box = Box()
-        let done = DispatchGroup()
-        done.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             box.data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            done.leave()
+            hasRead.signal()
         }
-        if done.wait(timeout: .now() + timeout) == .timedOut {
+        if exited.wait(timeout: deadline) == .timedOut {
             process.terminate()
             return .timedOut
         }
+        // Before waiting for its output to end: a process started elsewhere at the same moment
+        // can hold the pipe open long after git has failed.
         guard process.terminationStatus == 0 else { return .unavailable }
+        guard hasRead.wait(timeout: deadline) == .success else { return .timedOut }
         // A file staged for deletion is still cached and can be listed twice;
         // keep the first of each.
         var seen = Set<String>()
