@@ -1134,7 +1134,7 @@ def _delegation_schema(schema: dict, ctx: RunContext[Any] | None = None) -> dict
     properties["model"] = {
         "type": "string",
         "description": (
-            "Optional model to run the sub-agent on, as provider:model"
+            "Any /model name as provider:model"
             + (f", such as: {offered}." if offered else ".")
             + " A bare model name (no provider:) resolves against the session's provider first."
             + " Pass it only when the user asks for a specific model; which one workers use "

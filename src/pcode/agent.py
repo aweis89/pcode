@@ -1145,7 +1145,16 @@ def worker_model(name: str, session=None) -> SideModel:
     `WorkspaceSubAgentToolset._run_delegation` so concurrent workers never share
     one process or deadlock the parent's session.
     """
-    return side_model(name, session=session)
+    from pcode.models import has_provider
+
+    try:
+        return side_model(name, session=session)
+    except ValueError as error:
+        # The tool schema only lists examples. Offer the requested provider's
+        # full menu on a failed explicit choice, not on every model request.
+        if has_provider(name) and (offered := _offered_under(name)):
+            raise ValueError(f"{str(error).rstrip('.')}. {offered}") from error
+        raise
 
 
 def subagent_menu(names: Sequence[str]) -> tuple[dict[str, ModelOption], list[str]]:

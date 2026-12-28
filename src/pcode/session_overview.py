@@ -106,7 +106,7 @@ class SessionOverview:
         system prompt only the agent flow can resolve.
         """
         from pcode.context_breakdown import overhead_rows
-        from pcode.context_usage import context_window
+        from pcode.context_usage import context_window, measured_context
         from pcode.model_metadata import ContextWindowError
 
         parameters = getattr(self.runtime, "request_parameters", None)
@@ -129,7 +129,10 @@ class SessionOverview:
         if history is None:
             history = getattr(self.runtime, "history", ())
         first = next((m for m in history if isinstance(m, ModelResponse)), None)
-        if first and first.usage.input_tokens:
+        if first and (used := measured_context(first)):
+            # ACP bills multiple model calls per response, including repeated cache reads.
+            rows.append(("First retained context", f"{used:,} tokens · provider-reported fill"))
+        elif first and first.usage.input_tokens:
             usage = first.usage
             rows.append(
                 (

@@ -537,6 +537,16 @@ def test_session_overview_attributes_prompt_overhead_after_a_request(tmp_path):
         ]
         rows = dict(app.controller.overview.rows())
         assert rows["First retained input"] == "12,345 tokens incl. messages · 4,000 cached"
+        app.runtime.context_history = [
+            ModelResponse(
+                [],
+                usage=RequestUsage(input_tokens=2600000, cache_read_tokens=2000000),
+                provider_details={"context_used": 300000},
+            )
+        ]
+        rows = dict(app.controller.overview.rows())
+        assert rows["First retained context"] == "300,000 tokens · provider-reported fill"
+        assert "First retained input" not in rows
         app.handle("/status")
         assert "AGENTS.md" in stream.getvalue()
     finally:

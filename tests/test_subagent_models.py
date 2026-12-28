@@ -451,6 +451,12 @@ def test_a_bare_menu_key_is_used_as_configured(tmp_path, monkeypatch):
     ]
 
 
+def test_failed_explicit_worker_choice_lists_requested_provider(monkeypatch):
+    monkeypatch.setattr(agent_module, "side_model", fake_side_model({}))
+    with pytest.raises(ValueError, match="Models under claude: .*claude-sonnet"):
+        agent_module.worker_model("claude:missing", session="openai-codex:gpt")
+
+
 def test_unconfigured_delegate_schema_lists_offered_models_and_stays_stable(tmp_path, monkeypatch):
     """Without /subagents, `delegate_task` suggests `offered_models()` and freezes the schema."""
     from pcode import models as models_module

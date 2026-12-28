@@ -295,7 +295,8 @@ def test_symlinked_workspace_uses_resolved_ancestry(tmp_path):
     assert "Alias ancestor must not load" not in instructions
 
 
-def test_linked_worktree_uses_branch_rules_before_personal_overrides(tmp_path):
+@pytest.fixture
+def linked_tree(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     tree = repo / ".worktrees/topic"
@@ -311,6 +312,13 @@ def test_linked_worktree_uses_branch_rules_before_personal_overrides(tmp_path):
     ):
         subprocess.run(["git", *args], cwd=repo, check=True)
     (tree / "AGENTS.md").write_text("Branch rules")
+    return tree
+
+
+def test_linked_worktree_uses_branch_rules_before_personal_overrides(linked_tree):
+    tree = linked_tree
+    (tree.parent / "AGENTS.md").write_text("Intermediate rules")
+    (tree / "CLAUDE.local.md").write_text("Branch overrides")
     sub = tree / "src"
     sub.mkdir()
     (sub / "AGENTS.md").write_text("Nested rules")
@@ -321,10 +329,34 @@ def test_linked_worktree_uses_branch_rules_before_personal_overrides(tmp_path):
     assert context.instruction_files() == [
         "../../../../AGENTS.md",
         "../../../CLAUDE.md",
+        "../../AGENTS.md",
         "../AGENTS.md",
         "../../../AGENTS.local.md",
+        "../CLAUDE.local.md",
         "AGENTS.md",
     ]
+
+
+def test_linked_worktree_alias_replaces_both_main_files(linked_tree):
+    (linked_tree / "AGENTS.md").rename(linked_tree / "CLAUDE.md")
+    (linked_tree / "AGENTS.md").symlink_to("CLAUDE.md")
+    context = create_repo_context(linked_tree).preload()
+    assert context.instruction_files() == [
+        "../../../AGENTS.md",
+        "CLAUDE.md",
+        "../../AGENTS.local.md",
+    ]
+
+
+def test_linked_worktree_cannot_promote_untrusted_branch_rules(linked_tree):
+    context = create_repo_context(linked_tree, authority="none").preload()
+    assert "Branch rules" not in (context.instructions_text() or "")
+
+
+def test_linked_worktree_keeps_local_override_after_new_shared_file(linked_tree):
+    (linked_tree.parents[1] / "AGENTS.md").unlink()
+    context = create_repo_context(linked_tree).preload()
+    assert context.instruction_files()[-2:] == ["AGENTS.md", "../../AGENTS.local.md"]
 
 
 def test_walk_up_deduplicates_contents_and_symlink_targets(tmp_path):

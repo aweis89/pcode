@@ -460,8 +460,8 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             "model": {
                 "type": "string",
                 "description": (
-                    "Optional model to run the sub-agent on, as provider:model"
-                    + (f", such as: {suggested}." if suggested else " (any /model name).")
+                    "Any /model name as provider:model"
+                    + (f", such as: {suggested}." if suggested else ".")
                     + " Pass it only when the user asks for a specific model; which one "
                     "workers use otherwise is the user's setting."
                     + " A bare model name (no provider:) resolves against the session's "

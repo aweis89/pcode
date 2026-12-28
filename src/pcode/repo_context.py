@@ -70,7 +70,8 @@ async def discover_every_instruction_file(
     identical content per authority level, as Harness does (a
     `CLAUDE.md -> AGENTS.md` link loads once).
     """
-    found: list[LoadedContextFile] = []
+    # Keep the requested name: Harness labels an approved symlink by its target.
+    found: list[tuple[str, LoadedContextFile]] = []
     for name in filenames:
         files, _ = await discover_autoload_files(
             workspace,
@@ -80,37 +81,42 @@ async def discover_every_instruction_file(
             autoload_symlink_roots=autoload_symlink_roots,
             authority_of=authority_of,
         )
-        found.extend(files)
-    ordered = sorted(found, key=lambda item: len(item.file.directory.parts))
-    return prefer_worktree_rules(ordered, working_dir)
+        found.extend((name, item) for item in files)
+    found.sort(key=lambda pair: len(pair[1].file.directory.parts))
+    if len({item.file.directory for _, item in found}) > 1:
+        return await asyncio.to_thread(prefer_worktree_rules, found, working_dir)
+    return [item for _, item in found]
 
 
 def prefer_worktree_rules(
-    items: list[LoadedContextFile], working_dir: Path
+    found: list[tuple[str, LoadedContextFile]], working_dir: Path
 ) -> list[LoadedContextFile]:
-    """Use the branch's shared rules in the main checkout's slot, before local overrides."""
-    shared = [item for item in items if item.file.path.name in ("AGENTS.md", "CLAUDE.md")]
-    if len({item.file.directory for item in shared}) < 2:
-        return items
+    """Keep the branch at its own depth and inherit main's local overrides there."""
     root = next((d for d in (working_dir, *working_dir.parents) if (d / ".git").exists()), None)
-    if root is None or not (root / ".git").is_file():
-        return items
-    main = repo_scope(root)
-    if main not in root.parents or main == Path.home().resolve():
-        return items
-    # Only replace a matching file that actually loaded at the same authority.
-    # The normal content dedupe removes its second occurrence at the branch root.
+    main = repo_scope(root) if root and (root / ".git").is_file() else None
+    if not root or not main or main not in root.parents or main == Path.home().resolve():
+        return [item for _, item in found]
+
+    # Never let an absent, rejected or lower-authority file displace a rule.
     branch = {
-        (item.file.path.name, item.authority): item
-        for item in shared
-        if item.file.directory == root
+        (name, item.authority)
+        for name, item in found
+        if item.file.directory == root and name in ("AGENTS.md", "CLAUDE.md")
     }
-    return [
-        branch.get((item.file.path.name, item.authority), item)
-        if item.file.directory == main
-        else item
-        for item in items
-    ]
+    authorities = {authority for _, authority in branch}
+    shared, inherited, nested = [], [], []
+    for name, item in found:
+        directory = item.file.directory
+        local = name.endswith(".local.md")
+        if directory == main and (name, item.authority) in branch:
+            continue
+        if directory == main and local and item.authority in authorities:
+            inherited.append(item)
+        elif (directory == root and local) or root in directory.parents:
+            nested.append(item)
+        else:
+            shared.append(item)
+    return shared + inherited + nested
 
 
 def dedupe(items: Sequence[LoadedContextFile]) -> list[LoadedContextFile]:
