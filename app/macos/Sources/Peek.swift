@@ -1040,6 +1040,8 @@ final class PeekController: ObservableObject {
     static let holdPollInterval: TimeInterval = 0.06
     /// Pointer position in screen points; replaceable for tests.
     var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    /// Where the pointer was when the list last moved by itself (`rowsMoveUnderPointer`).
+    private var restingPoint: CGPoint?
     /// Monotonic time source (seconds); replaceable for deterministic tests.
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Scheduler for delayed main-queue work; replaceable for deterministic tests.
@@ -1132,6 +1134,7 @@ final class PeekController: ObservableObject {
     func noteScroll() {
         // Scrolling the Peek card's own transcript is reading it, not leaving it.
         guard !hoveringOverlay else { return }
+        restingPoint = nil
         if !isScrolling {
             isScrolling = true
             cancelPendingOpen()
@@ -1244,7 +1247,29 @@ final class PeekController: ObservableObject {
         }
     }
 
+    /// The list is about to move by itself: the row it brings under a resting pointer wasn't
+    /// pointed at, so it opens nothing until the pointer goes to a row of its own accord.
+    func rowsMoveUnderPointer() {
+        guard target == nil else { return }
+        cancelHoverOpen()
+        restingPoint = pointerLocation()
+    }
+
+    /// Whether the pointer is still where the list last moved under it.
+    private func restsSinceRowsMoved() -> Bool {
+        guard let restingPoint else { return false }
+        let point = pointerLocation()
+        if hypot(point.x - restingPoint.x, point.y - restingPoint.y) <= Self.holdStartDistance { return true }
+        self.restingPoint = nil
+        return false
+    }
+
     func rowHoverChanged(_ rowTarget: PeekTarget, hovering: Bool) {
+        if hovering, target == nil, restsSinceRowsMoved() {
+            // ⌥ can still ask for it.
+            hoveredRow = rowTarget
+            return
+        }
         let current = now()
         if target != nil && !pinned {
             _ = recordPointerSample(at: current)
@@ -2616,62 +2641,5 @@ private struct LivePeekTitle: View {
 
     var body: some View {
         PeekTitle(title: workspace.displayTitle(for: pane))
-    }
-}
-
-/// Names the drawer for what it is.
-struct PeekBadge: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "eye").font(.system(size: 9.5, weight: .semibold))
-            Text("Peek").font(.system(size: 11, weight: .semibold))
-        }
-        .foregroundStyle(.secondary)
-        .padding(.leading, 2)
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Peek")
-    }
-}
-
-/// Compact icon button shared by live and saved session peeks.
-struct PeekIconButton<Icon: View>: View {
-    let help: String
-    let accessibilityLabel: String
-    let cardBackground: Color
-    var onHover: (Bool) -> Void = { _ in }
-    let action: () -> Void
-    @ViewBuilder let icon: () -> Icon
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var hovered = false
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-
-        Button(action: action) {
-            icon()
-                .foregroundStyle(hovered ? Color.primary : Color.secondary)
-                .frame(width: 26, height: 26)
-                .background(
-                    ZStack {
-                        cardBackground
-                        Color.primary.opacity(isDark ? 0.14 : 0.10)
-                    }
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(Color.primary.opacity(isDark ? 0.24 : 0.18), lineWidth: 1))
-                    .opacity(hovered ? 1 : 0)
-                )
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .onHover {
-            hovered = $0
-            onHover($0)
-        }
-        .help(help)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(help)
     }
 }

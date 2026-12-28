@@ -133,13 +133,14 @@ enum Unread {
         return nil
     }
 
-    /// `order` with `current` back where it was in `before`, the order when it was selected: read
-    /// since, it has moved to the end, and Next Unread would start over instead of going on.
-    static func order(_ order: [String], placing current: String?, asIn before: [String]) -> [String] {
-        guard let current, let was = before.firstIndex(of: current) else { return order }
+    /// `order` with `current` where it was in `before`, the order when it was selected: ahead of
+    /// the first row that followed it then, or at the end. Read since, it has moved away, and
+    /// stepping on would start over. Nil if `before` doesn't have it.
+    static func order(_ order: [String], placing current: String, asIn before: [String]) -> [String]? {
+        guard let was = before.firstIndex(of: current) else { return nil }
         var result = order.filter { $0 != current }
-        guard let next = before[(was + 1)...].lazy.compactMap(result.firstIndex(of:)).first else { return order }
-        result.insert(current, at: next)
+        let next = before[(was + 1)...].lazy.compactMap(result.firstIndex(of:)).first
+        result.insert(current, at: next ?? result.endIndex)
         return result
     }
 

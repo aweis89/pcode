@@ -214,6 +214,13 @@ struct SidebarStoreTests {
         }
         #expect(folded() == key)
 
+        // Stepping through the rest goes on from where it was, not from the top.
+        #expect(list.orderAroundReadSelection(["x", "y"])?.contains(key) == true)
+        let old = list.groupMode
+        list.groupMode = .none
+        #expect(list.orderAroundReadSelection(["x", "y"]) == nil)
+        list.groupMode = old
+
         // Left, it is still where it was.
         move.note(key)
         list.willSelect(other)

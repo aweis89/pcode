@@ -79,18 +79,15 @@ struct UnreadTests {
         #expect(Unread.neighbour(in: order, unread: unread, current: nil, forward: false) == "s:4")
     }
 
-    /// The open reply moved to the end once read; Next and Previous go on from where it was.
-    @Test func neighbourGoesOnFromWhereAReadRowWas() {
-        let before = ["s:1", "s:2", "s:3", "s:old"], now = ["s:1", "s:3", "s:2", "s:old"]
-        let order = Unread.order(now, placing: "s:2", asIn: before)
-        #expect(order == before)
-        let unread: Set<String> = ["s:1", "s:3"]
-        #expect(Unread.neighbour(in: order, unread: unread, current: "s:2", forward: true) == "s:3")
-        #expect(Unread.neighbour(in: order, unread: unread, current: "s:2", forward: false) == "s:1")
-        // The one after it is gone too.
-        #expect(Unread.order(["s:1", "s:2", "s:old"], placing: "s:2", asIn: before) == ["s:1", "s:2", "s:old"])
-        #expect(Unread.order(now, placing: "s:2", asIn: []) == now)
-        #expect(Unread.order(now, placing: nil, asIn: before) == now)
+    /// The open reply left once read; Next and Previous go on from where it was.
+    @Test func steppingGoesOnFromWhereAReadRowWas() {
+        let before = ["s:1", "s:2", "s:3", "s:4", "s:old"]
+        #expect(Unread.order(["s:1", "s:3", "s:4"], placing: "s:2", asIn: before) == ["s:1", "s:2", "s:3", "s:4"])
+        #expect(Unread.order(["s:1", "s:3", "s:2"], placing: "s:2", asIn: before) == ["s:1", "s:2", "s:3"])
+        // The one after it is gone too, or it was the last.
+        #expect(Unread.order(["s:1", "s:4"], placing: "s:2", asIn: before) == ["s:1", "s:2", "s:4"])
+        #expect(Unread.order(["s:1", "s:2"], placing: "s:4", asIn: before) == ["s:1", "s:2", "s:4"])
+        #expect(Unread.order(["s:1"], placing: "s:new", asIn: before) == nil)
     }
 
     @Test func dwellAndFinishedResponseRules() {

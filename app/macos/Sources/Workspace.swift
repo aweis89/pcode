@@ -3436,7 +3436,10 @@ final class Workspace: ObservableObject {
                 if resolved == .running, old != .running, let id = pane.sessionID {
                     self.reopenBoardTasks(sessionID: id)
                 }
-                if pane.id == self.selected { self.sidebarList.captureSelectedPosition() }
+                if pane.id == self.selected {
+                    if old == .running, pane.activity == .idle { self.peek.rowsMoveUnderPointer() }
+                    self.sidebarList.captureSelectedPosition()
+                }
             }
             // Folder headers always surface live running/waiting/failed dots (collapsed or expanded).
             self.syncKeepAwake()
@@ -3498,6 +3501,8 @@ final class Workspace: ObservableObject {
             MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
         }
         if pane.unseen {
+            // Its row goes to Read, and another may slide under a pointer still resting there.
+            if pane.id == selected { peek.rowsMoveUnderPointer() }
             pane.unseen = false
             pane.readThisVisit = pane.id == selected
             sidebarList.objectWillChange.send()
@@ -3848,11 +3853,11 @@ final class Workspace: ObservableObject {
     /// order (the filter's order while it is on), wrapping around.
     func selectUnread(forward: Bool) {
         let rows = sidebarList.unreadFilterOn ? sidebarList.unreadFilterRows.map(\.row) : sidebarList.rows
-        let unread = Set(rows.filter(isUnread).map(\.key))
+        let unreadKeys = rows.filter(isUnread).map(\.key), unread = Set(unreadKeys)
+        // The filter keeps the open row in place itself.
+        let around = sidebarList.unreadFilterOn ? nil : sidebarList.orderAroundReadSelection(unreadKeys)
         guard let key = Unread.neighbour(
-            in: Unread.order(
-                rows.map(\.key), placing: sidebarList.selectedRowKey, asIn: sidebarList.orderWhenSelected),
-            unread: unread, current: sidebarList.selectedRowKey, forward: forward),
+            in: around ?? rows.map(\.key), unread: unread, current: sidebarList.selectedRowKey, forward: forward),
             let row = rows.first(where: { $0.key == key })
         else {
             sidebarList.signalNothingUnread()
