@@ -5,6 +5,10 @@ extension TranscriptDocumentView {
     override func mouseDown(with event: NSEvent) {
         rowPeek.cancel()
         searchMark = nil
+        questionClick?.cancel()
+        // A click that only puts a selection away, or moves its end, asks nothing.
+        pressMayAsk = !textSelection.hasSelectedText && event.clickCount == 1
+            && event.modifierFlags.isDisjoint(with: [.shift, .command, .option, .control])
         let wasDwelling = following.mode == .resumingDwell
         if focusesOnClick { window?.makeFirstResponder(self) }
         if wasDwelling {
@@ -20,6 +24,7 @@ extension TranscriptDocumentView {
 
     override func mouseDragged(with event: NSEvent) {
         guard textSelection.dragMoved() else { return }
+        hoverQuestion(nil)
         if following.isPaused {
             unpinFromBottom()
         }
@@ -44,6 +49,7 @@ extension TranscriptDocumentView {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
                 textSelection.select(nil)
                 onReturnFocusToComposer?()
+                if pressMayAsk, let question = answerQuestion(at: point) { askAfterClick(about: question) }
             }
         }
     }
