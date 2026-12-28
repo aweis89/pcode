@@ -16,7 +16,10 @@ struct MermaidDrawingTests {
         "classDiagram\n class A {\n +String name\n }\n A <|-- B : is",
         "erDiagram\n A ||--o{ B : has\n A {\n int id PK\n }",
         "gitGraph\n commit id: \"a\"\n branch dev\n commit id: \"b\"",
-        "mindmap\n root((Pcode))\n  Mac\n  iPhone",
+        "pie title Pets\n \"Dogs\" : 4\n \"Cats\" : 1",
+        "stateDiagram-v2\n s1 --> s2 : go\n s1 : Waiting for the lock\n state Big {\n [*] --> In\n }\n s2 --> Big",
+        "sequenceDiagram\n participant S as Server (gunicorn)\n S->>S: a --> b, then --x\n Note over S: Done",
+        "erDiagram\n A {\n decimal(10,2) price UK \"in cents\"\n }",
     ]
     private static let colors = Dictionary(uniqueKeysWithValues: ThemedDrawing.colorNames.map { ($0, "#808080") })
         .merging(["card": "#000000", "text": "#ffffff"]) { $1 }
@@ -40,6 +43,27 @@ struct MermaidDrawingTests {
         header + "\n" + (0..<count).map(line).joined(separator: "\n")
     }
 
+    /// MermaidKit draws each of these as if it were whole.
+    private static let partlyRead = [
+        "sequenceDiagram\n autonumber 9223372036854775807\n A->>B: x",
+        "sequenceDiagram\n A->>B: one; B->>A: two",
+        "sequenceDiagram\n loop forever\n A->>B: x",
+        "stateDiagram-v2\n A --> B\n note right of A : Careful",
+        "stateDiagram-v2\n Closed --> Half-Open : timeout",
+        "stateDiagram-v2\n A --> B\n state Box {\n B --> C\n }",
+        "stateDiagram-v2\n Ok --> Broken:::bad",
+        "classDiagram\n Customer \"1\" --> \"0..*\" Order",
+        "classDiagram\n A <--> C",
+        "classDiagram\n class Animal[\"Label\"]",
+        "classDiagram\n class A\n note for A \"text\"",
+        "erDiagram\n HOUSE only one to zero or more ROOM : contains",
+        "erDiagram\n p[Person] {\n int id\n }",
+        "gitGraph\n commit\n checkout nowhere",
+        "xychart-beta\n x-axis [a, b]\n line \"p50\" [1, 2]",
+        "block-beta\n a --> b",
+        "gantt\n section A\n Task :a1, 2026-01-01, 30d",
+    ]
+
     private static let undrawable: [String] = {
         var codes = ["", "flowchart TD", "floochart TD\n A --> B", "flowchart TD\n A[Start --> B{Broken\n B -->|yes C[x]"]
         // Part of it would be left out.
@@ -51,7 +75,8 @@ struct MermaidDrawingTests {
         codes.append(nested + "\nA --> B\n" + String(repeating: "end\n", count: 300))
         codes.append(lines("mindmap\n root((x))", 900) { "  leaf \($0)" })
         codes.append(lines("gantt\n section A", 600) { " t\($0) :a\($0), 2026-01-01, 3d" })
-        return codes
+        let deep = "stateDiagram-v2\n state Big {\n" + (0..<300).map { " a\($0) --> a\($0 + 1)" }.joined(separator: "\n") + "\n }"
+        return codes + [deep] + partlyRead
     }()
 
     @Test(arguments: undrawable)
@@ -65,6 +90,11 @@ struct MermaidDrawingTests {
         let boxes = (0..<8).map { "n\($0)[Step number \($0) of the build]" }.joined(separator: " --> ")
         let drawing = try #require(MermaidDrawing("flowchart LR\n " + boxes))
         #expect(drawing.size.width < 400 && drawing.size.height > 400)
+    }
+
+    @Test func longMessagesWrapInsteadOfSpreadingTheColumns() throws {
+        let long = (0..<4).map { " P\($0)->>P\($0 + 1): \(String(repeating: "several words ", count: 8))" }.joined(separator: "\n")
+        #expect(try #require(MermaidDrawing("sequenceDiagram\n" + long)).size.width < 1100)
     }
 
     @Test func voiceOverReadsTitleAndSteps() throws {

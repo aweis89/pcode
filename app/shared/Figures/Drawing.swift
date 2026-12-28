@@ -9,6 +9,10 @@ enum Drawing: Equatable, Sendable {
     /// Whether a fence in this language may be one. It takes the model a while to write.
     static func isNamed(by language: String) -> Bool { ["svg", "mermaid"].contains(language.lowercased()) }
 
+    /// The language of a `mermaid` fence that never closed. Cut short it still parses, and would
+    /// look finished without the rest.
+    static let unfinishedMermaid = "mermaid (unfinished)"
+
     /// Nil for one to show as code. Remembered, since every layout pass asks.
     static func of(language: String, code: String) -> Drawing? {
         guard isNamed(by: language) else { return nil }

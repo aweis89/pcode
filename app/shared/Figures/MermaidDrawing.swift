@@ -9,9 +9,9 @@ import MermaidLayout
 struct MermaidDrawing: Equatable, Sendable {
     static let maxBytes = 20_000
     /// More than this is no longer read, and takes long enough to lay out to be felt.
-    static let maxBoxes = 80, maxLinks = 150
+    static let maxBoxes = 80, maxLinks = 100
     /// Larger than this, its words are too small to read in an answer, and a list says it better.
-    static let maxSize = CGSize(width: 1800, height: 2600)
+    static let maxSize = CGSize(width: 1500, height: 2000)
     /// Flowcharts wider than this are turned if that makes them narrower.
     static let roomyWidth: CGFloat = 760
 
@@ -26,9 +26,10 @@ struct MermaidDrawing: Equatable, Sendable {
     static func == (a: Self, b: Self) -> Bool { a.source == b.source }
 
     init?(_ source: String) {
-        guard source.utf8.count <= Self.maxBytes, let parsed = MermaidParser.parse(source),
+        guard source.utf8.count <= Self.maxBytes, let grammar = MermaidGrammar(source),
+              let parsed = MermaidParser.parse(source), Self.isSmall(parsed), Self.isWhole(parsed, grammar),
               // A note means part of it was left out or misread.
-              MermaidParser.diagnose(source).isEmpty, Self.isSmall(parsed) else { return nil }
+              MermaidParser.diagnose(source).isEmpty else { return nil }
         let plain = Self.simplified(parsed)
         guard var size = Self.scene(plain, Self.anyTheme)?.size else { return nil }
         var best = plain, overlaps = Self.overlaps(plain)
@@ -39,6 +40,10 @@ struct MermaidDrawing: Equatable, Sendable {
             if overlaps || turnedSize.width < size.width * 0.8, !Self.overlaps(turned) {
                 (best, size, overlaps) = (turned, turnedSize, false)
             }
+        }
+        if case .sequence(let sequence) = plain, size.width > Self.roomyWidth {
+            best = .sequence(Self.wrapped(sequence))
+            size = Self.scene(best, Self.anyTheme)?.size ?? size
         }
         guard !overlaps, size.width >= 20, size.height >= 20, size.width <= Self.maxSize.width, size.height <= Self.maxSize.height else { return nil }
         let metadata = MermaidParser.metadata(in: source)
@@ -56,10 +61,44 @@ struct MermaidDrawing: Equatable, Sendable {
         case .flowchart(let chart): return !chart.nodes.isEmpty && chart.nodes.count <= maxBoxes && chart.edges.count <= maxLinks
             && chart.subgraphs.count <= 20
         case .sequence(let sequence): return !sequence.participants.isEmpty && sequence.participants.count <= 20 && sequence.events.count <= maxLinks
-        case .state(let states): return !states.nodes.isEmpty && states.nodes.count <= maxBoxes && states.edges.count <= maxLinks
+        case .state(let states): 
+            let count = count(states)
+            return !states.nodes.isEmpty && count.states <= maxBoxes && count.links <= maxLinks
         case .classDiagram(let classes): return !classes.classes.isEmpty && classes.classes.count <= maxBoxes && classes.relations.count <= maxLinks
         case .er(let entities): return !entities.entities.isEmpty && entities.entities.count <= maxBoxes && entities.relations.count <= maxLinks
+        case .pie(let pie): return !pie.slices.isEmpty && pie.slices.count <= 20
+        case .gitGraph(let git): return git.commits.count <= maxBoxes
+        default: return false
+        }
+    }
+
+    /// What the grammar can't tell from one line.
+    private static func isWhole(_ diagram: MermaidDiagram, _ grammar: MermaidGrammar) -> Bool {
+        switch diagram {
+        case .sequence(let sequence):
+            // An arrow inside a message's text can be taken for the message's own.
+            return sequence.messages.map { [$0.from, $0.to, $0.text] } == grammar.messages
+        case .state(let states):
+            // A state named inside a composite and outside it would be drawn as two.
+            let names = names(states)
+            return Set(names).count == names.count
         default: return true
+        }
+    }
+
+    private static func names(_ states: StateDiagram) -> [String] {
+        states.nodes.flatMap { state -> [String] in
+            guard case .composite(let inner) = state.kind else { return [state.id] }
+            return [state.id] + names(inner)
+        }
+    }
+
+    /// States and transitions, those inside composites included.
+    private static func count(_ states: StateDiagram) -> (states: Int, links: Int) {
+        states.nodes.reduce((states.nodes.count, states.edges.count)) { total, state in
+            guard case .composite(let inner) = state.kind else { return total }
+            let more = count(inner)
+            return (total.0 + more.states, total.1 + more.links)
         }
     }
 
@@ -69,10 +108,10 @@ struct MermaidDrawing: Equatable, Sendable {
         switch diagram {
         case .flowchart(var chart):
             for index in chart.nodes.indices {
-                chart.nodes[index].label = wrapped(chart.nodes[index].label, at: 30)
+                chart.nodes[index].label = wrapped(plain(chart.nodes[index].label), at: 30)
                 if chart.nodes[index].shape == .diamond, chart.nodes[index].label.count > 14 { chart.nodes[index].shape = .hexagon }
             }
-            for index in chart.edges.indices { chart.edges[index].label = chart.edges[index].label.map { wrapped($0, at: 24) } }
+            for index in chart.edges.indices { chart.edges[index].label = chart.edges[index].label.map { wrapped(plain($0), at: 24) } }
             return .flowchart(chart)
         case .sequence(var sequence):
             for index in sequence.messages.indices {
@@ -81,8 +120,35 @@ struct MermaidDrawing: Equatable, Sendable {
                 sequence.messages[index].number = nil
             }
             return .sequence(sequence)
+        case .er(var entities):
+            for entity in entities.entities.indices {
+                entities.entities[entity].attributes = entities.entities[entity].attributes.map {
+                    guard let comment = $0.comment, !comment.isEmpty else { return $0 }
+                    return .init(type: $0.type, name: "\($0.name) (\(comment))", keys: $0.keys)
+                }
+            }
+            return .er(entities)
+        case .state(let states):
+            // Its own layout runs long labels into each other.
+            return states.flowchart.map { simplified(.flowchart($0)) } ?? diagram
         default: return diagram
         }
+    }
+
+    /// "`**Bold** text`", Mermaid's way to write Markdown in a label, without its marks.
+    private static func plain(_ text: String) -> String {
+        guard text.count > 2, text.hasPrefix("`"), text.hasSuffix("`") else { return text }
+        return String(text.dropFirst().dropLast().replacing(/\*+/, with: ""))
+    }
+
+    /// Long messages push the columns apart until none of it can be read.
+    private static func wrapped(_ sequence: SequenceDiagram) -> SequenceDiagram {
+        var sequence = sequence
+        for index in sequence.messages.indices { sequence.messages[index].text = wrapped(sequence.messages[index].text, at: 32) }
+        sequence.notes = sequence.notes.map {
+            .init(position: $0.position, ids: $0.ids, text: wrapped($0.text, at: 40), afterMessage: $0.afterMessage)
+        }
+        return sequence
     }
 
     /// Lines the writer broke stay as they are unless they are too long themselves.
@@ -117,10 +183,10 @@ struct MermaidDrawing: Equatable, Sendable {
         RenderScene.from(diagram, theme: theme, measure: measure, spacing: spacing)
     }
 
-    /// Whether boxes ended up on top of each other, which no reader can untangle.
+    /// Whether boxes ended up on top of each other, or a line behind one it has nothing to do with.
     private static func overlaps(_ diagram: MermaidDiagram) -> Bool {
         DiagramLayoutLinter.lint(DiagramScene.lower(diagram, measure: measure, spacing: spacing))
-            .contains { $0.severity == .error && $0.kind == "nodes-overlap" }
+            .contains { $0.severity == .error && ["nodes-overlap", "edge-occludes-node"].contains($0.kind) }
     }
 
     // MARK: Colour

@@ -406,7 +406,7 @@
 			repositoryURL = "https://github.com/aweis89/MermaidKit";
 			requirement = {
 				kind = revision;
-				revision = a0c9db8d5fdf309cf147b48ee1799fc1d654c848;
+				revision = 2852472e4d8364473ec49c7951f49d6bb62aabe1;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

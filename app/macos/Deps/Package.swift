@@ -18,7 +18,7 @@ let package = Package(
         .package(url: "https://github.com/ChimeHQ/LanguageServerProtocol", exact: "0.14.2"),
         .package(url: "https://github.com/ChimeHQ/JSONRPC", exact: "0.9.2"),
         // Our fork, for two changes not yet upstream (see its CHANGELOG): dev/dependencies.md.
-        .package(url: "https://github.com/aweis89/MermaidKit", revision: "a0c9db8d5fdf309cf147b48ee1799fc1d654c848"),
+        .package(url: "https://github.com/aweis89/MermaidKit", revision: "2852472e4d8364473ec49c7951f49d6bb62aabe1"),
     ],
     targets: [
         .target(

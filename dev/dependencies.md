@@ -497,14 +497,20 @@ Traps:
 
 Both apps link `MermaidLayout` from [aweis89/MermaidKit](https://github.com/aweis89/MermaidKit)
 (MIT), branch `pcode`, pinned by revision in `app/macos/Deps/Package.swift` and in the iPhone
-project. Move both pins together. It adds two things to upstream, each with tests:
+project. Move both pins together. It adds to upstream, each with tests:
 
 - `DiagramSpacing.edgesReachMembers`: an arrow to a box inside a group reaches the box. Upstream
   ends it on the group's border, which doesn't say which box is meant.
-- `PK`, `FK` and `UK` in `erDiagram`.
+- `PK`, `FK`, `UK` and comments in `erDiagram`, and state descriptions (`Idle : Waiting`).
+- `StateDiagram.flowchart`: its own state layout prints long labels on top of each other.
+- No trap on a huge `autonumber`.
+
+Except in flowcharts, MermaidKit skips lines it doesn't know without a word. `MermaidGrammar.swift`
+lists the lines it reads in full, and a block with any other stays code: when the fork learns
+something new, add it there too.
 
 To take a new release, rebase `pcode` on its tag and run `swift test` there. If upstream takes
-both changes, go back to a plain version pin. Only `MermaidLayout` is linked: we paint its
+them all, go back to a plain version pin. Only `MermaidLayout` is linked: we paint its
 `RenderScene` ourselves, so `MermaidRender` and the Linux backend's packages stay out.
 
 ### Context indicator

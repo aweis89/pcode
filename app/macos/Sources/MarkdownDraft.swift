@@ -107,7 +107,7 @@ enum MarkdownDraft {
         }
         guard case .codeBlock(let language, _, let fullCode, _, let count, let indent) = chunks.first,
               !fullCode.isEmpty else { return nil }
-        if Drawing.isNamed(by: language ?? ""), indent.quoteDepth == 0 {
+        if Drawing.isNamed(by: language ?? "") || language == Drawing.unfinishedMermaid, indent.quoteDepth == 0 {
             return [.codeBlock(
                 language: TranscriptFigure.pendingLanguage, code: " ", fullCode: " ", chunkIndex: 0, totalChunks: 1,
                 indent: indent)]

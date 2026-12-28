@@ -95,6 +95,9 @@ struct DrawingCasesTests {
         #expect(ThemedDrawing(Self.hostile.replacingOccurrences(of: "#g12", with: "#g2")) != nil)
         let filled = Self.hostile.replacingOccurrences(of: "<use href='#g12'/></svg>", with: "<defs><pattern id='p'><use href='#g12'/></pattern></defs></svg>")
         #expect(ThemedDrawing(filled) == nil)
+        // WebKit draws the first of two with one name, whichever of them is the heavy one.
+        let twice = Self.hostile.replacingOccurrences(of: "</svg>", with: (0...12).map { "<g id='g\($0)'/>" }.joined() + "</svg>")
+        #expect(!SVGWeight.isBearable(Data(twice.utf8)))
         // One in a circle draws nothing twice.
         #expect(SVGWeight.isBearable(Data("<svg><g id='a'><use href='#b'/></g><g id='b'><use href='#a'/></g></svg>".utf8)))
         let chain = (1...5000).map { "<g id='c\($0)'><use href='#c\($0 - 1)'/></g>" }.joined()

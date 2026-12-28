@@ -79,6 +79,20 @@ import Testing
         #expect(doc.items.contains { if case .codeBlock("svg"?, let code, _, _, _, _) = $0.payload { code.hasPrefix("<svg") } else { false } })
     }
 
+    /// Cut short, Mermaid still parses: without the rest it would look finished.
+    @Test func mermaidCutOffShowsItsSource() {
+        let (scroll, doc) = doc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.reveals.paceMode = .typed
+        doc.appendStreamingDelta("```mermaid\nflowchart TD\n  A --> B\n  B -->|yes| C\n")
+        #expect(doc.items.last?.figure == .pending)
+        doc.finishStreamingTurn(status: .cancelled)
+        #expect(doc.items.allSatisfy { $0.figure == nil })
+        #expect(TranscriptMarkdown.parseBlocks("```mermaid\nflowchart TD\n  A --> B\n```").contains {
+            if case .codeBlock("mermaid"?, _, _, _, _, _) = $0 { true } else { false }
+        })
+    }
+
     @Test func anSVGFileKeepsItsArrowheads() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).svg")
         defer { try? FileManager.default.removeItem(at: file) }

@@ -17,6 +17,7 @@ import WebKit
 
     /// More for the first one, which waits for WebKit's processes to start.
     private static let secondsToStart: TimeInterval = 15
+    private var hasStarted = false
 
     enum Failure: Error {
         /// WebKit makes nothing of it. Something less strict might.
@@ -81,7 +82,8 @@ import WebKit
         }
         let job = waiting.removeFirst()
         current = job
-        let allowed = secondsAllowed + (view == nil ? Self.secondsToStart : 0)
+        let allowed = secondsAllowed + (hasStarted ? 0 : Self.secondsToStart)
+        hasStarted = true
         let view = view ?? makeView()
         self.view = view
         let scale = Self.scale
