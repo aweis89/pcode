@@ -311,6 +311,9 @@ struct QuickKeyMap: Equatable {
         if let taken = Self.defaults.first(where: {
             $0.id != binding.id && overlapping.contains($0.scope) && self.keys(for: $0) == keys
         }) {
+            if case .app(let action) = taken.command, let item = action.pageExtension {
+                return "Kept for \(taken.title), in the \(item.title) extension"
+            }
             return "Already used by \(taken.title) (\(taken.scope.title))"
         }
         if let group = Self.groups.first(where: { overlapping.contains($0.scope) && $0.keys == keys }) {

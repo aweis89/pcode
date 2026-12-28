@@ -533,7 +533,7 @@ extension Workspace {
     /// idempotent for `pcode://space/terminal`.
     @MainActor
     func performShortcut(_ action: ShortcutAction) {
-        // The keys stay registered while an extension is off, and do nothing.
+        // A page whose extension is off can only be asked for by name (`SystemURLHandler`).
         guard action.pageExtension == nil || canPerform(action) else { return NSSound.beep() }
         if action == .showTerminal {
             toggleTerminalSpace()

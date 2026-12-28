@@ -89,7 +89,9 @@ final class SystemURLHandler: NSObject {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
-        guard workspace.canPerform(action) else {
+        // Terminal can be asked for by name whether or not it is in the sidebar; the Board needs
+        // its extension.
+        guard space == .terminal || workspace.canPerform(action) else {
             NSSound.beep()
             return
         }

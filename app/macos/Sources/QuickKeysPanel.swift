@@ -455,11 +455,15 @@ struct QuickBadge: View {
     let command: QuickCommand
     /// What the control's letter does after `w`, if anything.
     var alongside: QuickCommand?
+    /// The session the control belongs to, where several are side by side: the keys act on the
+    /// selected one.
+    var pane: SessionPane?
     @ObservedObject private var keys = QuickKeys.shared
     @ObservedObject private var store = QuickKeysStore.shared
 
     private var key: String? {
         guard let state = keys.state, state.visible, keys.workspace.map(ObjectIdentifier.init) == workspaceID,
+              pane == nil || keys.workspace?.selectedPane === pane,
               let wanted = state.path == "w" ? alongside : command else { return nil }
         return [QuickScope.workspace, .surface(state.surface)].lazy
             .flatMap { store.map.bindings(after: state.path, in: $0) }
@@ -478,8 +482,8 @@ struct QuickBadge: View {
 }
 
 extension QuickBadge {
-    init(workspace: Workspace, command: QuickCommand, alongside: QuickCommand? = nil) {
-        self.init(workspaceID: ObjectIdentifier(workspace), command: command, alongside: alongside)
+    init(workspace: Workspace, command: QuickCommand, alongside: QuickCommand? = nil, pane: SessionPane? = nil) {
+        self.init(workspaceID: ObjectIdentifier(workspace), command: command, alongside: alongside, pane: pane)
     }
 }
 
@@ -498,11 +502,11 @@ extension View {
     }
 
     /// Put `command`'s key on the corner of a control with others close beside it. No workspace
-    /// for a control the key wouldn't press, such as another column's.
-    func quickCornerBadge(_ command: QuickCommand, in workspace: Workspace?) -> some View {
+    /// for a control the key never presses.
+    func quickCornerBadge(_ command: QuickCommand, in workspace: Workspace?, pane: SessionPane? = nil) -> some View {
         overlay(alignment: .topTrailing) {
             if let workspace {
-                QuickBadge(workspace: workspace, command: command).fixedSize().offset(x: 3, y: -5)
+                QuickBadge(workspace: workspace, command: command, pane: pane).fixedSize().offset(x: 3, y: -5)
             }
         }
     }

@@ -108,6 +108,11 @@ import Testing
         var steps = 0
         while doc.stepPrompt(1), steps < 20 { steps += 1 }
         #expect(steps < 20)
+        // The end is somewhere to follow from, not just to look at.
+        #expect(doc.following.followsBottom)
+        #expect(!doc.page(down: true) && doc.following.followsBottom)
+        #expect(doc.page(down: false) && !doc.following.followsBottom)
+        #expect(doc.page(down: true) && doc.following.followsBottom)
         let viewport = TranscriptViewport(scroll)
         #expect(abs(viewport.originY - viewport.bottomOriginY(documentHeight: doc.frame.height)) < 2)
     }

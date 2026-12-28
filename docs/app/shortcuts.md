@@ -37,7 +37,8 @@ shell `a` opens a tab and `f` searches the output.
 **With [extensions](sessions.md#work-side-by-side) added,** `s`, `t` and `k` go to
 Sessions, Terminal and the Board (**k**anban), and `w` then the same letter opens one
 alongside. On the Board `a` adds a task and `r` opens the selected card's start prompt or its
-changes. Until you add one, its keys, shortcuts and settings stay out of the way.
+changes. Until you add one, its keys do nothing and
+its shortcuts and settings are hidden, but the letters stay reserved for it.
 
 A key you hold for a normal shortcut is never affected: `⌃C`, `⌃`-click and
 `⌃→` all work as before, even if you let go of `⌃` a moment before pressing the letter. While the panel is open, `Esc` closes it, Delete goes back a step, and the

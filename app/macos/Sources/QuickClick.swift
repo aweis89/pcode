@@ -193,7 +193,7 @@ extension TranscriptDocumentView {
             let frame = convert(button.bounds, from: button).intersection(view)
             guard button.isEnabled, !frame.isNull, frame.width >= 8, frame.height >= 8 else { return }
             found.append(QuickClickTarget(
-                key: "\(id)!\(found.count)", frame: convert(frame, to: nil),
+                key: "\(id)!\(ObjectIdentifier(button).hashValue)", frame: convert(frame, to: nil),
                 title: button.accessibilityLabel() ?? button.title) { [weak button] in button?.performClick(nil) })
         }
         collect(row)
@@ -218,14 +218,19 @@ extension TranscriptDocumentView {
             land(onPrompt: previous.id)
             return true
         }
-        let end = viewport.bottomOriginY(documentHeight: max(frame.height, layoutEngine.totalHeight))
-        guard viewport.originY < end - 1 else { return false }
-        if let next = prompts.first(where: { $0.y > top + 4 }) {
+        let end = endOriginY(viewport)
+        guard viewport.originY < end - 1 || !following.followsBottom else { return false }
+        // One too near the end to reach the top is shown by going there, and following it.
+        if let next = prompts.first(where: { $0.y > top + 4 }), next.y - Self.promptMargin - viewport.topInset < end - 1 {
             land(onPrompt: next.id)
         } else {
             scrollToBottomAndPin(byReader: true)
         }
         return true
+    }
+
+    private func endOriginY(_ viewport: TranscriptViewport) -> CGFloat {
+        viewport.bottomOriginY(documentHeight: max(frame.height, layoutEngine.totalHeight))
     }
 
     private static let promptMargin: CGFloat = 12
@@ -251,11 +256,23 @@ extension TranscriptDocumentView {
     /// Scroll most of a page. False at either end.
     func page(down: Bool) -> Bool {
         guard let scroll = enclosingScrollView else { return false }
-        let before = scroll.contentView.bounds.origin.y
+        let viewport = TranscriptViewport(scroll)
+        let step = unobstructedRect.height * 0.8
+        if down {
+            let end = endOriginY(viewport)
+            guard viewport.originY < end - 1 else { return false }
+            // At the end is following it, as it is for the wheel.
+            if viewport.originY + step >= end - 1 {
+                scrollToBottomAndPin(byReader: true)
+                return true
+            }
+        } else if viewport.originY <= 1 - viewport.topInset {
+            return false
+        }
         unpinFromBottom()
-        shiftScrollOrigin(by: unobstructedRect.height * (down ? 0.8 : -0.8))
+        shiftScrollOrigin(by: down ? step : -step)
         reconcileVirtualizedViewport()
-        return abs(scroll.contentView.bounds.origin.y - before) > 1
+        return true
     }
 
     /// Close the tool groups of the turn in the middle of the view if any is open, else open

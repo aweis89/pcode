@@ -201,7 +201,7 @@ final class QuickKeys: ObservableObject {
                 longest: longestTap)
             // macOS keeps some shortcuts to itself (⌃→ switches desktops), so the app sees
             // only the modifier. Ask the system whether a key went down in the meantime.
-            if let held, target != nil || !Self.keyPressed(within: held) {
+            if let held, target != nil || !Self.keyPressed(from: event.timestamp - held, to: event.timestamp) {
                 trigger(in: QuickKeys.workspace(for: window))
                 tapEnded(at: event.timestamp)
             }
@@ -238,8 +238,11 @@ final class QuickKeys: ObservableObject {
         return panelView.bounds.contains(panelView.convert(event.locationInWindow, from: nil))
     }
 
-    private static func keyPressed(within seconds: TimeInterval) -> Bool {
-        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < seconds
+    /// Not one pressed since `end`: that may already have happened by the time this is asked.
+    private static func keyPressed(from start: TimeInterval, to end: TimeInterval) -> Bool {
+        let last = ProcessInfo.processInfo.systemUptime
+            - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        return last > start && last < end
     }
 
     private static func workspace(for window: NSWindow?) -> Workspace? {
@@ -257,7 +260,7 @@ final class QuickKeys: ObservableObject {
         let shortcuts = ShortcutStore.shared
         // Someone who had already given these keys to another action keeps it.
         if shortcuts.matches(.quickKeys, event),
-           shortcuts.isCustomized(.quickKeys) || shortcuts.conflicts(for: .quickKeys).isEmpty,
+           shortcuts.isCustomized(.quickKeys) || !shortcuts.conflicts(for: .quickKeys).contains(where: \.isOffered),
            let workspace = Self.workspace(for: window), state != nil || workspace.canStartQuickKeys {
             if !event.isARepeat { trigger(in: workspace) }
             swallowed.insert(event.keyCode)

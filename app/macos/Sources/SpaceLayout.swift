@@ -255,11 +255,14 @@ extension Workspace {
         if spaceLayout.maximized { spaceLayout.maximize() }
         else if spaceLayout.isSplit { closeOtherSpace() }
         else {
-            let partner = spaceLayout.reopen(
+            var partner = spaceLayout.reopen(
                 boardEnabled: TaskBoardVisibility.shared.enabled,
                 fallback: tabs().first { $0 != .sessions } ?? .terminal)
-            // With no extension added there is no page to put beside Sessions.
-            guard tabs().contains(partner) else { return NSSound.beep() }
+            // The one it was last beside may have been removed since.
+            if !tabs().contains(partner) {
+                guard let other = tabs().first(where: { $0 != spaceLayout.focused }) else { return NSSound.beep() }
+                partner = other
+            }
             splitWith(partner, onLeft: spaceLayout.reopenOnLeft)
         }
     }
