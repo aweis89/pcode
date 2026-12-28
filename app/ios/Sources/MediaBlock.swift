@@ -185,11 +185,10 @@ private struct PictureTile: View {
         // Let go of while it is out of sight: an answer can have dozens.
         .task(id: Look(file: file.id, place: place, isVisible: isVisible)) {
             guard isVisible else { return picture = nil }
-            // Here and not as it comes into sight: it can change while it is there.
-            if place == nil {
-                gateway.media.recall(file)
-                if state == .waiting, !isLarge { gateway.media.load(file) }
-            }
+            // Here and not as it comes into sight: it can change while it is there. Also with one
+            // that was here: iOS, or newer files, may have taken its room since.
+            gateway.media.recall(file)
+            if state == .waiting, !isLarge { gateway.media.load(file) }
             guard let place else { return picture = nil }
             let pixels = Int(min(2400, max(size.width, size.height) * displayScale))
             let made = await Thumbnail.of(place, maxPixels: pixels)
@@ -251,6 +250,7 @@ private struct PictureTile: View {
     }
 
     private func act() {
+        gateway.media.recall(file)
         switch state {
         case .ready(let place): open(place)
         case .waiting: gateway.media.load(file)
@@ -362,6 +362,7 @@ private struct FileCard: View {
     }
 
     private func act() {
+        gateway.media.recall(file)
         switch state {
         case .ready(let place): show(place)
         case .loading:

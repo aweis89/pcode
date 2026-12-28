@@ -365,6 +365,8 @@ final class Gateway {
     /// one: the Mac only answers for the session it was told is open.
     private func piece(of file: MediaFile, from offset: Int) async -> MediaStore.Piece {
         while !Task.isCancelled, let session = transcript?.session {
+            // Nobody tries again after these.
+            if status == .failed(.refused) || status == .failed(.incompatible) { return .refused(MediaStore.stopped) }
             if status == .connected, isTranscriptCurrent {
                 let reply = await request([
                     "type": "file", "session": session, "path": file.path, "offset": offset, "stamp": file.stamp ?? "",

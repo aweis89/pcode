@@ -134,8 +134,14 @@ final class MediaStore {
 
     private struct CannotDraw: Error {}
 
-    /// Put a picture of an SVG in its place: nothing else on iOS can show one.
-    private func draw(_ svg: URL, sized file: MediaFile) async throws {
+    /// As on the Mac. A larger one is a picture packed in an SVG, or a mistake.
+    nonisolated private static let largestDrawing = 8 * 1024 * 1024
+
+    /// Put a picture of an SVG in its place: nothing else on iOS can show one. Only WebKit's
+    /// part is on the main thread.
+    @concurrent nonisolated private func draw(_ svg: URL, sized file: MediaFile) async throws {
+        let bytes = try svg.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard bytes <= Self.largestDrawing else { throw CannotDraw() }
         let data = try Data(contentsOf: svg)
         let size = CGSize(width: file.width ?? 800, height: file.height ?? 600)
         let scale = 2000 / max(size.width, size.height)

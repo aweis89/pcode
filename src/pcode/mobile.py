@@ -521,6 +521,7 @@ class _Connection:
         # What the open session's answers show, which is all the phone may ask for.
         self._files = AnswerFiles("")
         self._looking = asyncio.Semaphore(4)
+        self._looks: set[asyncio.Task] = set()
 
     async def send(self, **message) -> None:
         await self.socket.send(json.dumps(message, ensure_ascii=False))
@@ -690,6 +691,9 @@ class _Connection:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._following = self._following_changes = self._changes = None
         self._files = AnswerFiles("")
+        # Slow files of the session left must not hold up those of the next.
+        for look in self._looks:
+            look.cancel()
 
     async def _watch_sessions(self) -> None:
         sent = None
@@ -880,22 +884,27 @@ class _Connection:
 
         async def follow_up(row: dict, names: list[str]) -> None:
             await asyncio.wait([looks[name] for name in names])
+            if files is not self._files:
+                return
             fill(row, names)
             if files is self._files and any(row is known for known in transcript.rows):
                 await self.send(type="rows", session=identity, rows=[row])
 
         def start(answers: list[tuple[dict, list[str]]]) -> None:
             for name in {name for _, names in answers for name in names} - looks.keys():
-                looks[name] = asyncio.create_task(self._describe(name))
+                looks[name] = look = asyncio.create_task(self._describe(name))
+                self._looks.add(look)
+                look.add_done_callback(self._looks.discard)
 
         start(shown)
         if looks:
             await asyncio.wait(looks.values(), timeout=LOOK_SECONDS)
             # An answer among them can have finished while waiting.
-            if files is self._files:
-                late = files.take(rows)
-                start(late)
-                shown = shown + late
+            if files is not self._files:
+                return
+            late = files.take(rows)
+            start(late)
+            shown = shown + late
         for row, names in shown:
             if not fill(row, names):
                 self._spawn(follow_up(row, names))

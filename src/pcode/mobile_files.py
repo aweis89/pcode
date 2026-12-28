@@ -158,6 +158,9 @@ def _opened(name: str) -> Iterator[tuple[int, Path, os.stat_result]]:
         raise FileRefused("This kind of file can't be shown here.", is_final=True)
     _check_privacy(real)
     try:
+        # Before opening it, which alone would make iCloud fetch it.
+        if getattr(os.lstat(real), "st_flags", 0) & _DATALESS:
+            raise FileRefused("This file is in iCloud and not on your Mac.")
         # Without waiting for the other end of a pipe, nor following a link put there since.
         file = os.open(real, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
@@ -166,8 +169,6 @@ def _opened(name: str) -> Iterator[tuple[int, Path, os.stat_result]]:
         info = os.fstat(file)
         if not stat.S_ISREG(info.st_mode):
             raise FileRefused("This kind of file can't be shown here.", is_final=True)
-        if getattr(info, "st_flags", 0) & _DATALESS:
-            raise FileRefused("This file is in iCloud and not on your Mac.")
         if info.st_size == 0:
             raise FileRefused("This file is empty.")
         if info.st_size > MAX_FILE_BYTES:

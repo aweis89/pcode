@@ -6,6 +6,7 @@ import struct
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_session_host import Script, start_host, stop_host
@@ -324,6 +325,52 @@ def test_a_disk_that_never_answers_is_given_up_on(tmp_path, monkeypatch):
             assert "too long" in (await phone._describe("/a.png"))["missing"]
             await phone._send_file({"tag": "t"})
             assert "too long" in phone.socket.sent[0]["error"]
+        finally:
+            release.set()
+
+    asyncio.run(run())
+
+
+def test_a_file_only_icloud_has_is_refused_before_it_is_opened(tmp_path, monkeypatch):
+    path = tmp_path / "a.png"
+    path.write_bytes(png(4, 3))
+    lstat = os.lstat
+
+    def dataless(name, **options):
+        return SimpleNamespace(st_mode=lstat(name, **options).st_mode, st_flags=0x40000000)
+
+    monkeypatch.setattr(os, "lstat", dataless)
+    monkeypatch.setattr(os, "open", lambda *args, **kwargs: pytest.fail("opened it"))
+    assert "iCloud" in describe(str(path))["missing"]
+
+
+def test_slow_files_of_the_session_left_do_not_hold_up_the_next(tmp_path, monkeypatch):
+    (tmp_path / "fast.png").write_bytes(png(4, 3))
+    monkeypatch.setattr(mobile, "LOOK_SECONDS", 0.5)
+    release = threading.Event()
+
+    def look(name):
+        if Path(name).name.startswith("slow"):
+            release.wait(10)
+        return describe(name)
+
+    monkeypatch.setattr(mobile, "describe", look)
+
+    async def run():
+        phone = mobile._Connection(Phone(), mobile._Keeper(), mobile.SessionIndex())
+
+        def showing(*names):
+            transcript = Transcript()
+            texts = [f"![x]({tmp_path}/{name}.png)" for name in names]
+            transcript.load([{"kind": "Message", "markdown": text} for text in texts])
+            return transcript
+
+        try:
+            await phone._send_transcript("a", showing(*(f"slow{n}" for n in range(6))))
+            await phone._stop_following()
+            await phone._send_transcript("b", showing("fast"))
+            [row] = phone.socket.sent[-1]["rows"]
+            assert row["media"][0]["width"] == 4
         finally:
             release.set()
 

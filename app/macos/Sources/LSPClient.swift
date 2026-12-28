@@ -492,10 +492,14 @@ final class LSPChannelGate: @unchecked Sendable {
     func framed(_ channel: DataChannel) -> DataChannel {
         let framed = channel.withMessageFraming()
         let (messages, end) = AsyncStream<Data>.makeStream()
-        onClose { end.finish() }
-        Task {
+        let passing = Task {
             for await message in framed.dataSequence { end.yield(message) }
             close()
+        }
+        // The framing's stream may never end by itself.
+        onClose {
+            passing.cancel()
+            end.finish()
         }
         return DataChannel(
             writeHandler: { data in try await self.write { try await framed.writeHandler(data) } },
@@ -503,7 +507,11 @@ final class LSPChannelGate: @unchecked Sendable {
     }
 
     func onClose(_ finish: @escaping @Sendable () -> Void) {
-        lock.withLock { self.finish = finish }
+        let finish = lock.withLock {
+            self.finish = finish
+            return finishIfIdle()
+        }
+        finish?()
     }
 
     /// End the stream, once the requests that have started are written.

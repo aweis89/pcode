@@ -194,6 +194,14 @@ struct MediaReferenceTests {
         #expect(asked == [0, 4, 8])
         if case .ready(let place) = state { #expect(place.lastPathComponent == "a.png") }
 
+        // Cleared away while it was shown: it is fetched again, not opened where it was.
+        if case .ready(let place) = state { try FileManager.default.removeItem(at: place) }
+        store.recall(file)
+        #expect(store.state(of: file) == .waiting)
+        store.load(file)
+        #expect(try contents(await settled(file)) == "0123456789")
+        asked = [0, 4, 8]
+
         // On coming back it is still here, but not for another computer or once it changed.
         store.leave()
         #expect(store.state(of: file) == .waiting)
