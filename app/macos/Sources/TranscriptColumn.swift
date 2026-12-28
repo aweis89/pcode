@@ -188,6 +188,11 @@ extension TranscriptDocumentView {
         switch figure {
         case .chart:
             return column.chartWidth
+        case .drawing(let drawing):
+            let needed = drawing.fitted(column.wideWidth).width + FigureRowView.padding.width * 2
+            return min(column.wideWidth, max(column.proseWidth, needed))
+        case .pending:
+            return column.proseWidth
         case .comparison(let spec) where spec.hasClips:
             let sizes = imagePreviews.sizes(in: figure, row: itemID)
             let fitted = ClipComparisonView.fitted(sizes, width: column.figureWidth).width

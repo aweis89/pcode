@@ -62,13 +62,17 @@ final class EventTranscriptDriver {
         let reducer = TranscriptEventReducer(documentView: document)
         self.reducer = reducer
         load(feed.history(), into: document, with: reducer)
+        document.landOnLatestAnswer()
         cancellable = feed.updates.sink { [weak self] update in
             guard let self, let document = self.document, let reducer = self.reducer else { return }
             switch update {
             case .event(let event):
                 reducer.apply(event, reveal: true)
             case .reload:
+                // Someone following past the answer, or reading elsewhere, isn't taken back to it.
+                let wasHolding = document.following.isHoldingAnswer
                 self.load(feed.history(), into: document, with: reducer)
+                if wasHolding { document.landOnLatestAnswer() }
             }
         }
     }
@@ -98,10 +102,11 @@ final class EventTranscriptDriver {
     }
 }
 
-/// Holds an embedded transcript, its driver and its height reports.
-final class EventTranscriptHostView: NSView {
+/// Fills itself with a transcript that sits in other chrome (a side thread, a worker's card).
+/// It follows its answer the way a session pane does: down to the answer's first line, no
+/// further, so streaming never scrolls an unread answer out of sight.
+class EmbeddedTranscriptHostView: NSView {
     let scrollView: TranscriptScrollView
-    let driver = EventTranscriptDriver()
 
     init(
         typography: Typography,
@@ -114,10 +119,8 @@ final class EventTranscriptHostView: NSView {
             allowsNoteDemotion: false,
             typographyTransform: typographyTransform)
         super.init(frame: .zero)
-        scrollView.forwardsEdgeScrollToOuter = true
+        scrollView.transcriptDocumentView.following.holdsAtAnswers = true
         scrollView.autoresizingMask = [.width, .height]
-        // The card around it already has its own key handling and focus.
-        scrollView.transcriptDocumentView.focusesOnClick = false
         addSubview(scrollView)
     }
 
@@ -129,6 +132,22 @@ final class EventTranscriptHostView: NSView {
     override func layout() {
         super.layout()
         scrollView.frame = bounds
+    }
+}
+
+/// Holds an embedded transcript, its driver and its height reports.
+final class EventTranscriptHostView: EmbeddedTranscriptHostView {
+    let driver = EventTranscriptDriver()
+
+    override init(
+        typography: Typography,
+        theme: TranscriptTheme,
+        typographyTransform: ((TypographySnapshot) -> TypographySnapshot)?
+    ) {
+        super.init(typography: typography, theme: theme, typographyTransform: typographyTransform)
+        scrollView.forwardsEdgeScrollToOuter = true
+        // The card around it already has its own key handling and focus.
+        scrollView.transcriptDocumentView.focusesOnClick = false
     }
 }
 
@@ -162,6 +181,12 @@ struct EventTranscriptView: FillingRepresentable {
                 doc.unpinFromBottom()
                 doc.scroll(NSPoint(x: 0, y: offset))
             }
+        } else if let passed = workerReadingPosition?.passedAnswerID {
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.driver.feedID != nil else { return }
+                view.layoutSubtreeIfNeeded()
+                view.scrollView.transcriptDocumentView.returnToBottom(passing: passed)
+            }
         }
         return view
     }
@@ -184,8 +209,11 @@ struct EventTranscriptView: FillingRepresentable {
 
     static func dismantleNSView(_ view: EventTranscriptHostView, coordinator: Coordinator) {
         let scroll = view.scrollView
-        coordinator.position?.offset = scroll.transcriptDocumentView.following.followsBottom
+        let following = scroll.transcriptDocumentView.following
+        // Stopped at an answer by itself, it lands on the latest one when shown again.
+        coordinator.position?.offset = following.followsBottom || following.isHoldingAnswer
             ? nil : scroll.contentView.bounds.minY
+        coordinator.position?.passedAnswerID = scroll.transcriptDocumentView.answerPassedAtBottom
         view.driver.detach()
     }
 

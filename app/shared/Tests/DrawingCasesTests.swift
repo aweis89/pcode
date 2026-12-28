@@ -1,0 +1,119 @@
+import CoreGraphics
+import Foundation
+import Testing
+#if os(iOS)
+@testable import PcodeMobile
+#else
+@testable import Pcode
+#endif
+
+/// `tests/data/drawing_cases.json`, which the terminal's parser (`drawing_block.py`) is
+/// tested against too. Both apps run this file.
+struct DrawingCasesTests {
+    struct Block: Decodable, Sendable, CustomTestStringConvertible {
+        struct Expected: Decodable, Sendable {
+            let title: String?
+            let words: [String]
+            let width, height: CGFloat
+        }
+
+        let name, code: String
+        let drawing: Expected?
+        var testDescription: String { name }
+    }
+
+    private struct Fixture: Decodable { let blocks: [Block] }
+    private final class Anchor {}
+
+    static let blocks: [Block] = {
+        guard let url = Bundle(for: Anchor.self).url(forResource: "drawing_cases", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode(Fixture.self, from: data))?.blocks ?? []
+    }()
+
+    private static let colors = Dictionary(uniqueKeysWithValues: ThemedDrawing.colorNames.map { ($0, "#ff0000") })
+
+    @Test func theFixtureLoads() { #expect(Self.blocks.count > 10) }
+
+    @Test(arguments: blocks) func readsABlock(_ block: Block) {
+        let drawing = ThemedDrawing(block.code)
+        #expect((drawing == nil) == (block.drawing == nil))
+        guard let drawing, let expected = block.drawing else { return }
+        #expect(drawing.title == expected.title && drawing.words == expected.words.joined(separator: ". "))
+        #expect(drawing.size == CGSize(width: expected.width, height: expected.height))
+        #expect(!drawing.filled(Self.colors).contains("{{"))
+        #expect(drawing.filled(Self.colors, isBacked: true).contains("fill=\"#ff0000\"/>"))
+    }
+
+    /// The red, green, blue and alpha of a pixel, from 0 to 255.
+    private static func pixel(_ image: CGImage, _ x: CGFloat, _ y: CGFloat) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(
+            data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let size = CGSize(width: image.width, height: image.height)
+        context.draw(image, in: CGRect(x: -x * size.width, y: -(1 - y) * size.height, width: size.width, height: size.height))
+        return bytes
+    }
+
+    @MainActor @Test func webKitDrawsArrowheadsOnNothing() async throws {
+        let svg = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><marker id="a" viewBox="0 0 10 10" refX="5" refY="5" \
+        markerWidth="60" markerHeight="60" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0H10V10H0z" fill="#ff0000"/></marker>
+        <path d="M100 100H300" stroke="#0000ff" stroke-width="4" marker-end="url(#a)"/></svg>
+        """
+        let image = try #require(await SVGRenderer.shared.draw(Data(svg.utf8), pixels: CGSize(width: 800, height: 400)))
+        #expect(image.width == 800 && image.height == 400)
+        // Off the line, where only the arrowhead reaches.
+        let head = Self.pixel(image, 0.75, 0.4)
+        #expect(head[0] > 200 && head[2] < 80 && head[3] == 255, "\(head)")
+        #expect(Self.pixel(image, 0.02, 0.05)[3] == 0)
+    }
+
+    @MainActor @Test func oneItCannotDrawDoesNotHoldUpTheNext() async {
+        let good = Data("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><rect width='20' height='20'/></svg>".utf8)
+        async let empty = SVGRenderer.shared.draw(good, pixels: .zero)
+        async let first = SVGRenderer.shared.draw(good, pixels: CGSize(width: 40, height: 40))
+        async let second = SVGRenderer.shared.draw(good, pixels: CGSize(width: 60, height: 60))
+        let sizes = await [empty?.width, first?.width, second?.width]
+        #expect(sizes == [nil, 40, 60])
+    }
+
+    /// Ten copies of ten copies, twelve deep.
+    private static let hostile: String = {
+        let uses = (1...12).map { level in
+            "<g id='g\(level)'>" + String(repeating: "<use href='#g\(level - 1)'/>", count: 10) + "</g>"
+        }.joined()
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><defs><g id='g0'><rect width='9' height='9' "
+            + "fill='{{text}}'/></g>\(uses)</defs><use href='#g12'/></svg>"
+    }()
+
+    @Test func oneThatCopiesItselfOverAndOverIsRefused() {
+        #expect(ThemedDrawing(Self.hostile) == nil)
+        #expect(!SVGWeight.isBearable(Data(Self.hostile.utf8)))
+        #expect(ThemedDrawing(Self.hostile.replacingOccurrences(of: "#g12", with: "#g2")) != nil)
+        let filled = Self.hostile.replacingOccurrences(of: "<use href='#g12'/></svg>", with: "<defs><pattern id='p'><use href='#g12'/></pattern></defs></svg>")
+        #expect(ThemedDrawing(filled) == nil)
+        // One in a circle draws nothing twice.
+        #expect(SVGWeight.isBearable(Data("<svg><g id='a'><use href='#b'/></g><g id='b'><use href='#a'/></g></svg>".utf8)))
+        let chain = (1...5000).map { "<g id='c\($0)'><use href='#c\($0 - 1)'/></g>" }.joined()
+        #expect(!SVGWeight.isBearable(Data("<svg>\(chain)<use href='#c5000'/></svg>".utf8)))
+    }
+
+    @MainActor @Test func aSlowOneIsGivenUpOn() async {
+        let good = Data("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><rect width='20' height='20'/></svg>".utf8)
+        let renderer = SVGRenderer(), size = CGSize(width: 40, height: 40)
+        #expect(await renderer.draw(good, pixels: size) != nil)
+        renderer.secondsAllowed = 1.5
+        let started = Date(), slow = Self.hostile.replacingOccurrences(of: "#g12", with: "#g8")
+        _ = await renderer.draw(Data(slow.utf8), pixels: size)
+        #expect(Date().timeIntervalSince(started) < 6)
+        #expect(await renderer.draw(good, pixels: size) != nil)
+    }
+
+    @MainActor @Test func oneWebKitCannotReadIsAFailureNotABlank() async {
+        let broken = Data("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><use xlink:href='#a'/></svg>".utf8)
+        #expect(await SVGRenderer.shared.draw(broken, pixels: CGSize(width: 40, height: 40)) == nil)
+    }
+}

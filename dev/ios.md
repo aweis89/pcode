@@ -87,6 +87,11 @@ relay that needs more than the bearer token also needs a change to the link and 
   platform parts (hover or tap, menus, sheets) stay in each app. `tests/data/chart_cases.json`
   holds the format's cases, for both apps and the terminal's parser. A `compare` block stays
   code: its pictures are files on the Mac, which the phone cannot read.
+- **Drawings are written once and coloured by each app.** An `svg` block names its colours by
+  role (`{{text}}`, `{{accent}}`; the list is `ThemedDrawing.colorNames`), and the app fills in
+  its own for light or dark. `SVGRenderer` draws them, and the Mac's `.svg` files, with WebKit:
+  AppKit drops arrowheads and UIKit has no SVG. An `svg` block that names no colours is source
+  to read and stays code. `tests/data/drawing_cases.json` holds the format's cases.
 - **Models are named by one rule for both apps,** `app/shared/Names/ModelShorthand.swift`.
 - **What is still arriving doesn't change kind.** While an answer streams, a chart holds its
   place at its final height, and a table's header, a half-written row and a fence's language

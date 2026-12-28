@@ -15,7 +15,7 @@ from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 
-from pcode import chart_block
+from pcode import chart_block, drawing_block
 from pcode.block import RULE
 from pcode.row_marks import row_mark
 from pcode.smooth_scroll import MARK_BLOCK
@@ -89,15 +89,16 @@ class _BlockCodeBlock(CodeBlock):
 
 
 class _Fence(_BlockCodeBlock):
-    """A fenced block; a `chart` one is drawn as its numbers in a table."""
+    """A fenced block; a `chart` one prints as a table, an `svg` one as its words."""
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        chart = chart_block.parse(str(self.text)) if self.lexer_name == "chart" else None
-        if chart is None:
+        block = {"chart": chart_block, "svg": drawing_block}.get(self.lexer_name)
+        figure = block.parse(str(self.text)) if block else None
+        if figure is None:
             yield from super().__rich_console__(console, options)
             return
         yield from row_mark(MARK_BLOCK)
-        yield chart_block.render(chart)
+        yield block.render(figure)
 
 
 class _SolidHorizontalRule(HorizontalRule):

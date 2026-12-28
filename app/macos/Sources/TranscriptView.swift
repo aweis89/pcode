@@ -3287,7 +3287,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// The answer following may have to stop at. A Peek follows past it.
     private func latestAnswer(in scrollView: NSScrollView) -> ScrollFollowing.Answer? {
+        // Without a height yet, every answer would seem to have reached the top.
         guard (scrollView as? TranscriptScrollView)?.pausePolicy != .peek,
+              unobstructedViewportHeight(in: scrollView) > 0,
               let answer = Narration.latestAnswerStart(in: items),
               layoutEngine.entries.indices.contains(answer.index)
         else { return nil }
@@ -3363,6 +3365,39 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard following.mode != .userScrolledUp || following.isHoldingAnswer,
               !following.isLiveScrolling, !textSelection.isDragging, !textSelection.hasSelectedText else { return }
         scrollToBottomAndPin()
+    }
+
+    /// The rows were just drawn from scratch: start reading at the latest answer's first line,
+    /// or at the bottom when all of it fits.
+    func landOnLatestAnswer() {
+        // Stopped at an answer while drawing, before the view had its place.
+        if following.isHoldingAnswer { scrollToBottomAndPin() }
+        revealLatestAnswer()
+    }
+
+    /// The latest answer, when the view follows the bottom with that answer's first line already
+    /// scrolled off: the reader chose to be past it.
+    var answerPassedAtBottom: String? {
+        guard following.followsBottom, let scrollView = enclosingScrollView,
+              let answer = Narration.latestAnswerStart(in: items),
+              layoutEngine.entries.indices.contains(answer.index),
+              scrollView.contentView.bounds.minY > answerTopOriginY(index: answer.index, in: scrollView) + 0.5
+        else { return nil }
+        return answer.messageID
+    }
+
+    /// Back to the bottom if `messageID`, which the reader had passed, is still the latest answer.
+    func returnToBottom(passing messageID: String) {
+        if latestAnswerID == messageID { scrollToBottomAndPin() }
+    }
+
+    /// The view grew (a card fitted to its content) until everything shows: nothing is left to
+    /// stop for, so follow again. The answer can still hold once it outgrows the view.
+    func followAgainIfHeldAnswerFits() {
+        guard following.isHoldingAnswer, let scrollView = enclosingScrollView,
+              layoutEngine.totalHeight <= unobstructedViewportHeight(in: scrollView) + 0.5 else { return }
+        scrollToBottomAndPin()
+        following.holdAgain()
     }
 
     /// Bring the latest answer into view for someone glancing at the transcript (Peek): its
@@ -4434,6 +4469,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             {
                 following.releaseAnswer()
                 places.dropPendingJumps()
+            } else if move.reachedBottom, following.isHoldingAnswer {
+                // A held view grew and AppKit clamped it to the bottom, which follows again.
+                // The answer was not read past, so it can still hold.
+                following.releaseAnswer()
+                following.holdAgain()
             }
             // Only the user's own scrolling: streaming follows the bottom by itself.
             if !move.isUp, following.isNearBottom(dist), NSApp.currentEvent?.type == .scrollWheel {

@@ -177,7 +177,11 @@ final class ActiveAgentsUIState: ObservableObject {
     @Published var finishedExpanded = false
 
     // Save an offset only for readers away from the live tail. Never keep hidden feeds running.
-    final class ReadingPosition { var offset: CGFloat? }
+    final class ReadingPosition {
+        var offset: CGFloat?
+        /// The answer the reader had gone past to follow the bottom.
+        var passedAnswerID: String?
+    }
     private var positions: [String: ReadingPosition] = [:]
 
     func position(for id: String) -> ReadingPosition {

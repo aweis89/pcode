@@ -333,7 +333,7 @@ enum MarkdownImage {
     static func naturalSize(_ file: URL) -> CGSize? {
         switch Kind(file) {
         case .image: return imageSize(file).map { CGSize(width: $0.pixels.width / $0.scale, height: $0.pixels.height / $0.scale) }
-        case .vector: return vector(file)?.size
+        case .vector: return vectorData(file).flatMap(vector)?.size
         case .video: return videoSize(file)
         case .pdf: return document(file)?.page(at: 0).flatMap(pageSize)
         case .audio, .other: return nil
@@ -373,7 +373,15 @@ enum MarkdownImage {
                 kCGImageSourceThumbnailMaxPixelSize: maxPixels,
             ] as CFDictionary)
         case .vector:
-            guard let image = vector(file) else { return nil }
+            guard let data = vectorData(file), let image = vector(data) else { return nil }
+            let scale = CGFloat(maxPixels) / max(image.size.width, image.size.height)
+            let pixels = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            switch SVGRenderer.drawAndWait(data, pixels: pixels) {
+            case .success(let drawn): return drawn
+            case .failure(.tooMuch): return nil
+            case .failure(.unreadable): break
+            }
+            // AppKit forgives more. Without its arrowheads, but there.
             return draw(image.size, maxPixels: maxPixels) { image.draw(in: CGRect(origin: .zero, size: image.size)) }
         case .video:
             return frame(of: file, at: .zero, maxPixels: maxPixels)
@@ -463,10 +471,12 @@ enum MarkdownImage {
         data(file, limit: limit, maxBytes: maxImageBytes).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
     }
 
-    /// An SVG, which AppKit draws itself: it runs no scripts and loads nothing the file names.
-    static func vector(_ file: URL) -> NSImage? {
-        guard let data = data(file, limit: .max, maxBytes: 8 * 1024 * 1024), let image = NSImage(data: data),
-              image.size.width > 0, image.size.height > 0 else { return nil }
+    private static func vectorData(_ file: URL) -> Data? { data(file, limit: .max, maxBytes: 8 * 1024 * 1024) }
+
+    /// An SVG as AppKit reads it, which is quick and says how large it is. AppKit leaves out
+    /// arrowheads, so `SVGRenderer` draws the picture. Neither runs scripts or loads anything.
+    private static func vector(_ data: Data) -> NSImage? {
+        guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
         return image
     }
 
