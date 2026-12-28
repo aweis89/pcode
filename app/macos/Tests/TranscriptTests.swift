@@ -1191,11 +1191,27 @@ struct TranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         // Tables that fit the prose measure stay on it, wrapping their cells if need be;
-        // one that cannot takes the whole wide measure, never a width in between.
+        // crowded tables grow up to their unwrapped natural width, clamped to the wide measure.
         #expect(doc.rowSpan(at: 0).width == column.proseWidth)
         #expect(doc.rowSpan(at: 1).width == column.proseWidth)
         #expect(doc.rowSpan(at: 2).width == column.wideWidth)
         #expect(Set((0..<4).map { doc.rowSpan(at: $0).x }).count == 1)
+
+        // A medium-wide table that overflows prose but fits unwrapped inside `wideWidth`
+        // hugs its natural width instead of stretching all the way to `wideWidth`.
+        let mediumTable = MarkdownTable(
+            headers: ["Surface", "Width", "Align", "Overflow", "Notes"].map(cell),
+            alignments: Array(repeating: .natural, count: 5),
+            rows: [["Medium table", "Natural", "Left", "Clamped", "Fits cleanly"].map(cell)])
+        let mediumMetrics = try #require(TableBlockView.metrics(
+            table: mediumTable, typography: doc.typography, theme: theme))
+        let preferred = TableBlockView.preferredRowWidth(
+            mediumMetrics, prose: column.proseWidth, wide: column.wideWidth)
+        if !mediumMetrics.fits(in: column.proseWidth - TableGridView.leadingInset) {
+            #expect(preferred > column.proseWidth)
+            #expect(preferred < column.wideWidth)
+            #expect(preferred == mediumMetrics.naturalRowWidth)
+        }
 
         // A small table hugs its content; a wrapping one fills its row to the edge.
         let grids = doc.subviews.compactMap { $0 as? TableBlockView }
@@ -3576,6 +3592,12 @@ struct TranscriptTests {
         // Wide is never narrower than prose.
         let inverted = Doc.columnMetrics(forAvailableWidth: 1600, proseMeasure: 700, wideMeasure: 500)
         #expect(inverted.wideWidth == 700)
+        #expect(inverted.figureWidth == min(1600 - pad * 2, Doc.maxFigureWidth))
+
+        // Centered visual breakouts align symmetrically on prose and clamp inside padding.
+        #expect(roomy.centeredMinX(forWidth: roomy.proseWidth) == roomy.originX)
+        #expect(roomy.centeredMinX(forWidth: 1200) == 200)
+        #expect(medium.centeredMinX(forWidth: 952) == pad)
     }
 
     @Test @MainActor func readingMeasureScalesWithFontSizeAndStyle() {
@@ -3644,7 +3666,7 @@ struct TranscriptTests {
         let small = TypographySnapshot(style: .sansAndMono, size: 12, weight: .regular, codeFamilyAvailable: false)
         let large = TypographySnapshot(style: .sansAndMono, size: 18, weight: .regular, codeFamilyAvailable: false)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
-        scrollView.frame = CGRect(x: 0, y: 0, width: 1800, height: 900)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 2200, height: 900)
         let doc = scrollView.transcriptDocumentView
         doc.updateAppearance(typography: small, theme: theme)
         scrollView.layoutSubtreeIfNeeded()

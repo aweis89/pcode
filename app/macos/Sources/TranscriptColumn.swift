@@ -3,7 +3,11 @@ import AppKit
 /// The column rows are laid out in.
 extension TranscriptDocumentView {
     /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
-    static let wideCodeColumns: CGFloat = 106
+    static let wideCodeColumns: CGFloat = 128
+    /// Maximum width of a chart card when the window has room to spare.
+    static let maxChartWidth: CGFloat = 1080
+    /// Maximum width of a comparison figure when the window has room to spare.
+    static let maxFigureWidth: CGFloat = 1360
     /// A code card's width beyond its text: insets on both sides plus the line slack.
     static let wideCardChrome: CGFloat = CodeBlockView.textInsetX * 2 + CodeBlockView.lineSlack
     /// English-like sample for average advance (letter frequency and spaces of real prose).
@@ -11,17 +15,24 @@ extension TranscriptDocumentView {
         "When the cache misses, the loader reads the file from disk, parses each record, "
         + "and stores the result so the next request returns quickly."
 
-    /// Horizontal reading column. Rows are `proseWidth` wide and start at `originX`; code
-    /// and diffs grow to fit their content up to `wideWidth`, and a table that cannot fit
-    /// the prose measure takes all of `wideWidth`. A wider top-level row
-    /// shares `originX` unless `minX(forWidth:)` slides it left to stay inside `maxX`;
-    /// indented rows keep `originX + indent` and are capped at `maxX` instead.
+    /// Horizontal reading column. Rows are `proseWidth` wide and start at `originX`; code,
+    /// tables, and diffs grow to fit their content up to `wideWidth`, while figures (charts,
+    /// comparisons) and wide standalone images break out centered up to `figureWidth`. A wider
+    /// top-level code/table/diff row shares `originX` unless `minX(forWidth:)` slides it left
+    /// to stay inside `maxX`; indented rows keep `originX + indent` and are capped at `maxX`.
     struct Column: Equatable {
         let originX: CGFloat
         let proseWidth: CGFloat
         let wideWidth: CGFloat
+        /// Maximum width for comparison figures on roomy displays (never narrower than `wideWidth`).
+        let figureWidth: CGFloat
         /// Right edge rows stay inside: the window less `horizontalPadding`.
         let maxX: CGFloat
+
+        /// Width for a chart card: up to `maxChartWidth` (bounded by `wideWidth`), never narrower than prose.
+        var chartWidth: CGFloat {
+            min(wideWidth, max(proseWidth, TranscriptDocumentView.maxChartWidth))
+        }
 
         /// Width for a row whose content asks for `natural` points.
         func width(fitting natural: CGFloat) -> CGFloat {
@@ -32,6 +43,13 @@ extension TranscriptDocumentView {
         /// past `maxX`, in which case it slides left just enough to fit.
         func minX(forWidth width: CGFloat) -> CGFloat {
             max(TranscriptDocumentView.horizontalPadding, min(originX, maxX - width))
+        }
+
+        /// Left edge of a visual breakout row `width` wide centered on the prose column,
+        /// clamped inside `[horizontalPadding, maxX - width]`.
+        func centeredMinX(forWidth width: CGFloat) -> CGFloat {
+            let centered = floor(originX + (proseWidth - width) * 0.5)
+            return max(TranscriptDocumentView.horizontalPadding, min(centered, maxX - width))
         }
     }
 
@@ -61,13 +79,140 @@ extension TranscriptDocumentView {
     }
 
     /// The prose column is centered, so replies and tool cards sit square under the
-    /// composer; wider rows share its left edge and grow right (see `Column.minX`). Both
-    /// clamp to the window and never start before `horizontalPadding`.
+    /// composer; wider rows share its left edge and grow right (see `Column.minX`), while
+    /// wide figures center over it (see `Column.centeredMinX`). All clamp to the window and
+    /// never start before `horizontalPadding`.
     static func columnMetrics(forAvailableWidth availableWidth: CGFloat, proseMeasure: CGFloat, wideMeasure: CGFloat) -> Column {
         let usable = max(1, availableWidth - horizontalPadding * 2)
         let prose = min(usable, proseMeasure)
         let wide = min(usable, max(prose, wideMeasure))
+        let figure = min(usable, max(wide, maxFigureWidth))
         let originX = max(horizontalPadding, floor((availableWidth - prose) * 0.5))
-        return Column(originX: originX, proseWidth: prose, wideWidth: wide, maxX: horizontalPadding + usable)
+        return Column(originX: originX, proseWidth: prose, wideWidth: wide, figureWidth: figure, maxX: horizontalPadding + usable)
+    }
+
+    func columnMetrics(forAvailableWidth availableWidth: CGFloat) -> Column {
+        Self.columnMetrics(forAvailableWidth: availableWidth, typography: typography)
+    }
+
+    /// A top-level prompt drawn as an edge-to-edge band (its text still sits in the column).
+    func isFullBleedBand(_ item: TranscriptItem) -> Bool {
+        item.kind == .prompt && promptStyle == .band && item.depth == 0 && item.eventCard == nil
+    }
+
+    /// Document-space x and width of `item`'s row view. Mounting, selection and
+    /// accessibility frames all go through here so they agree.
+    func rowHorizontalSpan(
+        for item: TranscriptItem,
+        column: Column,
+        availableWidth: CGFloat
+    ) -> (x: CGFloat, width: CGFloat) {
+        if isFullBleedBand(item) { return (0, availableWidth) }
+        let span = columnSpan(for: item, column: column)
+        // Collapsible rows start a little left of the column, so their highlight has room
+        // around a chevron that sits on the prose's left edge (`ToolRowHeader`).
+        guard Self.hangsLeft(item) else { return span }
+        let hang = min(ToolRowHeader.hang, max(0, span.x))
+        return (span.x - hang, span.width + hang)
+    }
+
+    /// Rows whose view starts `ToolRowHeader.hang` points left of the column.
+    static func hangsLeft(_ item: TranscriptItem) -> Bool {
+        switch item.kind {
+        case .tool, .toolGroup, .diff, .narration: return true
+        default: return false
+        }
+    }
+
+    /// `rowHorizontalSpan` for the row at `index` at the current width, as `mountViews` places it.
+    func rowSpan(at index: Int) -> (x: CGFloat, width: CGFloat) {
+        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+        return rowHorizontalSpan(
+            for: items[index],
+            column: columnMetrics(forAvailableWidth: availableWidth),
+            availableWidth: availableWidth)
+    }
+
+    private func columnSpan(for item: TranscriptItem, column: Column) -> (x: CGFloat, width: CGFloat) {
+        let isLiveWork = indexOfItem(id: item.id).map { $0 >= liveWorkStart } ?? false
+        let indent = item.leadingIndent(typography: typography) + (isLiveWork ? TranscriptItem.depthIndent : 0)
+        if let figure = item.figure, item.usesWideMeasure, indent == 0 {
+            let width = figureRowWidth(for: figure, itemID: item.id, column: column)
+            return (column.centeredMinX(forWidth: width), width)
+        }
+        if case .prose(let markdown, let refDefs, _, _, let mdIndent, let quoteCopyText) = item.payload,
+           indent == 0, mdIndent == .none, quoteCopyText == nil, markdown.contains("![")
+        {
+            let attr = cachedProseAttributedString(
+                for: item.id, markdown: markdown, referenceDefinitions: refDefs, indent: .none)
+            let files = MarkdownImage.files(in: attr, directory: pathLinkBaseDirectories.first)
+            let previews = imagePreviews(files, row: item.id)
+            if MarkdownImage.replacesText(attr, with: previews) {
+                let insetX = ProseRowView.textInsetX * 2
+                let maxImageWidth = max(1, column.wideWidth - insetX)
+                let needed = previews.map { $0.size(fitting: maxImageWidth).width }.max() ?? 0
+                let width = min(column.wideWidth, max(column.proseWidth, ceil(needed + insetX)))
+                return (column.centeredMinX(forWidth: width), width)
+            }
+        }
+        guard item.usesWideMeasure else {
+            return (column.originX + indent, max(1, column.proseWidth - indent))
+        }
+        let width = column.width(fitting: naturalWidth(for: item) + indent)
+        if indent > 0 || draftedCodeIDs.contains(item.id) {
+            // Nested rows (lists, quotes, sub-agents) keep the column's edge, so their
+            // indent and quote bars line up with the prose around them; they scroll instead.
+            // So does code seen being written, which a longer line would slide sideways.
+            return (column.originX + indent, max(1, min(width, column.maxX - column.originX) - indent))
+        }
+        return (column.minX(forWidth: width), width)
+    }
+
+    /// Preferred width for a top-level `chart` or `compare` figure: charts take `chartWidth`,
+    /// while comparisons hug their fitted pictures between `proseWidth` and `figureWidth`.
+    private func figureRowWidth(for figure: TranscriptFigure, itemID: String, column: Column) -> CGFloat {
+        switch figure {
+        case .chart:
+            return column.chartWidth
+        case .comparison:
+            let sizes = imagePreviews.sizes(in: figure, row: itemID)
+            let layout = imagePreviews.layout(of: figure, row: itemID, width: column.figureWidth, isDrawn: false)
+            let fitted = ComparisonView.fitted(sizes, width: column.figureWidth, layout: layout).width
+            return min(column.figureWidth, max(column.proseWidth, fitted))
+        }
+    }
+
+    /// Draw quote bars beside a code card split out of a blockquote, aligned with the prose
+    /// rows' bars (at the column edge) and bridging the gaps to neighbouring quoted rows.
+    func updateQuoteBars(_ view: CodeBlockView, at index: Int, frame: CGRect, column: Column) {
+        let quoteDepth = items[index].codeBlockMarkdownIndent?.quoteDepth ?? 0
+        guard quoteDepth > 0 else {
+            view.setQuoteBars(depth: 0, columnOffset: 0, extendAbove: 0, extendBelow: 0)
+            return
+        }
+        let entries = layoutEngine.entries
+        func isQuoted(_ i: Int) -> Bool {
+            guard items.indices.contains(i), entries.indices.contains(i) else { return false }
+            switch items[i].payload {
+            case .prose(_, _, _, _, let indent, _): return indent.quoteDepth > 0
+            case .codeBlock(_, _, _, _, _, let indent): return indent.quoteDepth > 0
+            default: return false
+            }
+        }
+        // Reach across the row gap and the prose row's text inset to its bars.
+        let rowInset = ProseRowView.textInsetY
+        let gapAbove = isQuoted(index - 1)
+            ? max(0, frame.minY - (entries[index - 1].yOffset + entries[index - 1].height)) + rowInset : 0
+        let gapBelow = isQuoted(index + 1)
+            ? max(0, entries[index + 1].yOffset - frame.maxY) + rowInset : 0
+        // Prose rows draw their bars from their text view's edge, inset inside the row.
+        let columnEdge = column.originX + CGFloat(items[index].depth) * TranscriptItem.depthIndent
+            + ProseRowView.textInsetX
+        view.setQuoteBars(
+            depth: quoteDepth,
+            calloutColor: items[index].codeBlockMarkdownIndent?.callout?.color(in: theme),
+            columnOffset: frame.minX - columnEdge,
+            extendAbove: gapAbove,
+            extendBelow: gapBelow)
     }
 }

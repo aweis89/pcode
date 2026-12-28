@@ -18,6 +18,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     private(set) var clips: ClipComparisonView?
     private(set) var layoutControl: ComparisonLayoutControl?
     private var shown: (figure: TranscriptFigure, theme: TranscriptTheme)?
+    private var controlOriginX: CGFloat = 0
 
     private static let padding = CGSize(width: 16, height: 14)
 
@@ -65,6 +66,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     func configure(
         figure: TranscriptFigure, sourceLength: Int, sizes: [CGSize?], width: CGFloat, theme: TranscriptTheme,
         draws: Bool, ask: ((ComposerQuote) -> Void)?, layout: ComparisonLayout = .slider, isChosen: Bool = false,
+        controlOriginX: CGFloat = 0,
         choose: @escaping (ComparisonLayout) -> Void = { _ in }
     ) -> CGFloat {
         selectableTextLength = sourceLength
@@ -72,6 +74,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         guard draws else { return height }
         let changed = shown.map { $0.figure != figure || $0.theme != theme } ?? true
         shown = (figure, theme)
+        self.controlOriginX = controlOriginX
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         card.frame = CGRect(x: 0, y: 0, width: width, height: height)
@@ -116,14 +119,24 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             view.frame = CGRect(
                 origin: CGPoint(x: 0, y: Self.top(sizes)),
                 size: ComparisonView.fitted(sizes, width: width, layout: layout))
-            place(control: layout, sizes: sizes, theme: theme, choose: choose)
+            place(control: layout, sizes: sizes, theme: theme, width: width, choose: choose)
         }
         return height
     }
 
+    /// Keep the comparison layout toggle aligned with the prose column's left edge even as
+    /// the row expands or shifts horizontally during a resize.
+    func setControlOriginX(_ originX: CGFloat) {
+        controlOriginX = originX
+        guard let control = layoutControl else { return }
+        let size = control.fittingSize
+        let x = max(0, min(originX, bounds.width - size.width))
+        control.frame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
+    }
+
     private func place(
         control layout: ComparisonLayout, sizes: [CGSize?], theme: TranscriptTheme,
-        choose: @escaping (ComparisonLayout) -> Void
+        width: CGFloat, choose: @escaping (ComparisonLayout) -> Void
     ) {
         guard ComparisonView.canChoose(sizes) else {
             layoutControl?.removeFromSuperview()
@@ -134,7 +147,9 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         if layoutControl == nil { addSubview(control); layoutControl = control }
         control.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         control.show(layout, choose: choose)
-        control.frame = CGRect(origin: .zero, size: control.fittingSize)
+        let size = control.fittingSize
+        let x = max(0, min(controlOriginX, width - size.width))
+        control.frame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
     }
 
     /// What the row offers VoiceOver.
@@ -156,6 +171,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     func resetForTranscriptReuse() {
         drop(chart: true, comparison: true, clips: true)
         shown = nil
+        controlOriginX = 0
         selectableTextLength = 0
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)

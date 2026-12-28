@@ -2677,4 +2677,25 @@ extension TranscriptTests {
         #expect(doc.mountedRowCount == 0)
         #expect(doc.reusePoolCount == TranscriptDocumentView.reusePoolLimitPerKind)
     }
+
+    @Test @MainActor func wideFigureResizeKeepsProseBelowStableWhenHeightUnchanged() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        scrollView.frame = CGRect(x: 0, y: 0, width: 2280, height: 900)
+        scrollView.layoutSubtreeIfNeeded()
+        let chart = "bar | Latency | ms\nstage, before, after\nrender, 22, 11\nlayout, 18, 9"
+        doc.setItems([
+            TranscriptItem(id: "chart", payload: .codeBlock(
+                language: "chart", code: chart, fullCopyCode: chart, showHeader: true, groupID: nil)),
+            Self.prose("answer", String(repeating: "Answer text that stays steady across resizes. ", count: 8)),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+        let initialY = try #require(Self.screenY("answer", doc, scrollView))
+        // Shrinking a wide window within roomy bounds keeps prose and chart heights identical.
+        for width: CGFloat in [2000, 1800, 1600, 2280] {
+            scrollView.frame.size.width = width
+            scrollView.layoutSubtreeIfNeeded()
+            let currentY = try #require(Self.screenY("answer", doc, scrollView))
+            #expect(abs(currentY - initialY) < 0.5)
+        }
+    }
 }
