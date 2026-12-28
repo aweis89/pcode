@@ -101,7 +101,7 @@ For a quick second opinion in the middle of a conversation, use a [side thread](
 
 ## Work side by side
 
-Sessions is the whole app until you add more. Click **Add Extension** at the top of the sidebar (or open **Settings > Extensions**) and turn on the pages you want:
+Sessions is the whole app until you add more. Click the puzzle piece (**Add Extension**) at the top of the sidebar (or open **Settings > Extensions**) and turn on the pages you want:
 
 - **[Board](board.md):** a Kanban board for each project, with a Backlog section in the sidebar.
 - **Terminal:** shell tabs with their own page.

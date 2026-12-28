@@ -21,8 +21,15 @@ struct SidebarView: View {
     let onEditProjectSettings: (ProjectGroup) -> Void
 
     private var sidebarHeader: some View {
-        VStack(spacing: 8) {
-            ExtensionStrip(workspace: workspace, spaces: workspace.tabs(order: surfaceOrder))
+        let tabs = workspace.tabs(order: surfaceOrder)
+        return VStack(spacing: 6) {
+            if tabs.count > 1 {
+                SpaceSwitcher(workspace: workspace, spaces: tabs, compact: false)
+            }
+            HStack(spacing: 6) {
+                newConversationButton
+                searchButton
+            }
             HStack(spacing: 2) {
                 if showsConductor {
                     conductorButton
@@ -37,8 +44,7 @@ struct SidebarView: View {
                     .padding(.leading, SidebarActionRow.horizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                newConversationButton
-                    .padding(.trailing, 8)
+                ExtensionButton(workspace: workspace)
                 SidebarSessionControls(
                     workspace: workspace, list: workspace.sidebarList, resources: workspace.resources,
                     searching: workspace.sessionSearch.isActive)
@@ -82,14 +88,46 @@ struct SidebarView: View {
     }
 
     private var newConversationButton: some View {
-        SidebarIconButton("square.and.pencil", help: newConversationHelp) { workspace.newSession() }
-            .accessibilityLabel(newConversationLabel)
-            .accessibilityHint("Command N")
-            .overlay(alignment: .topTrailing) {
-                QuickBadge(workspace: workspace, command: .quick(.newSession))
-                    .fixedSize()
-                    .offset(x: 3, y: -3)
+        Button { workspace.newSession() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "square.and.pencil")
+                ViewThatFits(in: .horizontal) {
+                    Text("New Conversation").fixedSize()
+                    Text("New").fixedSize()
+                }
             }
+            .font(SidebarActionRow.labelFont)
+            .frame(maxWidth: .infinity, minHeight: SidebarActionRow.height)
+            .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(newConversationHelp)
+        .accessibilityLabel(newConversationLabel)
+        .accessibilityHint("Command N")
+        .overlay(alignment: .topTrailing) {
+            QuickBadge(workspace: workspace, command: .quick(.newSession))
+                .fixedSize()
+                .offset(x: 3, y: -3)
+        }
+    }
+
+    private var searchButton: some View {
+        let searching = workspace.sessionSearch.isActive
+        return Button {
+            if searching { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
+        } label: {
+            Label(searching ? "Close" : "Search", systemImage: searching ? "xmark" : "magnifyingglass")
+                .font(SidebarActionRow.labelFont)
+                .fixedSize()
+                .padding(.horizontal, 8)
+                .frame(height: SidebarActionRow.height)
+                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(searching ? "Close search" : ShortcutAction.findSession.help("Search sessions and open tabs"))
+        .accessibilityLabel(searching ? "Close search" : "Search sessions and open tabs")
     }
 
     /// Names where ⌘N will start the session, so the target is never a guess.
@@ -182,7 +220,7 @@ struct SidebarView: View {
     }
 }
 
-/// Search, filter and view options. The filter and options only change
+/// Filter and view options. The filter and options only change
 /// the session list, so they are off while search covers it.
 private struct SidebarSessionControls: View {
     let workspace: Workspace
@@ -193,10 +231,6 @@ private struct SidebarSessionControls: View {
     let searching: Bool
 
     var body: some View {
-        SidebarIconButton("magnifyingglass", help: searching ? "Close search" : ShortcutAction.findSession.help("Search sessions and open tabs"),
-                               active: searching) {
-            if searching { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
-        }
         SidebarFilterControl(
             projects: list.projectGroups,
             filter: list.activeProjectFilter,

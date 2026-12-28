@@ -1,6 +1,6 @@
 # Task Board
 
-The board is an extension that is off until you add it: click **Add Extension** at the top of the sidebar, or open **Settings > Extensions**, and turn on **Board**.
+The board is an extension that is off until you add it: click the puzzle piece (**Add Extension**) at the top of the sidebar, or open **Settings > Extensions**, and turn on **Board**.
 
 The Task Board (`⌥⌘B`) is a Kanban board for each project that also acts as a second view of every session running in that project. Agents file side discoveries straight into **Backlog** tagged with the session that spotted them, and any backlog card launches into its own [git worktree](../workspace.md#one-git-worktree-per-session) session with one click, or in batches from a single prompt.
 

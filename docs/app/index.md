@@ -55,7 +55,7 @@ attaches the window to it.
 
 - **[Spaces and windows](sessions.md#spaces-and-windows):** group projects and
   tabs into Spaces like Work and Personal. Switch Spaces at the bottom of the
-  sidebar or open them in separate windows. At the top, **Add Extension**
+  sidebar or open them in separate windows. At the top, the puzzle piece (**Add Extension**)
   puts Board or Terminal beside Sessions (then `⌃⌘1`, `⌃⌘3`, `⌃⌘4`).
 - **Sidebar (`⌥⌘S`):** projects, status-grouped sessions, Unread filter
   (`⌃⌘U`), session search (`⇧⌘O`), and floating **Peek** cards. See

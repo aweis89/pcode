@@ -115,40 +115,16 @@ struct ExtensionRow: View {
     }
 }
 
-/// The top of the sidebar: Sessions, the extensions the user added and any page that happens
-/// to be open, then a button to add more. With nothing to switch between, only the button.
-struct ExtensionStrip: View {
+/// Stable popover anchor even when adding the first extension reveals the page switcher.
+struct ExtensionButton: View {
     let workspace: Workspace
-    let spaces: [WorkspaceSurface]
     @State private var choosing = false
 
     var body: some View {
-        HStack(spacing: DestinationLayout.sidebarSegmentGap) {
-            if spaces.count > 1 {
-                SpaceSwitcher(workspace: workspace, spaces: spaces, compact: false)
-                Button { choosing.toggle() } label: {
-                    Image(systemName: "plus")
-                        .font(SidebarHeaderIcon.font)
-                        .foregroundStyle(.secondary)
-                        .sidebarHeaderIconFrame()
-                }
-                .buttonStyle(.plain)
-                .help("Add or remove extensions")
-                .accessibilityLabel("Add Extension")
-            } else {
-                Button { choosing.toggle() } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "plus").font(SidebarActionRow.iconFont)
-                            .frame(width: SidebarActionRow.iconWidth)
-                        Text("Add Extension").font(SidebarActionRow.labelFont).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .foregroundStyle(.secondary)
-                }
-                .buttonStyle(SidebarActionRowStyle(active: false))
-            }
+        SidebarIconButton("puzzlepiece.extension", help: "Add or remove extensions", active: choosing) {
+            choosing.toggle()
         }
-        // On the container: adding the first extension swaps the button that opened this.
+        .accessibilityLabel("Add Extension")
         .popover(isPresented: $choosing, arrowEdge: .trailing) {
             ExtensionPicker { choosing = false }
         }
