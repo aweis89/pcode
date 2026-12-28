@@ -113,8 +113,10 @@ import Testing
             view.layer?.mask = mask
         }
         let pixels = try snapshot([view])
-        #expect(pixels(20, 2) == [0, 0, 255])
-        #expect(pixels(80, 2) == (masked ? [0, 0, 0] : [0, 0, 255]))
+        for y in [2, 57] {
+            #expect(pixels(20, y) == [0, 0, 255])
+            #expect(pixels(80, y) == (masked ? [0, 0, 0] : [0, 0, 255]))
+        }
     }
 
     /// The text of a field is in a subview: drawing the field too doubled it, upside down.
