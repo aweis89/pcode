@@ -25,10 +25,15 @@ enum PathLink {
     /// A marker for a link written with a bare path. Being in a link says it is a path, so unlike
     /// one in the text it may have spaces.
     static func markerURL(forLinkTo destination: String) -> URL? {
-        guard let path = destination.removingPercentEncoding, !path.contains("\0") else { return nil }
-        if let marker = markerURL(forPathText: path) { return marker }
+        guard let whole = destination.removingPercentEncoding, !whole.contains("\0") else { return nil }
+        if let marker = markerURL(forPathText: whole) { return marker }
+        // Without `#results`, a place in the file. A `#` in its name is written `%23`.
+        let file = destination.prefix { $0 != "#" }
+        guard let written = String(file).removingPercentEncoding else { return nil }
+        if let marker = markerURL(forPathText: written) { return marker }
+        let (path, startLine, endLine) = splitLines(from: written)
         guard path.hasPrefix("/") || path.hasPrefix("~/"), !path.hasPrefix("//") else { return nil }
-        return markerURL(path: path, startLine: nil, endLine: nil)
+        return markerURL(path: path, startLine: startLine, endLine: endLine)
     }
 
     static func markerURL(path: String, startLine: Int?, endLine: Int?) -> URL? {
@@ -65,18 +70,9 @@ enum PathLink {
     private static let extensionRegex = try! NSRegularExpression(
         pattern: #"\.[A-Za-z0-9]{0,9}[A-Za-z][A-Za-z0-9]{0,9}$"#)
 
-    /// Parses `text` (one inline-code span or one whitespace-free word) as a path with an
-    /// optional `:line`, `:line:col`, `:start-end` or `#Lstart-Lend` suffix. A path must contain
-    /// a `/` or end in a file extension; whether it exists is decided later, at hover time.
-    static func candidate(in text: String) -> Candidate? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 512,
-              !trimmed.contains(where: \.isWhitespace),
-              !trimmed.contains("://")
-        else { return nil }
-
-        // pcode's own `@path` references (⌘L) name the path after the `@`.
-        var path = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
+    /// The path in `text`, and the lines its suffix names.
+    private static func splitLines(from text: String) -> (path: String, startLine: Int?, endLine: Int?) {
+        var path = text
         var startLine: Int?
         var endLine: Int?
         let ns = path as NSString
@@ -97,6 +93,22 @@ enum PathLink {
                 endLine = nil
             }
         }
+        return (path, startLine, endLine)
+    }
+
+    /// Parses `text` (one inline-code span or one whitespace-free word) as a path with an
+    /// optional `:line`, `:line:col`, `:start-end` or `#Lstart-Lend` suffix. A path must contain
+    /// a `/` or end in a file extension; whether it exists is decided later, at hover time.
+    static func candidate(in text: String) -> Candidate? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 512,
+              !trimmed.contains(where: \.isWhitespace),
+              !trimmed.contains("://")
+        else { return nil }
+
+        // pcode's own `@path` references (⌘L) name the path after the `@`.
+        let named = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
+        let (path, startLine, endLine) = splitLines(from: named)
 
         let pathNS = path as NSString
         let fullRange = NSRange(location: 0, length: pathNS.length)

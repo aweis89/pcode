@@ -104,6 +104,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     private func decode(maxPixels: Int) {
         let mayMove = kind == .image && image == nil
+        drawnDark = Self.isAppDark
         (kind == .page ? Self.pageDecoder : Self.decoder).async { [weak self, file, isCard] in
             guard self != nil else { return }
             let still = isCard ? nil : MarkdownImage.thumbnail(file, maxPixels: maxPixels)
@@ -230,7 +231,13 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         if isShowing { applyBacking() }
+        // A page has a look of its own for each.
+        if kind == .page, image != nil, drawnDark != Self.isAppDark { decode(maxPixels: 1600) }
     }
+
+    /// What the page's picture was asked for in.
+    private var drawnDark: Bool?
+    private static var isAppDark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
 
     override func layout() {
         super.layout()

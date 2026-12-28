@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Network
 import Testing
 import WebKit
 @testable import Pcode
@@ -61,6 +62,44 @@ import WebKit
         page.close()
     }
 
+    /// The policy lets a page connect ahead of time to any host, whose name can carry text.
+    @Test func aPageCannotConnectAhead() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        var connections = 0
+        listener.newConnectionHandler = { connection in
+            connection.cancel()
+            MainActor.assumeIsolated { connections += 1 }
+        }
+        listener.start(queue: .main)
+        defer { listener.cancel() }
+        for _ in 0..<100 where (listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        let port = try #require(listener.port).rawValue
+        let html = """
+            <link rel=preconnect href="http://127.0.0.1:\(port)/"><script>
+            const link = document.createElement('link');
+            link.rel = 'preconnect';
+            link.href = 'http://127.0.0.1:\(port)/';
+            document.head.append(link);
+            window.ready = 'yes';
+            </script>
+            """
+        // Without the rules it does connect, so this would notice.
+        let open = WKWebView()
+        open.loadHTMLString(html, baseURL: nil)
+        #expect(try await answer("window.ready", from: open) == "yes")
+        for _ in 0..<100 where connections == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(connections > 0)
+        open.stopLoading()
+        try await Task.sleep(for: .milliseconds(500))
+
+        connections = 0
+        let page = WebPageView(Data(html.utf8))
+        #expect(try await answer("window.ready", from: page) == "yes")
+        try await Task.sleep(for: .seconds(1))
+        #expect(connections == 0)
+        page.close()
+    }
+
     @Test func librariesLoadOnlyFromTheirCDNs() {
         for host in WebPage.libraryHosts {
             #expect(WebPage.policy.contains("https://\(host)"))
@@ -87,11 +126,12 @@ import WebKit
         let context = try #require(CGContext(
             data: nil, width: 8, height: 5, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        store.keep(try #require(context.makeImage()), of: file, isDark: true)
-        #expect(store.picture(of: file, isDark: true)?.width == 8)
-        #expect(store.picture(of: file, isDark: false) == nil)
+        let name = try #require(store.name(of: file, isDark: true))
+        store.keep(try #require(context.makeImage()), named: name)
+        #expect(store.picture(named: name)?.width == 8)
+        #expect(store.name(of: file, isDark: false) != name)
         _ = try write("a.html", "another")
-        #expect(store.picture(of: file, isDark: true) == nil)
+        #expect(store.name(of: file, isDark: true) != name)
     }
 
     @Test func aPageHasItsSizeBeforeItIsDrawn() throws {

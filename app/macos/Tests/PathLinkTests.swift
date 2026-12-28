@@ -54,6 +54,8 @@ struct PathLinkTests {
         #expect(link("docs/a.md#L4") == "file:///repo/docs/a.md#L4")
         #expect(link("/tmp/my%20report.html") == "file:///tmp/my%20report.html")
         #expect(link("/tmp/my report.html") == "file:///tmp/my%20report.html")
+        #expect(link("/tmp/a.html#results") == "file:///tmp/a.html")
+        #expect(link("/tmp/my report.html:12") == "file:///tmp/my%20report.html#L12")
         for other in ["#section", "mailto:a@example.com", "//example.com/a.html", "javascript:alert(1)", "https://example.com/a"] {
             #expect(link(other) == nil, "\(other)")
         }

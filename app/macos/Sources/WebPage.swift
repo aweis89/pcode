@@ -9,8 +9,9 @@ enum WebPage {
     /// The window a page is laid out in for its picture, in points.
     static let size = CGSize(width: 1000, height: 625)
 
-    /// Public hosts of libraries, styles and fonts. None gives a page a place to send anything
-    /// its author could read back.
+    /// Public hosts of libraries, styles and fonts, and the one way out left to a page. Some serve
+    /// anyone's packages, and jsDelivr publishes how often each file is fetched, so a hostile page
+    /// could slowly spell something out in what it asks for. Closing that would mean no libraries.
     static let libraryHosts = [
         "cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "cdn.tailwindcss.com",
         "fonts.googleapis.com", "fonts.gstatic.com",
@@ -41,6 +42,34 @@ enum WebPage {
             "form-action 'none'",
         ].joined(separator: "; ")
     }()
+
+    /// The policy again, for what it doesn't cover: `<link rel=preconnect>` and `dns-prefetch`
+    /// reach any host, and a host's name can carry text.
+    private static let rules: String = {
+        let allowed = ["\(scheme)://page/", "about:", "data:", "blob:"] + libraryHosts.map { "https://\($0)/" }
+        let exceptions = allowed.map { start in
+            let filter = "^" + start.replacingOccurrences(of: ".", with: "\\\\.")
+            return #"{"trigger":{"url-filter":"\#(filter)"},"action":{"type":"ignore-previous-rules"}}"#
+        }
+        return "[" + ([#"{"trigger":{"url-filter":".*"},"action":{"type":"block"}}"#] + exceptions).joined(separator: ",") + "]"
+    }()
+
+    @MainActor private static var compiledRules: WKContentRuleList?
+
+    /// Load the page `view` was configured with, once the rules are in place. Without them it
+    /// doesn't load, and `failed` is called.
+    @MainActor fileprivate static func load(in view: WKWebView, failed: @escaping @MainActor () -> Void) {
+        Task { @MainActor [weak view] in
+            if compiledRules == nil {
+                compiledRules = try? await WKContentRuleListStore.default()?.compileContentRuleList(
+                    forIdentifier: "pcode-page", encodedContentRuleList: rules)
+            }
+            guard let view else { return }
+            guard let compiledRules else { return failed() }
+            view.configuration.userContentController.add(compiledRules)
+            view.load(URLRequest(url: address))
+        }
+    }
 
     /// A policy has no say over WebRTC, which can reach any address.
     private static let withoutPeers = """
@@ -91,7 +120,7 @@ enum WebPage {
             // Without a charset of its own a page would be read as Latin-1.
             let type = String(data: page, encoding: .utf8) == nil ? "text/html" : "text/html; charset=utf-8"
             task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [
-                "Content-Type": type, "Content-Security-Policy": policy, "X-DNS-Prefetch-Control": "off",
+                "Content-Type": type, "Content-Security-Policy": policy,
             ])!)
             task.didReceive(page)
             task.didFinish()
@@ -109,13 +138,21 @@ enum WebPage {
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "pcode", isDirectory: true)
             .appendingPathComponent("page-pictures", isDirectory: true))
 
+    /// Pages missing a library, or too slow: what there was of them, so scrolling past doesn't
+    /// spend seconds on each again. Only used on `drawing`.
+    nonisolated(unsafe) private static var unfinished: [String: (picture: CGImage?, at: Date)] = [:]
+    private static let secondsUntilRetry: TimeInterval = 120
+
     /// How the page looks once it has settled: kept from before, or drawn now, one page at a
     /// time. Holds a background thread until then; never call it on the main one.
     static func picture(of file: URL, store: PictureStore = pictures) -> CGImage? {
         guard !Thread.isMainThread else { return nil }
         return drawing.sync {
+            // Named before the file is read: it may be written again while the page draws.
             let isDark = isDark
-            if let kept = store.picture(of: file, isDark: isDark) { return kept }
+            guard let name = store.name(of: file, isDark: isDark) else { return nil }
+            if let kept = store.picture(named: name) { return kept }
+            if let tried = unfinished[name], -tried.at.timeIntervalSinceNow < secondsUntilRetry { return tried.picture }
             guard let page = MarkdownImage.pageData(file) else { return nil }
             let box = Box(), isDone = DispatchSemaphore(value: 0)
             DispatchQueue.main.async {
@@ -126,14 +163,19 @@ enum WebPage {
                 }
             }
             isDone.wait()
-            if box.isFinal, let picture = box.picture { store.keep(picture, of: file, isDark: isDark) }
+            if box.isFinal, let picture = box.picture, store.name(of: file, isDark: isDark) == name {
+                store.keep(picture, named: name)
+            } else {
+                if unfinished.count >= 20 { unfinished.removeAll() }
+                unfinished[name] = (box.picture, Date())
+            }
             return box.picture
         }
     }
 
     /// The picture if there is one already, for places too small to be worth drawing it.
     static func keptPicture(of file: URL) -> CGImage? {
-        Thread.isMainThread ? nil : pictures.picture(of: file, isDark: isDark)
+        Thread.isMainThread ? nil : pictures.name(of: file, isDark: isDark).flatMap(pictures.picture(named:))
     }
 
     /// Off the main thread only.
@@ -154,28 +196,27 @@ enum WebPage {
 
         init(_ folder: URL?) { self.folder = folder }
 
-        private func place(of file: URL, isDark: Bool) -> URL? {
+        /// What the page's picture is kept as, which changes with the file.
+        func name(of file: URL, isDark: Bool) -> String? {
             // Not `resourceValues`, which a URL remembers after the file has changed.
             guard let values = try? FileManager.default.attributesOfItem(atPath: file.path),
                   let changed = values[.modificationDate] as? Date, let size = values[.size] as? Int else { return nil }
             let key = "1|\(file.path)|\(changed.timeIntervalSince1970)|\(size)|\(isDark)"
-            let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-            return folder?.appendingPathComponent("\(name).png")
+            return SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".png"
         }
 
-        func picture(of file: URL, isDark: Bool) -> CGImage? {
-            guard let place = place(of: file, isDark: isDark),
+        func picture(named name: String) -> CGImage? {
+            guard let place = folder?.appendingPathComponent(name),
                   let source = CGImageSourceCreateWithURL(place as CFURL, nil) else { return nil }
             return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         }
 
-        func keep(_ picture: CGImage, of file: URL, isDark: Bool) {
-            guard let folder, let place = place(of: file, isDark: isDark),
-                  let png = NSBitmapImageRep(cgImage: picture).representation(using: .png, properties: [:])
+        func keep(_ picture: CGImage, named name: String) {
+            guard let folder, let png = NSBitmapImageRep(cgImage: picture).representation(using: .png, properties: [:])
             else { return }
             try? FileManager.default.createDirectory(
                 at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try? png.write(to: place, options: .atomic)
+            try? png.write(to: folder.appendingPathComponent(name), options: .atomic)
             prune(folder)
         }
 
@@ -286,7 +327,7 @@ enum WebPage {
         window.contentView = view
         window.orderFrontRegardless()
         view.navigationDelegate = self
-        view.load(URLRequest(url: WebPage.address))
+        WebPage.load(in: view) { [weak self] in self?.finish(nil, isFinal: false) }
         after(Self.secondsToLoad) { $0.settle() }
         after(Self.secondsAllowed) { $0.finish(nil, isFinal: false) }
     }
@@ -350,6 +391,9 @@ enum WebPage {
 final class WebPageView: WKWebView, WKNavigationDelegate, WKUIDelegate {
     /// The page used too much memory, or its process crashed.
     var onStop: () -> Void = {}
+    /// The reader clicked or typed since the page last asked to open a link. A script can click
+    /// one too, and WebKit reports that the same way.
+    private var hasInput = false
     /// Dialogs the page may still open, so one that never stops asking can't trap the reader.
     private var dialogsLeft = 20
 
@@ -358,7 +402,7 @@ final class WebPageView: WKWebView, WKNavigationDelegate, WKUIDelegate {
         navigationDelegate = self
         uiDelegate = self
         allowsMagnification = true
-        load(URLRequest(url: WebPage.address))
+        WebPage.load(in: self) { [weak self] in self?.onStop() }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -370,6 +414,16 @@ final class WebPageView: WKWebView, WKNavigationDelegate, WKUIDelegate {
         stopLoading()
         navigationDelegate = nil
         uiDelegate = nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        hasInput = true
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        hasInput = true
+        super.keyDown(with: event)
     }
 
     // MARK: Leaving the page
@@ -394,7 +448,8 @@ final class WebPageView: WKWebView, WKNavigationDelegate, WKUIDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onStop() }
 
     private func offer(_ url: URL?) {
-        guard let url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
+        guard hasInput, let url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
+        hasInput = false
         let alert = NSAlert()
         alert.messageText = "Open \(host) in your browser?"
         let address = url.absoluteString

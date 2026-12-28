@@ -159,7 +159,7 @@ The iPhone app draws charts, diagrams and callouts too. Tap a bar or a point for
 
 Ask for something you can use, such as a report you can filter or a clickable prototype, and the agent can make a web page for it. The answer shows how the page looks; click it and the working page opens in the large view.
 
-- A page can load libraries, styles and fonts from jsDelivr, unpkg, cdnjs, Tailwind and Google Fonts. It can't reach any other site, servers on your Mac or your other files, and it keeps nothing once closed. A link in it asks before opening in your browser.
+- A page can load libraries, styles and fonts from jsDelivr, unpkg, cdnjs, Tailwind and Google Fonts. It can't reach any other site, servers on your Mac or your other files, and it keeps nothing once closed. Those hosts do see which files it asks for, so treat a page from someone you don't trust like any other download. A link in it asks before opening in your browser.
 - **Open in Browser**, at the top of the large view, opens it without those limits. Use it for a page that has to download a file or load data.
 - **View Source** shows its HTML in the side panel. From there, the globe button goes back to the page.
 
