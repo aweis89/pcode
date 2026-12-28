@@ -182,7 +182,10 @@ import Testing
         ], pinToBottom: true)
         let row = try #require(doc.mountedRow(forItemID: "p") as? PromptRowView)
         let shown = try #require(row.textView.textContentStorage.attributedString?.string)
-        #expect(shown.hasPrefix("a.py:10 why?") && shown.hasSuffix("see @a.py:L1"))
+        #expect(shown == "a.py:10 why? \(id)")
+        let quoted = try #require(row.quoteStack.quoteViews.first?.bodyView.textContentStorage.attributedString?.string)
+        #expect(quoted == "see @a.py:L1")
+        #expect(row.quoteStack.frame.maxY < row.textView.frame.minY)
 
         let card = try #require(row.lineCards.cards.first)
         #expect(row.lineCards.cards.count == 1)

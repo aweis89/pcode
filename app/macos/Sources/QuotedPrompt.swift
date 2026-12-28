@@ -260,6 +260,7 @@ final class PromptQuoteView: NSView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func togglePressed() {
+        toggleButton.resetHover()
         onToggle?()
     }
 
@@ -271,6 +272,7 @@ final class PromptQuoteView: NSView {
         isClamped = false
         firstLineMaxX = 0
         bodyView.layer?.mask = nil
+        bodyView.markedTerms = nil
         toggleButton.resetHover()
         toggleButton.isHidden = true
     }
@@ -304,8 +306,8 @@ final class PromptQuoteView: NSView {
         // NSTextFieldCell draws with a 2pt horizontal inset on each side; compensate on the
         // leading edge so the origin tag aligns flush with the quote body and toggle below.
         let labelNatural = ceil(labelField.fittingSize.width)
+        let labelDisplayWidth = max(0, labelNatural - 2)
         labelField.frame = CGRect(x: indent - 2, y: 0, width: bodyWidth + 2, height: labelHeight)
-        firstLineMaxX = min(width, indent + max(0, labelNatural - 2))
 
         let bodyAttr = NSAttributedString(string: quote.text, attributes: TranscriptMarkdown.quotedAttributes(
             font: typography.proseNSFont(scale: QuotedPrompt.bodyScale, weight: baseWeight),
@@ -315,6 +317,10 @@ final class PromptQuoteView: NSView {
         let (lines, hasMoreLines) = bodyView.lineFrames(limit: QuotedPrompt.maxCollapsedLines)
         isExpandable = hasMoreLines
         isClamped = hasMoreLines && !expanded
+        let firstBodyLineMaxX = ceil(lines.first?.maxX ?? 0)
+        // Cover both the origin tag and the top line of the quote body so `.bar`/`.band` resting
+        // action buttons never sit on top of either.
+        firstLineMaxX = min(width, indent + max(labelDisplayWidth, firstBodyLineMaxX))
 
         let visibleBodyHeight = isClamped ? ceil(lines.last?.maxY ?? fullBodyHeight) : ceil(fullBodyHeight)
         let bodyY = labelHeight + Self.labelToBodyGap
@@ -346,6 +352,7 @@ final class PromptQuoteView: NSView {
             toggleButton.isHidden = false
             totalHeight = toggleButton.frame.maxY
         } else {
+            toggleButton.resetHover()
             toggleButton.isHidden = true
             toggleButton.frame = .zero
         }
@@ -356,7 +363,7 @@ final class PromptQuoteView: NSView {
         CATransaction.commit()
 
         applyColors()
-        let naturalWidth = min(width, indent + max(labelNatural, bodyNatural, toggleNatural) + 2)
+        let naturalWidth = min(width, indent + max(labelDisplayWidth, bodyNatural, toggleNatural) + 2)
         return CGSize(width: naturalWidth, height: totalHeight)
     }
 
@@ -375,14 +382,15 @@ final class PromptQuoteView: NSView {
         let solidAbove = CALayer()
         solidAbove.backgroundColor = NSColor.black.cgColor
         solidAbove.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, lastLine.minY))
+        let lastLineHeight = max(0, bounds.height - lastLine.minY)
         let solidLine = CALayer()
         solidLine.backgroundColor = NSColor.black.cgColor
-        solidLine.frame = CGRect(x: 0, y: lastLine.minY, width: fadeStart, height: bounds.height - lastLine.minY)
+        solidLine.frame = CGRect(x: 0, y: lastLine.minY, width: fadeStart, height: lastLineHeight)
         let fade = CAGradientLayer()
         fade.colors = [NSColor.black.cgColor, NSColor.black.withAlphaComponent(0).cgColor]
         fade.startPoint = CGPoint(x: 0, y: 0.5)
         fade.endPoint = CGPoint(x: 1, y: 0.5)
-        fade.frame = CGRect(x: fadeStart, y: lastLine.minY, width: fadeEnd - fadeStart, height: bounds.height - lastLine.minY)
+        fade.frame = CGRect(x: fadeStart, y: lastLine.minY, width: max(0, fadeEnd - fadeStart), height: lastLineHeight)
         mask.addSublayer(solidAbove)
         mask.addSublayer(solidLine)
         mask.addSublayer(fade)
@@ -405,9 +413,10 @@ final class PromptQuoteView: NSView {
         }
     }
 
-    var accessibilityAction: (name: String, perform: () -> Void)? {
+    func accessibilityAction(index: Int, total: Int) -> (name: String, perform: () -> Void)? {
         guard isExpandable, let onToggle else { return nil }
-        return (lastIsExpanded ? "Collapse quote" : "Show full quote", onToggle)
+        let suffix = total > 1 ? " \(index + 1)" : ""
+        return ((lastIsExpanded ? "Collapse quote" : "Show full quote") + suffix, onToggle)
     }
 }
 
@@ -417,15 +426,26 @@ final class PromptQuoteStack: NSView {
     static let textGap: CGFloat = 10
 
     private(set) var quoteViews: [PromptQuoteView] = []
+    private var visibleCount = 0
     override var isFlipped: Bool { true }
 
     var firstLineMaxX: CGFloat { quoteViews.first?.firstLineMaxX ?? 0 }
 
     var namedActions: [(name: String, perform: () -> Void)] {
-        quoteViews.compactMap(\.accessibilityAction)
+        let active = quoteViews.prefix(visibleCount)
+        return active.enumerated().compactMap { index, view in
+            view.accessibilityAction(index: index, total: visibleCount)
+        }
+    }
+
+    func setMarkedTerms(_ terms: SearchTerms?) {
+        for view in quoteViews.prefix(visibleCount) {
+            view.bodyView.markedTerms = terms
+        }
     }
 
     func resetForReuse() {
+        visibleCount = 0
         for view in quoteViews {
             view.resetForReuse()
             view.isHidden = true
@@ -452,6 +472,7 @@ final class PromptQuoteStack: NSView {
             return .zero
         }
         isHidden = false
+        visibleCount = quotes.count
         while quoteViews.count < quotes.count {
             let view = PromptQuoteView(frame: .zero)
             addSubview(view)

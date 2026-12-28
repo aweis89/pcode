@@ -94,7 +94,9 @@ struct TranscriptHeightEstimator {
                 return card.isReportLine ? ToolRowHeader.height : 32
             }
             let lines: Int
-            if item.promptSource.isEmpty, let split = QuotedPrompt.split(of: text) {
+            if item.eventCard == nil, !TranscriptItem.usesMarkdown(forSource: item.promptSource),
+               let split = QuotedPrompt.split(of: text)
+            {
                 let typedLines = split.text.isEmpty ? 0 : max(
                     1, min(28, max(Self.utf8LineCount(of: split.text, cap: 28), split.text.utf8.count / 68 + 1)))
                 let quoteLines = split.quotes.reduce(0) { sum, quote in

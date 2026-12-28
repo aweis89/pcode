@@ -118,6 +118,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     private var isRelay = false
     private var lastStyle: PromptStyle = .defaultStyle
     private var lastBandSize: CGSize = .zero
+    private var lastHeaderLabelNaturalWidth: CGFloat = 0
     private var promptPayload: String = ""
     private var turnActions: TurnRowActions?
     private var siblingActions: PromptSiblingActions?
@@ -150,6 +151,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         promptLabelView.drawsBackground = false
         promptLabelView.isBezeled = false
         promptLabelView.lineBreakMode = .byTruncatingTail
+        promptLabelView.maximumNumberOfLines = 1
+        promptLabelView.usesSingleLineMode = true
+        promptLabelView.cell?.truncatesLastVisibleLine = true
         promptLabelView.isHidden = true
         addSubview(promptLabelView)
 
@@ -249,6 +253,11 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         textView.selectedRange = range
     }
 
+    func setMarkedTerms(_ terms: SearchTerms?) {
+        primaryTextView?.markedTerms = terms
+        quoteStack.setMarkedTerms(terms)
+    }
+
     func setHovered(_ hovered: Bool) {
         guard isRowHovered != hovered else { return }
         isRowHovered = hovered
@@ -270,6 +279,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         siblingActions = nil
         promptLabelView.isHidden = true
         promptLabelView.stringValue = ""
+        lastHeaderLabelNaturalWidth = 0
         quoteStack.resetForReuse()
         imageGrid.show([], row: "", width: 0, ask: nil)
         lineCards.cards.forEach { $0.open = nil }
@@ -343,7 +353,6 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         super.viewDidChangeEffectiveAppearance()
         applyLayerColors()
         applyActionAppearance()
-        quoteStack.applyColors()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -437,6 +446,13 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         self.siblingActions = siblingActions
 
         let quoteBaseWeight = style.bodyWeight(base: typography.weight)
+        func clearHeaderAndQuotes() {
+            promptLabelView.isHidden = true
+            promptLabelView.frame = .zero
+            lastHeaderLabelNaturalWidth = 0
+            quoteStack.resetForReuse()
+            quoteStack.frame = .zero
+        }
         func measureHeaderAndQuotes(maxWidth: CGFloat) -> (labelHeight: CGFloat, quotesSize: CGSize, naturalWidth: CGFloat) {
             var labelHeight: CGFloat = 0
             var labelWidth: CGFloat = 0
@@ -447,10 +463,12 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 promptLabelView.textColor = lastIsSide ? theme.palette.color(.sideThread) : theme.accent
                 promptLabelView.isHidden = false
                 labelHeight = ceil(typography.lineHeight(scale: 0.82))
-                labelWidth = min(maxWidth, ceil(promptLabelView.fittingSize.width))
+                labelWidth = min(maxWidth, max(0, ceil(promptLabelView.fittingSize.width) - 2))
+                lastHeaderLabelNaturalWidth = labelWidth
             } else {
                 promptLabelView.isHidden = true
                 promptLabelView.frame = .zero
+                lastHeaderLabelNaturalWidth = 0
             }
             guard hasQuotes else {
                 quoteStack.resetForReuse()
@@ -471,17 +489,32 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         /// Place the optional `/btw` label and quote stack at `(x, y)` and return the height
         /// consumed before `textView` (including the gap to `textView` when `hasText`).
         func placeHeaderAndQuotes(
-            x: CGFloat, y: CGFloat, width: CGFloat,
+            x: CGFloat, y: CGFloat, width: CGFloat, maxWidth: CGFloat,
             measured: (labelHeight: CGFloat, quotesSize: CGSize, naturalWidth: CGFloat)
         ) -> CGFloat {
             var cursorY = y
             if hasHeaderLabel {
-                promptLabelView.frame = CGRect(x: x, y: cursorY, width: width, height: measured.labelHeight)
+                promptLabelView.frame = CGRect(x: x - 2, y: cursorY, width: width + 2, height: measured.labelHeight)
                 cursorY += measured.labelHeight + 2
             }
             if hasQuotes {
-                quoteStack.frame = CGRect(x: x, y: cursorY, width: width, height: measured.quotesSize.height)
-                cursorY += measured.quotesSize.height
+                // Re-lay out quotes at the hugged width when narrower than `maxWidth` so child
+                // views, RTL alignment, and fade masks never overhang the pill.
+                let placedHeight: CGFloat
+                if width < maxWidth {
+                    placedHeight = quoteStack.configure(
+                        quotes: quotes,
+                        expandedIndices: expandedQuotes,
+                        width: width,
+                        typography: typography,
+                        theme: theme,
+                        baseWeight: quoteBaseWeight,
+                        onToggle: onToggleQuote).height
+                } else {
+                    placedHeight = measured.quotesSize.height
+                }
+                quoteStack.frame = CGRect(x: x, y: cursorY, width: width, height: placedHeight)
+                cursorY += placedHeight
                 if hasText { cursorY += PromptQuoteStack.textGap }
             }
             return cursorY - y
@@ -535,6 +568,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let maxPillWidth = Self.maxPillWidth(rowWidth: width)
             let maxTextWidth = max(1, maxPillWidth - padX * 2)
             let folded = event?.expanded == false
+            if folded { clearHeaderAndQuotes() }
             let quotesMeasured = folded ? (labelHeight: CGFloat(0), quotesSize: CGSize.zero, naturalWidth: CGFloat(0))
                 : measureHeaderAndQuotes(maxWidth: maxTextWidth)
             let naturalWidth = folded || !hasText ? 0 : ceil(attributedText.boundingRect(
@@ -559,7 +593,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             // Line spacing sits above the glyphs, so even padding reads a point low.
             let contentTopY = header + padY - 1
             let aboveTextHeight = folded ? 0
-                : placeHeaderAndQuotes(x: pillX + padX, y: contentTopY, width: bodyWidth, measured: quotesMeasured)
+                : placeHeaderAndQuotes(
+                    x: pillX + padX, y: contentTopY, width: bodyWidth, maxWidth: maxTextWidth, measured: quotesMeasured)
             textView.frame = CGRect(x: pillX + padX, y: contentTopY + aboveTextHeight, width: textWidth, height: textHeight)
             let stackHeight = aboveTextHeight + textHeight
             promptHeight = header + stackHeight + padY * 2
@@ -584,7 +619,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let pillWidth = min(width, bodyWidth + padX * 2)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
-            let aboveTextHeight = placeHeaderAndQuotes(x: padX, y: padY, width: bodyWidth, measured: quotesMeasured)
+            let aboveTextHeight = placeHeaderAndQuotes(
+                x: padX, y: padY, width: bodyWidth, maxWidth: maxTextWidth, measured: quotesMeasured)
             textView.frame = CGRect(x: padX, y: padY + aboveTextHeight, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
@@ -604,7 +640,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let columnX = max(0, bandColumn?.originX ?? 0) + inset
             let textWidth = max(1, min((bandColumn?.width ?? width) - inset * 2, width - columnX))
             let quotesMeasured = measureHeaderAndQuotes(maxWidth: textWidth)
-            let aboveTextHeight = placeHeaderAndQuotes(x: columnX, y: topPad, width: textWidth, measured: quotesMeasured)
+            let aboveTextHeight = placeHeaderAndQuotes(
+                x: columnX, y: topPad, width: textWidth, maxWidth: textWidth, measured: quotesMeasured)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: columnX, y: topPad + aboveTextHeight, width: textWidth, height: textHeight)
@@ -624,8 +661,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             contentMaxX = columnX + textWidth
 
         case .bar where lastIsReportLink:
-            promptLabelView.isHidden = true
-            quoteStack.resetForReuse()
+            clearHeaderAndQuotes()
             let card = event!
             promptHeight = ToolRowHeader.height
             textView.isHidden = true
@@ -662,8 +698,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             eventDisclosure.frame = surfaceRect
             contentMaxX = right
         case .bar where event != nil:
-            promptLabelView.isHidden = true
-            quoteStack.resetForReuse()
+            clearHeaderAndQuotes()
             let card = event!
             let header: CGFloat = 32
             let hasBody = card.expanded && card.source != "event_group"
@@ -705,7 +740,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let textX: CGFloat = min(15, floor(width * 0.25))
             let textWidth = max(1, width - textX - 4)
             let quotesMeasured = measureHeaderAndQuotes(maxWidth: textWidth)
-            let aboveTextHeight = placeHeaderAndQuotes(x: textX, y: topPad, width: textWidth, measured: quotesMeasured)
+            let aboveTextHeight = placeHeaderAndQuotes(
+                x: textX, y: topPad, width: textWidth, maxWidth: textWidth, measured: quotesMeasured)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: textX, y: topPad + aboveTextHeight, width: textWidth, height: textHeight)
@@ -900,7 +936,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         if hasActionBar {
             let isSingleLine = quoteStack.isHidden && promptLabelView.isHidden && textView.frame.height <= 28
             let topLineEndX: CGFloat = !promptLabelView.isHidden
-                ? promptLabelView.frame.maxX
+                ? contentMinX + lastHeaderLabelNaturalWidth
                 : (!quoteStack.isHidden
                     ? quoteStack.frame.minX + quoteStack.firstLineMaxX
                     : textView.frame.minX + textView.firstLineFrame.maxX)
@@ -1111,12 +1147,15 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
 extension TranscriptDocumentView {
     func togglePromptQuote(itemID: String, quoteIndex: Int) {
-        guard indexOfItem(id: itemID) != nil else { return }
+        guard let idx = indexOfItem(id: itemID) else { return }
         let nowExpanded = folding.togglePromptQuote(quoteIndex, in: itemID)
         if nowExpanded { unpinFromBottom() }
         shrinkHolds.readerResized(itemID)
         appliedStates.removeValue(forKey: itemID)
         mountViews(in: pcodeClipViewportRect)
+        if let proxy = accessibilityRowProxies[itemID] {
+            proxy.setAccessibilityCustomActions(rowAccessibilityActions(at: idx))
+        }
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
