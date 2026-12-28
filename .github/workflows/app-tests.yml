@@ -9,7 +9,7 @@ name: app-tests
 #   machine asking (scripts/remote_mac.py).
 on:
   push:
-    branches: [master, "remote-mac/proto-**"]
+    branches: [master]
     paths: ["app/**", "tests/data/**", ".github/workflows/app-tests.yml"]
   pull_request:
     paths: ["app/**", "tests/data/**", ".github/workflows/app-tests.yml"]
@@ -35,8 +35,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # What pcode is developed with. The image's default is older.
-  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+  # What pcode is developed with. The image's default is older. Selected with
+  # xcode-select: DEVELOPER_DIR alone breaks /usr/bin/git, which the tests run.
+  XCODE: /Applications/Xcode_27.3.app
 
 jobs:
   app:
@@ -45,12 +46,15 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
+      - run: sudo xcode-select -s "$XCODE"
       # Its version is part of GhosttyKit's key, so always, not only to build it.
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
           use-cache: false
-      - uses: actions/cache@v5
+      # Caches are only read here and saved at the end, on master: one saved by another
+      # branch would serve that branch alone and push master's out.
+      - uses: actions/cache/restore@v5
         id: kit
         with:
           path: tmp/ghosttykit
@@ -61,7 +65,8 @@ jobs:
           # Xcode ships the Metal compiler apart, and the renderer's shaders need it.
           xcodebuild -downloadComponent MetalToolchain
           brew list gettext >/dev/null 2>&1 || brew install gettext
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
+        id: packages
         with:
           path: ~/Library/Caches/pcode/swift-packages
           key: swift-packages-${{ hashFiles('app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
@@ -70,7 +75,8 @@ jobs:
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       # The build slot: a copy of the sources that keeps its files' dates, and their
       # DerivedData, so Xcode recompiles only what changed since (app/scripts/build.sh).
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
+        id: slot
         with:
           path: ~/Library/Caches/pcode/build-slots
           key: app-slot-27.3-${{ steps.day.outputs.day }}
@@ -83,8 +89,22 @@ jobs:
         env:
           ONLY: ${{ inputs.only }}
         run: app/scripts/build.sh --test -- ${ONLY:+"-only-testing:PcodeTests/$ONLY"}
-      - run: du -sh ~/Library/Caches/pcode/* ~/Library/Caches/pcode/build-slots/*/*; df -h /
-        if: always()
+      # Failing tests leave as good a warm build as passing ones.
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.kit.outputs.cache-hit != 'true' }}
+        with:
+          path: tmp/ghosttykit
+          key: ${{ steps.kit.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' }}
+        with:
+          path: ~/Library/Caches/pcode/swift-packages
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.slot.outputs.cache-hit != 'true' }}
+        with:
+          path: ~/Library/Caches/pcode/build-slots
+          key: ${{ steps.slot.outputs.cache-primary-key }}
 
   ios:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'ios-test'
@@ -92,4 +112,6 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
-      - run: app/scripts/ios.sh test
+      - run: sudo xcode-select -s "$XCODE"
+      - name: Test
+        run: app/scripts/ios.sh test
