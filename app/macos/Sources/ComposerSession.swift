@@ -222,6 +222,8 @@ final class ComposerSession: ObservableObject {
         let perform: () -> Void
     }
     private(set) var toastAction: ToastAction?
+    /// A fork sent off from here with a prompt, until its first turn has ended and been seen.
+    @Published var backgroundFork: BackgroundFork?
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: ComposerDraftMode = .normal

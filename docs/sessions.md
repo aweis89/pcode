@@ -126,7 +126,7 @@ Sessions running in a [background host](#background-sessions) are not copied; `-
 - **Inside a session:** `/fork [PROMPT]` copies the conversation into a new background host and, in git, a new `pcode-<id>` worktree from the current commit (uncommitted changes stay behind). With `PROMPT`, the copy starts immediately while this terminal stays put (`Ctrl+^` switches to it).
 - **Forking mid-turn:** bare `/fork` opens the copy idle just before the active turn with that turn's prompt loaded in the editor so you can edit it, switch models, or resend (keeping steps already taken on a `/tree` branch). `/fork PROMPT` (or `--fork-keep-turn`) keeps the turn from its last settled step so your new prompt can build on it.
 
-Every fork records its origin (`forked from <id>`) and nests under its parent in `/resume` and `/attach`. Its transcript says "Forked from …" where the copied conversation ends, so you can see which messages are only in the fork. In Pcode.app that line links to the original, and after `/fork PROMPT` the original offers an **Open Fork** button. To branch within a single session instead, use [`/tree`](conversation-tree.md).
+Every fork records its origin (`forked from <id>`) and nests under its parent in `/resume` and `/attach`. Its transcript says "Forked from …" where the copied conversation ends, so you can see which messages are only in the fork. In Pcode.app that line links to the original, and after `/fork PROMPT` the original follows the fork above its editor, with an **Open Fork** button (`⌃⌘O`), until the first turn has ended and you have switched to another session (or you dismiss it). To branch within a single session instead, use [`/tree`](conversation-tree.md).
 
 ### Continuing a session from another tool
 

@@ -60,6 +60,7 @@ final class Workspace: ObservableObject {
     /// The sessions shown side by side. `selected` is the focused one.
     @Published var sessionSplit = SessionSplit() {
         didSet {
+            updateForkLinesInView()
             guard oldValue.isSplit || sessionSplit.isSplit else { return }
             settleReadSessionsSoon()
             MainActor.assumeIsolated { fitInspectorsToSplit(from: oldValue) }
@@ -67,7 +68,11 @@ final class Workspace: ObservableObject {
     }
     /// Every running session at once, over the split, while it is open (`RunningGrid`).
     @Published var runningGrid: RunningGrid? {
-        didSet { if runningGrid?.heldPaneIDs != oldValue?.heldPaneIDs { settleReadSessionsSoon() } }
+        didSet {
+            guard runningGrid?.heldPaneIDs != oldValue?.heldPaneIDs else { return }
+            updateForkLinesInView()
+            settleReadSessionsSoon()
+        }
     }
     @MainActor lazy var everyoneMessage = EveryoneMessage()
     @MainActor lazy var failedOffer = FailedSessionsOffer()
@@ -676,7 +681,7 @@ final class Workspace: ObservableObject {
                 noteShown(pane)
                 continue
             }
-            guard !pane.hibernating,
+            guard !pane.hibernating, !isInFollowedFork(pane),
                   Self.shouldHibernate(
                     hiddenFor: now.timeIntervalSince(pane.lastShownAt),
                     after: after,
@@ -2482,11 +2487,11 @@ final class Workspace: ObservableObject {
             }
             if request.switchToFork {
                 select(pane)
+            } else if BackgroundFork.follows(prompt), !prompt.isEmpty,
+                      let composer = forkOrigin(sessionID: target.sourceSessionID)?.composer {
+                followFork(pane, from: composer)
             } else {
-                let what = prompt.isEmpty
-                    ? "Forked in the background."
-                    : "Your prompt is running in a new fork."
-                selectedPane?.composer.showToast(what, action: .init(title: "Open Fork") { [weak self, weak pane] in
+                forkOrigin(sessionID: target.sourceSessionID)?.composer.showToast("Forked in the background.", action: .init(title: "Open Fork") { [weak self, weak pane] in
                     guard let self, let pane, self.panes.contains(where: { $0 === pane }) else { return NSSound.beep() }
                     self.select(pane)
                 })
