@@ -14,7 +14,8 @@ struct DrawingCasesTests {
         struct Expected: Decodable, Sendable {
             let title: String?
             let words: [String]
-            let width, height: CGFloat
+            /// Not given for layout tags, whose size depends on the font.
+            let width, height: CGFloat?
         }
 
         let name, code: String
@@ -40,7 +41,7 @@ struct DrawingCasesTests {
         #expect((drawing == nil) == (block.drawing == nil))
         guard let drawing, let expected = block.drawing else { return }
         #expect(drawing.title == expected.title && drawing.words == expected.words.joined(separator: ". "))
-        #expect(drawing.size == CGSize(width: expected.width, height: expected.height))
+        if let width = expected.width, let height = expected.height { #expect(drawing.size == CGSize(width: width, height: height)) }
         #expect(!drawing.filled(Self.colors).contains("{{"))
         #expect(drawing.filled(Self.colors, isBacked: true).contains("fill=\"#ff0000\"/>"))
     }
@@ -95,6 +96,9 @@ struct DrawingCasesTests {
         #expect(ThemedDrawing(Self.hostile.replacingOccurrences(of: "#g12", with: "#g2")) != nil)
         let filled = Self.hostile.replacingOccurrences(of: "<use href='#g12'/></svg>", with: "<defs><pattern id='p'><use href='#g12'/></pattern></defs></svg>")
         #expect(ThemedDrawing(filled) == nil)
+        // WebKit draws the first of two with one name, whichever of them is the heavy one.
+        let twice = Self.hostile.replacingOccurrences(of: "</svg>", with: (0...12).map { "<g id='g\($0)'/>" }.joined() + "</svg>")
+        #expect(!SVGWeight.isBearable(Data(twice.utf8)))
         // One in a circle draws nothing twice.
         #expect(SVGWeight.isBearable(Data("<svg><g id='a'><use href='#b'/></g><g id='b'><use href='#a'/></g></svg>".utf8)))
         let chain = (1...5000).map { "<g id='c\($0)'><use href='#c\($0 - 1)'/></g>" }.joined()

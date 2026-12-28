@@ -5,7 +5,7 @@ import SwiftUI
 /// A view in a row that takes its own clicks and pointer, rather than the transcript's.
 protocol TranscriptControl: NSView {}
 
-/// A drawn `chart`, `compare` or `svg` block.
+/// A drawn `chart`, `compare`, `svg` or `mermaid` block.
 final class FigureRowView: NSView, TranscriptRowHosting {
     let itemKind: TranscriptItem.Kind = .figure
     /// Nothing here is laid out as text; a selection across the row still copies its source.

@@ -53,7 +53,11 @@ final class SVGWeight: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
         guard let part = open.popLast() else { return }
-        if let id = part.id { parts[id] = part }
+        if let id = part.id {
+            // Which of two with one name is drawn is up to the renderer: count both.
+            let other = parts[id]
+            parts[id] = Part(elements: part.elements + (other?.elements ?? 0), names: part.names + (other?.names ?? []), id: id)
+        }
         switch name {
         case "defs", "symbol": return
         // Drawn through a fill, a stroke or an outline, wherever they are defined.

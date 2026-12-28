@@ -493,6 +493,26 @@ Traps:
   this, so it shows up only after a lock or patch change. Fix it with
   `xcodebuild -downloadComponent MetalToolchain` (about 840 MB, no sudo).
 
+### MermaidKit (our fork of 2.13.0)
+
+Both apps link `MermaidLayout` from [aweis89/MermaidKit](https://github.com/aweis89/MermaidKit)
+(MIT), branch `pcode`, pinned by revision in `app/macos/Deps/Package.swift` and in the iPhone
+project. Move both pins together. It adds to upstream, each with tests:
+
+- `PK`, `FK`, `UK` and comments in `erDiagram`.
+- No trap on a huge `autonumber`.
+- For flowcharts and states, which we no longer draw: `DiagramSpacing.edgesReachMembers`, state
+  descriptions and `StateDiagram.flowchart`. Drop them if they get in the way of an update.
+
+We draw only sequences and schemas; layout tags (`LayoutTags.swift`) do the other kinds better.
+MermaidKit skips lines it doesn't know without a word, so `MermaidGrammar.swift` lists the lines
+it reads in full, and a block with any other stays code: when the fork learns something new, add
+it there too.
+
+To take a new release, rebase `pcode` on its tag and run `swift test` there. If upstream takes
+them all, go back to a plain version pin. Only `MermaidLayout` is linked: we paint its
+`RenderScene` ourselves, so `MermaidRender` and the Linux backend's packages stay out.
+
 ### Context indicator
 
 `src/pcode/model_metadata.py` resolves context limits; `context_usage.py` and
