@@ -1,7 +1,7 @@
 name: ci
 
 # Lint plus the fast suite on Linux, on every push and pull request. macOS runs
-# in macos.yml, where runners are scarce. The real-tmux
+# nightly in macos.yml. The real-tmux
 # regressions (make test-tmux) and the socket-transport rerun stay local:
 # they are most of the wall clock and need a real terminal setup.
 on:

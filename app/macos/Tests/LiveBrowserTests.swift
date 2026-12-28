@@ -283,7 +283,8 @@ import Testing
         overlay.move(to: CGPoint(x: 40, y: 50), pressed: true)
         #expect(overlay.debugState["shown"] as? Bool == true)
         #expect(overlay.debugState["x"] as? CGFloat == 40)
-        #expect((overlay.sublayers?.count ?? 0) > 3)
+        // With Reduce Motion on, as on GitHub's Macs, a press makes no ripple.
+        #expect((overlay.sublayers?.count ?? 0) > 3 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         overlay.hide()
         #expect(overlay.sublayers?.count == 3)  // No ripple plays on over the user's page.
         #expect(overlay.debugState["shown"] as? Bool == false)

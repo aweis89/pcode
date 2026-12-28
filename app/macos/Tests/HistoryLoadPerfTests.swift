@@ -422,15 +422,15 @@ extension TranscriptTests {
     @Test func processArgumentsHandlesLargeArgvBeyond16KiB() throws {
         let largeArg = String(repeating: "x", count: 24_000)
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        proc.arguments = ["5", largeArg]
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", "sleep 5", "--", largeArg]
         try proc.run()
         defer {
             if proc.isRunning { proc.terminate() }
             proc.waitUntilExit()
         }
         let argv = HostProcess.arguments(proc.processIdentifier)
-        #expect(argv.count == 3)
+        #expect(argv.count == 5)
         #expect(argv.last == largeArg)
     }
 

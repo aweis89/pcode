@@ -20,3 +20,7 @@ CLAUDE.local.md
 !/terminal/patches/*.patch
 *.profraw
 app/macos/GhosttyKit
+app/**/xcuserdata/
+app/**/.build/
+app/**/.swiftpm/
+app/**/.DS_Store

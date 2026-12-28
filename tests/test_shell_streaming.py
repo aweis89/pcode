@@ -185,7 +185,8 @@ def test_wait_limit_returns_live_job_and_clears_preview(tmp_path, background):
     runtime = runtime_for(
         tmp_path,
         "import time; print('READY'); time.sleep(60)",
-        timeout=0.5,
+        # Long enough for a busy runner to start Python and print before it is over.
+        timeout=0.5 if background else 3,
         background=background,
     )
 

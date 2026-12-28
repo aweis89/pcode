@@ -55,7 +55,10 @@ Looking (View Only):
   snap    {"window": 1}, {"surface": "a1b2", "crop": true} (just that
           terminal), or {"rect": [x, y, w, h]}; add "retina": true or
           "scale": 2 for sharper. "path" in the reply is an absolute PNG in
-          the app's private temp dir; delete it when done.
+          the app's private temp dir; delete it when done, unless your answer
+          shows it. The app draws it itself, so blur and translucency are
+          missing: look at it before you show it, and use "rect" to frame
+          what matters.
   record  {"seconds": 2, "fps": 30}        PNG frames plus a flicker report
   dump    no arguments
   text    {"surface": "a1b2", "scope": "viewport" | "screen" | "selection"}

@@ -1,0 +1,158 @@
+name: app-tests
+
+# Pcode.app's and the iPhone app's Swift tests, on GitHub's Macs.
+#
+# - On master, after a change under app/. This also keeps the caches warm: a
+#   branch's run can read master's caches, but not another branch's.
+# - On request, for uncommitted work: build.sh and `make ios-test` push a snapshot and
+#   start this workflow on it, so compiling doesn't load the machine asking
+#   (app/scripts/remote_mac.py).
+on:
+  push:
+    branches: [master]
+    paths: ["app/**", "tests/data/**", "scripts/swift_boundaries.py", ".github/workflows/app-tests.yml"]
+  pull_request:
+    paths: ["app/**", "tests/data/**", "scripts/swift_boundaries.py", ".github/workflows/app-tests.yml"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to run
+        type: choice
+        options: [test, check-debug, check-release, build-debug, build-release, ios-test]
+        default: test
+      only:
+        description: App test suites to run, or Suite/test(), with spaces between (all)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# As in macos.yml: master's current run finishes, and then the newest commit's runs.
+# Requested runs wait for nothing: one may replace another that got no Mac.
+concurrency:
+  group: app-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # What pcode is developed with. The image's default is older. Selected with
+  # xcode-select: DEVELOPER_DIR alone breaks /usr/bin/git, which the tests run.
+  XCODE_VERSION: "27.3"
+  XCODE: /Applications/Xcode_27.3.app
+  ZIG: "0.17.1"
+
+jobs:
+  app:
+    if: github.event_name != 'workflow_dispatch' || inputs.target != 'ios-test'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: sudo xcode-select -s "$XCODE"
+      # Its version is part of GhosttyKit's key, so always, not only to build it.
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG }}
+          use-cache: false
+      # Caches are only read here and saved at the end, on master: one saved by another
+      # branch would serve that branch alone and push master's out.
+      - uses: actions/cache/restore@v5
+        id: kit
+        with:
+          path: tmp/ghosttykit
+          key: ghosttykit-${{ runner.arch }}-${{ env.ZIG }}-${{ hashFiles('app/ghostty.lock', 'app/ghostty/patches/*.patch', 'app/scripts/ghosttykit.sh') }}
+      - name: Get what building GhosttyKit needs
+        if: steps.kit.outputs.cache-hit != 'true'
+        run: |
+          # Xcode ships the Metal compiler apart, and the renderer's shaders need it.
+          xcodebuild -downloadComponent MetalToolchain
+          brew list gettext >/dev/null 2>&1 || brew install gettext
+      - uses: actions/cache/restore@v5
+        id: packages
+        with:
+          path: ~/Library/Caches/pcode/swift-packages
+          key: swift-packages-v3-${{ hashFiles('app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      - name: Name today's warm build
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      # Xcode's content-addressed compilation cache: DerivedData keys on file inodes,
+      # which change on every fresh VM, whereas CAS keys on content hashes.
+      - uses: actions/cache/restore@v5
+        id: cas
+        with:
+          path: ~/Library/Caches/pcode/build-slots/1/derived/CompilationCache.noindex
+          key: app-cas-${{ env.XCODE_VERSION }}-${{ steps.day.outputs.day }}
+          restore-keys: app-cas-${{ env.XCODE_VERSION }}-
+      - name: Build
+        if: startsWith(inputs.target, 'build-') || startsWith(inputs.target, 'check-')
+        env:
+          TARGET: ${{ inputs.target }}
+          PCODE_COMPILATION_CACHE: "1"
+        run: app/scripts/build.sh --no-install "--${TARGET#*-}"
+      - name: Pack
+        if: startsWith(inputs.target, 'build-')
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          config=Debug
+          [ "$TARGET" = build-release ] && config=Release
+          ditto -c -k --keepParent ~/Library/Caches/pcode/build-slots/1/derived/Build/Products/"$config"/Pcode.app Pcode.zip
+      - uses: actions/upload-artifact@v4
+        if: startsWith(inputs.target, 'build-')
+        with:
+          name: app
+          path: Pcode.zip
+          compression-level: 0
+          retention-days: 1
+      - name: Test
+        id: test
+        if: inputs.target == '' || inputs.target == 'test'
+        env:
+          ONLY: ${{ inputs.only }}
+          PCODE_COMPILATION_CACHE: "1"
+        run: sh -fc 'for suite in $ONLY; do set -- "$@" "-only-testing:PcodeTests/$suite"; done; exec app/scripts/build.sh --test -- "$@"' --
+      # So that Release installs start warm too. Only after setup and Test actually ran.
+      - name: Warm the Release build
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.cas.outputs.cache-hit != 'true' && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
+        env:
+          PCODE_COMPILATION_CACHE: "1"
+        run: app/scripts/build.sh --no-install --release
+      # Verify each cache was actually produced before saving so a failed step can never
+      # save an empty or half-resolved directory under an exact key.
+      - name: Prepare caches to save
+        id: caches
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+        run: |
+          kit=false; packages=false; cas=false
+          ls -d tmp/ghosttykit/*/GhosttyKit.xcframework >/dev/null 2>&1 && kit=true
+          if ls ~/Library/Caches/pcode/swift-packages/*/.resolved >/dev/null 2>&1; then
+            rm -rf ~/Library/Caches/pcode/swift-packages/*/repositories
+            packages=true
+          fi
+          [ -d ~/Library/Caches/pcode/build-slots/1/derived/CompilationCache.noindex ] && cas=true
+          printf 'kit=%s\npackages=%s\ncas=%s\n' "$kit" "$packages" "$cas" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.kit.outputs.cache-hit != 'true' && steps.caches.outputs.kit == 'true' }}
+        with:
+          path: tmp/ghosttykit
+          key: ${{ steps.kit.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' && steps.caches.outputs.packages == 'true' }}
+        with:
+          path: ~/Library/Caches/pcode/swift-packages
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.cas.outputs.cache-hit != 'true' && steps.caches.outputs.cas == 'true' }}
+        with:
+          path: ~/Library/Caches/pcode/build-slots/1/derived/CompilationCache.noindex
+          key: ${{ steps.cas.outputs.cache-primary-key }}
+
+  ios:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'ios-test'
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: sudo xcode-select -s "$XCODE"
+      - name: Test
+        run: app/scripts/ios.sh test
