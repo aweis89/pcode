@@ -3406,12 +3406,10 @@ struct TranscriptTests {
         let url = try #require(URL(string: "https://example.com"))
         let menu = doc.menus.contextMenu(
             for: .init(link: url), textResponder: doc)
-        // What AppKit does as a menu opens: ask each item's target whether it applies. Not with
-        // `menu.update()`, which on GitHub's Macs crashes on something other tests left behind.
-        for item in menu.items {
-            let target = item.target as? any NSUserInterfaceValidations
-            item.isEnabled = target?.validateUserInterfaceItem(item) ?? false
-        }
+        // To the end: items don't keep their targets, and macOS 27.0 crashes on one that is gone.
+        defer { withExtendedLifetime(doc) {} }
+        // What AppKit does as a menu opens: ask each item's target whether it applies.
+        menu.update()
         let linkItems = menu.items.prefix { !$0.isSeparatorItem }
         #expect(linkItems.map(\.title) == ["Open Link", "Copy Link"])
         #expect(linkItems.filter { !$0.isEnabled }.map(\.title) == [])
