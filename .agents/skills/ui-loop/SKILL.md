@@ -121,6 +121,9 @@ launch. `--json` prints the raw reply.
   sidebar row comes out solid black for (probably) the same reason. For
   those, the user has to look, or grant Screen Recording to the app you run in
   and use `screencapture -l <window number from dump>`.
+- **Animated colors and shape paths show their end state.** `snap` and `record`
+  follow a running Core Animation of opacity, position, size or transform, but
+  not of a layer's content. Check that with `gui_launch` + `gui_record`.
 - **`record` samples; it can miss frames.** It captures when a terminal
   presents a frame and on a timer (for SwiftUI animation and terminals that
   appear mid-recording), but each capture renders the whole window on the main

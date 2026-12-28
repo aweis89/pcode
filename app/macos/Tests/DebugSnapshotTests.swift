@@ -183,6 +183,68 @@ import Testing
         #expect(pixels(50, 57)[1] > 200)
     }
 
+    /// A red layer covering the window, or a mask over one, stopped halfway through an
+    /// animation of `keyPath`.
+    private func halfway(_ keyPath: String, from: Any, to: Any, masking: Bool = false) throws -> Pixels {
+        let layer = CALayer()
+        layer.frame = Self.full
+        layer.backgroundColor = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+        let animation = CABasicAnimation(keyPath: keyPath)
+        animation.fromValue = from
+        animation.toValue = to
+        animation.duration = 1
+        animation.speed = 0
+        animation.timeOffset = 0.5
+        let view = FlippableView(frame: Self.full)
+        view.wantsLayer = true
+        if masking {
+            let content = CALayer()
+            content.frame = Self.full
+            content.backgroundColor = layer.backgroundColor
+            view.layer?.addSublayer(content)
+            view.layer?.mask = layer
+        } else {
+            view.layer?.addSublayer(layer)
+        }
+        // The layer's own value is where the animation ends, as the app sets it.
+        layer.setValue(to, forKeyPath: keyPath)
+        layer.add(animation, forKey: "test")
+        return try snapshot([view])
+    }
+
+    @Test(arguments: [(0, 1), (1, 0)])
+    func aRunningFadeShowsPartWay(from: Double, to: Double) throws {
+        #expect((120...135).contains(try halfway("opacity", from: from, to: to)(50, 30)[0]))
+    }
+
+    @Test func aRunningMoveShowsPartWay() throws {
+        let pixels = try halfway("transform.translation.x", from: 100, to: 0)
+        #expect(pixels(45, 30)[0] == 0 && pixels(55, 30)[0] == 255)
+    }
+
+    @Test func aRunningResizeShowsPartWay() throws {
+        // Around its middle, from nothing to the window's width.
+        let pixels = try halfway("bounds.size.width", from: 0, to: 100)
+        #expect(pixels(20, 30)[0] == 0 && pixels(30, 30)[0] == 255)
+        #expect(pixels(70, 30)[0] == 255 && pixels(80, 30)[0] == 0)
+    }
+
+    @Test func aRunningMaskShowsPartWay() throws {
+        let pixels = try halfway("position.x", from: 150, to: 50, masking: true)
+        #expect(pixels(45, 30)[0] == 0 && pixels(55, 30)[0] == 255)
+    }
+
+    @Test func aTranslucentLayerFadesOnce() throws {
+        let layer = CALayer()
+        layer.frame = Self.full
+        layer.backgroundColor = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+        layer.opacity = 0.5
+        let view = FlippableView(frame: Self.full)
+        view.wantsLayer = true
+        view.layer?.addSublayer(layer)
+        #expect((120...135).contains(try snapshot([view])(50, 30)[0]))
+    }
+
     @Test func aCropCountsFromTheTopLeft() throws {
         let pixels = try snapshot(
             [DrawnView(frame: Self.full, flips: true)], crop: CGRect(x: 10, y: 3, width: 30, height: 10))

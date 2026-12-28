@@ -11,9 +11,11 @@ import UniformTypeIdentifiers
 /// draw) nor takes swapped-in images for them, so this walks the layer tree
 /// itself: each layer is rendered alone (its sublayers hidden for the
 /// moment), terminals are drawn from their IOSurface, and clips, opacity,
-/// transforms and flipped geometry are applied on the way down. Effects the
-/// window server adds (blurs, vibrancy, backdrops, the window's own shadow)
-/// and mask shapes other than rounded rects are not in the picture.
+/// transforms and flipped geometry are applied on the way down, part way
+/// through an animation of them that is running. Effects the window server adds
+/// (blurs, vibrancy, backdrops, the window's own shadow), mask shapes other than
+/// rounded rects, and animations of a layer's content (colors, a shape's path)
+/// are not in the picture.
 enum DebugSnapshot {
     typealias Reply = DebugCommands.Reply
     typealias Failure = DebugCommands.Failure
@@ -85,18 +87,25 @@ enum DebugSnapshot {
         return cropped
     }
 
+    /// What to read `layer`'s opacity and geometry from: while it is animated, the
+    /// copy with the values now on screen, since its own are where they end up.
+    private static func shown(_ layer: CALayer) -> CALayer {
+        layer.animationKeys()?.isEmpty == false ? layer.presentation() ?? layer : layer
+    }
+
     /// Draws `layer` and its sublayers into `ctx`, whose origin is at the
-    /// layer's bounds origin. `flipped` is whether the coordinates are y-down.
+    /// bounds origin of the layer as shown. `flipped` is whether the coordinates are y-down.
     static func draw(_ layer: CALayer, in ctx: CGContext, flipped: Bool, terminals: inout Int) {
-        guard !layer.isHidden, layer.opacity > 0 else { return }
-        let bounds = layer.bounds
+        let now = shown(layer)
+        guard !now.isHidden, now.opacity > 0 else { return }
+        let bounds = now.bounds
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        if layer.opacity < 1 {
-            ctx.setAlpha(CGFloat(layer.opacity))
+        if now.opacity < 1 {
+            ctx.setAlpha(CGFloat(now.opacity))
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         }
-        defer { if layer.opacity < 1 { ctx.endTransparencyLayer() } }
+        defer { if now.opacity < 1 { ctx.endTransparencyLayer() } }
 
         // A layer's geometry flip turns its own content as well as its sublayers,
         // and `render(in:)` leaves the flip of the layer it is called on to us.
@@ -125,14 +134,27 @@ enum DebugSnapshot {
                                            width: size.width, height: size.height))
                 terminals += 1
             }
-        } else if let plain = undrawnCopy(of: layer) {
-            plain.render(in: ctx)
         } else {
-            let sublayers = layer.sublayers ?? []
-            let wasHidden = sublayers.map(\.isHidden)
-            sublayers.forEach { $0.isHidden = true }
-            layer.render(in: ctx)
-            zip(sublayers, wasHidden).forEach { $0.isHidden = $1 }
+            // `render(in:)` draws at the layer's own size: stretch that to an animated one.
+            let size = layer.bounds
+            if size != bounds, !size.isEmpty {
+                ctx.translateBy(x: bounds.minX, y: bounds.minY)
+                ctx.scaleBy(x: bounds.width / size.width, y: bounds.height / size.height)
+                ctx.translateBy(x: -size.minX, y: -size.minY)
+            }
+            if let plain = undrawnCopy(of: layer) {
+                plain.render(in: ctx)
+            } else {
+                let sublayers = layer.sublayers ?? []
+                let wasHidden = sublayers.map(\.isHidden)
+                sublayers.forEach { $0.isHidden = true }
+                // `render(in:)` applies the layer's own opacity, which is already in `ctx`.
+                let opacity = layer.opacity
+                if opacity != 1 { layer.opacity = 1 }
+                layer.render(in: ctx)
+                if opacity != 1 { layer.opacity = opacity }
+                zip(sublayers, wasHidden).forEach { $0.isHidden = $1 }
+            }
         }
         ctx.restoreGState()
 
@@ -146,7 +168,7 @@ enum DebugSnapshot {
             if let image = maskImage(mask, flipped: flipped) {
                 // The image's first row is the mask's visual top; in y-down space
                 // that edge is the rect's minY, so flip around the clip.
-                let frame = mask.frame
+                let frame = shown(mask).frame
                 if flipped {
                     ctx.translateBy(x: 0, y: frame.minY + frame.maxY)
                     ctx.scaleBy(x: 1, y: -1)
@@ -156,7 +178,7 @@ enum DebugSnapshot {
                     ctx.scaleBy(x: 1, y: -1)
                     ctx.translateBy(x: 0, y: -(frame.minY + frame.maxY))
                 }
-            } else if let shape = mask as? CAShapeLayer, let path = shape.path, shape.fillColor != nil {
+            } else if let shape = shown(mask) as? CAShapeLayer, let path = shape.path, shape.fillColor != nil {
                 // SwiftUI clips hosted NSViews with a zero-bounds CAShapeLayer whose path
                 // holds the clip rect; maskImage sees 0x0 and mask.frame is empty.
                 var transform = CGAffineTransform(translationX: shape.position.x, y: shape.position.y)
@@ -174,27 +196,28 @@ enum DebugSnapshot {
                     ctx.addPath(moved)
                     ctx.clip(using: shape.fillRule == .evenOdd ? .evenOdd : .winding)
                 }
-            } else if !mask.frame.isEmpty {
+            } else if case let mask = shown(mask), !mask.frame.isEmpty {
                 let radius = mask.cornerRadius
                 ctx.addPath(CGPath(roundedRect: mask.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
                 ctx.clip()
             }
         }
-        if !CATransform3DIsIdentity(layer.sublayerTransform),
-           CATransform3DIsAffine(layer.sublayerTransform) {
+        if !CATransform3DIsIdentity(now.sublayerTransform),
+           CATransform3DIsAffine(now.sublayerTransform) {
             ctx.translateBy(x: bounds.midX, y: bounds.midY)
-            ctx.concatenate(CATransform3DGetAffineTransform(layer.sublayerTransform))
+            ctx.concatenate(CATransform3DGetAffineTransform(now.sublayerTransform))
             ctx.translateBy(x: -bounds.midX, y: -bounds.midY)
         }
         for sub in sublayers.sorted(by: { $0.zPosition < $1.zPosition }) {
             ctx.saveGState()
-            ctx.translateBy(x: sub.position.x, y: sub.position.y)
-            if !CATransform3DIsIdentity(sub.transform), CATransform3DIsAffine(sub.transform) {
-                ctx.concatenate(CATransform3DGetAffineTransform(sub.transform))
+            let place = shown(sub)
+            ctx.translateBy(x: place.position.x, y: place.position.y)
+            if !CATransform3DIsIdentity(place.transform), CATransform3DIsAffine(place.transform) {
+                ctx.concatenate(CATransform3DGetAffineTransform(place.transform))
             }
-            let anchor = sub.anchorPoint
-            ctx.translateBy(x: -anchor.x * sub.bounds.width - sub.bounds.minX,
-                            y: -anchor.y * sub.bounds.height - sub.bounds.minY)
+            let anchor = place.anchorPoint
+            ctx.translateBy(x: -anchor.x * place.bounds.width - place.bounds.minX,
+                            y: -anchor.y * place.bounds.height - place.bounds.minY)
             draw(sub, in: ctx, flipped: flipped, terminals: &terminals)
             ctx.restoreGState()
         }
@@ -234,7 +257,7 @@ enum DebugSnapshot {
     /// visual top), so gradient masks such as SwiftUI's `.mask` fades show.
     static func maskImage(_ mask: CALayer, flipped: Bool) -> CGImage? {
         let scale: CGFloat = 2
-        let bounds = mask.bounds
+        let bounds = shown(mask).bounds
         let width = Int((bounds.width * scale).rounded()), height = Int((bounds.height * scale).rounded())
         guard width > 0, height > 0, let rgba = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: srgb,
