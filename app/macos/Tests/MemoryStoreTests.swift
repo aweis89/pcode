@@ -201,4 +201,43 @@ struct MemoryStoreTests {
         #expect(prompt.contains("decline_memory"))
         #expect(prompt.contains("confirm"))
     }
+
+    @Test func reviewProfileRoutingMatchesPendingEntriesAndPrefersActiveProfile() throws {
+        var client = Profile(name: "Client")
+        client.ownMemory = true
+        let shared = Profile(name: "Shared")
+        let all = [Profile.defaultProfile, shared, client]
+        let projectProfile: (String) -> Profile = { path in
+            path.hasPrefix("/client") ? client : path.hasPrefix("/shared") ? shared : .defaultProfile
+        }
+
+        let clientReq = try #require(Self.entry("a1", "Client trap", status: "pending", scope: .project("/client/app")))
+        let sharedGlobal = try #require(Self.entry("a2", "Global trap", status: "pending", scope: .shared))
+        let defaultReq = try #require(Self.entry("a3", "Default trap", status: "pending", scope: .project("/default/app")))
+
+        // Pending entries only in Client route to Client even when Conductor is on Default.
+        #expect(MemoryEntry.reviewProfileID(
+            for: [clientReq], currentProfileID: Profile.defaultID, profiles: all, projectProfile: projectProfile
+        ) == client.id)
+
+        // Shared global entry counts for profiles that share global memory, not ownMemory profiles.
+        let sharedBuckets = MemoryEntry.pendingCountsByProfile(
+            [sharedGlobal], profiles: all, projectProfile: projectProfile)
+        #expect(sharedBuckets.map(\.profile.id) == [Profile.defaultID, shared.id])
+
+        // Multi-profile pending set prefers preferredProfileID, else currentProfileID.
+        #expect(MemoryEntry.reviewProfileID(
+            for: [defaultReq, clientReq],
+            currentProfileID: Profile.defaultID,
+            preferredProfileID: client.id,
+            profiles: all,
+            projectProfile: projectProfile
+        ) == client.id)
+        #expect(MemoryEntry.reviewProfileID(
+            for: [defaultReq, clientReq],
+            currentProfileID: Profile.defaultID,
+            profiles: all,
+            projectProfile: projectProfile
+        ) == Profile.defaultID)
+    }
 }

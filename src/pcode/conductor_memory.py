@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any, Literal
 
 from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.exceptions import ToolFailed
 
 from pcode import memory as memories
-from pcode.profiles import DEFAULT_PROFILE_ID, load_profiles
+from pcode.preferences import load_preferences
+from pcode.profiles import (
+    DEFAULT_PROFILE_ID,
+    PROFILE_ID_ENV,
+    Profile,
+    is_valid_profile_id,
+    load_profiles,
+)
+from pcode.tasks import TASK_ID_RE
 
 MEMORY_PARENT_ONLY_TOOLS = frozenset(
     {
@@ -21,30 +30,46 @@ MEMORY_PARENT_ONLY_TOOLS = frozenset(
 )
 
 
-def _conductor_memory_stores(active_profile_id: str) -> list[tuple[str, memories.MemoryStore]]:
-    """Memory stores belonging to `active_profile_id` (its global store + matching projects)."""
+def _active_memory_profile() -> tuple[str, Profile | None]:
+    """Resolve the active Conductor profile, failing closed if a named profile is missing."""
+    cfg = load_profiles()
+    env_id = os.environ.get(PROFILE_ID_ENV, "").strip()
+    if env_id:
+        matched = cfg.profile(env_id)
+        return (matched.id.upper(), matched) if matched is not None else (env_id.upper(), None)
+    pref_id = str(load_preferences().get("conductor_profile") or "").strip()
+    raw = pref_id or DEFAULT_PROFILE_ID
+    matched = cfg.profile(raw)
+    return (matched.id.upper(), matched) if matched is not None else (raw.upper(), None)
+
+
+def _conductor_memory_stores(
+    active_profile_id: str, profile: Profile | None
+) -> list[tuple[str, memories.MemoryStore]]:
+    """Memory stores belonging to `profile` (its global store + matching projects)."""
     from pcode.conductor_tools import _matches_conductor_profile
 
-    cfg = load_profiles()
-    profile = cfg.profile(active_profile_id)
-    if profile is None:
+    if profile is None or not is_valid_profile_id(profile.id):
         return []
     root = memories.memory_root()
     stores: list[tuple[str, memories.MemoryStore]] = []
     global_name = f"profile-{profile.id.lower()}" if profile.own_memory else "global"
     global_dir = root / global_name
-    if global_dir.is_dir():
+    if global_dir.is_dir() and not global_dir.is_symlink():
         stores.append(("global", memories.MemoryStore(global_dir)))
     try:
         folders = sorted(
-            path for path in root.iterdir() if path.is_dir() and path.name.startswith("project-")
+            path
+            for path in root.iterdir()
+            if path.is_dir() and not path.is_symlink() and path.name.startswith("project-")
         )
     except OSError:
         folders = []
     is_default = profile.id.upper() == DEFAULT_PROFILE_ID.upper()
     for folder in folders:
+        marker = folder / ".project"
         try:
-            project = (folder / ".project").read_text(encoding="utf-8").strip()
+            project = "" if marker.is_symlink() else marker.read_text(encoding="utf-8").strip()
         except OSError:
             project = ""
         if project:
@@ -57,11 +82,14 @@ def _conductor_memory_stores(active_profile_id: str) -> list[tuple[str, memories
 
 
 def _find_conductor_memory(
-    memory_id: str, active_profile_id: str
+    memory_id: str, active_profile_id: str, profile: Profile | None
 ) -> tuple[str, memories.MemoryStore]:
-    """Find `memory_id` within stores belonging to `active_profile_id`."""
-    for scope, store in _conductor_memory_stores(active_profile_id):
-        if store._path(memory_id).is_file():
+    """Find `memory_id` within stores belonging to `profile`."""
+    if not TASK_ID_RE.match(memory_id):
+        raise memories.MemoryStoreError(f"Invalid memory id: {memory_id!r}")
+    for scope, store in _conductor_memory_stores(active_profile_id, profile):
+        path = store._path(memory_id)
+        if path.is_file() and not path.is_symlink():
             return scope, store
     raise memories.MemoryStoreError(f"No memory {memory_id!r} in the active Conductor profile.")
 
@@ -82,6 +110,15 @@ def _safe_fields(entry: memories.Memory) -> tuple[str, str, str]:
     return entry.title, entry.body, ""
 
 
+def _safe_meta(value: str) -> tuple[str, str]:
+    if not value:
+        return "", ""
+    reason = memories.problem(value)
+    if reason:
+        return "", reason
+    return value, ""
+
+
 async def list_memories(
     ctx: RunContext,
     status: Literal["all", "pending", "active", "declined"] = "all",
@@ -98,11 +135,10 @@ async def list_memories(
             or `source_project`).
         query: Optional case-insensitive filter on ID, title, or body.
     """
-    from pcode.conductor_tools import _active_conductor_profile_id
 
     def _load() -> dict[str, Any]:
-        active_profile_id = _active_conductor_profile_id()
-        stores = _conductor_memory_stores(active_profile_id)
+        active_profile_id, profile = _active_memory_profile()
+        stores = _conductor_memory_stores(active_profile_id, profile)
         project_needle = project.strip().casefold()
         query_needle = query.strip().casefold()
         counts = {"pending": 0, "active": 0, "declined": 0}
@@ -114,8 +150,10 @@ async def list_memories(
             all_entries = store.list()
             by_id = {entry.id: entry for entry in all_entries}
             for entry in all_entries:
+                safe_source_project, sp_flagged = _safe_meta(entry.source_project)
+                safe_source_session, ss_flagged = _safe_meta(entry.source_session)
                 if project_needle:
-                    hay = f"{store.project}\n{entry.source_project}".casefold()
+                    hay = f"{store.project}\n{safe_source_project}".casefold()
                     if project_needle not in hay:
                         continue
                 if entry.status in counts:
@@ -123,6 +161,7 @@ async def list_memories(
                 if status != "all" and entry.status != status:
                     continue
                 title, body, flagged = _safe_fields(entry)
+                combined_flag = flagged or sp_flagged or ss_flagged
                 if query_needle:
                     hay = f"{entry.id}\n{title}\n{body}".casefold()
                     if query_needle not in hay:
@@ -130,11 +169,19 @@ async def list_memories(
                 row = entry.to_dict()
                 row["title"] = title
                 row["body"] = body
+                if safe_source_session:
+                    row["source_session"] = safe_source_session
+                else:
+                    row.pop("source_session", None)
+                if safe_source_project:
+                    row["source_project"] = safe_source_project
+                else:
+                    row.pop("source_project", None)
                 row["scope"] = store_scope
                 if store.project:
                     row["project"] = store.project
-                if flagged:
-                    row["flagged"] = flagged
+                if combined_flag:
+                    row["flagged"] = combined_flag
                 if entry.target and (target := by_id.get(entry.target)) is not None:
                     t_title, t_body, t_flagged = _safe_fields(target)
                     target_row: dict[str, Any] = {
@@ -168,7 +215,7 @@ async def decline_memory(ctx: RunContext, id: str) -> dict[str, Any]:
     Args:
         id: ID of the pending memory request to decline.
     """
-    from pcode.conductor_tools import _active_conductor_profile_id, _in_worker
+    from pcode.conductor_tools import _in_worker
 
     if _in_worker(ctx):
         raise ToolFailed("decline_memory is only available to Conductor, not workers.")
@@ -177,17 +224,20 @@ async def decline_memory(ctx: RunContext, id: str) -> dict[str, Any]:
         raise ModelRetry("Provide the memory request ID to decline.")
 
     def _decline() -> dict[str, Any]:
-        active_profile_id = _active_conductor_profile_id()
-        scope, store = _find_conductor_memory(cleaned, active_profile_id)
+        active_profile_id, profile = _active_memory_profile()
+        scope, store = _find_conductor_memory(cleaned, active_profile_id, profile)
         entry = store.decline(cleaned)
+        title, _, flagged = _safe_fields(entry)
         result: dict[str, Any] = {
             "ok": True,
             "id": entry.id,
-            "title": entry.title,
+            "title": title,
             "status": entry.status,
             "scope": scope,
             "revision": store.revision(entry.id),
         }
+        if flagged:
+            result["flagged"] = flagged
         if store.project:
             result["project"] = store.project
         return result
@@ -204,7 +254,7 @@ async def approve_memory(ctx: RunContext, id: str) -> dict[str, Any]:
     Args:
         id: ID of the pending memory request to approve.
     """
-    from pcode.conductor_tools import _active_conductor_profile_id, _in_worker
+    from pcode.conductor_tools import _in_worker
 
     if _in_worker(ctx):
         raise ToolFailed("approve_memory is only available to Conductor, not workers.")
@@ -213,20 +263,22 @@ async def approve_memory(ctx: RunContext, id: str) -> dict[str, Any]:
         raise ModelRetry("Provide the memory request ID to approve.")
 
     def _approve() -> dict[str, Any]:
-        active_profile_id = _active_conductor_profile_id()
-        scope, store = _find_conductor_memory(cleaned, active_profile_id)
-        pending = {entry.id: entry for entry in store.list("pending")}
-        req = pending.get(cleaned)
+        active_profile_id, profile = _active_memory_profile()
+        scope, store = _find_conductor_memory(cleaned, active_profile_id, profile)
+        req_action = store._pending(cleaned).action
         changed = store.approve(cleaned)
+        title, _, flagged = _safe_fields(changed)
         result: dict[str, Any] = {
             "ok": True,
             "id": changed.id,
             "request_id": cleaned,
-            "action": req.action if req else "add",
-            "title": changed.title,
+            "action": req_action,
+            "title": title,
             "scope": scope,
             "revision": store.revision(changed.id),
         }
+        if flagged:
+            result["flagged"] = flagged
         if store.project:
             result["project"] = store.project
         return result
@@ -247,7 +299,7 @@ async def edit_memory(
         title: Replacement one-line title (omit to keep current).
         body: Replacement body text (omit to keep current).
     """
-    from pcode.conductor_tools import _active_conductor_profile_id, _in_worker
+    from pcode.conductor_tools import _in_worker
 
     if _in_worker(ctx):
         raise ToolFailed("edit_memory is only available to Conductor, not workers.")
@@ -258,8 +310,8 @@ async def edit_memory(
         raise ModelRetry("Provide at least one of `title` or `body` to edit.")
 
     def _edit() -> dict[str, Any]:
-        active_profile_id = _active_conductor_profile_id()
-        scope, store = _find_conductor_memory(cleaned, active_profile_id)
+        active_profile_id, profile = _active_memory_profile()
+        scope, store = _find_conductor_memory(cleaned, active_profile_id, profile)
         entry = store.edit(cleaned, title=title, body=body)
         result: dict[str, Any] = {
             "ok": True,
@@ -283,7 +335,7 @@ async def delete_memory(ctx: RunContext, id: str) -> dict[str, Any]:
     Args:
         id: ID of the memory entry to delete.
     """
-    from pcode.conductor_tools import _active_conductor_profile_id, _in_worker
+    from pcode.conductor_tools import _in_worker
 
     if _in_worker(ctx):
         raise ToolFailed("delete_memory is only available to Conductor, not workers.")
@@ -292,17 +344,20 @@ async def delete_memory(ctx: RunContext, id: str) -> dict[str, Any]:
         raise ModelRetry("Provide the memory ID to delete.")
 
     def _delete() -> dict[str, Any]:
-        active_profile_id = _active_conductor_profile_id()
-        scope, store = _find_conductor_memory(cleaned, active_profile_id)
+        active_profile_id, profile = _active_memory_profile()
+        scope, store = _find_conductor_memory(cleaned, active_profile_id, profile)
         entry = store.delete(cleaned)
+        title, _, flagged = _safe_fields(entry)
         result: dict[str, Any] = {
             "ok": True,
             "deleted": entry.id,
-            "title": entry.title,
+            "title": title,
             "status": entry.status,
             "scope": scope,
             "revision": store.revision(entry.id),
         }
+        if flagged:
+            result["flagged"] = flagged
         if store.project:
             result["project"] = store.project
         return result

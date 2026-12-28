@@ -71,11 +71,7 @@ struct MemorySettingsPane: View {
                     HStack {
                         Text("Waiting for You")
                         Spacer()
-                        Button { reviewWithConductor() } label: {
-                            Label("Review with Conductor", systemImage: Conductor.systemImage)
-                        }
-                        .controlSize(.small)
-                        .help("Ask Conductor to analyze pending requests, clear stale ones, and summarize the rest")
+                        reviewWithConductorControl
                     }
                 }
             }
@@ -195,9 +191,54 @@ struct MemorySettingsPane: View {
         target.presentation(for: pane).window?.makeKeyAndOrderFront(nil)
     }
 
-    private func reviewWithConductor() {
-        guard let target = WorkspaceController.navigationWorkspace() else { return }
-        target.reviewMemoryRequests()
+    private var conductorWorkspace: Workspace? {
+        guard let nav = WorkspaceController.navigationWorkspace() else { return nil }
+        if let presenter = nav.resources.conductorPresenter, presenter.conductor.isPoppedOut {
+            return presenter
+        }
+        return nav
+    }
+
+    @ViewBuilder private var reviewWithConductorControl: some View {
+        let target = conductorWorkspace
+        let currentProfileID = target?.conductorProfileID ?? Conductor.loadProfileID()
+        let buckets = MemoryEntry.pendingCountsByProfile(
+            center.pending, profiles: store.profiles, projectProfile: { store.profile(forProject: $0) })
+        let disabled = target == nil || target?.isConductorRunning == true
+        let helpText = target?.isConductorRunning == true
+            ? "Conductor is busy with another turn"
+            : "Ask Conductor to analyze pending requests, clear stale ones, and summarize the rest"
+        if buckets.count > 1, !buckets.contains(where: { $0.count == center.pending.count }) {
+            Menu {
+                ForEach(buckets, id: \.profile.id) { bucket in
+                    Button("Review \(bucket.profile.name) (\(bucket.count))") {
+                        reviewWithConductor(profileID: bucket.profile.id)
+                    }
+                }
+            } label: {
+                Label("Review with Conductor", systemImage: Conductor.systemImage)
+            }
+            .controlSize(.small)
+            .disabled(disabled)
+            .help(helpText)
+        } else {
+            let profileID = MemoryEntry.reviewProfileID(
+                for: center.pending,
+                currentProfileID: currentProfileID,
+                profiles: store.profiles,
+                projectProfile: { store.profile(forProject: $0) })
+            Button { reviewWithConductor(profileID: profileID) } label: {
+                Label("Review with Conductor", systemImage: Conductor.systemImage)
+            }
+            .controlSize(.small)
+            .disabled(disabled)
+            .help(helpText)
+        }
+    }
+
+    private func reviewWithConductor(profileID: UUID?) {
+        guard let target = conductorWorkspace, !target.isConductorRunning else { return }
+        target.reviewMemoryRequests(forProfile: profileID)
         if !target.conductor.isPoppedOut {
             target.window?.makeKeyAndOrderFront(nil)
         }

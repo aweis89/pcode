@@ -42,6 +42,7 @@ from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import ToolReturnPart, UserPromptPart
 from pydantic_ai.tools import ToolDefinition
 
+from pcode.conductor_memory import MEMORY_PARENT_ONLY_TOOLS
 from pcode.conversation_ids import base_conversation
 from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.host_protocol import list_stopped
@@ -170,27 +171,26 @@ WORKER_INSTRUCTIONS = (
     "or tests: report back instead."
 )
 
-PARENT_ONLY_TOOLS = frozenset(
-    {
-        "list_coordination",
-        "claim_requests",
-        "delegate_operation",
-        "finish_requests",
-        "mark_sessions_read",
-        "mark_sessions_done",
-        "star_sessions",
-        "close_workspace_panes",
-        "open_session",
-        "create_task",
-        "update_task",
-        "delete_task",
-        "create_project",
-        "start_session",
-        "approve_memory",
-        "decline_memory",
-        "edit_memory",
-        "delete_memory",
-    }
+PARENT_ONLY_TOOLS = (
+    frozenset(
+        {
+            "list_coordination",
+            "claim_requests",
+            "delegate_operation",
+            "finish_requests",
+            "mark_sessions_read",
+            "mark_sessions_done",
+            "star_sessions",
+            "close_workspace_panes",
+            "open_session",
+            "create_task",
+            "update_task",
+            "delete_task",
+            "create_project",
+            "start_session",
+        }
+    )
+    | MEMORY_PARENT_ONLY_TOOLS
 )
 
 # Conductor's triage workers are read-only: they also lose the file-editing tools
