@@ -114,7 +114,17 @@ build() {
 
 case $command in
 test)
-    build test -only-testing:PcodeMobileTests
+    # Booted first, so its first minutes of work don't run into the tests' time limits.
+    xcrun simctl bootstatus "$device" -b >/dev/null
+    rm -rf "$derived/tests.xcresult"
+    rc=0
+    # Collecting diagnostics after a failure takes ten minutes and nobody reads them.
+    build test -only-testing:PcodeMobileTests -collect-test-diagnostics never \
+        -resultBundlePath "$derived/tests.xcresult" || rc=$?
+    # `-quiet` names the tests that failed, but not why.
+    [ "$rc" = 0 ] || xcrun xcresulttool get test-results summary --path "$derived/tests.xcresult" |
+        grep -E '"(failureText|testIdentifierString)"' || true
+    exit "$rc"
     ;;
 ui-test)
     : "${PCODE_MOBILE_URL:?}" "${PCODE_MOBILE_TOKEN:?}"

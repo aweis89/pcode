@@ -286,6 +286,6 @@ struct LayoutTagsTests {
     @MainActor @Test func webKitDrawsIt() async throws {
         let drawing = try #require(ThemedDrawing(Self.blocks[0]))
         let colors = Dictionary(uniqueKeysWithValues: ThemedDrawing.colorNames.map { ($0, "#336699") })
-        #expect(await SVGRenderer.shared.draw(Data(drawing.filled(colors).utf8), pixels: drawing.size) != nil)
+        #expect(await DrawingCasesTests.patientRenderer().draw(Data(drawing.filled(colors).utf8), pixels: drawing.size) != nil)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import JSONRPC
 import Testing
 @testable import Pcode
 
@@ -286,31 +287,43 @@ struct LSPSettingsTests {
         #expect(checkCaptures.value == 2)
     }
 
-    /// Its pipe breaks and its output ends at about the same time, in either order, and the
-    /// request sent meanwhile must fail only once: failing it twice crashes the app.
-    @Test func serversThatDieAtOnceFailTheirRequestOnce() async throws {
-        let dir = try Self.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let scripts = ["exit 0", "exec <&-; exec >&-; sleep 0.05", "exec >&-; sleep 0.02", "read line; exit 1"]
-        let servers = try scripts.enumerated().map { try Self.writeExecutable("server-\($0)", in: dir, script: $1) }
-        let started = Date()
-        let failures = await withTaskGroup(of: Bool.self) { group in
-            for index in 0..<80 {
-                group.addTask {
-                    let client = LSPClient(
-                        key: LSPServerKey(serverID: "dying-\(index)", root: dir.path),
-                        launch: LSPLaunch(
-                            executablePath: servers[index % servers.count], arguments: [],
-                            environment: ["PATH": "/usr/bin:/bin"], workingDirectory: dir.path),
-                        onExit: { _, _ in })
-                    do { _ = try await client.start(); return false } catch { return true }
+    /// The connection's output ends while a request is being written, and then the write fails.
+    /// The session fails the request for each, and failing it twice crashes the app.
+    @Test(arguments: [true, false]) func aRequestToADyingServerFailsOnce(endsFirst: Bool) async throws {
+        let (output, end) = AsyncStream<Data>.makeStream()
+        let gate = LSPChannelGate()
+        gate.onClose { end.finish() }
+        let channel = DataChannel(
+            writeHandler: { _ in
+                try await gate.write {
+                    if endsFirst {
+                        gate.close()
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                    throw POSIXError(.EPIPE)
                 }
-            }
-            return await group.reduce(into: 0) { $0 += $1 ? 1 : 0 }
+            }, dataSequence: output)
+        let session = JSONRPCSession(channel: channel)
+        await #expect(throws: (any Error).self) {
+            try await gate.request { _ = try await session.sendDataRequest("hi", method: "initialize") }
         }
-        #expect(failures == 80)
-        // Each fails when its server goes, not when the request times out.
-        #expect(Date().timeIntervalSince(started) < 50)
+        // A second failure would come now.
+        try await Task.sleep(for: .milliseconds(100))
+        // Nor does one start once the server is gone, which the session would fail twice too.
+        await #expect(throws: LSPClientError.notRunning) { try await gate.request {} }
+    }
+
+    /// One that has started keeps the connection's output open until it is written.
+    @Test func theOutputEndsAfterRequestsOnTheirWay() async throws {
+        let gate = LSPChannelGate(), ended = LSPCounter()
+        gate.onClose { ended.increment() }
+        try await gate.request {
+            gate.close()
+            #expect(ended.value == 0)
+            // As the session does, in a task of its own.
+            try await Task { try await gate.write { #expect(ended.value == 1) } }.value
+        }
+        #expect(ended.value == 1)
     }
 
     // MARK: - Helpers

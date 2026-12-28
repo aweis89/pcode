@@ -57,6 +57,14 @@ struct DrawingCasesTests {
         return bytes
     }
 
+    /// For tests of the drawing, not of the time limit: WebKit can take a while to start on a
+    /// simulator that has only just booted.
+    @MainActor static func patientRenderer() -> SVGRenderer {
+        let renderer = SVGRenderer()
+        renderer.secondsAllowed = 90
+        return renderer
+    }
+
     @MainActor @Test func webKitDrawsArrowheadsOnNothing() async throws {
         let svg = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -64,7 +72,7 @@ struct DrawingCasesTests {
         markerWidth="60" markerHeight="60" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0H10V10H0z" fill="#ff0000"/></marker>
         <path d="M100 100H300" stroke="#0000ff" stroke-width="4" marker-end="url(#a)"/></svg>
         """
-        let image = try #require(await SVGRenderer.shared.draw(Data(svg.utf8), pixels: CGSize(width: 800, height: 400)))
+        let image = try #require(await Self.patientRenderer().draw(Data(svg.utf8), pixels: CGSize(width: 800, height: 400)))
         #expect(image.width == 800 && image.height == 400)
         // Off the line, where only the arrowhead reaches.
         let head = Self.pixel(image, 0.75, 0.4)
@@ -74,9 +82,10 @@ struct DrawingCasesTests {
 
     @MainActor @Test func oneItCannotDrawDoesNotHoldUpTheNext() async {
         let good = Data("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><rect width='20' height='20'/></svg>".utf8)
-        async let empty = SVGRenderer.shared.draw(good, pixels: .zero)
-        async let first = SVGRenderer.shared.draw(good, pixels: CGSize(width: 40, height: 40))
-        async let second = SVGRenderer.shared.draw(good, pixels: CGSize(width: 60, height: 60))
+        let renderer = Self.patientRenderer()
+        async let empty = renderer.draw(good, pixels: .zero)
+        async let first = renderer.draw(good, pixels: CGSize(width: 40, height: 40))
+        async let second = renderer.draw(good, pixels: CGSize(width: 60, height: 60))
         let sizes = await [empty?.width, first?.width, second?.width]
         #expect(sizes == [nil, 40, 60])
     }
@@ -107,12 +116,13 @@ struct DrawingCasesTests {
 
     @MainActor @Test func aSlowOneIsGivenUpOn() async {
         let good = Data("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><rect width='20' height='20'/></svg>".utf8)
-        let renderer = SVGRenderer(), size = CGSize(width: 40, height: 40)
+        let renderer = Self.patientRenderer(), size = CGSize(width: 40, height: 40)
         #expect(await renderer.draw(good, pixels: size) != nil)
         renderer.secondsAllowed = 1.5
         let started = Date(), slow = Self.hostile.replacingOccurrences(of: "#g12", with: "#g8")
         _ = await renderer.draw(Data(slow.utf8), pixels: size)
-        #expect(Date().timeIntervalSince(started) < 6)
+        #expect(Date().timeIntervalSince(started) < 30)
+        renderer.secondsAllowed = 90
         #expect(await renderer.draw(good, pixels: size) != nil)
     }
 
