@@ -8,7 +8,14 @@ import AppKit
 @MainActor
 struct QuickControl {
     let element: NSObject
+    let role: NSAccessibility.Role
     let title: String
+    /// Nearest enclosing AppKit view when found, for hit-testing against overlays.
+    private weak var owner: NSView?
+    /// Enclosing scroll areas, so a control scrolled out of sight drops its letter.
+    private let clips: [NSObject]
+
+    var key: String { "control-\(ObjectIdentifier(element).hashValue)" }
 
     /// SwiftUI describes its views only once an accessibility client has asked about the app,
     /// which the app may do itself without any permission. It is answered on the thread that
@@ -30,31 +37,39 @@ struct QuickControl {
 
     /// Every control in `content` in sight, top to bottom. A transcript finds its own.
     static func inSight(in content: NSView) -> [QuickControl] {
-        guard let window = content.window else { return [] }
+        guard let window = content.window, WorkspacePreview.active(in: window) == nil else { return [] }
         wake()
         var found: [(control: QuickControl, frame: CGRect)] = []
 
-        func visit(_ element: NSObject, clip: CGRect) {
+        func visit(_ element: NSObject, clip: CGRect, owner: NSView, clips: [NSObject]) {
             // A button is described by its cell, which doesn't know that the button is hidden.
-            if let view = element as? NSView ?? (element as? NSCell)?.controlView {
+            let view = element as? NSView ?? (element as? NSCell)?.controlView
+            if let view {
                 guard isSeen(view), !(view is TranscriptDocumentView), !(view is ComposerTextView) else { return }
             }
+            let currentOwner = view ?? owner
             let role = element.quickRole
             let frame = element.quickFrame
             if let role, roles.contains(role), element.quickEnabled {
                 let shown = frame.intersection(clip)
                 // Half scrolled out of sight, its letter would lie on something else.
                 if !shown.isNull, shown.width >= smallest, shown.height >= max(smallest, frame.height / 2),
+                   reaches(
+                       element: element, owner: currentOwner,
+                       screenPoint: CGPoint(x: shown.midX, y: shown.midY), in: content, window: window),
                    !found.contains(where: { same($0.frame, frame) }) {
-                    found.append((QuickControl(element: element, title: element.quickTitle), frame))
+                    let control = QuickControl(
+                        element: element, role: role, title: element.quickTitle, owner: currentOwner, clips: clips)
+                    found.append((control, frame))
                 }
             }
             // What a list or a scroller holds is only in sight inside it.
+            let nextClips = role == .scrollArea ? clips + [element] : clips
             let inner = role == .scrollArea ? clip.intersection(frame) : clip
             guard !inner.isNull else { return }
-            for child in element.quickChildren { visit(child, clip: inner) }
+            for child in element.quickChildren { visit(child, clip: inner, owner: currentOwner, clips: nextClips) }
         }
-        visit(content, clip: window.convertToScreen(content.convert(content.bounds, to: nil)))
+        visit(content, clip: window.convertToScreen(content.convert(content.bounds, to: nil)), owner: content, clips: [])
         // Down the window, in screen coordinates, which run upwards.
         return found.sorted { ($0.frame.maxY, $1.frame.minX) > ($1.frame.maxY, $0.frame.minX) }.map(\.control)
     }
@@ -70,15 +85,84 @@ struct QuickControl {
         abs(a.minX - b.minX) < 3 && abs(a.maxX - b.maxX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.maxY - b.maxY) < 3
     }
 
-    func target(in window: NSWindow) -> QuickClickTarget? {
+    /// Whether a click at `screenPoint` reaches `element`, not a preview, scrim or another
+    /// hosting view sitting in front of it.
+    private static func reaches(
+        element: NSObject, owner: NSView, screenPoint: CGPoint, in content: NSView, window: NSWindow
+    ) -> Bool {
+        let point = window.convertPoint(fromScreen: screenPoint)
+        guard let hit = content.superview?.hitTest(point) ?? content.hitTest(point) else { return false }
+        if let view = element as? NSView ?? (element as? NSCell)?.controlView {
+            return hit.isDescendant(of: view)
+        }
+        guard hit.isDescendant(of: owner) else { return false }
+        return sequence(first: hit, next: \.superview)
+            .prefix(while: { $0 !== owner })
+            .allSatisfy { isHostChrome($0, inside: owner) }
+    }
+
+    /// Inside SwiftUI, hit-testing can land on a scroll clip or a SwiftUI group container.
+    /// Any other view below `owner` (another hosting view, a scrim, a scroll view or control)
+    /// is an AppKit view sitting in front of it.
+    private static func isHostChrome(_ view: NSView, inside owner: NSView) -> Bool {
+        if view is NSClipView { return owner is NSScrollView }
+        let name = NSStringFromClass(type(of: view))
+        return name.contains("SwiftUI") && !name.contains("HostingView") && !(view is NSScrollView)
+    }
+
+    /// Still attached to `content`, not removed, hidden or scrolled out of a lazy list.
+    private func isAttached(in content: NSView, window: NSWindow) -> Bool {
+        if let view = element as? NSView ?? (element as? NSCell)?.controlView {
+            return view.window === window && view.isDescendant(of: content) && Self.isSeen(view)
+        }
+        guard let owner, owner.window === window, owner.isDescendant(of: content), Self.isSeen(owner) else {
+            return false
+        }
+        var current: NSObject? = element
+        for _ in 0..<64 {
+            guard let node = current else { return false }
+            if node === content || node === window { return true }
+            if let view = node as? NSView, !Self.isSeen(view) { return false }
+            current = node.quickParent
+        }
+        return false
+    }
+
+    /// The control's visible rect on screen if it is still the same reachable control, else nil.
+    private func liveFrame(in content: NSView, window: NSWindow) -> CGRect? {
+        guard WorkspacePreview.active(in: window) == nil,
+              let owner, isAttached(in: content, window: window),
+              element.quickEnabled, element.quickRole == role, element.quickTitle == title else { return nil }
+        var clip = window.convertToScreen(content.convert(content.bounds, to: nil))
+        for area in clips {
+            guard area === content || area.quickParent != nil else { return nil }
+            clip = clip.intersection(area.quickFrame)
+            guard !clip.isNull else { return nil }
+        }
         let frame = element.quickFrame
-        guard frame.width >= Self.smallest, frame.height >= Self.smallest else { return nil }
+        let shown = frame.intersection(clip)
+        guard !shown.isNull, shown.width >= Self.smallest, shown.height >= max(Self.smallest, frame.height / 2),
+              Self.reaches(
+                  element: element, owner: owner,
+                  screenPoint: CGPoint(x: shown.midX, y: shown.midY), in: content, window: window) else {
+            return nil
+        }
+        return shown
+    }
+
+    func target(in content: NSView) -> QuickClickTarget? {
+        guard let window = content.window, let shown = liveFrame(in: content, window: window) else { return nil }
         return QuickClickTarget(
-            key: "control-\(ObjectIdentifier(element).hashValue)", frame: window.convertFromScreen(frame), title: title
-        ) { [weak window] in
-            guard element.quickRole != .textField, element.quickPress() else {
+            key: key, frame: window.convertFromScreen(shown), title: title
+        ) { [weak content] in
+            // Recheck right before acting: a control may have moved, changed or been covered
+            // since the last `follow()`.
+            guard let content, let window = content.window, let shown = liveFrame(in: content, window: window) else {
+                return NSSound.beep()
+            }
+            guard role != .textField, element.quickPress() else {
                 // It takes only a real click: a gesture, or a field to type in.
-                window.map { Self.click($0, at: element.quickFrame) }
+                Self.click(window, at: shown)
                 return
             }
         }
@@ -114,6 +198,7 @@ private extension NSObject {
     var quickRole: NSAccessibility.Role? { (quickValue("accessibilityRole") as? String).map(NSAccessibility.Role.init(rawValue:)) }
     var quickFrame: CGRect { described?.accessibilityFrame() ?? .zero }
     var quickEnabled: Bool { described?.isAccessibilityEnabled() ?? false }
+    var quickParent: NSObject? { quickValue("accessibilityParent") as? NSObject }
     var quickChildren: [NSObject] { (quickValue("accessibilityChildren") as? [Any])?.compactMap { $0 as? NSObject } ?? [] }
     func quickPress() -> Bool { described?.accessibilityPerformPress() ?? false }
 

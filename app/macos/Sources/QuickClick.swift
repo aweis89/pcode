@@ -31,33 +31,47 @@ struct QuickClick {
     private(set) var typed = ""
     private weak var content: NSView?
     /// Found once: walking the window's controls again for every step of a stream is too slow.
-    private var controls: [QuickControl] = []
+    private var controls: [String: QuickControl] = [:]
 
     init() {}
 
     init(in window: NSWindow?) {
         guard let content = window?.contentView else { return }
         self.content = content
-        controls = QuickControl.inSight(in: content)
+        let foundControls = QuickControl.inSight(in: content)
+        controls = Dictionary(foundControls.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         // The conversation's first, which gives them the shortest labels.
-        let found = targets(in: content)
+        let found = TranscriptDocumentView.reachable(in: content).flatMap { $0.clickTargets() }
+            + foundControls.compactMap { $0.target(in: content) }
         targets = zip(QuickJump.labels(found.count), found).map { ($0, $1) }
         draw()
     }
 
     var isEmpty: Bool { targets.isEmpty }
 
-    private func targets(in content: NSView) -> [QuickClickTarget] {
-        let transcripts = TranscriptDocumentView.reachable(in: content).flatMap { $0.clickTargets() }
-        guard let window = content.window else { return transcripts }
-        return transcripts + controls.compactMap { $0.target(in: window) }
-    }
-
     /// Keep each letter on its own thing as a streaming answer moves it, and drop those that
     /// left. New ones wait: a letter must not change hands while someone reaches for it.
     mutating func follow() {
         guard let content else { return }
-        let now = Dictionary(targets(in: content).map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        var now: [String: QuickClickTarget] = [:]
+        var needsTranscript = false
+        for entry in targets {
+            if let control = controls[entry.target.key] {
+                if let live = control.target(in: content) {
+                    now[live.key] = live
+                } else {
+                    controls.removeValue(forKey: entry.target.key)
+                }
+            } else {
+                needsTranscript = true
+            }
+        }
+        if needsTranscript {
+            for target in TranscriptDocumentView.reachable(in: content).flatMap({ $0.clickTargets() })
+            where now[target.key] == nil {
+                now[target.key] = target
+            }
+        }
         targets = targets.compactMap { entry in now[entry.target.key].map { (entry.label, $0) } }
         draw()
     }

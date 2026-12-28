@@ -626,7 +626,7 @@ struct InspectorSplit<MainContent: View>: View {
                         )
                         .overlay { outline }
                         .allowsHitTesting(!isExpanded)
-                        .accessibilityHidden(isExpanded)
+                        .accessibilityHidden(transcriptCovered)
 
                     if isSplit {
                         Color.clear.frame(width: ChromeStyle.panelChannelWidth)
@@ -665,12 +665,14 @@ struct InspectorSplit<MainContent: View>: View {
                             )
                             // Expanded, it stands in for the conversation panel it covers.
                             .overlay { if isExpanded { outline } }
+                            .accessibilityHidden(btwCoversInspector)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 .clipped()
                 .allowsHitTesting(panelShown)
+                .accessibilityHidden(!panelShown)
                 .padding(.bottom, overlayBottomPadding)
                 .animation(panelAnimation, value: panelShown)
 
@@ -733,6 +735,7 @@ struct InspectorSplit<MainContent: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 .clipped()
                 .allowsHitTesting(btwOpen)
+                .accessibilityHidden(!btwOpen)
                 .animation(panelAnimation, value: btwOpen)
                 .zIndex(6)
             }

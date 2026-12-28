@@ -2197,6 +2197,7 @@ struct PeekOverlay: View {
             if !placement.isBeside { peek.area = $0 }
         }
         .allowsHitTesting(isOpen)
+        .accessibilityHidden(!isOpen)
         .animation(animation, value: isOpen)
     }
 

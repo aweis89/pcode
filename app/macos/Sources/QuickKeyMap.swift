@@ -297,8 +297,12 @@ struct QuickKeyMap: Equatable {
             .min { $0.count < $1.count }
     }
 
+    static func overlaps(_ first: QuickScope, _ second: QuickScope) -> Bool {
+        first == second || first == .workspace || second == .workspace
+    }
+
     /// Why `keys` can't be given to `binding`, or nil if they can.
-    func problem(with keys: String, for binding: QuickBinding) -> String? {
+    func problem(with keys: String, for binding: QuickBinding, ignoring: Set<String> = []) -> String? {
         if keys.isEmpty { return nil }
         guard keys.count <= Self.maximumLength,
               keys.allSatisfy({ $0.isASCII && !$0.isWhitespace && $0.asciiValue ?? 0 > 32 }) else {
@@ -308,11 +312,10 @@ struct QuickKeyMap: Equatable {
         if keys.last?.isNumber == true, ["g", "wn"].contains(keys.dropLast()) { return "Digits there choose a Space" }
         if keys.count == 1, keys != "0", keys.first?.isNumber == true { return "Digits choose an editor" }
         // Another scope matters only if both can be live at once.
-        let overlapping = QuickScope.all.filter {
-            $0 == binding.scope || $0 == .workspace || binding.scope == .workspace
-        }
+        let overlapping = QuickScope.all.filter { Self.overlaps($0, binding.scope) }
         if let taken = Self.defaults.first(where: {
-            $0.id != binding.id && overlapping.contains($0.scope) && self.keys(for: $0) == keys
+            $0.id != binding.id && !ignoring.contains($0.id)
+                && overlapping.contains($0.scope) && self.keys(for: $0) == keys
         }) {
             if case .app(let action) = taken.command, let item = action.pageExtension {
                 return "Kept for \(taken.title), in the \(item.title) extension"
@@ -439,11 +442,21 @@ final class QuickKeysStore: ObservableObject {
         map = Self.map(from: defaults.dictionary(forKey: Key.bindings) as? [String: String] ?? [:])
     }
 
-    /// Saved changes that still make sense; an unknown id or a clash (another build's
-    /// defaults, a hand edit) falls back to the default rather than shadowing a key.
+    /// Saved changes that still make sense. A saved key beats a newly added default on the
+    /// same key (leaving the newcomer unbound); an unknown id or a clash between saved keys
+    /// falls back to the default.
     static func map(from saved: [String: String]) -> QuickKeyMap {
         var map = QuickKeyMap()
         for binding in QuickKeyMap.defaults { map.overrides[binding.id] = saved[binding.id] }
+        let untouched = Set(QuickKeyMap.defaults.map(\.id)).subtracting(map.overrides.keys)
+        for binding in QuickKeyMap.defaults where map.overrides[binding.id] != nil {
+            let keys = map.keys(for: binding)
+            guard !keys.isEmpty, map.problem(with: keys, for: binding, ignoring: untouched) == nil else { continue }
+            for other in QuickKeyMap.defaults where untouched.contains(other.id)
+                && QuickKeyMap.overlaps(binding.scope, other.scope) && other.defaultKeys == keys {
+                map.overrides[other.id] = ""
+            }
+        }
         // Judged together, so two bindings that swapped keys both stay.
         for binding in QuickKeyMap.defaults where map.overrides[binding.id] != nil {
             if map.problem(with: map.keys(for: binding), for: binding) != nil { map.overrides[binding.id] = nil }

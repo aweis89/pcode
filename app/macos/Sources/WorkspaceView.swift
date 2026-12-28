@@ -479,6 +479,7 @@ struct WorkspaceView: View {
                             }
                             .modifier(SlidingLeadingEdge(inset: detailLeadingInset))
                             .padding(.bottom, ChromeStyle.panelOuterInset)
+                            .accessibilityHidden(searchFloats)
 
                         ZStack {
                             if searchFloats {
@@ -831,6 +832,7 @@ struct WorkspaceView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .accessibilityHidden(conductorIsOverlay)
 
                 ConductorSidePanel(
                     workspace: workspace,

@@ -405,13 +405,13 @@ final class QuickKeys: ObservableObject {
 
     /// Put a letter on everything in the window a click would act on.
     /// After `paging`, a page of plain prose may have none, and the next one some again.
-    func startClicking(in target: Workspace, paging: Bool = false) {
-        let covered = state?.visible == true
+    func startClicking(in target: Workspace, paging: Bool = false, covered: Bool = false) {
+        let waitForPanel = covered || state?.visible == true
         end()
         workspace = target
         state = QuickState(surface: target.quickSurface, clicking: true)
         // The panel lies over what it was opened from until the window is next drawn.
-        if covered { letterOncePanelIsGone(in: target) } else { letter(in: target, paging: paging) }
+        if waitForPanel { letterOncePanelIsGone(in: target) } else { letter(in: target, paging: paging) }
     }
 
     private func letterOncePanelIsGone(in target: Workspace) {
@@ -460,9 +460,15 @@ final class QuickKeys: ObservableObject {
         switch key {
         case .escape: return end()
         case .delete:
+            if earlyClicks != nil {
+                if earlyClicks?.isEmpty == false { earlyClicks?.removeLast() }
+                else { begin(in: workspace, immediately: true) }
+                return
+            }
             if !click.delete() { begin(in: workspace, immediately: true) }
             return
         case .up, .down:
+            if earlyClicks != nil { return }
             if workspace.quickTranscript?.page(down: key == .down) == true {
                 return startClicking(in: workspace, paging: true)
             }
@@ -565,8 +571,10 @@ final class QuickKeys: ObservableObject {
     private func run(_ command: QuickCommand, in workspace: Workspace) {
         let path = state?.path ?? ""
         let surface = state?.surface ?? workspace.quickSurface
+        let covered = state?.visible == true
         // Gone before the command runs, so a sheet or picker it opens starts clean.
         end()
+        if command == .quick(.clickByLetter) { return startClicking(in: workspace, covered: covered) }
         perform(command, in: workspace)
         guard command.repeats else { return }
         self.workspace = workspace
