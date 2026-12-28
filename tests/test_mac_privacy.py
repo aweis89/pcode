@@ -66,6 +66,8 @@ def test_trying_a_folder_tells_allowed_denied_and_unanswered_apart(home, monkeyp
         ("find ~ -name x", [*mac_privacy.FOLDERS]),
         ("cd /; rg -l foo $HOME", [*mac_privacy.FOLDERS]),
         ('du -sh "{home}"', [*mac_privacy.FOLDERS]),
+        ("ls '{home}/Documents'", ["Documents"]),
+        ("git commit -m 'grep fix for ~ and ~/Documents paths'", []),
         ("find ~/code -name x", []),
         ("cd ~ && make", []),
         ("make Documents", []),
@@ -129,6 +131,39 @@ def test_a_command_that_ends_during_the_check_reports_its_result(home, tmp_path,
     runtime = runtime_with([("shell", {"command": line, "timeout": 0.3})], tmp_path)
     (result,) = results_of(runtime)
     assert "done" in result.result and "running" not in result.result
+
+
+def test_an_interrupt_during_the_check_stops_the_command(home, tmp_path, monkeypatch):
+    probe(monkeypatch, HANG)
+    checking = asyncio.Event()
+
+    async def note(job):
+        checking.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr("pcode.shell_tools._prompt_note", note)
+    runtime = runtime_with([("shell", {"command": slow(), "timeout": 0.3})], tmp_path)
+
+    async def run():
+        async def go():
+            async for _ in runtime.stream("go"):
+                pass
+
+        task = asyncio.create_task(go())
+        async with asyncio.timeout(10):
+            await checking.wait()
+            assert runtime.jobs.get("j1").waiting
+            runtime.jobs.cancel_policy = "stop"
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    before = runtime.jobs.cancel_policy
+    try:
+        asyncio.run(run())
+        assert runtime.jobs.get("j1").stopped
+    finally:
+        runtime.jobs.cancel_policy = before
+        runtime.jobs.stop_all()
 
 
 @pytest.mark.parametrize(

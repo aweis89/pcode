@@ -22,6 +22,8 @@ _LIST = ("/bin/ls", "-f")
 
 READABLE, DENIED, WAITING = "readable", "denied", "waiting"
 
+# How much of a command is looked at: the search for a home folder slows with its square.
+_COMMAND_CHARS = 4096
 _SEARCHES = r"(?:find|fd|rg|grep|du|tree)"
 
 
@@ -59,6 +61,8 @@ def access(path: Path) -> str:
 
 def _named(command: str) -> set[str]:
     """The guarded folders `command` names, or all of them if it searches the home folder."""
+    # Single quotes keep the shell from expanding `~` and `$HOME`: that is text, not a path.
+    command = re.sub(r"'(?!/)[^']*'", "''", command[:_COMMAND_CHARS])
     home = rf"(?:~|\$HOME|\$\{{HOME\}}|{re.escape(str(Path.home()))})"
     if re.search(rf"\b{_SEARCHES}\s[^|;&\n]*(?<![\w/]){home}/?(?=[\s\"';|&)]|$)", command):
         return set(FOLDERS)

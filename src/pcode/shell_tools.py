@@ -360,6 +360,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         matched = False
         released = False
         holding_back = False
+        hint = ""
         generation = self._jobs.release_generation
         job.waiting = True
         try:
@@ -383,6 +384,9 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                         break
                     await anyio.sleep(_POLL_INTERVAL)
             await stream.drain()
+            # Still inside the wait: an interrupt here has to reach the command too.
+            if job.running and not (matched or released or holding_back):
+                hint = await _prompt_note(job)
         except BaseException:
             if self._jobs.cancel_policy == "stop":
                 self._jobs.stop(job)
@@ -398,7 +402,6 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             return self._handle(job, reason="Matched until_output; the command is still running.")
         if job.running:
             self._jobs.mark_waited(job)
-            hint = ""
             if detach_if_queued and job.queued and job.ticket:
                 return self._handle(job, reason="Queued in the background.")
             if released:
@@ -413,7 +416,6 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 )
             else:
                 reason = f"The wait ended after {format_duration(timeout)}, not the command."
-                hint = await _prompt_note(job)
             return self._running(job, reason=f"{reason} It was not killed.{hint}")
         return self._result(job)
 
