@@ -133,6 +133,17 @@ enum Unread {
         return nil
     }
 
+    /// `order` with `current` where it was in `before`, the order when it was selected: ahead of
+    /// the first row that followed it then, or at the end. Read since, it has moved away, and
+    /// stepping on would start over. Nil if `before` doesn't have it.
+    static func order(_ order: [String], placing current: String, asIn before: [String]) -> [String]? {
+        guard let was = before.firstIndex(of: current) else { return nil }
+        var result = order.filter { $0 != current }
+        let next = before[(was + 1)...].lazy.compactMap(result.firstIndex(of:)).first
+        result.insert(current, at: next ?? result.endIndex)
+        return result
+    }
+
     /// Whether a session viewed continuously since `viewedSince` has been read.
     static func dwellElapsed(viewedSince: Date?, now: Date, dwell: TimeInterval = Unread.dwell) -> Bool {
         guard let viewedSince else { return false }

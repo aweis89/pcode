@@ -52,6 +52,7 @@ final class SidebarStore: ObservableObject {
             if groupMode != oldValue {
                 UserDefaults.standard.set(groupMode.rawValue, forKey: Self.groupModeKey)
                 statusGroupSticky = selectedPane().flatMap { statusPosition(for: $0) }
+                orderWhenSelected = []
                 startToDoIfNeeded()
                 history.publish()
             }
@@ -148,6 +149,18 @@ final class SidebarStore: ObservableObject {
         nothingUnreadSignal += 1
     }
 
+    /// The rows in Status as the open one was selected, since reading it moves it away.
+    private var orderWhenSelected: [String] = []
+
+    /// `keys`, the rows to step through, going on from where the open row was before it went to
+    /// Read. Nil when it hasn't, so its place in the list is its own.
+    func orderAroundReadSelection(_ keys: [String]) -> [String]? {
+        guard groupMode == .status, let selected = selectedRowKey,
+              flatSections().first(where: { $0.kind == .read })?.entries.contains(where: { $0.row.key == selected }) == true
+        else { return nil }
+        return Unread.order(keys, placing: selected, asIn: orderWhenSelected)
+    }
+
     /// `pane` is about to be selected: keep its row where it was clicked.
     func willSelect(_ pane: SessionPane) {
         if let leaving = selectedRowKey { readMove.note(leaving) }
@@ -156,6 +169,7 @@ final class SidebarStore: ObservableObject {
                 afterSelecting: Unread.key(sessionID: pane.sessionID, paneID: pane.id),
                 shown: unreadFilterRows.map(\.row.key))
         }
+        orderWhenSelected = groupMode == .status ? rows.map(\.key) : []
         holdPosition(of: pane)
         pruneExpandedActiveForkParents()
     }
@@ -178,6 +192,9 @@ final class SidebarStore: ObservableObject {
     /// session taking its place, which doesn't inherit the old one's position.
     func rowKeyChanged(from oldKey: String, to newKey: String?) {
         if unreadFilterSticky == oldKey { unreadFilterSticky = newKey }
+        if let index = orderWhenSelected.firstIndex(of: oldKey) {
+            if let newKey { orderWhenSelected[index] = newKey } else { orderWhenSelected = [] }
+        }
         if statusGroupSticky?.key == oldKey {
             if let newKey { statusGroupSticky?.key = newKey } else { statusGroupSticky = nil }
         }
