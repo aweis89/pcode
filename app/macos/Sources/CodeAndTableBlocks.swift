@@ -10,7 +10,6 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
     let textView = TextKit2BlockView()
     private let headerView = NSView()
     private let languageLabel = NSTextField(labelWithString: "")
-    let expandButton = BlockActionButton.widthExpandButton(symbolPointSize: 10)
     private let copyButton = BlockActionButton(title: "Copy", symbol: "doc.on.doc")
     private let dividerLayer = CALayer()
     /// Blockquote bars for a card split out of a quote, drawn left of the card (outside its
@@ -19,9 +18,6 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
     private var quoteBarCalloutColor: NSColor?
 
     private var copyCode: String = ""
-    private var onToggleWidth: (() -> Void)?
-    private var isWidthExpanded = false
-    private var isHovered = false
     private var highlightGeneration: UInt64 = 0
     private var highlightTask: Task<Void, Never>?
     private var lastTheme: TranscriptTheme?
@@ -47,15 +43,10 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         languageLabel.isBezeled = false
         languageLabel.lineBreakMode = .byTruncatingTail
 
-        expandButton.target = self
-        expandButton.action = #selector(expandWidthPressed)
-        expandButton.isHidden = true
-
         copyButton.target = self
         copyButton.action = #selector(copyCodePressed)
 
         headerView.addSubview(languageLabel)
-        headerView.addSubview(expandButton)
         headerView.addSubview(copyButton)
         addSubview(headerView)
 
@@ -76,18 +67,7 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         textView.selectedRange = range
     }
 
-    func setHovered(_ hovered: Bool) {
-        isHovered = hovered
-        updateExpandButtonAlpha()
-    }
-
-    private func updateExpandButtonAlpha() {
-        expandButton.alphaValue = isHovered ? 1 : (isWidthExpanded ? 0.85 : AnswerActionsRowView.idleButtonAlpha)
-    }
-
     func resetForTranscriptReuse() {
-        onToggleWidth = nil
-        isWidthExpanded = false
         setHovered(false)
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
@@ -100,8 +80,6 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         lastHighlightedLanguage = nil
         lastHighlightedAttr = nil
         lastHighlightedPalette = nil
-        expandButton.isHidden = true
-        expandButton.setWidthExpanded(false)
         scrollView.resetScrollOrigin()
         copyButton.cancelCopiedFlash()
         setQuoteBars(depth: 0, columnOffset: 0, extendAbove: 0, extendBelow: 0)
@@ -170,16 +148,11 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         theme: TranscriptTheme,
         highlighter: any SyntaxHighlighter,
         documentView: TranscriptDocumentView?,
-        selectedRange: NSRange?,
-        canExpandWidth: Bool = false,
-        isWidthExpanded: Bool = false,
-        onToggleWidth: (() -> Void)? = nil
+        selectedRange: NSRange?
     ) -> CGFloat {
         scrollView.transcriptDocumentView = documentView
         copyCode = fullCopyCode
         lastTheme = theme
-        self.onToggleWidth = onToggleWidth
-        self.isWidthExpanded = isWidthExpanded
         highlightTask?.cancel()
         highlightGeneration &+= 1
         let gen = highlightGeneration
@@ -252,28 +225,14 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
             languageLabel.textColor = theme.secondaryForeground
             languageLabel.sizeToFit()
 
-            let showExpand = canExpandWidth && onToggleWidth != nil
-            expandButton.isHidden = !showExpand
-            expandButton.setWidthExpanded(isWidthExpanded)
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 copyButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
-                if showExpand {
-                    expandButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
-                }
             }
-            updateExpandButtonAlpha()
             let frames = Self.headerFrames(
-                width: width, labelSize: languageLabel.frame.size, buttonWidth: copyButton.frame.width,
-                showsExpand: showExpand)
+                width: width, labelSize: languageLabel.frame.size, buttonWidth: copyButton.frame.width)
             languageLabel.frame = frames.label
             copyButton.frame = frames.button
-            expandButton.isHidden = frames.expand.isEmpty
-            if !frames.expand.isEmpty {
-                expandButton.frame = frames.expand
-            }
             dividerLayer.frame = CGRect(x: 0, y: headerH - 1, width: width, height: 1)
-        } else {
-            expandButton.isHidden = true
         }
 
         scrollView.frame = CGRect(
@@ -339,34 +298,25 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         return trimmed.isEmpty ? "code" : trimmed
     }
 
-    static let expandButtonWidth: CGFloat = 24
-    static let headerButtonGap: CGFloat = 4
-
-    /// The language label at the code's left inset and the action buttons at the right, all
-    /// centred on the header's midline. The label stops short of the leftmost button, so a
-    /// long language name truncates instead of running under it.
-    static func headerFrames(
-        width: CGFloat, labelSize: CGSize, buttonWidth: CGFloat, showsExpand: Bool = false
-    ) -> (label: CGRect, button: CGRect, expand: CGRect) {
+    /// The language label at the code's left inset and the Copy button at the right, both
+    /// centred on the header's midline. The label stops short of the button, so a long
+    /// language name truncates instead of running under it.
+    static func headerFrames(width: CGFloat, labelSize: CGSize, buttonWidth: CGFloat)
+        -> (label: CGRect, button: CGRect)
+    {
         let buttonW = max(54, buttonWidth + 8)
-        let buttonY = floor((headerHeight - copyButtonHeight) * 0.5)
         let button = CGRect(
             x: max(textInsetX, width - buttonW - copyButtonTrailing),
-            y: buttonY,
+            y: floor((headerHeight - copyButtonHeight) * 0.5),
             width: buttonW,
             height: copyButtonHeight)
-        let expandX = button.minX - headerButtonGap - expandButtonWidth
-        let expand = (showsExpand && expandX >= textInsetX)
-            ? CGRect(x: expandX, y: buttonY, width: expandButtonWidth, height: copyButtonHeight)
-            : .zero
-        let trailingEdge = expand.isEmpty ? button.minX : expand.minX
-        let labelRoom = max(0, trailingEdge - 8 - textInsetX)
+        let labelRoom = max(0, button.minX - 8 - textInsetX)
         let label = CGRect(
             x: textInsetX,
             y: floor((headerHeight - labelSize.height) * 0.5),
             width: min(ceil(labelSize.width), labelRoom),
             height: labelSize.height)
-        return (label, button, expand)
+        return (label, button)
     }
     /// Room past the widest line, so the last glyph never sits on the card's scroll edge.
     static let lineSlack: CGFloat = 12
@@ -405,10 +355,6 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         pb.clearContents()
         pb.setString(copyCode, forType: .string)
         copyButton.flashCopied()
-    }
-
-    @objc private func expandWidthPressed() {
-        onToggleWidth?()
     }
 }
 
@@ -912,18 +858,11 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     /// Opens the table as a chart; there only when its numbers make one (`ChartSpec(table:)`).
     let chartButton = BlockActionButton(
         title: "", symbol: "chart.bar.fill", accessibilityTitle: TableBlockView.chartActionTitle, symbolPointSize: 11)
-    /// Expands an overflowing table into the wide column inline, or returns it to prose width.
-    let expandButton = BlockActionButton.widthExpandButton(symbolPointSize: 11)
     private var chart: ChartSpec?
-    private var onToggleWidth: (() -> Void)?
-    private var isWidthExpanded = false
-    private var isHovered = false
     static let chartActionTitle = "View as Chart"
     private static let chartButtonSize = CGSize(width: 24, height: 20)
     private static let chartButtonGap: CGFloat = 8
-    private static let buttonClusterGap: CGFloat = 4
-    static var chartReserve: CGFloat { chartButtonGap + chartButtonSize.width }
-    static var expandExtraReserve: CGFloat { buttonClusterGap + chartButtonSize.width }
+    private static var chartReserve: CGFloat { chartButtonGap + chartButtonSize.width }
     private var plainLength: Int = 0
     private var lastTheme: TranscriptTheme?
 
@@ -936,10 +875,6 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         wantsLayer = true
         scrollView.documentView = gridView
         addSubview(scrollView)
-        expandButton.isHidden = true
-        expandButton.target = self
-        expandButton.action = #selector(expandWidthPressed)
-        addSubview(expandButton)
         chartButton.isHidden = true
         chartButton.toolTip = Self.chartActionTitle
         chartButton.target = self
@@ -963,36 +898,21 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         WorkspacePreview.showChart(chart, theme: lastTheme, from: scrollView.transcriptDocumentView ?? self)
     }
 
-    @objc private func expandWidthPressed() {
-        onToggleWidth?()
-    }
-
     func setHovered(_ hovered: Bool) {
-        isHovered = hovered
-        updateButtonAlphas()
-    }
-
-    private func updateButtonAlphas() {
-        chartButton.alphaValue = isHovered ? 1 : AnswerActionsRowView.idleButtonAlpha
-        expandButton.alphaValue = isHovered ? 1 : (isWidthExpanded ? 0.85 : AnswerActionsRowView.idleButtonAlpha)
+        chartButton.alphaValue = hovered ? 1 : AnswerActionsRowView.idleButtonAlpha
     }
 
     /// Beside the header's end, following it down while it is pinned.
-    private func layoutTrailingButtons() {
-        guard let headerHeight = gridView.rowHeights.first else { return }
+    private func layoutChartButton() {
+        guard chart != nil, let headerHeight = gridView.rowHeights.first else { return }
         let size = Self.chartButtonSize
         let padding = TableGridView.rowPadding(row: 0, count: gridView.rowHeights.count)
         let textMidY = padding.top + (headerHeight - padding.top - padding.bottom) / 2
         let top = pinnedHeader.isHidden ? 0 : pinnedHeader.frame.minY
-        let y = top + max(0, (textMidY - size.height / 2).rounded())
-        var cursorX = min(gridView.frame.width, scrollView.frame.width) + Self.chartButtonGap
-        if !expandButton.isHidden {
-            expandButton.frame = CGRect(x: cursorX, y: y, width: size.width, height: size.height)
-            cursorX += size.width + Self.buttonClusterGap
-        }
-        if !chartButton.isHidden {
-            chartButton.frame = CGRect(x: cursorX, y: y, width: size.width, height: size.height)
-        }
+        chartButton.frame = CGRect(
+            x: min(gridView.frame.width, scrollView.frame.width) + Self.chartButtonGap,
+            y: top + max(0, (textMidY - size.height / 2).rounded()),
+            width: size.width, height: size.height)
     }
 
     @objc private func gridScrolled() {
@@ -1002,7 +922,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     /// The header stays at `visibleTop` (this view's coordinates) once its own row is above
     /// it, until only the last row is left to scroll past.
     func pinHeader(toVisibleTop visibleTop: CGFloat) {
-        defer { layoutTrailingButtons() }
+        defer { layoutChartButton() }
         let heights = gridView.rowHeights
         guard gridView.hasHeader, visibleTop > 0, heights.count > 2 else {
             pinnedHeader.isHidden = true
@@ -1062,8 +982,6 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     }
 
     func resetForTranscriptReuse() {
-        isWidthExpanded = false
-        onToggleWidth = nil
         setHovered(false)
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
@@ -1072,8 +990,6 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         pinnedHeader.isHidden = true
         chart = nil
         chartButton.isHidden = true
-        expandButton.isHidden = true
-        expandButton.setWidthExpanded(false)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1090,15 +1006,10 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         typography: TypographySnapshot,
         theme: TranscriptTheme,
         documentView: TranscriptDocumentView?,
-        selectedRange: NSRange?,
-        canExpandWidth: Bool = false,
-        isWidthExpanded: Bool = false,
-        onToggleWidth: (() -> Void)? = nil
+        selectedRange: NSRange?
     ) -> CGFloat {
         scrollView.transcriptDocumentView = documentView
         lastTheme = theme
-        self.onToggleWidth = onToggleWidth
-        self.isWidthExpanded = isWidthExpanded
         plainLength = (table.plainText as NSString).length
 
         let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
@@ -1111,11 +1022,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
             measureWidths: cachedMetrics == nil)
         let metrics = cachedMetrics
             ?? Self.metrics(allRows, table: table, colCount: colCount, typography: typography)
-        let showExpand = canExpandWidth && onToggleWidth != nil
-        let hasChart = metrics.trailingReserve > 0
-        let extraExpandReserve: CGFloat = showExpand
-            ? (hasChart ? Self.expandExtraReserve : Self.chartReserve) : 0
-        let colWidths = metrics.columnWidths(fitting: width - TableGridView.leadingInset - extraExpandReserve)
+        let colWidths = metrics.columnWidths(fitting: width - TableGridView.leadingInset)
 
         var rowHeights: [CGFloat] = []
         rowHeights.reserveCapacity(allRows.count)
@@ -1145,14 +1052,10 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         applyLayerColors()
         gridView.needsDisplay = true
         pinnedHeader.needsDisplay = true
-        scrollView.frame = CGRect(
-            x: 0, y: 0, width: max(1, width - metrics.trailingReserve - extraExpandReserve), height: totalH)
-        chart = hasChart ? ChartSpec(table: table) : nil
+        scrollView.frame = CGRect(x: 0, y: 0, width: max(1, width - metrics.trailingReserve), height: totalH)
+        chart = metrics.trailingReserve > 0 ? ChartSpec(table: table) : nil
         chartButton.isHidden = chart == nil
-        expandButton.isHidden = !showExpand
-        expandButton.setWidthExpanded(isWidthExpanded)
-        updateButtonAlphas()
-        layoutTrailingButtons()
+        layoutChartButton()
         return totalH
     }
 
@@ -1264,7 +1167,6 @@ final class TableBlockView: NSView, TranscriptRowHosting {
             layer?.backgroundColor = theme.background.cgColor
             pinnedHeader.layer?.backgroundColor = theme.background.cgColor
             chartButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
-            expandButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
         }
     }
 

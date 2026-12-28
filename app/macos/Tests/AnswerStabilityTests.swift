@@ -215,7 +215,7 @@ extension TranscriptTests {
                                      turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
         // Room for the drawer beside the conversation; without it nothing moves.
         for spare: CGFloat in [700, 480] {
-            let width = TranscriptDocumentView.readingMeasures(for: typography).prose + spare
+            let width = TranscriptDocumentView.maxBreakoutWidth(for: typography) + spare
             let placement = PeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
                                                          canSplit: true, canCover: true, typography: typography)
             let reserved = placement.leadingReserve
@@ -295,49 +295,6 @@ extension TranscriptTests {
         doc.setItems([prompt("wake", source: "job", main: true), job, human], pinToBottom: true)
         doc.reconcilePromptTurnIDs(["first", "second"])
         #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
-    }
-
-    @Test @MainActor func subAgentRowsAndReportsOpenBelowInsteadOfExpanding() throws {
-        let (scroll, doc) = Self.stabilityDoc()
-        defer { withExtendedLifetime(scroll) {} }
-        let result = "---\nworker_id: w4\n---\n\n## Summary\n\nUse **one** gradient."
-        var opened: [String] = []
-        var known = true
-        doc.onToggleAgentCard = { opened.append($0); return known }
-        doc.onOpenEvent = { opened.append($0 + ":" + $1) }
-        doc.groupTools = true
-        let call = PeekToolCall(
-            id: 1, name: "delegate_task", detail: "worker · Advise on SVG → Completed", failed: false,
-            elapsedSeconds: 5, command: "", output: result,
-            workerPrompt: WorkerPrompt.report(name: "delegate_task", result: result))
-        doc.setItems([
-            TranscriptItem(id: "call-a", payload: .tool(call, isExpanded: false)), Self.prose("answer", "Done"),
-        ], pinToBottom: true)
-        let row = try #require(doc.mountedRow(forItemID: "call-a") as? ToolCardView)
-        let report = try #require(doc.mountedRow(forItemID: "worker-report-call-a") as? PromptRowView)
-        let height = doc.layoutEngine.totalHeight
-        #expect(row.peekAnchorRect == nil && row.inspectButton.isHidden && !row.headerTapButton.isHidden)
-        row.setHovered(true)
-        #expect(!row.glyphView.showsChevron)
-
-        row.headerTapButton.performClick(nil)
-        report.eventDisclosure.performClick(nil)
-        doc.toggleExpansionForAccessibility(id: "worker-report-call-a")
-        #expect(opened == ["a", "worker:a", "worker:a"])
-        #expect(doc.layoutEngine.totalHeight == height && !doc.isItemExpanded(id: "call-a"))
-        #expect(report.eventDisclosure.attributedTitle.string == "Report: Advise on SVG · Use one gradient.")
-
-        // The icon is part of the button, and rows say what a press does.
-        report.layoutSubtreeIfNeeded()
-        let icon = report.convert(CGPoint(x: ToolRowHeader.glyphX + 6, y: 12), to: doc)
-        #expect(doc.hitTest(doc.convert(icon, to: doc.superview)) === report.eventDisclosure)
-        #expect(doc.accessibilityMetadata(for: doc.items[0]).label.contains("card closed"))
-        #expect(report.frame.minX == row.frame.minX && report.frame.height == ToolRowHeader.height)
-
-        // A worker the split knows nothing about still shows what the row has.
-        known = false
-        row.headerTapButton.performClick(nil)
-        #expect(doc.isItemExpanded(id: "call-a"))
     }
 
     @Test func aHandedBackAppIsNotTheUsersPrompt() throws {
@@ -923,7 +880,6 @@ extension TranscriptTests {
         ], pinToBottom: true)
         let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
         func x() throws -> CGFloat { try doc.rowSpan(at: #require(doc.indexOfItem(id: "edit"))).x }
-        doc.toggleRowWidth(for: "edit")
         #expect(try x() < column.originX - ToolRowHeader.hang)
         Self.goLive(doc)
         #expect(doc.liveHeadingID == LiveHeading.rowID)
@@ -2743,7 +2699,7 @@ extension TranscriptTests {
         let typography = Typography.shared.snapshot
         let target = PeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
                                 turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
-        let width = TranscriptDocumentView.readingMeasures(for: typography).prose + 700
+        let width = TranscriptDocumentView.maxBreakoutWidth(for: typography) + 700
         let placement = PeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
                                               canSplit: true, canCover: true, typography: typography)
         #expect(placement.leadingReserve > 0)
@@ -2758,8 +2714,7 @@ extension TranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let initialY = try #require(Self.screenY("answer", doc, scrollView))
         let initialCmpH = try #require(doc.mountedRow(forItemID: "cmp")).frame.height
-        // At rest the comparison sits cleanly inside proseWidth, so sliding Peek open beside
-        // the conversation keeps both the comparison and answer below rock-solid.
+        // Sliding Peek open beside a wide comparison keeps both the comparison and answer below steady.
         for progress: CGFloat in [0.5, 1, 0.5, 0] {
             scrollView.frame.size.width = width - placement.leadingReserve * progress
             scrollView.layoutSubtreeIfNeeded()

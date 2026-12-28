@@ -70,14 +70,13 @@ extension ChartSpec {
 }
 
 extension ChartFigure {
-    init(spec: ChartSpec, theme: TranscriptTheme, isLarge: Bool = false, trailingHeaderReserve: CGFloat = 0) {
+    init(spec: ChartSpec, theme: TranscriptTheme, isLarge: Bool = false) {
         self.init(
             spec: spec,
             style: ChartStyle(
                 foreground: Color(nsColor: theme.foreground), secondary: Color(nsColor: theme.secondaryForeground),
                 accent: Color(nsColor: theme.accent), isDark: theme.isDark),
-            isLarge: isLarge,
-            trailingHeaderReserve: trailingHeaderReserve)
+            isLarge: isLarge)
     }
 }
 

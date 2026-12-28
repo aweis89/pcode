@@ -85,11 +85,9 @@ struct TranscriptEventCard {
             action = "Side thread"
         case "worker", "worker_message", "worker_question":
             target = first
+            preview = lines.dropFirst().first.map { String($0.prefix { !$0.isNewline }) } ?? ""
             let question = source == "worker_question"
             quiet = source == "worker"
-            let body = lines.dropFirst().first ?? ""
-            preview = quiet ? Self.reportPreview(body) : String(body.prefix { !$0.isNewline })
-            neutral = quiet
             expanded = !quiet
             title = question ? "Agent question" : quiet ? "Agent report" : "Message to agent"
             symbol = question ? "questionmark.circle.fill" : quiet ? "doc.text" : "bubble.left"
@@ -105,28 +103,6 @@ struct TranscriptEventCard {
             nonZeroExits = text.contains(" non-zero exit") ? 1 : 0
         default: return nil
         }
-    }
-
-    /// A report is one quiet line that opens the worker's thread; it only unfolds in place where
-    /// there is no thread to open, or for a search match inside it.
-    var isReportLine: Bool { source == "worker" && !expanded }
-
-    /// Name a report by the worker's task, as its row above does, not by an ID shown nowhere else.
-    mutating func nameReporter(_ name: String) {
-        guard source == "worker", !name.isEmpty else { return }
-        title = "Report: " + name
-        target = ""
-    }
-
-    /// The report's first words, past a heading like `## Summary` that says nothing by itself.
-    private static func reportPreview(_ body: Substring) -> String {
-        var heading = ""
-        for line in body.split(whereSeparator: \.isNewline).prefix(12) {
-            guard let plain = BoardTask.plainPreviewLine(String(line)) else { continue }
-            if !line.hasPrefix("#") { return plain }
-            if heading.isEmpty { heading = plain }
-        }
-        return heading
     }
 
     /// How a job ended, for the tooltip and VoiceOver: its title no longer says.
@@ -147,13 +123,12 @@ extension TranscriptItem {
 }
 
 extension ToolGrouper.Projection {
-    /// Only adjacent finished jobs roll up. Keep their original IDs and actions on expansion.
-    /// Agent reports stay one line each: every line opens its own worker's thread.
+    /// Only adjacent routine events can roll up. Keep their original IDs and actions on expansion.
     func groupingEvents(open: Set<String>) -> Self {
         // Main-turn prompts carry the branch and navigation anchors. A multi-job
         // wake already has its own compact summary; never merge separate turns.
         func canFold(_ item: TranscriptItem) -> Bool {
-            item.promptSource == "job" && !item.isMainTurnPrompt && item.eventCard?.quiet == true
+            !item.isMainTurnPrompt && item.eventCard?.quiet == true
         }
         guard items.indices.dropFirst().contains(where: { canFold(items[$0]) && canFold(items[$0 - 1]) }) else { return self }
         var rows: [TranscriptItem] = []
@@ -173,7 +148,10 @@ extension ToolGrouper.Projection {
             let cards = run.compactMap(\.eventCard)
             let jobs = cards.reduce(0) { $0 + $1.jobCount }
             let nonZeroExits = cards.reduce(0) { $0 + $1.nonZeroExits }
-            let label = TranscriptEventCard.jobsLabel(count: jobs, nonZeroExits: nonZeroExits)
+            let reports = cards.filter { $0.source != "job" }.count
+            let label = [jobs > 0 ? TranscriptEventCard.jobsLabel(count: jobs, nonZeroExits: nonZeroExits) : nil,
+                         reports > 0 ? "\(reports) agent report\(reports == 1 ? "" : "s")" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
             let id = "events-" + item.id
             rows.append(TranscriptItem(id: id, payload: .prompt(label: "", text: label, isSide: false),
                                             revision: UInt64(run.count), depth: item.depth,

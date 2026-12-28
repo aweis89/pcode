@@ -227,40 +227,31 @@ struct ComparisonBar: View {
     }
 }
 
-/// A new session's extra models, right after its own: the next send opens one session each.
-/// Few sends need it, so it is only a plus until a model is added, then says how many were.
+/// A new session's extra models, beside its project: the next send opens one session each.
 struct CompareModelsControl: View {
     @ObservedObject var session: ComposerSession
     @State private var picker: TerminalPicker?
     @State private var closedAt = Date.distantPast
+    @Environment(\.pcodeStripDensity) private var density
 
     private var lead: String { session.state.model }
     private var canCompare: Bool { session.state.team == nil && ModelComparison.canCompare(lead) }
     private var models: [String] { ModelComparison.models(lead: lead, added: session.comparedModels) }
 
     var body: some View {
-        // Before the model is known there is nothing for a plus to follow.
-        if !lead.isEmpty { control }
-    }
-
-    private var control: some View {
-        let added = canCompare ? models.count - 1 : 0
-        return Button { openPicker() } label: {
-            HStack(spacing: 1) {
-                Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
-                if added > 0 { Text("\(added)").font(.system(size: 12, weight: .semibold)) }
-            }
-            .foregroundStyle(added > 0 ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-            .padding(.horizontal, 6)
-            .frame(minWidth: 22, minHeight: 22)
-            .contentShape(Capsule())
-            .fixedSize()
+        let count = canCompare ? models.count : 0
+        Button { openPicker() } label: {
+            DraftProjectControls.pillLabel(
+                density.hasOverflow ? nil : count > 1 ? "Comparing \(count)" : "Compare",
+                systemImage: "square.split.2x1")
+                .fixedSize()
+                .foregroundStyle(count > 1 ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
         }
         .modifier(ComposerControl())
         .disabled(!canCompare)
         .help(help)
         .accessibilityLabel("Compare models")
-        .accessibilityValue(added > 0 ? models.joined(separator: ", ") : "Off")
+        .accessibilityValue(count > 1 ? models.joined(separator: ", ") : "Off")
         .onDisappear { picker?.cancel() }
         .pickerPopover(picker, dismiss: { picker?.cancel() }) { picker in
             NativePickerView(
@@ -274,7 +265,7 @@ struct CompareModelsControl: View {
         guard canCompare else {
             return "This model can't run read-only, so it can't be compared. Pick another one first."
         }
-        guard models.count > 1 else { return "Get answers from multiple models, side by side" }
+        guard models.count > 1 else { return "Ask up to \(ModelComparison.maxModels) models at once, side by side" }
         return "Your message goes to:\n" + models.joined(separator: "\n")
     }
 

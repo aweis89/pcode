@@ -15,7 +15,6 @@ final class DiffCardView: NSView, TranscriptRowHosting {
     let headerText = TextKit2BlockView()
     let elapsedLabel = NSTextField(labelWithString: "")
     private let copyButton = BlockActionButton(title: "Copy", symbol: "doc.on.doc")
-    let expandWidthButton = NSButton()
     private let openFileButton = NSButton()
     private let inspectButton = NSButton()
     let headerTapButton = DisclosureHeaderButton()
@@ -27,9 +26,6 @@ final class DiffCardView: NSView, TranscriptRowHosting {
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
     private var onInspectFile: (() -> Void)?
-    private var onToggleWidth: (() -> Void)?
-    private var lastCanExpandWidth: Bool = false
-    private var lastIsWidthExpanded: Bool = false
     private var lastTheme: TranscriptTheme?
     private var lastPayload: DiffPayload?
     private var lastIsExpanded: Bool = false
@@ -69,15 +65,13 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         copyButton.action = #selector(copyPatchPressed)
         copyButton.isHidden = true
 
-        for button in [expandWidthButton, openFileButton, inspectButton] {
+        for button in [openFileButton, inspectButton] {
             button.isBordered = false
             button.title = ""
             button.imagePosition = .imageOnly
             button.target = self
             button.isHidden = true
         }
-        expandWidthButton.action = #selector(expandWidthPressed)
-        expandWidthButton.toolTip = BlockActionButton.expandWidthTitle
         openFileButton.action = #selector(openFilePressed)
         openFileButton.toolTip = "Open file in Inspector"
         inspectButton.action = #selector(inspectPressed)
@@ -89,7 +83,6 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         // Above the labels so a click on the hugged header toggles; below the buttons.
         headerView.addSubview(headerTapButton)
         headerView.addSubview(copyButton)
-        headerView.addSubview(expandWidthButton)
         headerView.addSubview(openFileButton)
         headerView.addSubview(inspectButton)
         addSubview(headerView)
@@ -161,7 +154,6 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         scrollView.resetScrollOrigin()
         copyButton.cancelCopiedFlash()
         copyButton.isHidden = true
-        expandWidthButton.isHidden = true
         openFileButton.isHidden = true
         inspectButton.isHidden = true
         headerTapButton.setHoverTint(nil)
@@ -169,9 +161,6 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         onToggle = nil
         onInspect = nil
         onInspectFile = nil
-        onToggleWidth = nil
-        lastCanExpandWidth = false
-        lastIsWidthExpanded = false
         bottomCollapseButton.isHidden = true
         bottomDivider.isHidden = true
     }
@@ -320,10 +309,7 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         selectedRange: NSRange?,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
-        onInspectFile: (() -> Void)? = nil,
-        canExpandWidth: Bool = false,
-        isWidthExpanded: Bool = false,
-        onToggleWidth: (() -> Void)? = nil
+        onInspectFile: (() -> Void)? = nil
     ) -> CGFloat {
         let header = ToolRowHeader.self
         let expansionChanged = lastPayload?.callID == payload.callID && lastIsExpanded != isExpanded
@@ -332,12 +318,9 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         self.onToggle = onToggle
         self.onInspect = onInspect
         self.onInspectFile = onInspectFile
-        self.onToggleWidth = onToggleWidth
         lastTheme = theme
         lastPayload = payload
         lastIsExpanded = isExpanded
-        lastCanExpandWidth = canExpandWidth
-        lastIsWidthExpanded = isWidthExpanded
 
         let canExpand = !payload.patch.isEmpty
         lastCanExpand = canExpand
@@ -366,9 +349,8 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         let elapsedText = payload.formattedElapsed
         let durationWidth = elapsedText.map(header.durationWidth)
         let showBody = canExpand && isExpanded
-        let showExpandWidth = showBody && canExpandWidth && onToggleWidth != nil
         let copyW: CGFloat = showBody ? max(54, copyButton.frame.width + 8) : 0
-        let controlCount = (onInspect != nil ? 1 : 0) + (onInspectFile != nil ? 1 : 0) + (showExpandWidth ? 1 : 0)
+        let controlCount = (onInspect != nil ? 1 : 0) + (onInspectFile != nil ? 1 : 0)
         let controlsWidth = header.controlsWidth(count: controlCount) + (showBody ? copyW + header.controlGap : 0)
         let maxTextWidth = header.maxTextWidth(
             rowWidth: width,
@@ -429,16 +411,6 @@ final class DiffCardView: NSView, TranscriptRowHosting {
             openFileButton.contentTintColor = theme.secondaryForeground
             place(openFileButton, width: header.controlSize)
         }
-        if showExpandWidth {
-            let symbol = isWidthExpanded ? BlockActionButton.collapseWidthSymbol : BlockActionButton.expandWidthSymbol
-            let label = isWidthExpanded ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle
-            expandWidthButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
-                .withSymbolConfiguration(symCfg)
-            expandWidthButton.toolTip = label
-            expandWidthButton.setAccessibilityLabel(label)
-            expandWidthButton.contentTintColor = theme.secondaryForeground
-            place(expandWidthButton, width: header.controlSize)
-        }
         if showBody {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 copyButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
@@ -452,9 +424,7 @@ final class DiffCardView: NSView, TranscriptRowHosting {
                 _ = self?.configure(
                     payload: payload, isExpanded: isExpanded, attributedPatch: attributedPatch, width: width,
                     naturalWidth: naturalWidth, typography: typography, theme: theme, documentView: documentView,
-                    selectedRange: selectedRange, onToggle: onToggle, onInspect: onInspect,
-                    onInspectFile: onInspectFile, canExpandWidth: canExpandWidth,
-                    isWidthExpanded: isWidthExpanded, onToggleWidth: onToggleWidth)
+                    selectedRange: selectedRange, onToggle: onToggle, onInspect: onInspect, onInspectFile: onInspectFile)
             }
             : nil
 
@@ -514,9 +484,7 @@ final class DiffCardView: NSView, TranscriptRowHosting {
     private func updateHoverControls() {
         inspectButton.isHidden = onInspect == nil || !lastHovered
         openFileButton.isHidden = onInspectFile == nil || !lastHovered
-        let showBody = lastCanExpand && lastIsExpanded
-        expandWidthButton.isHidden = !(showBody && lastCanExpandWidth && onToggleWidth != nil) || !lastHovered
-        copyButton.isHidden = !showBody || !lastHovered
+        copyButton.isHidden = !(lastCanExpand && lastIsExpanded) || !lastHovered
     }
 
     private func applyLayerColors(animated: Bool = false) {
@@ -552,10 +520,6 @@ final class DiffCardView: NSView, TranscriptRowHosting {
 
     @objc private func togglePressed() {
         onToggle?()
-    }
-
-    @objc private func expandWidthPressed() {
-        onToggleWidth?()
     }
 
     @objc private func copyPatchPressed() {

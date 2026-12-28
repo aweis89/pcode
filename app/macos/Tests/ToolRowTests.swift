@@ -175,18 +175,10 @@ extension TranscriptTests {
         // A group's diff row ends where its shell rows (and the group header) end; it scrolls instead.
         #expect(nestedDiff.x == shellSpan.x)
         #expect(nestedDiff.width == shellSpan.width)
-        // A top-level diff stays aligned to the prose column at rest, and widens centered when expanded inline.
-        let topItem = diff(depth: 0)
-        doc.setItems([topItem], pinToBottom: false)
-        let restingTopDiff = doc.rowHorizontalSpan(for: topItem, column: column, availableWidth: available)
-        #expect(restingTopDiff.width == column.proseWidth + ToolRowHeader.hang)
-        if column.wideWidth > column.proseWidth + TranscriptDocumentView.minWidthExpandGain {
-            #expect(doc.canExpandRowWidth(for: topItem, column: column))
-            doc.toggleRowWidth(for: topItem.id)
-            let expandedTopDiff = doc.rowHorizontalSpan(for: topItem, column: column, availableWidth: available)
-            #expect(expandedTopDiff.width > restingTopDiff.width)
-            doc.toggleRowWidth(for: topItem.id)
-            #expect(doc.rowHorizontalSpan(for: topItem, column: column, availableWidth: available).width == restingTopDiff.width)
+        // A diff of its own still grows into the wide column when it needs the room.
+        if column.wideWidth > column.proseWidth {
+            let topDiff = doc.rowHorizontalSpan(for: diff(depth: 0), column: column, availableWidth: available)
+            #expect(topDiff.width > column.proseWidth)
         }
     }
 
@@ -910,6 +902,7 @@ extension TranscriptTests {
             call: running, isExpanded: false, attributedText: runningAttr, width: 480,
             theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
         #expect(runningH == ToolRowHeader.height)
+        #expect(card.inspectButton.toolTip == "Show in Sub-agent Overview")
         #expect(!card.modelBadgeView.isHidden)
         #expect(card.modelBadgeView.iconView.image != nil)
         #expect(card.modelBadgeView.iconView.contentTintColor != nil)

@@ -311,8 +311,7 @@ final class ProseRowView: NSView, TranscriptRowHosting {
             imageButtons = imageButtons[..<kept] + added
             added.forEach { addSubview($0) }
             for (index, button) in imageButtons.enumerated() {
-                button.columnWidth = textWidth
-                button.expandedColumnWidth = imageMaxWidth
+                button.columnWidth = imageMaxWidth ?? textWidth
                 button.update(images[index])
                 button.onToggleExpanded = onToggleImage.map { toggle in { toggle(index) } }
             }

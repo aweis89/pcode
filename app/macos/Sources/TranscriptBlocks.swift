@@ -416,35 +416,6 @@ final class BlockActionButton: NSButton {
     /// The title's face; a code card's language label uses it too, to sit on the same baseline.
     static let titleFont = NSFont.systemFont(ofSize: 11, weight: .medium)
 
-    static let expandWidthSymbol = "arrow.up.left.and.arrow.down.right"
-    static let collapseWidthSymbol = "arrow.down.right.and.arrow.up.left"
-    static let expandWidthTitle = "Expand width"
-    static let collapseWidthTitle = "Fit to column"
-
-    static func widthExpandButton(symbolPointSize: CGFloat = 10) -> BlockActionButton {
-        let button = BlockActionButton(
-            title: "",
-            symbol: expandWidthSymbol,
-            accessibilityTitle: expandWidthTitle,
-            symbolPointSize: symbolPointSize)
-        button.toolTip = expandWidthTitle
-        button.setAccessibilityLabel(expandWidthTitle)
-        return button
-    }
-
-    func setWidthExpanded(_ expanded: Bool) {
-        let symbol = expanded ? Self.collapseWidthSymbol : Self.expandWidthSymbol
-        let label = expanded ? Self.collapseWidthTitle : Self.expandWidthTitle
-        guard idleSymbol != symbol || idleAccessibilityTitle != label else { return }
-        idleSymbol = symbol
-        idleAccessibilityTitle = label
-        toolTip = label
-        setAccessibilityLabel(label)
-        if !isShowingCopied {
-            applyIdleState()
-        }
-    }
-
     var isFlashingCopied: Bool { isShowingCopied }
 
     func applyTheme(foreground: NSColor, background: NSColor) {

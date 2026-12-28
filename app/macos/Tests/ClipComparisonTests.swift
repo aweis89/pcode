@@ -133,23 +133,6 @@ import Testing
         player.play()
         row.removeFromSuperview()
         #expect(player.rate == 0 && clips.player == nil && clips.bar.player == nil)
-
-        // With width expansion enabled on a clip comparison, the overlay pill stays hidden while
-        // unhovered and unexpanded (so it cannot steal clicks) yet remains exposed to VoiceOver,
-        // and becomes visible once expanded.
-        let wideRow = FigureRowView(frame: CGRect(x: 0, y: 0, width: 700, height: 400))
-        _ = wideRow.configure(
-            figure: .comparison(made), sourceLength: 10, sizes: [size, size], width: 700,
-            theme: .make(background: .black, foreground: .white), draws: true, ask: nil,
-            canExpandWidth: true, isWidthExpanded: false, onToggleWidth: {})
-        #expect(wideRow.expandButton.isHidden)
-        #expect(wideRow.namedActions.map(\.0).contains(BlockActionButton.expandWidthTitle))
-        _ = wideRow.configure(
-            figure: .comparison(made), sourceLength: 10, sizes: [size, size], width: 900,
-            theme: .make(background: .black, foreground: .white), draws: true, ask: nil,
-            canExpandWidth: true, isWidthExpanded: true, onToggleWidth: {})
-        #expect(!wideRow.expandButton.isHidden)
-        #expect(wideRow.namedActions.map(\.0).contains(BlockActionButton.collapseWidthTitle))
     }
 
     @Test func theLargeViewTakesThePlayerAndAsksAboutTheMoment() async throws {

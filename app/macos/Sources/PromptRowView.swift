@@ -66,14 +66,11 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     private let accentBar = NSView()
     let eventDisclosure = NSButton(title: "", target: nil, action: nil)
     let eventAction = NSButton(title: "", target: nil, action: nil)
-    private let eventIcon = NSImageView()
     private var eventTint: NSColor?
-    /// This is a worker's report on one line: a click anywhere on it opens the worker's thread.
-    private var lastIsReportLink = false
     private var toggleEvent: (() -> Void)?
     private var openEvent: (() -> Void)?
 
-    @objc private func discloseEvent() { lastIsReportLink ? openEvent?() : toggleEvent?() }
+    @objc private func discloseEvent() { toggleEvent?() }
     @objc private func visitEvent() { openEvent?() }
 
     // Hover action bar (`Edit`, `Copy`, `⋯`)
@@ -145,8 +142,6 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         addSubview(textView)
         addSubview(imageGrid)
         addSubview(lineCards)
-        eventIcon.isHidden = true
-        addSubview(eventIcon)
         for button in [eventDisclosure, eventAction] {
             button.isBordered = false
             button.isHidden = true
@@ -242,7 +237,6 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             hoveredButton = nil
         }
         applyActionAppearance()
-        if lastIsReportLink { applyLayerColors() }
     }
 
     func resetForTranscriptReuse() {
@@ -391,10 +385,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         toggleEvent = onToggleEvent
         openEvent = onOpenEvent
         eventTint = event.flatMap { $0.neutral ? nil : $0.role.map(theme.palette.color) ?? theme.accent }
-        lastIsReportLink = event?.isReportLine == true && onOpenEvent != nil
         eventDisclosure.isHidden = event == nil
         eventAction.isHidden = true
-        eventIcon.isHidden = true
         // Pictures alone have no words above them.
         let hasText = attributedText.length > 0
         textView.isHidden = !hasText
@@ -520,42 +512,6 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             contentMinX = columnX
             contentMaxX = columnX + textWidth
 
-        case .bar where lastIsReportLink:
-            let card = event!
-            promptHeight = ToolRowHeader.height
-            textView.isHidden = true
-            accentBar.isHidden = true
-            // The icon, the words and the highlight keep the edges of the sub-agent rows above.
-            let right = max(ToolRowHeader.textX, width - ToolRowHeader.trailingInset - ToolRowHeader.controlsWidth(count: 1))
-            surfaceRect = CGRect(
-                x: ToolRowHeader.hugMinX, y: 0, width: right - ToolRowHeader.hugMinX, height: promptHeight)
-            let typography = Typography.shared.snapshot
-            let font = ToolRowHeader.labelFont(typography)
-            // The button is the whole highlight, icon included; its title starts past the icon.
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.firstLineHeadIndent = ToolRowHeader.textX - surfaceRect.minX
-            paragraph.lineBreakMode = .byTruncatingTail
-            let label = NSMutableAttributedString(string: card.title, attributes: [
-                .font: font, .foregroundColor: ToolRowHeader.primaryColor(theme)])
-            let detail = [card.target, card.preview].filter { !$0.isEmpty }.joined(separator: " · ")
-            if !detail.isEmpty {
-                label.append(NSAttributedString(string: " · ", attributes: [
-                    .font: font, .foregroundColor: ToolRowHeader.separatorColor(theme)]))
-                label.append(NSAttributedString(string: detail, attributes: [
-                    .font: font, .foregroundColor: ToolRowHeader.secondaryColor(theme)]))
-            }
-            label.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: label.length))
-            eventIcon.isHidden = false
-            eventIcon.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
-            eventIcon.contentTintColor = ToolRowHeader.secondaryColor(theme)
-            eventIcon.frame = ToolRowHeader.glyphFrame(headerHeight: promptHeight, typography: typography)
-            eventDisclosure.attributedTitle = label
-            eventDisclosure.image = nil
-            eventDisclosure.toolTip = "Open this sub-agent's thread"
-            eventDisclosure.setAccessibilityLabel("\(card.title), open thread")
-            eventDisclosure.frame = surfaceRect
-            contentMaxX = right
         case .bar where event != nil:
             let card = event!
             let header: CGFloat = 32
@@ -928,10 +884,6 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 surfaceLayer.cornerRadius = 0
                 surfaceLayer.borderWidth = 0
                 surfaceLayer.borderColor = nil
-            case .bar where lastIsReportLink:
-                surfaceLayer.backgroundColor = isRowHovered ? ToolRowHeader.hoverColor(theme).cgColor : nil
-                surfaceLayer.cornerRadius = ToolRowHeader.hugCornerRadius
-                surfaceLayer.borderWidth = 0
             case .bar:
                 if let eventTint {
                     accentBar.layer?.backgroundColor = eventTint.cgColor

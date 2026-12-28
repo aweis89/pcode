@@ -19,19 +19,10 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     private(set) var drawing: DrawingView?
     private var pending: PendingDrawingView?
     private(set) var layoutControl: ComparisonLayoutControl?
-    let expandButton = BlockActionButton.widthExpandButton(symbolPointSize: 11)
-    private var shown: (figure: TranscriptFigure, theme: TranscriptTheme, reserve: CGFloat)?
+    private var shown: (figure: TranscriptFigure, theme: TranscriptTheme)?
     private var controlOriginX: CGFloat = 0
-    private var onToggleWidth: (() -> Void)?
-    private var showsExpand = false
-    private var isWidthExpanded = false
-    private var isHovered = false
-    private var usesOverlayPill = false
 
     static let padding = CGSize(width: 16, height: 14)
-    private static let expandButtonSize = CGSize(width: 24, height: 20)
-    private static let clipPillSize = CGSize(width: 26, height: 22)
-    private static let controlGap: CGFloat = 6
 
     override var isFlipped: Bool { true }
 
@@ -42,10 +33,6 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         card.cornerCurve = .continuous
         card.borderWidth = 1
         layer?.addSublayer(card)
-        expandButton.isHidden = true
-        expandButton.target = self
-        expandButton.action = #selector(expandWidthPressed)
-        addSubview(expandButton)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -61,8 +48,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     /// `sizes` are the comparison's pictures as first measured, so a file that changes later
     /// can't move what is below.
     static func height(
-        of figure: TranscriptFigure, sizes: [CGSize?], width: CGFloat, layout: ComparisonLayout = .slider,
-        canExpandWidth: Bool = false
+        of figure: TranscriptFigure, sizes: [CGSize?], width: CGFloat, layout: ComparisonLayout = .slider
     ) -> CGFloat {
         switch figure {
         case .chart: return ChartFigure.height
@@ -73,14 +59,13 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         case .comparison(let spec) where spec.hasClips:
             return ClipComparisonView.fitted(sizes, width: width).height
         case .comparison:
-            return top(sizes, canExpand: canExpandWidth)
-                + ComparisonView.fitted(sizes, width: width, layout: layout).height
+            return top(sizes) + ComparisonView.fitted(sizes, width: width, layout: layout).height
         }
     }
 
-    /// The room over a comparison for its control strip.
-    private static func top(_ sizes: [CGSize?], canExpand: Bool) -> CGFloat {
-        (ComparisonView.canChoose(sizes) || canExpand) ? ComparisonView.controlHeight : 0
+    /// The room over a comparison for its control.
+    private static func top(_ sizes: [CGSize?]) -> CGFloat {
+        ComparisonView.canChoose(sizes) ? ComparisonView.controlHeight : 0
     }
 
     /// Without `draws` (offscreen measuring) only the height is worked out.
@@ -88,26 +73,14 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         figure: TranscriptFigure, sourceLength: Int, sizes: [CGSize?], width: CGFloat, theme: TranscriptTheme,
         draws: Bool, ask: ((ComposerQuote) -> Void)?, layout: ComparisonLayout = .slider, isChosen: Bool = false,
         controlOriginX: CGFloat = 0,
-        canExpandWidth: Bool = false,
-        isWidthExpanded: Bool = false,
-        onToggleWidth: (() -> Void)? = nil,
         choose: @escaping (ComparisonLayout) -> Void = { _ in }
     ) -> CGFloat {
         selectableTextLength = sourceLength
-        let showExpand = canExpandWidth && onToggleWidth != nil
-        let height = Self.height(
-            of: figure, sizes: sizes, width: width, layout: layout,
-            canExpandWidth: draws ? showExpand : canExpandWidth)
+        let height = Self.height(of: figure, sizes: sizes, width: width, layout: layout)
         guard draws else { return height }
-        let chartReserve: CGFloat = showExpand ? 28 : 0
-        let changed = shown.map {
-            $0.figure != figure || $0.theme != theme || $0.reserve != chartReserve
-        } ?? true
-        shown = (figure, theme, chartReserve)
+        let changed = shown.map { $0.figure != figure || $0.theme != theme } ?? true
+        shown = (figure, theme)
         self.controlOriginX = controlOriginX
-        self.onToggleWidth = onToggleWidth
-        self.showsExpand = showExpand
-        self.isWidthExpanded = isWidthExpanded
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         card.frame = CGRect(x: 0, y: 0, width: width, height: height)
@@ -119,88 +92,44 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             x: Self.padding.width, y: Self.padding.height,
             width: max(0, width - Self.padding.width * 2),
             height: max(0, height - Self.padding.height * 2))
-        expandButton.setWidthExpanded(isWidthExpanded)
         switch figure {
         case .drawing(let spec):
             drop(chart: true, comparison: true, clips: true, pending: true)
-            usesOverlayPill = false
             let view = drawing ?? DrawingView()
-            if drawing == nil { addSubview(view, positioned: .below, relativeTo: expandButton); drawing = view }
+            if drawing == nil { addSubview(view); drawing = view }
             view.ask = ask
             view.frame = inner
             if changed { view.show(spec, theme: theme) }
-            expandButton.isHidden = !showExpand
-            if showExpand {
-                effectiveAppearance.performAsCurrentDrawingAppearance {
-                    expandButton.layer?.cornerRadius = 4
-                    expandButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
-                }
-                expandButton.frame = CGRect(
-                    x: max(0, width - Self.padding.width - Self.expandButtonSize.width),
-                    y: Self.padding.height - 1,
-                    width: Self.expandButtonSize.width,
-                    height: Self.expandButtonSize.height)
-            }
         case .pending:
             drop(chart: true, comparison: true, clips: true, drawing: true)
-            usesOverlayPill = false
-            expandButton.isHidden = true
             let view = pending ?? PendingDrawingView()
-            if pending == nil { addSubview(view, positioned: .below, relativeTo: expandButton); pending = view }
+            if pending == nil { addSubview(view); pending = view }
             view.frame = card.frame
             view.show(theme)
         case .chart(let spec):
             drop(comparison: true, clips: true, drawing: true, pending: true)
-            usesOverlayPill = false
             let host = chart ?? ChartHost()
-            if chart == nil { addSubview(host, positioned: .below, relativeTo: expandButton); chart = host }
-            if changed { host.show(spec, theme: theme, trailingHeaderReserve: chartReserve) }
+            if chart == nil { addSubview(host); chart = host }
+            if changed { host.show(spec, theme: theme) }
             host.ask = ask
             host.frame = inner
-            expandButton.isHidden = !showExpand
-            if showExpand {
-                effectiveAppearance.performAsCurrentDrawingAppearance {
-                    expandButton.layer?.cornerRadius = 4
-                    expandButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
-                }
-                expandButton.frame = CGRect(
-                    x: max(0, width - Self.padding.width - Self.expandButtonSize.width),
-                    y: Self.padding.height - 1,
-                    width: Self.expandButtonSize.width,
-                    height: Self.expandButtonSize.height)
-            }
         case .comparison(let spec) where spec.hasClips:
             drop(chart: true, comparison: true, drawing: true, pending: true)
-            usesOverlayPill = true
             let view = clips?.spec == spec ? clips! : ClipComparisonView(spec)
             if view !== clips {
                 drop(clips: true)
-                addSubview(view, positioned: .below, relativeTo: expandButton)
+                addSubview(view)
                 clips = view
             }
             view.ask = ask
             view.sizes = sizes
-            let fitted = ClipComparisonView.fitted(sizes, width: width)
-            view.frame = CGRect(origin: .zero, size: fitted)
-            expandButton.isHidden = !showExpand
-            if showExpand {
-                expandButton.layer?.cornerRadius = 6
-                expandButton.applyTheme(
-                    foreground: .white,
-                    background: NSColor.black.withAlphaComponent(0.68))
-                expandButton.frame = CGRect(
-                    x: max(8, fitted.width - Self.clipPillSize.width - 8),
-                    y: 8,
-                    width: Self.clipPillSize.width,
-                    height: Self.clipPillSize.height)
-            }
+            view.frame = CGRect(origin: .zero, size: ClipComparisonView.fitted(sizes, width: width))
         case .comparison(let spec):
             drop(chart: true, clips: true, drawing: true, pending: true)
-            usesOverlayPill = false
             let view = comparison?.spec == spec ? comparison! : ComparisonView(spec)
             if view !== comparison {
                 drop(comparison: true)
-                addSubview(view, positioned: .below, relativeTo: expandButton)
+                addSubview(view)
                 comparison = view
             }
             view.ask = ask
@@ -209,102 +138,47 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             view.largeLayout = isChosen ? layout : spec.layout ?? layout
             if view.arrangement != layout { view.show(layout) }
             view.frame = CGRect(
-                origin: CGPoint(x: 0, y: Self.top(sizes, canExpand: showExpand)),
+                origin: CGPoint(x: 0, y: Self.top(sizes)),
                 size: ComparisonView.fitted(sizes, width: width, layout: layout))
-            placeComparisonControls(
-                layout: layout, sizes: sizes, theme: theme, width: width,
-                showExpand: showExpand, choose: choose)
+            place(control: layout, sizes: sizes, theme: theme, width: width, choose: choose)
         }
-        updateExpandButtonAlpha()
         return height
     }
 
-    func setHovered(_ hovered: Bool) {
-        isHovered = hovered
-        updateExpandButtonAlpha()
-    }
-
-    private func updateExpandButtonAlpha() {
-        if usesOverlayPill {
-            let visible = showsExpand && (isHovered || isWidthExpanded)
-            expandButton.isHidden = !visible
-            expandButton.alphaValue = isHovered ? 1 : 0.85
-        } else {
-            expandButton.alphaValue = isHovered ? 1 : (isWidthExpanded ? 0.85 : AnswerActionsRowView.idleButtonAlpha)
-        }
-    }
-
-    @objc private func expandWidthPressed() {
-        onToggleWidth?()
-    }
-
-    /// Keep the comparison control strip aligned with the prose column's left edge even as
+    /// Keep the comparison layout toggle aligned with the prose column's left edge even as
     /// the row expands or shifts horizontally during a resize.
     func setControlOriginX(_ originX: CGFloat) {
         controlOriginX = originX
-        guard comparison != nil else { return }
-        positionComparisonControls(inWidth: bounds.width)
+        guard let control = layoutControl else { return }
+        let size = control.fittingSize
+        let x = max(0, min(originX, bounds.width - size.width))
+        let nextFrame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
+        if control.frame != nextFrame {
+            control.frame = nextFrame
+        }
     }
 
-    private func placeComparisonControls(
-        layout: ComparisonLayout, sizes: [CGSize?], theme: TranscriptTheme,
-        width: CGFloat, showExpand: Bool, choose: @escaping (ComparisonLayout) -> Void
+    private func place(
+        control layout: ComparisonLayout, sizes: [CGSize?], theme: TranscriptTheme,
+        width: CGFloat, choose: @escaping (ComparisonLayout) -> Void
     ) {
-        if ComparisonView.canChoose(sizes) {
-            let control = layoutControl ?? ComparisonLayoutControl()
-            if layoutControl == nil { addSubview(control); layoutControl = control }
-            control.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
-            control.show(layout, choose: choose)
-        } else {
+        guard ComparisonView.canChoose(sizes) else {
             layoutControl?.removeFromSuperview()
             layoutControl = nil
+            return
         }
-        expandButton.isHidden = !showExpand
-        if showExpand {
-            effectiveAppearance.performAsCurrentDrawingAppearance {
-                expandButton.layer?.cornerRadius = 4
-                expandButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
-            }
-        }
-        positionComparisonControls(inWidth: width)
-    }
-
-    private func positionComparisonControls(inWidth width: CGFloat) {
-        let expandSize = Self.expandButtonSize
-        let hasExpand = !expandButton.isHidden
-        if let control = layoutControl {
-            let segSize = control.fittingSize
-            let totalW = segSize.width + (hasExpand ? Self.controlGap + expandSize.width : 0)
-            let x = max(0, min(controlOriginX, width - totalW))
-            let segFrame = CGRect(origin: CGPoint(x: x, y: 0), size: segSize)
-            if control.frame != segFrame { control.frame = segFrame }
-            if hasExpand {
-                let expFrame = CGRect(
-                    x: segFrame.maxX + Self.controlGap,
-                    y: max(0, floor((segSize.height - expandSize.height) * 0.5)),
-                    width: expandSize.width,
-                    height: expandSize.height)
-                if expandButton.frame != expFrame { expandButton.frame = expFrame }
-            }
-        } else if hasExpand {
-            let x = max(0, min(controlOriginX, width - expandSize.width))
-            let expFrame = CGRect(
-                x: x,
-                y: max(0, floor((ComparisonView.controlHeight - expandSize.height) * 0.5)),
-                width: expandSize.width,
-                height: expandSize.height)
-            if expandButton.frame != expFrame { expandButton.frame = expFrame }
-        }
+        let control = layoutControl ?? ComparisonLayoutControl()
+        if layoutControl == nil { addSubview(control); layoutControl = control }
+        control.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        control.show(layout, choose: choose)
+        let size = control.fittingSize
+        let x = max(0, min(controlOriginX, width - size.width))
+        control.frame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
     }
 
     /// What the row offers VoiceOver.
     var namedActions: [(String, () -> Void)] {
-        var list = comparison?.namedActions ?? clips?.namedActions ?? drawing?.namedActions ?? []
-        if showsExpand, let onToggleWidth {
-            let title = isWidthExpanded ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle
-            list.append((title, onToggleWidth))
-        }
-        return list
+        comparison?.namedActions ?? clips?.namedActions ?? drawing?.namedActions ?? []
     }
 
     private func drop(
@@ -327,13 +201,6 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         drop(chart: true, comparison: true, clips: true, drawing: true, pending: true)
         shown = nil
         controlOriginX = 0
-        onToggleWidth = nil
-        showsExpand = false
-        isWidthExpanded = false
-        isHovered = false
-        usesOverlayPill = false
-        expandButton.isHidden = true
-        expandButton.setWidthExpanded(false)
         selectableTextLength = 0
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
@@ -350,10 +217,10 @@ private final class ChartHost: NSView, TranscriptControl {
 
     override var isFlipped: Bool { true }
 
-    func show(_ spec: ChartSpec, theme: TranscriptTheme, trailingHeaderReserve: CGFloat = 0) {
+    func show(_ spec: ChartSpec, theme: TranscriptTheme) {
         self.spec = spec
         self.theme = theme
-        let view = ChartFigure(spec: spec, theme: theme, trailingHeaderReserve: trailingHeaderReserve)
+        let view = ChartFigure(spec: spec, theme: theme)
         if let host {
             host.rootView = view
         } else {

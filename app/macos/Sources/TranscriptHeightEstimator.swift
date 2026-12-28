@@ -90,9 +90,7 @@ struct TranscriptHeightEstimator {
         case .answerActions: return AnswerActionsRowView.rowHeight
         case .narration(let note): return NarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
-            if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) {
-                return card.isReportLine ? ToolRowHeader.height : 32
-            }
+            if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) { return 32 }
             let newlineLines = Self.utf8LineCount(of: text, cap: 28)
             let wrappedLines = text.utf8.count / 68 + 1
             let lines = max(1, min(28, max(newlineLines, wrappedLines)))
