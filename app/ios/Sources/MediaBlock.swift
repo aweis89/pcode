@@ -98,7 +98,7 @@ struct ComparisonBlock: View {
     }
 
     /// Whether they are all portrait, so two fit side by side and are still large enough to read.
-    static func isPaired(_ files: [MediaFile], layout: ComparisonLayout?) -> Bool {
+    nonisolated static func isPaired(_ files: [MediaFile], layout: ComparisonLayout?) -> Bool {
         layout != .stacked && files.allSatisfy { file in
             guard let width = file.width, let height = file.height else { return false }
             return height > width
