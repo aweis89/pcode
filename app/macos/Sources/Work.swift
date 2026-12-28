@@ -83,6 +83,9 @@ struct WorkSnapshot: Codable, Equatable, Sendable {
     /// What a dismissed warning was about: a different problem warns again.
     var warningToken: String { "\(status.rawValue):\(reason)" }
 
+    /// Earlier changes are delivery receipts. Only the current change can still be open.
+    var isDeliveredChange: Bool { status == .done && source != .session }
+
     var showsChange: Bool { source != .session || status.needsAction || status == .unverified }
 
     // A GitHub approval and a request for the user's decision in Pcode are independent.
