@@ -931,9 +931,9 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         if not (self._contain_errors if contain is None else contain):
             raise exc
         logger.debug("Contained crash from sub-agent %r", agent_name, exc_info=exc)
+        handle = current_worker()
         recorder = getattr(self, "record_error", None) or _inherited_error_recorder.get()
         if callable(recorder):
-            handle = current_worker()
             run_id = f"worker:{handle.id}" if handle is not None and handle.id else "worker"
             model = getattr(sub_agent.agent, "active_model", None) or _worker_model.get()
             if model is None:
@@ -945,11 +945,26 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                 recorder(exc, run_id=run_id, provider_context=context or None)
             except Exception:
                 logger.debug("Could not record worker crash to session diagnostics", exc_info=True)
+        # Some providers validate model IDs only on the first request. Keep
+        # uncatalogued IDs usable and offer alternatives only after rejection.
+        hint = ""
+        if handle and handle.model_key and not handle.model_inherited:
+            from pydantic_ai.exceptions import ModelHTTPError
+
+            from pcode.agent import _offered_under, is_unknown_model
+
+            if is_unknown_model(exc) or (
+                isinstance(exc, ModelHTTPError)
+                and exc.status_code in (400, 404, 422)
+                and "model" in str(exc.body).lower()
+            ):
+                hint = _offered_under(handle.model_key)
         return _Ended(
             outcome="contained",
             output=(
                 f"Sub-agent {agent_name!r} crashed: {error_message(exc)} "
                 "Treat this as a recoverable failure; its changes so far stay in the workspace."
+                + (f" {hint}" if hint else "")
             ),
             cause=exc,
         )

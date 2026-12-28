@@ -451,6 +451,49 @@ def test_a_bare_menu_key_is_used_as_configured(tmp_path, monkeypatch):
     ]
 
 
+def test_provider_rejects_worker_model_on_first_request(tmp_path, monkeypatch):
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    async def child(messages, info):
+        raise ModelHTTPError(404, "missing", body={"code": "model_not_found"})
+        yield "unreachable"  # pragma: no cover
+
+    monkeypatch.setattr(
+        agent_module,
+        "side_model",
+        fake_side_model({"claude:missing": FunctionModel(stream_function=child)}),
+    )
+    replies = []
+
+    async def parent(messages, info):
+        replies.extend(
+            p.content for m in messages for p in m.parts if isinstance(p, ToolReturnPart)
+        )
+        if replies:
+            yield "done"
+            return
+        yield {
+            0: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {"agent_name": "worker", "task": "Check", "model": "claude:missing"}
+                ),
+                tool_call_id="call",
+            )
+        }
+
+    runtime = AgentRuntime(
+        Agent(FunctionModel(stream_function=parent), capabilities=[create_coder(tmp_path)])
+    )
+
+    async def run():
+        async for _ in runtime.stream("Check"):
+            pass
+
+    asyncio.run(run())
+    assert "Models under claude:" in str(replies)
+
+
 def test_failed_explicit_worker_choice_lists_requested_provider(monkeypatch):
     monkeypatch.setattr(agent_module, "side_model", fake_side_model({}))
     with pytest.raises(ValueError, match="Models under claude: .*claude-sonnet"):

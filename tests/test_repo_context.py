@@ -337,6 +337,17 @@ def test_linked_worktree_uses_branch_rules_before_personal_overrides(linked_tree
     ]
 
 
+def test_unchanged_worktree_rules_still_follow_intermediate_rules(linked_tree):
+    (linked_tree / "AGENTS.md").write_text("Original rules")
+    (linked_tree.parent / "AGENTS.md").write_text("Intermediate rules")
+    context = create_repo_context(linked_tree).preload()
+    assert context.instruction_files()[-3:] == [
+        "../AGENTS.md",
+        "AGENTS.md",
+        "../../AGENTS.local.md",
+    ]
+
+
 def test_linked_worktree_alias_replaces_both_main_files(linked_tree):
     (linked_tree / "AGENTS.md").rename(linked_tree / "CLAUDE.md")
     (linked_tree / "AGENTS.md").symlink_to("CLAUDE.md")

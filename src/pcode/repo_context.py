@@ -5,7 +5,7 @@ import hashlib
 import threading
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -70,33 +70,56 @@ async def discover_every_instruction_file(
     identical content per authority level, as Harness does (a
     `CLAUDE.md -> AGENTS.md` link loads once).
     """
+    # Harness dedupes each walk before returning it. Split at the linked root so
+    # even an identical branch copy keeps its precedence over intermediate rules.
+    linked = await asyncio.to_thread(nested_checkout, working_dir, top) if top else None
+    walks = [(working_dir, top)]
+    if linked:
+        root, _ = linked
+        walks = [(root.parent, top), (working_dir, root)]
     # Keep the requested name: Harness labels an approved symlink by its target.
     found: list[tuple[str, LoadedContextFile]] = []
-    for name in filenames:
-        files, _ = await discover_autoload_files(
-            workspace,
-            working_dir,
-            top,
-            (name,),
-            autoload_symlink_roots=autoload_symlink_roots,
-            authority_of=authority_of,
-        )
-        found.extend((name, item) for item in files)
+    for start, boundary in walks:
+        for name in filenames:
+            files, _ = await discover_autoload_files(
+                workspace,
+                start,
+                boundary,
+                (name,),
+                autoload_symlink_roots=autoload_symlink_roots,
+                authority_of=authority_of,
+            )
+            for item in files:
+                if start != working_dir:
+                    item = replace(item, label=context_file_label(item.file.path, working_dir))
+                found.append((name, item))
     found.sort(key=lambda pair: len(pair[1].file.directory.parts))
-    if len({item.file.directory for _, item in found}) > 1:
-        return await asyncio.to_thread(prefer_worktree_rules, found, working_dir)
+    if linked:
+        return prefer_worktree_rules(found, *linked)
     return [item for _, item in found]
 
 
+def nested_checkout(working_dir: Path, top: Path) -> tuple[Path, Path] | None:
+    """The linked root and its main checkout, only when both lie on this walk."""
+    for root in (working_dir, *working_dir.parents):
+        if root == top:
+            break
+        git = root / ".git"
+        if not git.exists():
+            continue
+        if not git.is_file():
+            break
+        main = repo_scope(root)
+        if main in root.parents and main.is_relative_to(top) and main != Path.home().resolve():
+            return root, main
+        break
+    return None
+
+
 def prefer_worktree_rules(
-    found: list[tuple[str, LoadedContextFile]], working_dir: Path
+    found: list[tuple[str, LoadedContextFile]], root: Path, main: Path
 ) -> list[LoadedContextFile]:
     """Keep the branch at its own depth and inherit main's local overrides there."""
-    root = next((d for d in (working_dir, *working_dir.parents) if (d / ".git").exists()), None)
-    main = repo_scope(root) if root and (root / ".git").is_file() else None
-    if not root or not main or main not in root.parents or main == Path.home().resolve():
-        return [item for _, item in found]
-
     # Never let an absent, rejected or lower-authority file displace a rule.
     branch = {
         (name, item.authority)

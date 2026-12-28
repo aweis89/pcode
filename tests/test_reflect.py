@@ -189,8 +189,8 @@ def test_a_worktree_copy_of_the_project_file_is_not_a_layer_above(home):
     write(worktree / "AGENTS.md", "edited on the branch")
 
     text = reflect.targets(worktree)
-    assert main / "AGENTS.md" in loaded(worktree)  # pcode does load it,
-    assert "Instruction files above" not in text  # but it is the project's own file.
+    assert loaded(worktree) == [worktree / "AGENTS.md"]
+    assert "Instruction files above" not in text
     assert f"Project instructions ({worktree}): `{worktree / 'AGENTS.md'}`" in text
     assert f"## <YYYY-MM-DD> {main}\n" in reflect.build_prompt(worktree)
 
