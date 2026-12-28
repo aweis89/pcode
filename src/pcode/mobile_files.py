@@ -211,7 +211,7 @@ class AnswerFiles:
     def __init__(self, session: str) -> None:
         self.session = session
         self._names: set[str] = set()
-        self._taken: set[str] = set()
+        self._seen_rows: set[str] = set()
 
     def take(self, rows: list[dict]) -> list[tuple[dict, list[str]]]:
         """The answers among `rows` that finished since the last call and show files, with
@@ -219,9 +219,9 @@ class AnswerFiles:
         nothing is known of the files yet."""
         found = []
         for row in rows:
-            if row["kind"] != "answer" or row.get("state") != "done" or row["id"] in self._taken:
+            if row["kind"] != "answer" or row.get("state") != "done" or row["id"] in self._seen_rows:
                 continue
-            self._taken.add(row["id"])
+            self._seen_rows.add(row["id"])
             if names := shown_files(row["text"]):
                 self._names.update(names)
                 row["media"] = [{"path": name, "pending": True} for name in names]
