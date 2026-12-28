@@ -30,8 +30,9 @@ struct ForkFamily: Equatable {
         var isUnread = false
         /// What it is doing, or else that it is finished with.
         var status: String?
-        /// When its latest response finished, the same as on its sidebar row. Nil while a turn is
-        /// under way: its session is saved as of the turn's start.
+        /// When its latest response finished, the same as on its sidebar row. Forking or changing
+        /// the model saves the session too and counts, so the UI says "Last active". Nil while a
+        /// turn is under way: its session is saved as of the turn's start.
         var lastResponse: Date?
         var layout: SidebarForkTree.LaidOut<String>
 

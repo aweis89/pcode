@@ -394,7 +394,7 @@ struct ForkTreeCard: View {
                 .monospacedDigit()
                 .foregroundStyle(member.needsUser ? AnyShapeStyle(Color.pcodeAttention) : AnyShapeStyle(.secondary))
                 .fixedSize()
-                .help(member.lastResponse.map { "Last response \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
+                .help(member.lastResponse.map { "Last active \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
                 // Its place is Restore's in an archived row.
                 if member.presence != .archived { CardCheckmark().opacity(isCurrent ? 1 : 0) }
             }
