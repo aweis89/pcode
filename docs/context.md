@@ -23,6 +23,8 @@ Prompt overhead           ~7.4k tokens · 3% of 200k · estimated
 
 Each instruction file gets its own line so oversized `AGENTS.md` files stand out immediately. Skills cost only their path in `Assistant config` until invoked; see [Skills as slash commands](workspace.md#skills-as-slash-commands). Counts are character-based estimates (~4 chars/token) reflecting the last request sent.
 
+**First retained input** shows the input token count reported for the first response still in context, including messages and cached tokens. In a fresh session with a short question this gives a better sense of startup cost. After compaction it may include a summary and earlier conversation. It isn't part of the fixed overhead estimate.
+
 ## Context compaction
 
 Compaction replaces older conversation history with a structured summary (goals, decisions, current state, file paths, verification results, next steps) while keeping recent messages verbatim (~20k tokens, scaled down for smaller windows).

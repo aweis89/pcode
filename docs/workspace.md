@@ -21,7 +21,7 @@ pcode config set repo_context_nested off        # Disable nested discovery (defa
   ~/work/api/AGENTS.local.md   # personal overrides (untracked)
   ```
 
-  Linked worktrees inherit the main checkout's `.local.md` automatically. `/status` lists loaded files.
+  In a linked worktree nested under the main checkout, the branch's `AGENTS.md` and `CLAUDE.md` replace their same-named main checkout copies, even when the contents differ. Main-only files and `.local.md` overrides still load. `/status` lists loaded files.
 - **Subdirectories (`repo_context_nested`):** after the agent reads, lists, or greps inside a subdirectory, `pointer` notes any instruction file there and `contents` injects its text (surfaced once per directory per turn).
 
 The agent is also given a paths-only list of `.claude`, `.agents`, `.codex`, and `.grok` asset files in the workspace (nothing is read and no hooks run).

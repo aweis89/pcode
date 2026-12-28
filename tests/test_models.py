@@ -369,8 +369,8 @@ def test_a_catalog_less_provider_takes_only_ids_that_could_be_its_own():
     assert qualify_model("gpt-5", "vllm:qwen3") == "vllm:gpt-5"
 
 
-def test_offered_models_uses_stable_order_and_newest_per_family(monkeypatch):
-    """`offered_models()` ignores picker recency and keeps only the newest per family."""
+def test_offered_models_uses_one_stable_example_per_provider(monkeypatch):
+    """Adding more families doesn't grow the tool schema or change model resolution."""
     from pcode import models as models_module
 
     monkeypatch.setattr(models_module, "active_providers", lambda current: {"claude", "openai"})
@@ -380,6 +380,8 @@ def test_offered_models_uses_stable_order_and_newest_per_family(monkeypatch):
         lambda providers, current=None: [
             # Simulated recency order: openai before claude, plus older versions.
             "openai:gpt-5",
+            "claude:claude-sonnet-5-6",
+            "openai:o3",
             "openai:gpt-6",
             "claude:claude-opus-4-8",
             "claude:claude-opus-5-5",

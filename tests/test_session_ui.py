@@ -527,6 +527,16 @@ def test_session_overview_attributes_prompt_overhead_after_a_request(tmp_path):
         assert "tokens" in rows["Prompt overhead"]
         assert rows["  Instructions"].startswith("~")
         assert "tools" in rows["  Tool schemas"]
+        assert "First retained input" not in rows
+        from pydantic_ai.messages import ModelResponse
+        from pydantic_ai.usage import RequestUsage
+
+        app.runtime.context_history = [
+            ModelResponse([], usage=RequestUsage(input_tokens=12345, cache_read_tokens=4000)),
+            ModelResponse([], usage=RequestUsage(input_tokens=15000)),
+        ]
+        rows = dict(app.controller.overview.rows())
+        assert rows["First retained input"] == "12,345 tokens incl. messages · 4,000 cached"
         app.handle("/status")
         assert "AGENTS.md" in stream.getvalue()
     finally:

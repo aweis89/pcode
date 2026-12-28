@@ -120,7 +120,25 @@ class SessionOverview:
         if window and (cap := self.controller.compact_cap()):
             # Measured against the budget compaction actually leaves, as the footer is.
             window = min(window, cap)
-        return overhead_rows(parameters, window=window)
+        rows = overhead_rows(parameters, window=window)
+        # Compaction can discard the original request. Don't describe a retained
+        # response as startup cost, or count conversation history as fixed overhead.
+        from pydantic_ai.messages import ModelResponse
+
+        history = getattr(self.runtime, "context_history", None)
+        if history is None:
+            history = getattr(self.runtime, "history", ())
+        first = next((m for m in history if isinstance(m, ModelResponse)), None)
+        if first and first.usage.input_tokens:
+            usage = first.usage
+            rows.append(
+                (
+                    "First retained input",
+                    f"{usage.input_tokens:,} tokens incl. messages · "
+                    f"{usage.cache_read_tokens:,} cached",
+                )
+            )
+        return rows
 
     def context(self) -> list[tuple[str, str]]:
         """`/status` rows for what this session loaded beyond pcode's defaults."""

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -292,6 +293,38 @@ def test_symlinked_workspace_uses_resolved_ancestry(tmp_path):
     instructions = context.preload().instructions_text()
     assert "Real ancestor guidance" in instructions
     assert "Alias ancestor must not load" not in instructions
+
+
+def test_linked_worktree_uses_branch_rules_before_personal_overrides(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    tree = repo / ".worktrees/topic"
+    (tmp_path / "AGENTS.md").write_text("Home rules")
+    (repo / "AGENTS.md").write_text("Original rules")
+    (repo / "CLAUDE.md").write_text("Main only")
+    (repo / "AGENTS.local.md").write_text("Personal overrides")
+    for args in (
+        ["init", "-q"],
+        ["add", "AGENTS.md"],
+        ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init"],
+        ["worktree", "add", "-q", "--detach", str(tree)],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    (tree / "AGENTS.md").write_text("Branch rules")
+    sub = tree / "src"
+    sub.mkdir()
+    (sub / "AGENTS.md").write_text("Nested rules")
+    context = create_repo_context(sub).preload()
+    text = context.instructions_text()
+    assert "Original rules" not in text
+    assert text.count("Branch rules") == 1
+    assert context.instruction_files() == [
+        "../../../../AGENTS.md",
+        "../../../CLAUDE.md",
+        "../AGENTS.md",
+        "../../../AGENTS.local.md",
+        "AGENTS.md",
+    ]
 
 
 def test_walk_up_deduplicates_contents_and_symlink_targets(tmp_path):

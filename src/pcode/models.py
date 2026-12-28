@@ -479,11 +479,11 @@ def with_latest(specs: Iterable[str]) -> set[str]:
 
 
 def offered_models() -> list[str]:
-    """The models offered to sub-agents: the newest of each /model picker family.
-
-    Older versions still work when named; they are just not suggested.
-    """
+    """One stable example per provider for the delegation schema, not an allowlist."""
     # Not the picker's recency order: that follows every session's /model, and
     # a reordered tool description would break the prompt cache.
     catalog = sorted(model_catalog(active_providers(None), None), key=model_sort_key)
-    return latest_models(catalog)
+    examples: dict[str, str] = {}
+    for name in latest_models(catalog):
+        examples.setdefault(name.partition(":")[0], name)
+    return list(examples.values())

@@ -37,6 +37,7 @@ from pydantic_ai_harness.repo_context._loader import (
 from pcode.context_breakdown import REPO_CONTEXT
 from pcode.preferences import SETTINGS, load_preferences
 from pcode.trust import workspace_authority
+from pcode.worktree import repo_scope
 
 # Harness's defaults plus their untracked `.local.md` variants (Claude Code's
 # CLAUDE.local.md; AGENTS.local.md as proposed in agentsmd/agents.md#13).
@@ -80,7 +81,36 @@ async def discover_every_instruction_file(
             authority_of=authority_of,
         )
         found.extend(files)
-    return sorted(found, key=lambda item: len(item.file.directory.parts))
+    ordered = sorted(found, key=lambda item: len(item.file.directory.parts))
+    return prefer_worktree_rules(ordered, working_dir)
+
+
+def prefer_worktree_rules(
+    items: list[LoadedContextFile], working_dir: Path
+) -> list[LoadedContextFile]:
+    """Use the branch's shared rules in the main checkout's slot, before local overrides."""
+    shared = [item for item in items if item.file.path.name in ("AGENTS.md", "CLAUDE.md")]
+    if len({item.file.directory for item in shared}) < 2:
+        return items
+    root = next((d for d in (working_dir, *working_dir.parents) if (d / ".git").exists()), None)
+    if root is None or not (root / ".git").is_file():
+        return items
+    main = repo_scope(root)
+    if main not in root.parents or main == Path.home().resolve():
+        return items
+    # Only replace a matching file that actually loaded at the same authority.
+    # The normal content dedupe removes its second occurrence at the branch root.
+    branch = {
+        (item.file.path.name, item.authority): item
+        for item in shared
+        if item.file.directory == root
+    }
+    return [
+        branch.get((item.file.path.name, item.authority), item)
+        if item.file.directory == main
+        else item
+        for item in items
+    ]
 
 
 def dedupe(items: Sequence[LoadedContextFile]) -> list[LoadedContextFile]:
