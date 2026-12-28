@@ -81,12 +81,13 @@ struct TranscriptItem: Identifiable, Equatable {
     let promptSource: String
     /// True when this main-thread prompt or steering message originated from a side thread
     /// (tinted like a side thread with a "From side thread" header while keeping main-turn actions).
-    var fromSide: Bool { promptSource == "side" }
+    var fromSide: Bool { PromptOrigin(promptSource).kind == "side" }
 
     static func promptLabel(forSource source: String) -> String {
-        switch source {
+        let origin = PromptOrigin(source)
+        switch origin.kind {
         case "side": return "From side thread"
-        case "conductor": return "From Conductor"
+        case "conductor": return origin.id.isEmpty ? "From Conductor" : "From session \(origin.id.prefix(8))"
         // pcode wrote this prompt, not the user: label it so it never reads as theirs.
         case "job": return "Job finished"
         case "handback": return "App handed back"
@@ -98,14 +99,23 @@ struct TranscriptItem: Identifiable, Equatable {
         }
     }
 
-    static func usesMarkdown(forSource source: String) -> Bool {
-        source == "side" || source == "conductor" || source == "worker"
+    static func usesMarkdown(forSource raw: String) -> Bool {
+        let source = PromptOrigin(raw).kind
+        return source == "side" || source == "conductor" || source == "worker"
             || source == "worker_question" || source == "worker_message"
     }
 
     var hasWorkerPrompt: Bool {
         if case .tool(let call, _) = payload { return call.workerPrompt != nil && !call.failed }
         return promptSource == "worker" || promptSource == "worker_question" || promptSource == "worker_message"
+    }
+
+    private static let workerReportPrefix = "worker-report-"
+
+    /// The row of the delegation whose report this is.
+    var reportingRowID: String? {
+        guard id.hasPrefix(Self.workerReportPrefix) else { return nil }
+        return String(id.dropFirst(Self.workerReportPrefix.count))
     }
 
     /// Leave raw tool rows intact for inspectors, updates by call ID and replay.
@@ -123,7 +133,7 @@ struct TranscriptItem: Identifiable, Equatable {
             if case .tool(let call, _) = item.payload, !call.failed, let prompt = call.workerPrompt {
                 let isReport = prompt.source == "worker"
                 let row = Self(
-                    id: isReport ? "worker-report-\(item.id)" : item.id,
+                    id: isReport ? workerReportPrefix + item.id : item.id,
                     payload: .prompt(label: promptLabel(forSource: prompt.source), text: prompt.text, isSide: false),
                     spacingAfter: 12, revision: item.revision, isMainTurnPrompt: false, promptSource: prompt.source)
                 if isReport { output.append(item) }
@@ -139,7 +149,9 @@ struct TranscriptItem: Identifiable, Equatable {
             }
             if index + 1 == items.count || items[index + 1].depth == 0 {
                 output.append(contentsOf: pending)
-                output.append(contentsOf: pendingReports)
+                // Several reports read as one list.
+                output.append(contentsOf: pendingReports.dropLast().map { $0.withSpacingAfter(2) })
+                output.append(contentsOf: pendingReports.suffix(1))
                 pending.removeAll(keepingCapacity: true)
                 pendingReports.removeAll(keepingCapacity: true)
             }

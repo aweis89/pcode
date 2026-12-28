@@ -47,6 +47,7 @@ from pcode.conversation_ids import base_conversation
 from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.host_protocol import list_stopped
 from pcode.notifications import publish_traffic
+from pcode.prompt_source import linked_source
 from pcode.steering import WaitEnded, run_request, steering_mark, wait_unless_steered
 from pcode.worker_channel import current_worker
 
@@ -979,6 +980,7 @@ def build_start_session_tool(
                 pane_opened = True
 
         caller = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+        prompt_source = linked_source("conductor", caller)
         started_id = str(snap.get("session_id") or entry.session_id or "")
         publish_traffic(caller, started_id, "start_session")
 
@@ -1033,7 +1035,7 @@ def build_start_session_tool(
         if not wait:
             try:
                 status = await send_nowait(
-                    entry, initial_prompt, mode="steering", source="conductor", timeout=15.0
+                    entry, initial_prompt, mode="steering", source=prompt_source, timeout=15.0
                 )
             except RemoteError as error:
                 await _abort_spawned_host()
@@ -1062,7 +1064,7 @@ def build_start_session_tool(
                         initial_prompt,
                         on_queued=mark_queued,
                         mode="steering",
-                        source="conductor",
+                        source=prompt_source,
                     ),
                     since=steered_since,
                     # The prompt is always delivered; only its reply can wait.

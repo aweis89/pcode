@@ -518,7 +518,7 @@ struct NativeSessionPaneContent: View {
                         } else if interactive, let fork = session.backgroundFork {
                             BackgroundForkLine(
                                 fork: fork, foreground: surfaceColors.foreground, accent: Color(nsColor: theme.accent),
-                                shortcut: workspace?.selectedPane === pane ? shortcuts.label(.openFork) : "")
+                                workspace: quickKeysWorkspace, pane: pane)
                                 .modifier(ToastPill(surface: cardSurfaceColor, isDark: theme.isDark))
                                 .transition(Motion.toastTransition(reduceMotion: reduceMotion))
                         } else if interactive, let suggestion = dictation.suggestion(for: session) {
@@ -1236,7 +1236,7 @@ struct ComposerCompletionLayer: View {
         Color.clear
             .frame(width: 0, height: 0)
             .overlay(alignment: .topLeading) {
-                if completion.isOpen {
+                if !completion.rows.isEmpty {
                     // Read so a typography change redraws; fonts and colors are cached.
                     let _ = typography.snapshot
                     let style = CardStyle.current(ghostty.config, in: palette)
@@ -1272,8 +1272,8 @@ struct ComposerCompletionLayer: View {
                 }
             }
             .animation(
-                CompletionLayer.visibilityAnimation(isOpen: completion.isOpen, reduceMotion: reduceMotion),
-                value: completion.isOpen)
+                CompletionLayer.visibilityAnimation(isOpen: !completion.rows.isEmpty, reduceMotion: reduceMotion),
+                value: !completion.rows.isEmpty)
     }
 
     /// One dense inline row: a line of the card's body font and a little air.

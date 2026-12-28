@@ -132,6 +132,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     private var lastTheme: TranscriptTheme?
     private var lastIsExpanded = false
     private var lastCanExpand = false
+    /// What a click on a sub-agent's row does to its card in the split below; `nil` when the
+    /// row expands in place like any other.
+    private var agentCard: AgentCardLink?
     private var lastHovered = false
     private var currentCall: PeekToolCall?
     private var textToCopy = ""
@@ -248,7 +251,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         if let theme = lastTheme, let call = currentCall {
             glyphView.configure(
                 status: Self.glyphStatus(for: call),
-                canExpand: lastCanExpand,
+                canExpand: lastCanExpand && agentCard == nil,
                 isExpanded: lastIsExpanded,
                 hovered: hovered,
                 theme: theme,
@@ -293,6 +296,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         pictures.show([], beside: .zero)
         lastIsExpanded = false
         lastCanExpand = false
+        agentCard = nil
         showsCopy = false
         textToCopy = ""
         hugRect = .zero
@@ -665,6 +669,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         selectedRange: NSRange?,
         trailingMeta precomputedMeta: String?? = nil,
         typography: TypographySnapshot? = nil,
+        agentCard: AgentCardLink? = nil,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
         showsAll: Bool = false,
@@ -674,6 +679,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         let typography = typography ?? Typography.shared.snapshot
         let isCommand = isExpanded && CommandCard.applies(to: call)
         self.onShowAll = onShowAll
+        let agentCard = isExpanded ? nil : agentCard
         let expansionChanged = currentCall?.id == call.id && lastIsExpanded != isExpanded
         let compactDelegate = call.isDelegate && !isExpanded
         // Only the text changes; leave the clock and spinning glyph undisturbed.
@@ -702,6 +708,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
         let canExpand = call.canExpand
         lastCanExpand = canExpand
+        self.agentCard = agentCard
         showsCopy = isExpanded && !textToCopy.isEmpty
         let running = Self.isEffectivelyRunning(call)
         if settlesInPlace && !running {
@@ -800,7 +807,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         glyphView.frame = header.glyphFrame(headerHeight: header.height, typography: typography)
         glyphView.configure(
             status: Self.glyphStatus(for: call),
-            canExpand: canExpand,
+            canExpand: canExpand && agentCard == nil,
             isExpanded: isExpanded,
             hovered: lastHovered,
             theme: theme,
@@ -831,13 +838,14 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
         // Clicking the hugged header toggles; the rest of the row (and an expanded card's
         // command and output) stays plain selectable text. A drag still selects.
-        headerTapButton.isHidden = !canExpand
-        if canExpand {
+        headerTapButton.isHidden = !canExpand && agentCard == nil
+        if !headerTapButton.isHidden {
             headerTapButton.frame = layout.hugRect
             headerTapButton.hitHeight = isExpanded ? max(1, topPad + lineHeight - layout.hugRect.minY - 1) : nil
             headerTapButton.toolTip = nil
             headerTapButton.setAccessibilityLabel(
-                "\(isExpanded ? "Collapse" : "Expand") \(call.spokenDisplayName), \(Self.statusLabel(for: call))")
+                "\(agentCard?.clickName ?? (isExpanded ? "Collapse" : "Expand")) \(call.spokenDisplayName), "
+                    + Self.statusLabel(for: call))
         }
 
         if let badgeIdentity, badgeWidth != nil, let metaFrame = layout.metaFrame {
@@ -879,12 +887,10 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         var controls = CGRect.zero
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
-            inspectButton.toolTip = call.isDelegate
-                ? "Show in Sub-agent Overview"
-                : (ReadFileReference.isInspectableFileTool(call.name)
-                    ? "Open file in Inspector"
-                    : (call.isShellLike ? "Open command in Inspector" : "Open tool in Inspector"))
-            inspectButton.image = NSImage(systemSymbolName: call.isDelegate ? "rectangle.grid.2x2" : "sidebar.right",
+            inspectButton.toolTip = ReadFileReference.isInspectableFileTool(call.name)
+                ? "Open file in Inspector"
+                : (call.isShellLike ? "Open command in Inspector" : "Open tool in Inspector")
+            inspectButton.image = NSImage(systemSymbolName: "sidebar.right",
                                           accessibilityDescription: inspectButton.toolTip)?.withSymbolConfiguration(symCfg)
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(
@@ -922,7 +928,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
                     call: call, isExpanded: isExpanded, attributedText: attributedText, width: width,
                     theme: theme, selectedRange: self?.textView.selectedRange,
                     trailingMeta: .some(metaText), typography: typography,
-                    onToggle: onToggle, onInspect: onInspect,
+                    agentCard: agentCard, onToggle: onToggle, onInspect: onInspect,
                     showsAll: showsAll, onShowAll: onShowAll)
             }
             : nil
@@ -1100,8 +1106,10 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             bgColor = nil
             borderColor = nil
         }
+        // A sub-agent whose card is open below stays lit, so the row shows what it opened.
+        let isLit = agentCard?.isOpen == true || (lastHovered && (lastCanExpand || agentCard != nil))
         headerTapButton.setHoverTint(
-            lastHovered && lastCanExpand ? ToolRowHeader.hoverColor(theme) : nil,
+            isLit ? ToolRowHeader.hoverColor(theme) : nil,
             cornerRadius: ToolRowHeader.hugCornerRadius,
             maskedCorners: ToolRowHeader.allCorners,
             animated: animated)

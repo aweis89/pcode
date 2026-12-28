@@ -36,7 +36,7 @@ import Testing
         #expect(doc.layoutEngine.entries[1].yOffset == top)
         #expect(doc.accessibilityMetadata(for: item).label == "Relay. Mac to phone")
         #expect(TranscriptMark.marks(in: doc.items).map(\.text) == ["Relay"])
-        #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains("Enlarge drawing"))
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains("Open large view"))
     }
 
     @Test func everyColourNameIsFilledInForLightAndDark() {
@@ -77,6 +77,22 @@ import Testing
         doc.finishStreamingTurn(status: .cancelled)
         #expect(doc.items.allSatisfy { $0.figure == nil })
         #expect(doc.items.contains { if case .codeBlock("svg"?, let code, _, _, _, _) = $0.payload { code.hasPrefix("<svg") } else { false } })
+    }
+
+    /// Cut short, Mermaid still parses: without the rest it would look finished.
+    @Test(arguments: ["", "- Flow:\n\n  "]) func mermaidCutOffShowsItsSource(_ before: String) {
+        let (scroll, doc) = doc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.reveals.paceMode = .typed
+        let indent = before.isEmpty ? "" : "  "
+        let code = "\(before)```mermaid\n\(indent)sequenceDiagram\n\(indent)A->>B: one\n\(indent)B->>A: two\n"
+        doc.appendStreamingDelta(code)
+        if before.isEmpty { #expect(doc.items.last?.figure == .pending) }
+        doc.finishStreamingTurn(status: .cancelled)
+        #expect(doc.items.allSatisfy { $0.figure == nil })
+        #expect(TranscriptMarkdown.parseBlocks(code + indent + "```").contains {
+            if case .codeBlock("mermaid"?, _, _, _, _, _) = $0 { true } else { false }
+        })
     }
 
     @Test func anSVGFileKeepsItsArrowheads() async throws {

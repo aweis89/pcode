@@ -50,7 +50,9 @@ When you open an unread session after the turn finishes, the transcript shows th
 
 Prompts keep your literal text, style inline `` `code` `` spans, and link workspace file paths. Change how prompts are framed (**Right Soft Pill** by default, **Left Soft Wash**, **Full-Bleed Band**, or **Accent Bar**) via `/prompt-style` or the context menu. Hover any prompt to edit it and start a new branch; when sibling branches exist, an inline `‹ 2/3 ›` switcher lets you flip between them right in place.
 
-Automated messages use **event cards** instead of your prompt style. Click a card header to expand or collapse it. Finished jobs, scheduled follow-ups, and agent reports start compact; questions and instructions from Conductor or a side thread open with their text visible. A job that exits non-zero looks like any other, with its exit code in the row, because an exit code alone doesn't mean something went wrong. Adjacent routine results share a summary you can expand to see each one. Use the action on a card to inspect output or answer a worker without losing your place.
+Messages from `/btw`, other sessions and Conductor, plus questions and messages exchanged with sub-agents, appear in **left-aligned bubbles**. Click the source label to reopen the side thread, go to the sending session, or open the sub-agent’s card in the split below. The chevron folds the message without following the link. Older messages may not identify their sender: you may see a choice of side threads or a link to Conductor instead.
+
+Finished jobs, scheduled follow-ups and agent reports start compact. Click a report to open the worker’s thread. A job that exits non-zero looks like any other, with its exit code in the row, because an exit code alone doesn't mean something went wrong. Adjacent routine job results share a summary you can expand to see each one.
 
 Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy, branch, and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
 
@@ -83,7 +85,9 @@ A long stretch of work would otherwise alternate between those rows and the summ
 
 - Click any folded tool group, shell command, or edit row to expand it in place. Opened shell commands show the syntax-highlighted command and a rolling 14-line tail of output beside a quiet rail, with a **Show all** toggle for longer output and live output streaming for running background jobs; click the header to close. Other long cards include a **Collapse** bar at the bottom so you do not have to scroll back up.
 - Hover a collapsed edit to read its diff: line numbers, syntax colors and changed words marked, in a card that widens to fit the code and scrolls when it is long. Other collapsed rows (commands, tools, groups, and notes) open on click rather than floating a popup over the transcript.
-- Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md). On a sub-agent row, the inspect button opens that worker in the [Sub-agent Overview](agents.md#sub-agent-overview).
+- Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md).
+- Click a sub-agent's row to open its card in a split below the conversation. Click another to put it beside the first, and click an open one again to close it. The rows stay highlighted while their cards are open. See the [Sub-agent Overview](agents.md#sub-agent-overview).
+- Click a sub-agent's **Report** line to read the report in **Threads**, below the conversation, with the brief and replies that led to it.
 
 ## Pictures, video, sound and documents
 
@@ -100,7 +104,7 @@ Ask the agent to show you a mockup, a chart, a recording or a clip it cut, and i
 
 Files have to be on this Mac. Pictures on the web stay links.
 
-Point at one for its buttons:
+Point at one for its buttons. Charts, drawings and [comparisons](#before-and-after) have the same ones in the same corner:
 
 - **Expand in answer** grows it to the width of the text, and again to shrink it.
 - **Open large view** shows it over the dimmed conversation. Clicking a picture or a document does the same. Pinch, double-click or press `+` and `-` to zoom, `0` to fit it again, and `←` and `→` for the answer's other files (in a clip they step through its frames). `Esc`, or a click outside it, closes the view.
@@ -117,14 +121,18 @@ Text in a picture can be selected and copied. With some selected, in a picture o
 
 ### Before and after
 
-When a change is something you can see, ask for a comparison. It comes in one of two views:
+When a change is something you can see, ask for a comparison. A block can hold two or more pictures (or options/states), and a header over each says what to notice in it, such as **Discount takes $25 off** over the old one:
 
-- **Side by Side** shows both pictures whole, so a changed price or a new layout stands out at a glance.
-- **Slider** puts both in one frame. Drag across it to move the line between them, which suits wide screenshots and small shifts.
+- **Side by Side** shows every picture whole, so a changed price or layout stands out at a glance.
+- **Slider** (two pictures) puts both in one frame with a draggable divider, suited to wide screenshots and small shifts.
+- **Slideshow** (three or more pictures) shows one picture at full width with a thumbnail filmstrip underneath, keeping smaller screens readable.
+- **Stacked** places pictures one above another, suited to wide strips like toolbars or banners.
 
-The agent picks the view that suits the change, or else Pcode picks from the shape of the pictures. Side by side is skipped when it would make them too small to read. To switch, use the control above the pictures or right-click them. Your choice applies only to that comparison.
+The agent picks the view that suits the change, or else Pcode picks from the count and shape of the pictures. Side by side is skipped when it would make them too small to read. To switch, use the control above the pictures or right-click them. Your choice applies only to that comparison.
 
-Click a comparison for the large view, where both pictures zoom and scroll together. There, `←` and `→` flip between them in one frame, which makes a small shift easy to spot.
+Click a comparison for the large view, where pictures zoom and scroll together. Use `←` and `→` (or number keys `1`–`9` for multi-image slideshows) to flip or step between them in one frame, which makes small shifts easy to spot.
+
+When a session includes images, comparisons, drawings, or other attachments, a paperclip badge beside the session title opens all of them in the same slideshow viewer with a filmstrip, auto-play, and a button to jump back to the message where each appeared.
 
 When what changed is how something moves, ask for videos instead. Two clips play side by side as one, over and over, with a single set of controls:
 
@@ -132,7 +140,7 @@ When what changed is how something moves, ask for videos instead. Two clips play
 - Click the gauge to slow both down to a quarter or a tenth of the speed.
 - Click the picture to pause, then use `←` and `→` to step through the frames.
 
-They play without sound. The last button in the controls opens the large view. Right-click and choose **Add** to send both clips, with the moment you paused at, along with your next message.
+They play without sound. **Open large view** is with the buttons over the picture. Right-click and choose **Add** to send both clips, with the moment you paused at, along with your next message.
 
 ### Charts
 
@@ -140,9 +148,11 @@ Numbers with a shape, such as timings before and after a change, can come as a b
 
 A table of numbers has a small chart button beside its header. Click it, or right-click the table and choose **View as Chart**, to see the same numbers drawn.
 
-Charts and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
+Diagrams are drawn in the answer too, in your theme's colors: flows, states, decision trees, message sequences, database schemas, system pictures and mockups. Double-click one for a larger view. In the terminal, a flow or a tree appears as its words and what leads where.
 
-The iPhone app draws charts and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share. Comparisons show as their text there, because the pictures are on your Mac.
+Charts, diagrams and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
+
+The iPhone app draws charts, diagrams and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share. Comparisons show as their text there, because the pictures are on your Mac.
 
 ### Working on a video with the agent
 

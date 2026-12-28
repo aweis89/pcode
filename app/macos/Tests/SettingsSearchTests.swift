@@ -172,6 +172,53 @@ struct SettingsSearchTests {
 
     // MARK: Navigation
 
+    @Test func searchRevealsFirstMatchAndFollowsArrowsClicksAndReturn() throws {
+        let name = "PCodeSettingsSearchTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let navigator = SettingsNavigator()
+        navigator.open(.forPane(.languageServers), defaults: defaults)
+        let results = Search.results(for: "fold", in: Search.entries)
+        try #require(results.count >= 2)
+        var selection = SettingsResultSelection()
+        func select(_ action: SettingsResultSelection.Action, expecting row: Search.Entry) {
+            let previous = navigator.request
+            selection.apply(action, results: results, changes: nil) { navigator.open($0, defaults: defaults) }
+            #expect(selection.id == row.id)
+            #expect(defaults.string(forKey: SettingsPane.storageKey) == row.pane.rawValue)
+            #expect(navigator.request?.anchor == row.anchor)
+            #expect(navigator.request != previous)
+        }
+        select(.first, expecting: results[0])
+        select(.move(1), expecting: results[1])
+        select(.pick(results[0].id), expecting: results[0])
+        select(.submit, expecting: results[0])
+    }
+
+    @Test func changedFilterRevealsOnlyVisibleMatchesAndRestoresSearch() throws {
+        let results = Search.results(for: "fold", in: Search.entries)
+        try #require(results.count >= 2)
+        let changes = [results[1], results[0]].map {
+            SettingsChange(entry: $0, title: $0.title, value: "On", defaultValue: "Off")
+        }
+        var selection = SettingsResultSelection()
+        var opened: [Search.Entry] = []
+        func select(_ action: SettingsResultSelection.Action, in visible: [SettingsChange]?) {
+            selection.apply(action, results: results, changes: visible) { opened.append($0) }
+        }
+        select(.first, in: changes)
+        #expect(selection.id == changes[0].id)
+        select(.move(-1), in: changes)
+        #expect(selection.id == changes[1].id)
+        select(.pick(changes[0].id), in: changes)
+        select(.first, in: [])
+        #expect(selection.id == nil)
+        select(.submit, in: [])
+        select(.first, in: nil)
+        #expect(selection.id == results[0].id)
+        #expect(opened == [results[1], results[0], results[1], results[0]])
+    }
+
     @Test func navigatorSwitchesPaneRequestsScrollAndHighlights() throws {
         let defaults = try #require(UserDefaults(suiteName: "PCodeSettingsSearchTests.\(UUID())"))
         let navigator = SettingsNavigator()

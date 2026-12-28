@@ -68,6 +68,18 @@ import Testing
         #expect(spec("/a.mp3", "/b.mp3") == nil)
         // Whatever view was asked for, they are next to each other.
         #expect(spec("/a.mp4", "/b.mp4", view: "view: slider\n") != nil)
+        // Three clips also form a valid clip comparison.
+        let triple = TranscriptFigure.of(
+            language: "compare", code: "One: /a.mp4\nTwo: /b.mp4\nThree: /c.mp4")
+        if case .comparison(let tripleSpec)? = triple {
+            #expect(tripleSpec.hasClips && tripleSpec.sides.count == 3)
+            let threeSizes: [CGSize?] = Array(repeating: CGSize(width: 320, height: 240), count: 3)
+            let panes = ClipPair.panes(in: CGRect(origin: .zero, size: ClipPair.size(threeSizes)), sizes: threeSizes)
+            #expect(panes.count == 3)
+            #expect(panes[0].maxX < panes[1].minX && panes[1].maxX < panes[2].minX)
+        } else {
+            #expect(Bool(false), "expected 3-clip comparison")
+        }
     }
 
     @Test func theyRunTogetherAndTheShorterOneWaits() async throws {
@@ -113,7 +125,6 @@ import Testing
         #expect(clips.bar.frame.maxY == clips.bounds.height && clips.bounds.height == height)
         #expect(row.namedActions.map(\.0) == ["Play", "Open large view"])
 
-        #expect(!clips.bar.enlargeButton.isHidden && MediaPlayerBar().onEnlarge == nil)
         clips.bar.playButton.performClick(nil)
         let player = try #require(clips.player)
         #expect(player.actionAtItemEnd == .none)
@@ -133,6 +144,23 @@ import Testing
         player.play()
         row.removeFromSuperview()
         #expect(player.rate == 0 && clips.player == nil && clips.bar.player == nil)
+
+        // The buttons stay hidden until the pointer is on the row, so they can't take a click
+        // meant for the clip, yet VoiceOver always has them.
+        let wideRow = FigureRowView(frame: CGRect(x: 0, y: 0, width: 700, height: 400))
+        _ = wideRow.configure(
+            figure: .comparison(made), sourceLength: 10, sizes: [size, size], width: 700,
+            theme: .make(background: .black, foreground: .white), draws: true, ask: nil,
+            canExpandWidth: true, isWidthExpanded: false, onToggleWidth: {})
+        #expect(wideRow.controls.isHidden && wideRow.controls.expandButton?.isHidden == false)
+        wideRow.setHovered(true)
+        #expect(!wideRow.controls.isHidden)
+        #expect(wideRow.namedActions.map(\.0).contains(BlockActionButton.expandWidthTitle))
+        _ = wideRow.configure(
+            figure: .comparison(made), sourceLength: 10, sizes: [size, size], width: 900,
+            theme: .make(background: .black, foreground: .white), draws: true, ask: nil,
+            canExpandWidth: true, isWidthExpanded: true, onToggleWidth: {})
+        #expect(wideRow.namedActions.map(\.0).contains(BlockActionButton.collapseWidthTitle))
     }
 
     @Test func theLargeViewTakesThePlayerAndAsksAboutTheMoment() async throws {

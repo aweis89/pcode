@@ -28,10 +28,19 @@ final class SessionPane: ObservableObject, Identifiable {
                     self.showsThinking = shown
                 }
             }
+            let publishAssets: ([SessionAsset]) -> Void = { [weak self, weak scrollView] assets in
+                DispatchQueue.main.async {
+                    guard let self, let scrollView, self.transcriptScrollView === scrollView,
+                          self.sessionAssets != assets else { return }
+                    self.sessionAssets = assets
+                }
+            }
             MainActor.assumeIsolated {
                 let document = scrollView.transcriptDocumentView
                 publish(document.showThinking)
                 document.onShowThinkingChange = publish
+                document.onSessionAssetsChange = publishAssets
+                publishAssets(document.sessionAssets)
             }
         }
     }
@@ -42,6 +51,46 @@ final class SessionPane: ObservableObject, Identifiable {
     }
     /// The native transcript's thinking visibility, published for the composer's toggle.
     @Published private(set) var showsThinking = ThinkingVisibility.loadDefaultFromPreferences()
+    /// All readable media assets and attachments in this session's transcript.
+    @Published private(set) var sessionAssets: [SessionAsset] = []
+
+    /// Open all of this session's assets in the full-window slideshow viewer,
+    /// or close the overlay if it is already open.
+    @MainActor
+    func openSessionAssets(at index: Int = 0) {
+        guard let scrollView = transcriptScrollView else { return }
+        if WorkspacePreview.dismissActive(in: scrollView.window) { return }
+        let document = scrollView.transcriptDocumentView
+        let assets = sessionAssets
+        let theme = document.theme
+        guard !assets.isEmpty else { return }
+        let hasDrawings = assets.contains { $0.drawing != nil }
+        let present: ([SessionAsset]) -> Void = { [weak scrollView, weak document] resolved in
+            guard let scrollView, let document, !resolved.isEmpty else { return }
+            _ = WorkspacePreview.showAssets(
+                resolved,
+                at: index,
+                ask: document.onAskAbout,
+                reveal: { [weak document] rowID in
+                    document?.revealRow(id: rowID)
+                },
+                from: scrollView)
+        }
+        if !hasDrawings {
+            present(assets)
+            return
+        }
+        let colors = ThemedDrawing.colors(theme)
+        Task { @MainActor in
+            var resolved: [SessionAsset] = []
+            for asset in assets {
+                if let ready = await asset.resolved(colors: colors) {
+                    resolved.append(ready)
+                }
+            }
+            present(resolved)
+        }
+    }
     /// The transcript this pane has on screen.
     var shownTranscript: TranscriptScrollView? { transcriptScrollView }
     /// Where the pane was opened. The session can run elsewhere (a worktree): the host
@@ -649,14 +698,47 @@ final class SessionPane: ObservableObject, Identifiable {
     }
 
     @MainActor
-    func showAgentOverview(in workspace: Workspace? = nil, callID: String? = nil) {
+    private func makeRoomForAgentOverview(in workspace: Workspace?) {
         workspace?.prepareForAgentOverview(self)
-        flushDeferredInspectorEvents()
         if composer.btwDrawer.isOpen { composer.closeBtw() }
         if inspectorState.isExpanded || inspectorState.activeTab == .activity || agentsStore.overview.inspectorOverlays {
             inspectorState.close()
         }
         showActivityForReveal()
+    }
+
+    /// Open a sub-agent's card below the conversation, beside any already there, or close it.
+    /// False when nothing is known about the worker (its delegation never started).
+    @MainActor
+    func toggleAgentCard(_ callID: String, in workspace: Workspace?) -> Bool {
+        flushDeferredInspectorEvents()
+        guard agentsStore.agent(for: callID) != nil else { return false }
+        let overview = agentsStore.overview
+        // Putting a card away needs no room, so the Inspector and side chat stay as they are.
+        if !overview.isOpened(callID) { makeRoomForAgentOverview(in: workspace) }
+        overview.toggle(callID)
+        // Docking took the keyboard from the composer; closing gives it back.
+        if overview.mode == .collapsed { focusInput() }
+        return true
+    }
+
+    /// Reports open Threads; questions and messages open the worker's card in the same split.
+    @MainActor
+    func showAgentThread(worker id: String, in workspace: Workspace?, asCard: Bool = false) -> Bool {
+        guard !id.isEmpty else { return false }
+        flushDeferredInspectorEvents()
+        guard let agent = agentsStore.agent(for: id) ?? TranscriptEventTarget.worker(id, in: agentsStore.agents)
+        else { return false }
+        makeRoomForAgentOverview(in: workspace)
+        if asCard { agentsStore.overview.openCard(agent.id) }
+        else { agentsStore.overview.openThread(agent.id) }
+        return true
+    }
+
+    @MainActor
+    func showAgentOverview(in workspace: Workspace? = nil, callID: String? = nil) {
+        flushDeferredInspectorEvents()
+        makeRoomForAgentOverview(in: workspace)
         let unfoldFinished = callID.flatMap { agentsStore.agent(for: $0)?.isActive == false } ?? false
         agentsStore.overview.open(callID: callID, unfoldFinished: unfoldFinished)
     }

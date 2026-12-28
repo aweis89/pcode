@@ -215,7 +215,7 @@ private struct WorkspaceShortcutKeys: View {
         .showSessions, .splitSessions,
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
-        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .openFork, .reviewChanges,
+        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .reviewChanges,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .inspectorApps, .toggleLiveBrowser, .conversationTree,
         .previousAgent, .nextAgent, .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
@@ -468,10 +468,6 @@ struct WorkspaceView: View {
                                         conductorVisible: workspace.conductor.isDockedVisible
                                     )
                                 }
-                                ContinueFailedOffer(workspace: workspace)
-                                    // Below the running grid's message field.
-                                    .padding(.top, workspace.runningGrid == nil ? 10 : 52)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                                 if WorkspaceController.existing?.workspace === workspace {
                                     InAppNotificationOverlay(watcher: workspace.resources.attention.notificationWatcher)
                                         .padding(.trailing, ChromeStyle.panelOuterInset)
@@ -479,6 +475,7 @@ struct WorkspaceView: View {
                             }
                             .modifier(SlidingLeadingEdge(inset: detailLeadingInset))
                             .padding(.bottom, ChromeStyle.panelOuterInset)
+                            .accessibilityHidden(searchFloats)
 
                         ZStack {
                             if searchFloats {
@@ -633,6 +630,7 @@ struct WorkspaceView: View {
                     .zIndex(30)
             }
         }
+        .overlay { QuickClickOverlay(workspace: workspace) }
         .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.
         .background { WorkspaceShortcutKeys(
@@ -830,6 +828,7 @@ struct WorkspaceView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .accessibilityHidden(conductorIsOverlay)
 
                 ConductorSidePanel(
                     workspace: workspace,

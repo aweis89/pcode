@@ -13,8 +13,10 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private(set) var preview: MarkdownImage.Preview
     let kind: MarkdownImage.Kind
     var file: URL { preview.file }
-    /// The width its row gives it, which its own frame may not fill.
+    /// The width its row gives it at rest, which its own frame may not fill.
     var columnWidth: CGFloat = 0
+    /// Wider width the row can grow to when expanded in place (`nil` = same as `columnWidth`).
+    var expandedColumnWidth: CGFloat?
     /// Grows or shrinks it in place; whoever laid it out decides how.
     var onToggleExpanded: (() -> Void)?
 
@@ -298,7 +300,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     var canExpand: Bool {
         guard onToggleExpanded != nil, isShowing, !isCard else { return false }
-        return preview.isExpanded || preview.canExpand(fitting: columnWidth)
+        return preview.isExpanded || preview.canExpand(fitting: columnWidth, expandedWidth: expandedColumnWidth)
     }
 
     // MARK: Opening and playing
@@ -662,7 +664,11 @@ final class MediaControls: NSStackView {
         case expand, large, more
     }
 
-    private var expandButton: MediaIconButton?
+    private(set) var expandButton: MediaIconButton?
+    private(set) var largeButton: MediaIconButton?
+
+    /// With all three buttons, for what must keep clear of them.
+    static let width: CGFloat = 82
 
     init() {
         super.init(frame: .zero)
@@ -678,18 +684,22 @@ final class MediaControls: NSStackView {
 
     func add(_ role: Role, _ perform: @escaping () -> Void) {
         let button = switch role {
-        case .expand: MediaIconButton("arrow.up.left.and.arrow.down.right", "Expand in answer", perform)
+        case .expand: MediaIconButton(BlockActionButton.expandWidthSymbol, BlockActionButton.expandWidthTitle, perform)
         case .large: MediaIconButton("rectangle.center.inset.filled", "Open large view", perform)
         case .more: MediaIconButton("ellipsis", "More", perform)
         }
-        if role == .expand { expandButton = button }
+        switch role {
+        case .expand: expandButton = button
+        case .large: largeButton = button
+        case .more: break
+        }
         addArrangedSubview(button)
     }
 
     func showExpanded(_ expanded: Bool) {
         expandButton?.show(
-            expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-            expanded ? "Shrink in answer" : "Expand in answer")
+            expanded ? BlockActionButton.collapseWidthSymbol : BlockActionButton.expandWidthSymbol,
+            expanded ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle)
     }
 }
 

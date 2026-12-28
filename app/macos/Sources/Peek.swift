@@ -154,12 +154,22 @@ struct WorkerPrompt: Equatable {
     /// Nested questions and delayed reports update a delegate far above the
     /// current reply. Anchor each one where it arrived in the conversation.
     var afterItemID: String?
+    /// Worker numbers can be reused after a host restart. Remember the delegation at send time.
+    var delegateCallID: String?
+    let workerID: String
 
     private init?(source: String, workerID: String?, body: String?) {
         guard let workerID, !workerID.isEmpty, !workerID.contains(where: \.isWhitespace),
               let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         self.source = source
+        self.workerID = workerID
         text = workerID + "\n" + body
+    }
+
+    func delegation(parent: String, calls: [String: PeekToolCall]) -> String? {
+        if source == "worker_question" { return parent }
+        return calls.lazy.filter { $0.value.workerID == workerID && $0.value.isDelegate }
+            .max { $0.value.id < $1.value.id }?.key
     }
 
     static func takesArguments(_ name: String) -> Bool {
@@ -723,7 +733,7 @@ struct PeekTurn: Identifiable {
     /// Origin of this main turn's prompt (`""` for user, `"side"` for `/btw`, `"conductor"` for Conductor).
     var promptSource: String = ""
     /// True when this main turn originated from a side thread (`source == "side"`).
-    var fromSide: Bool { promptSource == "side" }
+    var fromSide: Bool { PromptOrigin(promptSource).kind == "side" }
 }
 
 /// Parser for `~/.local/state/pcode/sessions/<id>/transcript.jsonl` into Peek turns.
@@ -2206,6 +2216,7 @@ struct PeekOverlay: View {
             if !placement.isBeside { peek.area = $0 }
         }
         .allowsHitTesting(isOpen)
+        .accessibilityHidden(!isOpen)
         .animation(animation, value: isOpen)
     }
 

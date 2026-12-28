@@ -47,7 +47,7 @@ async def test_coalesces_pending_across_ids_without_reordering_user_input(contro
     first, duplicate = Mock(), Mock()
     controller.submit(NOTICE, "queue", source="conductor", owner=first)
     controller.submit("hello", "queue")
-    controller.submit(OTHER, "queue", source="conductor", owner=duplicate)
+    controller.submit(OTHER, "queue", source="conductor:session-b", owner=duplicate)
     assert controller.activity.queued_prompts == [NOTICE, "hello"]
     await asyncio.wait_for(controller.consume(), 2)
     assert len(threads) == 1 and threads[0] != threading.get_ident()

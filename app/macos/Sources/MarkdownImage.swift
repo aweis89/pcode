@@ -174,11 +174,11 @@ enum MarkdownImage {
         }
 
         /// Whether growing it in place would show it noticeably bigger.
-        func canExpand(fitting width: CGFloat) -> Bool {
+        func canExpand(fitting width: CGFloat, expandedWidth: CGFloat? = nil) -> Bool {
             var small = self, large = self
             small.isExpanded = false
             large.isExpanded = true
-            return large.size(fitting: width).width > small.size(fitting: width).width * 1.1
+            return large.size(fitting: expandedWidth ?? width).width > small.size(fitting: width).width * 1.1
         }
 
         func isSameMedia(as other: Preview) -> Bool { file == other.file && extent == other.extent }
@@ -226,6 +226,11 @@ enum MarkdownImage {
             let shown = chosenLayouts[row] ?? firstLayouts[row]?.layout
             chosenLayouts[row] = layout
             return shown != layout
+        }
+
+        /// Drop an automatic layout override so the row falls back to its initial layout.
+        func clearChosen(row: String) {
+            chosenLayouts.removeValue(forKey: row)
         }
 
         func toggleExpanded(_ index: Int, row: String) {

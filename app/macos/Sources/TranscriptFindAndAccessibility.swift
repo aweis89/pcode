@@ -352,9 +352,11 @@ extension TranscriptDocumentView {
     ) -> (role: NSAccessibility.Role, roleDescription: String, label: String, expandable: Bool) {
         switch item.payload {
         case .prompt(let label, _, _):
-            if let card = item.eventCard {
-                let state = eventIsExpanded(item) ? "expanded" : "collapsed"
-                return (.group, "Event", "\(card.title) \(card.target)\(card.spokenOutcome) (\(state))", true)
+            if let card = shownEventCard(item) {
+                let state = card.isReportLine && onOpenEvent != nil && !eventIsExpanded(item)
+                    ? "opens thread" : eventIsExpanded(item) ? "expanded" : "collapsed"
+                let target = card.isRelay || card.target.isEmpty ? "" : " " + card.target
+                return (.group, "Event", "\(card.title)\(target)\(card.spokenOutcome) (\(state))", true)
             }
             return (.staticText, "Prompt", label.isEmpty ? "You" : label, false)
         case .prose:
@@ -366,8 +368,16 @@ extension TranscriptDocumentView {
                 return (.image, "Drawing", [isMissing ? "Couldn’t be drawn" : nil, drawing.title, drawing.words].compactMap { $0 }.joined(separator: ". "), false)
             }
             if case .pending? = item.figure { return (.image, "Drawing", "Being drawn", false) }
+            let label: String
+            if case .comparison(let spec)? = item.figure, spec.isDescribed {
+                label = spec.sides.map(\.spoken).joined(separator: ". ")
+            } else if case .comparison(let spec)? = item.figure, !spec.isPair {
+                label = "Comparison (\(spec.sides.count))"
+            } else {
+                label = "Before and after"
+            }
             let layout = (mountedViews[item.id] as? FigureRowView)?.comparison?.arrangement.title
-            return (.image, "Figure", ["Before and after", layout].compactMap { $0 }.joined(separator: ", "), false)
+            return (.image, "Figure", [label, layout].compactMap { $0 }.joined(separator: ", "), false)
         case .codeBlock(let lang, _, _, _, _, _):
             let name = (lang?.isEmpty == false) ? "\(lang!) code block" : "Code block"
             return (.group, "Code block", name, false)
@@ -376,8 +386,11 @@ extension TranscriptDocumentView {
         case .tool(let call, let isExpanded):
             // The row's status lives in its glyph, so say it.
             let status = ToolCardView.statusLabel(for: call).lowercased()
-            let state = "\(status), \(isExpanded ? "expanded" : "collapsed")"
-            return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))", call.canExpand)
+            let card = isExpanded ? nil : agentCardLink(itemID: item.id, call: call)
+            let shown = card.map { $0.isOpen ? "card open" : "card closed" } ?? (isExpanded ? "expanded" : "collapsed")
+            let state = "\(status), \(shown)"
+            return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))",
+                    call.canExpand || (call.isDelegate && onToggleAgentCard != nil))
         case .toolGroup(let payload) where payload.isLiveHeading:
             let phase = liveHeading.spokenPhase?() ?? "Working"
             guard !payload.entries.isEmpty else { return (.staticText, "Status", phase, false) }

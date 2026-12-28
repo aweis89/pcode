@@ -15,7 +15,7 @@ import WebKit
     /// The web view is its own process: let it go once nothing has needed it for a while.
     private static let secondsKept: TimeInterval = 120
 
-    /// More for the first one, which waits for WebKit's processes to start.
+    /// More for a new view's first, which waits for WebKit's processes to start.
     private static let secondsToStart: TimeInterval = 15
 
     enum Failure: Error {

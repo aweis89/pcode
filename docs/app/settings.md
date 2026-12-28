@@ -2,7 +2,7 @@
 
 **Pcode Settings** (`⌘,` or `/config`) lets you isolate work and personal credentials by folder tree, configure global sub-agent defaults under **Agents**, set automatic cross-provider rate-limit backups, and customize typography, sandboxing, and language servers. A slim **Plan Usage** panel (`⇧⌘U`) tracks your Claude, Codex, and Antigravity subscription limits and can stay open beside the transcript.
 
-Use the search field in Settings or press `⌘K` from a session to find a control. For example, searching for `sandbox` shows **Sandbox new sessions** under General and **Let agents use the GUI Sandbox** under Agents. The first restricts what a session can change; the second lets agents launch and drive apps on a private display. Pick a result to open its pane and highlight the control.
+Use the search field in Settings or press `⌘K` from a session to find a control. For example, searching for `sandbox` shows **Sandbox new sessions** under General and **Let agents use the GUI Sandbox** under Agents. The first restricts what a session can change; the second lets agents launch and drive apps on a private display. Settings opens the first match and highlights its control. Use the arrow keys or click another result to show it.
 
 To see what you've customized, click the filter button beside the search field. The sidebar then lists every setting that isn't at its default, as `default → yours` (such as **Key bindings**, `Emacs → Vi`). Pick one to jump to its control; the list stays up so you can go through them, and a setting drops off once it is back at its default. Logins, folders, secrets and MCP servers aren't listed, and `pcode config diff` covers the terminal's own settings.
 

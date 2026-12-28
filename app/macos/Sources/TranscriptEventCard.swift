@@ -1,5 +1,24 @@
 import AppKit
 
+/// Live events and journal replay share the same optional `kind:id` source (prompt_source.py).
+struct PromptOrigin {
+    let kind: String
+    let id: String
+
+    init(_ source: String) {
+        guard let colon = source.firstIndex(of: ":"), source[..<colon] == "side" || source[..<colon] == "conductor" else {
+            kind = source
+            id = ""
+            return
+        }
+        kind = String(source[..<colon])
+        let suffix = source[source.index(after: colon)...]
+        id = suffix.utf8.count <= 128 && suffix.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+        } ? String(suffix) : ""
+    }
+}
+
 /// Presentation only. Never infer authorship from the words in a human prompt.
 struct TranscriptEventCard {
     let source: String
@@ -16,8 +35,15 @@ struct TranscriptEventCard {
     var jobCount = 0
     var nonZeroExits = 0
 
-    init?(source: String, text: String) {
+    var isRelay: Bool {
+        source == "side" || source == "conductor" || source == "worker_message" || source == "worker_question"
+    }
+
+    init?(source rawSource: String, text: String) {
+        let origin = PromptOrigin(rawSource)
+        let source = origin.kind
         self.source = source
+        target = origin.id
         let lines = text.split(separator: "\n", maxSplits: 1)
         let first = lines.first.map(String.init) ?? ""
         preview = first
@@ -75,24 +101,27 @@ struct TranscriptEventCard {
             action = "Schedules"
             expanded = false
         case "conductor":
-            title = "From Conductor"
-            symbol = "point.3.connected.trianglepath.dotted"
-            action = "Conductor"
+            title = target.isEmpty ? "From Conductor" : "From session \(target.prefix(8))"
+            symbol = "arrow.down.left"
+            role = .sideThread
+            action = target.isEmpty ? "Open Conductor" : "Open session"
         case "side":
             title = "From side thread"
             symbol = "arrow.turn.down.right"
-            role = .attention
-            action = "Side thread"
+            role = .sideThread
+            action = "Open side thread"
         case "worker", "worker_message", "worker_question":
             target = first
-            preview = lines.dropFirst().first.map { String($0.prefix { !$0.isNewline }) } ?? ""
             let question = source == "worker_question"
             quiet = source == "worker"
+            let body = lines.dropFirst().first ?? ""
+            preview = quiet ? Self.reportPreview(body) : String(body.prefix { !$0.isNewline })
+            neutral = quiet
             expanded = !quiet
-            title = question ? "Agent question" : quiet ? "Agent report" : "Message to agent"
-            symbol = question ? "questionmark.circle.fill" : quiet ? "doc.text" : "bubble.left"
-            if question { role = .attention }
-            action = question ? "Answer" : quiet ? "View report" : "View agent"
+            title = quiet ? "Agent report" : Self.workerTitle(source, "agent \(target)")
+            symbol = question ? "arrow.left" : quiet ? "doc.text" : "arrow.right"
+            if !quiet { role = .sideThread }
+            action = quiet ? "View report" : "Open agent card"
         case "event_group":
             title = text
             symbol = "square.stack"
@@ -103,6 +132,32 @@ struct TranscriptEventCard {
             nonZeroExits = text.contains(" non-zero exit") ? 1 : 0
         default: return nil
         }
+    }
+
+    static func workerTitle(_ source: String, _ name: String) -> String {
+        source == "worker_question" ? "Question from \(name)" : "To \(name)"
+    }
+
+    /// A report is one quiet line that opens the worker's thread; it only unfolds in place where
+    /// there is no thread to open, or for a search match inside it.
+    var isReportLine: Bool { source == "worker" && !expanded }
+
+    /// Name a report by the worker's task, as its row above does, not by an ID shown nowhere else.
+    mutating func nameReporter(_ name: String) {
+        guard source == "worker", !name.isEmpty else { return }
+        title = "Report: " + name
+        target = ""
+    }
+
+    /// The report's first words, past a heading like `## Summary` that says nothing by itself.
+    private static func reportPreview(_ body: Substring) -> String {
+        var heading = ""
+        for line in body.split(whereSeparator: \.isNewline).prefix(12) {
+            guard let plain = BoardTask.plainPreviewLine(String(line)) else { continue }
+            if !line.hasPrefix("#") { return plain }
+            if heading.isEmpty { heading = plain }
+        }
+        return heading
     }
 
     /// How a job ended, for the tooltip and VoiceOver: its title no longer says.
@@ -123,12 +178,13 @@ extension TranscriptItem {
 }
 
 extension ToolGrouper.Projection {
-    /// Only adjacent routine events can roll up. Keep their original IDs and actions on expansion.
+    /// Only adjacent finished jobs roll up. Keep their original IDs and actions on expansion.
+    /// Agent reports stay one line each: every line opens its own worker's thread.
     func groupingEvents(open: Set<String>) -> Self {
         // Main-turn prompts carry the branch and navigation anchors. A multi-job
         // wake already has its own compact summary; never merge separate turns.
         func canFold(_ item: TranscriptItem) -> Bool {
-            !item.isMainTurnPrompt && item.eventCard?.quiet == true
+            item.promptSource == "job" && !item.isMainTurnPrompt && item.eventCard?.quiet == true
         }
         guard items.indices.dropFirst().contains(where: { canFold(items[$0]) && canFold(items[$0 - 1]) }) else { return self }
         var rows: [TranscriptItem] = []
@@ -148,10 +204,7 @@ extension ToolGrouper.Projection {
             let cards = run.compactMap(\.eventCard)
             let jobs = cards.reduce(0) { $0 + $1.jobCount }
             let nonZeroExits = cards.reduce(0) { $0 + $1.nonZeroExits }
-            let reports = cards.filter { $0.source != "job" }.count
-            let label = [jobs > 0 ? TranscriptEventCard.jobsLabel(count: jobs, nonZeroExits: nonZeroExits) : nil,
-                         reports > 0 ? "\(reports) agent report\(reports == 1 ? "" : "s")" : nil]
-                .compactMap { $0 }.joined(separator: " · ")
+            let label = TranscriptEventCard.jobsLabel(count: jobs, nonZeroExits: nonZeroExits)
             let id = "events-" + item.id
             rows.append(TranscriptItem(id: id, payload: .prompt(label: "", text: label, isSide: false),
                                             revision: UInt64(run.count), depth: item.depth,

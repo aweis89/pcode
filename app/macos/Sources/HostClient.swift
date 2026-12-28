@@ -2048,6 +2048,7 @@ final class TranscriptEventReducer {
                 name: name, arguments: arguments, parentWorkerID: toolCallsByID[parentCallID]?.workerID)
             {
                 if !parentCallID.isEmpty { prompt.afterItemID = doc.rawItems.last?.id }
+                prompt.delegateCallID = prompt.delegation(parent: parentCallID, calls: toolCallsByID)
                 workerPrompt = prompt
             }
             let call = PeekToolCall(

@@ -35,12 +35,14 @@ struct ContinueFailedTests {
         #expect(offer.count == 2)
         offer.dismiss()
         #expect(offer.count == nil)
+        offer.update(failed: ["a", "b", "c"])
+        #expect(offer.count == nil)
         offer.update(failed: ["a", "b", "c", "d"])
-        #expect(offer.count == 2)
+        #expect(offer.count == 4)
         // "a" ran again, and then failed again.
         offer.update(failed: ["b"])
         offer.update(failed: ["a", "b", "c"])
-        #expect(offer.count == 2)
+        #expect(offer.count == 3)
     }
 
     @Test @MainActor func followsTheWorkspace() async throws {
