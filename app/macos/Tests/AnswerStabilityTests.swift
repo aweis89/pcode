@@ -2889,4 +2889,96 @@ extension TranscriptTests {
         #expect(abs(row.frame.height - clampedHeight) < 0.5)
         #expect(abs(doc.layoutEngine.entries[1].yOffset - initialAnswerY) < 0.5)
     }
+
+    /// Once an expanded shell command fills its rolling tail window, further output and settling
+    /// never grow or shrink the row or pull prose below it upward.
+    @Test @MainActor func expandedRunningCommandKeepsSteadyHeightOnceWindowFills() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        doc.foldsFinishedWork = false
+        doc.groupTools = false
+        func makeCall(lines: Int, running: Bool, envelope: String = "") -> PeekToolCall {
+            let body = (1...lines).map { "tests/test_suite.py::test_\($0) PASSED" }.joined(separator: "\n")
+            let output = envelope.isEmpty ? body : "\(body)\n\(envelope)"
+            return PeekToolCall(
+                id: 1, name: "shell", detail: "pytest", failed: false,
+                elapsedSeconds: running ? nil : 4.2, command: "pytest -q tests/test_suite.py",
+                output: output, isRunning: running, startedAt: Date(), purpose: "running tests",
+                outputLineCount: lines)
+        }
+        doc.setItems([
+            TranscriptItem(id: "call-1", payload: .tool(makeCall(lines: CommandCard.windowLines + 4, running: true), isExpanded: true), spacingAfter: 8),
+            Self.prose("answer", "Checking the output below."),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+
+        let baselineHeight = try #require(doc.mountedRow(forItemID: "call-1")).frame.height
+        let baselineAnswerY = try #require(Self.screenY("answer", doc, scrollView))
+
+        // Streaming more lines stays in the rolling tail window without resizing or shifting prose.
+        for count in [CommandCard.windowLines + 10, CommandCard.windowLines + 40] {
+            doc.upsertItem(TranscriptItem(
+                id: "call-1",
+                payload: .tool(makeCall(lines: count, running: true), isExpanded: true),
+                spacingAfter: 8))
+            scrollView.layoutSubtreeIfNeeded()
+            let height = try #require(doc.mountedRow(forItemID: "call-1")).frame.height
+            let answerY = try #require(Self.screenY("answer", doc, scrollView))
+            #expect(abs(height - baselineHeight) < 0.5)
+            #expect(answerY >= baselineAnswerY - 0.5)
+        }
+
+        // Settling with a job envelope stripped keeps the exact same height and keeps prose steady.
+        doc.upsertItem(TranscriptItem(
+            id: "call-1",
+            payload: .tool(makeCall(lines: CommandCard.windowLines + 40, running: false, envelope: "[j1 · exit 0 · 4.2s]"), isExpanded: true),
+            spacingAfter: 8))
+        scrollView.layoutSubtreeIfNeeded()
+        let settledHeight = try #require(doc.mountedRow(forItemID: "call-1")).frame.height
+        let settledAnswerY = try #require(Self.screenY("answer", doc, scrollView))
+        #expect(abs(settledHeight - baselineHeight) < 0.5)
+        #expect(settledAnswerY >= baselineAnswerY - 0.5)
+    }
+
+    /// A 3-image slideshow comparison reserves its full stage + filmstrip height before decode
+    /// and never moves prose below it when images load or when the reader steps slides.
+    @Test @MainActor func multiImageSlideshowReservesHeightBeforeDecodeAndAcrossSteps() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("slide-stab-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func saveShot(_ name: String) throws -> URL {
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 1440, pixelsHigh: 900, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0))
+            let url = folder.appendingPathComponent(name)
+            try #require(rep.representation(using: .png, properties: [:])).write(to: url)
+            return url
+        }
+        let a = try saveShot("now.png")
+        let b = try saveShot("a.png")
+        let c = try saveShot("b.png")
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 760)
+        scrollView.layoutSubtreeIfNeeded()
+        let compare = "Current: \(a.path)\nOption A: \(b.path)\nOption B: \(c.path)"
+        doc.setItems([
+            TranscriptItem(id: "slides", payload: .codeBlock(
+                language: "compare", code: compare, fullCopyCode: compare, showHeader: true, groupID: nil)),
+            Self.prose("answer", "Prose below a 3-image slideshow stays put."),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+        let row = try #require(doc.mountedRow(forItemID: "slides") as? FigureRowView)
+        let view = try #require(row.comparison)
+        #expect(view.arrangement == .slideshow)
+        let answerY = doc.layoutEngine.entries[1].yOffset
+        let rowHeight = row.frame.height
+        try await Task.sleep(for: .milliseconds(100))
+        view.step(1, animated: false)
+        view.step(1, animated: false)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.layoutEngine.entries[1].yOffset == answerY)
+        #expect(row.frame.height == rowHeight)
+    }
 }

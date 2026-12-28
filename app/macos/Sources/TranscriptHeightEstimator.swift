@@ -125,8 +125,13 @@ struct TranscriptHeightEstimator {
             return CGFloat(lines) * typography.lineHeight() + ProseRowView.textInsetY * 2
                 + CGFloat(images) * MarkdownImage.estimatedHeight
         case .codeBlock where item.figure != nil:
-            return FigureRowView.height(
-                of: item.figure!, sizes: Array(repeating: CGSize(width: 640, height: 400), count: 2), width: 640)
+            let figure = item.figure!
+            if case .comparison(let spec) = figure {
+                let sizes: [CGSize?] = Array(repeating: CGSize(width: 640, height: 400), count: spec.sides.count)
+                let layout = ComparisonView.layout(for: spec, sizes: sizes, width: 640, chosen: nil)
+                return FigureRowView.height(of: figure, sizes: sizes, width: 640, layout: layout)
+            }
+            return FigureRowView.height(of: figure, sizes: [], width: 640)
         case .codeBlock(_, let code, _, let showHeader, _, _):
             let lineCount = Self.utf8LineCount(of: code)
             return (showHeader ? CodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)

@@ -664,7 +664,11 @@ final class MediaControls: NSStackView {
         case expand, large, more
     }
 
-    private var expandButton: MediaIconButton?
+    private(set) var expandButton: MediaIconButton?
+    private(set) var largeButton: MediaIconButton?
+
+    /// With all three buttons, for what must keep clear of them.
+    static let width: CGFloat = 82
 
     init() {
         super.init(frame: .zero)
@@ -680,18 +684,22 @@ final class MediaControls: NSStackView {
 
     func add(_ role: Role, _ perform: @escaping () -> Void) {
         let button = switch role {
-        case .expand: MediaIconButton("arrow.up.left.and.arrow.down.right", "Expand in answer", perform)
+        case .expand: MediaIconButton(BlockActionButton.expandWidthSymbol, BlockActionButton.expandWidthTitle, perform)
         case .large: MediaIconButton("rectangle.center.inset.filled", "Open large view", perform)
         case .more: MediaIconButton("ellipsis", "More", perform)
         }
-        if role == .expand { expandButton = button }
+        switch role {
+        case .expand: expandButton = button
+        case .large: largeButton = button
+        case .more: break
+        }
         addArrangedSubview(button)
     }
 
     func showExpanded(_ expanded: Bool) {
         expandButton?.show(
-            expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-            expanded ? "Shrink in answer" : "Expand in answer")
+            expanded ? BlockActionButton.collapseWidthSymbol : BlockActionButton.expandWidthSymbol,
+            expanded ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle)
     }
 }
 

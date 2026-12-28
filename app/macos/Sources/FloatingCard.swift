@@ -687,14 +687,27 @@ enum FloatingPlacement {
         let edge: Edge
     }
 
+    /// How a leading-aligned card wider than `width` takes the rest: to the left as far as
+    /// `minX`, then to the right.
+    struct LeftGrowth {
+        let width: CGFloat
+        let minX: CGFloat
+
+        func minX(width cardWidth: CGFloat, anchor: CGRect) -> CGFloat {
+            max(anchor.minX - max(0, cardWidth - width), min(anchor.minX, minX))
+        }
+    }
+
     static func place(
         size: CGSize, anchor: CGRect, preferred: Edge, alignment: Alignment,
-        gap: CGFloat = FloatingCard.gap, bounds: CGRect
+        gap: CGFloat = FloatingCard.gap, bounds: CGRect, leftGrowth: LeftGrowth? = nil
     ) -> Result {
         if preferred == .trailing {
             let x = anchor.maxX + gap
             guard x + size.width <= bounds.maxX else {
-                return place(size: size, anchor: anchor, preferred: .below, alignment: alignment, gap: gap, bounds: bounds)
+                return place(
+                    size: size, anchor: anchor, preferred: .below, alignment: alignment, gap: gap, bounds: bounds,
+                    leftGrowth: leftGrowth)
             }
             let y = max(min(anchor.maxY, bounds.maxY) - size.height, bounds.minY)
             return Result(frame: CGRect(origin: CGPoint(x: x, y: y), size: size), edge: .trailing)
@@ -716,7 +729,7 @@ enum FloatingPlacement {
         if size.height > bounds.height { y = bounds.maxY - size.height }
 
         var x: CGFloat = switch alignment {
-        case .leading: anchor.minX
+        case .leading: leftGrowth?.minX(width: size.width, anchor: anchor) ?? anchor.minX
         case .center: anchor.midX - size.width / 2
         case .trailing: anchor.maxX - size.width
         }
@@ -746,6 +759,9 @@ struct FloatingCardOptions: Equatable {
     var alignment: FloatingPlacement.Alignment = .leading
     /// The width of other controls right after this one, which the card opens past.
     var clearance: CGFloat = 0
+    /// A leading-aligned card wider than this takes the rest of its width to the left, inside
+    /// its window, leaving the room on its right for what opens there.
+    var growsLeftPast: CGFloat?
     /// Opened by the pointer resting on its control: it leaves the keyboard where it is and
     /// closes once the pointer has left both. A click on the control pins it open.
     var hover = false
@@ -767,13 +783,15 @@ extension View {
         edge: FloatingPlacement.Edge = .above,
         alignment: FloatingPlacement.Alignment = .leading,
         clearance: CGFloat = 0,
+        growsLeftPast: CGFloat? = nil,
         hover: Bool = false,
         onPin: (() -> Void)? = nil,
         @ViewBuilder card: @escaping () -> Card
     ) -> some View {
         modifier(FloatingCardModifier(
             isPresented: isPresented,
-            options: FloatingCardOptions(edge: edge, alignment: alignment, clearance: clearance, hover: hover),
+            options: FloatingCardOptions(
+                edge: edge, alignment: alignment, clearance: clearance, growsLeftPast: growsLeftPast, hover: hover),
             onPin: onPin,
             card: card))
     }
@@ -1216,7 +1234,10 @@ final class FloatingCardController: ObservableObject {
             .insetBy(dx: FloatingCard.screenMargin, dy: FloatingCard.screenMargin)
         let placed = FloatingPlacement.place(
             size: cardSize, anchor: anchorRect, preferred: placedEdge ?? options.edge,
-            alignment: options.alignment, bounds: bounds)
+            alignment: options.alignment, bounds: bounds,
+            leftGrowth: options.growsLeftPast.map {
+                .init(width: $0, minX: window.frame.minX + FloatingCard.screenMargin)
+            })
         placedEdge = placed.edge
         let newGrowthAnchor = FloatingPlacement.growthAnchor(
             frame: placed.frame, anchor: anchorRect, edge: placed.edge)

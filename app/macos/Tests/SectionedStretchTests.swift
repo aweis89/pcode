@@ -764,16 +764,18 @@ extension TranscriptTests {
             absorbPulses: [:], expansion: .init(automatic: [.edits]))
         #expect(alsoInnerExpanded.items.first { $0.id == "call-r2" }?.spacingAfter == 4)
 
-        // Work steps and hover peek list the individual reads rather than repeating `2 reads`.
+        // Work steps list the individual reads rather than repeating `2 reads`.
         guard case .toolGroup(let digest) = expanded.items.first(where: { $0.id == digestID })?.payload else {
             Issue.record("Expected digest payload")
             return
         }
-        #expect(digest.workSteps.contains { if case .entry(let e) = $0 { return e.id == "call-r1" }; return false })
+        let stepIDs = digest.workSteps.compactMap { step -> String? in
+            if case .entry(let e) = step { return e.id }
+            return nil
+        }
+        #expect(stepIDs.contains("call-r1"))
+        #expect(stepIDs.contains("call-r2"))
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
-        let peekText = RowPeekContent.group(digest, typography: Typography.shared.snapshot, theme: theme).string
-        #expect(peekText.contains("r1.swift"))
-        #expect(peekText.contains("r2.swift"))
 
         // `revealItem` from a collapsed single-group digest expands it directly to depth 1.
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)

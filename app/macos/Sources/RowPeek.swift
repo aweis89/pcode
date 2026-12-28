@@ -1,10 +1,9 @@
 import AppKit
 import QuartzCore
 
-/// The transcript's hover peek: dwelling on a collapsed row floats a small card over the
-/// transcript showing what the row holds (a group's calls, a call's command and first lines
-/// of output, an edit's diff, more of a collapsed note), without expanding or reflowing anything. A running
-/// command's card follows the end of its output, like a terminal.
+/// The transcript's hover peek: dwelling on a collapsed edit diff (or an answer link via
+/// `LinkPeek.swift`) floats a small card over the transcript without expanding or reflowing
+/// anything. Other collapsed rows (commands, tools, groups, notes) open on click instead.
 ///
 /// It is informational: a plain overlay view on the enclosing scroll view. One that fits
 /// hit-tests as nothing, so clicks, the cursor and scrolling all reach whatever is under
@@ -14,9 +13,9 @@ import QuartzCore
 /// click in the window outside it.
 @MainActor
 final class RowPeekScheduler {
-    /// Dwell before a peek shows; long enough that sweeping the pointer across rows doesn't
-    /// flash peeks, short enough to feel like hover.
-    static let dwellDelay: TimeInterval = 0.38
+    /// Dwell before a peek shows; long enough that resting the pointer while reading
+    /// doesn't trigger cards, short enough that deliberate hover feels responsive.
+    static let dwellDelay: TimeInterval = 0.55
     /// Grace before a shown peek closes once the pointer leaves its row, so crossing the
     /// few points between stacked rows doesn't flicker it.
     static let closeGrace: TimeInterval = 0.12
@@ -196,24 +195,16 @@ final class RowPeekView: NSView {
         return super.hitTest(point) ?? self
     }
 
-    /// Where a card's text starts out; `following` stays at the end unless the reader has
-    /// scrolled back from it.
-    enum Scroll { case toStart, toEnd, following }
-
     /// Lay out `text` for a peek at most `maxWidth` wide and `maxHeight` tall (content past
     /// that scrolls); returns the card's size.
     func configure(
         text: NSAttributedString,
         maxWidth: CGFloat,
         maxHeight: CGFloat = RowPeekView.maxHeight,
-        theme: TranscriptTheme,
-        scroll: Scroll = .toStart
+        theme: TranscriptTheme
     ) -> CGSize {
         scrollView.isHidden = false
         diffScrollView?.isHidden = true
-        // Read before the new text moves anything.
-        let origin = scrollView.contentView.bounds.minY
-        let isAtEnd = origin + scrollView.contentView.bounds.height >= textView.frame.height - 1
         // Never wider than the room given, even below `minWidth` in a very narrow pane.
         let width = max(1, min(maxWidth, max(Self.minWidth, min(Self.maxWidth, maxWidth))))
         let textWidth = max(1, width - Self.padX * 2)
@@ -229,13 +220,7 @@ final class RowPeekView: NSView {
         // padding rather than over the text.
         scrollView.frame = CGRect(x: Self.padX, y: Self.padY, width: width - Self.padX, height: visibleHeight)
         textView.frame = CGRect(x: 0, y: 0, width: textWidth, height: ceil(textHeight))
-        let end = max(0, textView.frame.height - visibleHeight)
-        let y: CGFloat = switch scroll {
-        case .toStart: 0
-        case .toEnd: end
-        case .following: isAtEnd ? end : min(origin, end)
-        }
-        scrollView.contentView.scroll(to: CGPoint(x: 0, y: y))
+        scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         applyColors(theme)
         return CGSize(width: width, height: ceil(visibleHeight + Self.padY * 2))
@@ -352,12 +337,8 @@ final class RowPeekView: NSView {
 
 /// What a row's peek shows. Pure, so it is shared by the view and tests.
 enum RowPeekContent {
-    /// Calls listed before folding the rest into "+N more" (the card scrolls past its height).
-    static let maxEntries = 40
-    /// Output lines a single call's peek shows.
+    /// Patch lines a hunkless edit peek shows before truncating.
     static let maxOutputLines = 40
-    /// Characters of a collapsed note a peek shows.
-    static let maxNoteCharacters = 4000
 
     /// The diff a collapsed edit's row stands for, or `nil` for any other row, and for a patch
     /// without hunks, which `attributedText` shows as it is.
@@ -373,85 +354,12 @@ enum RowPeekContent {
         typography: TypographySnapshot,
         theme: TranscriptTheme
     ) -> NSAttributedString? {
-        if let call = liveCall(in: item.payload) {
-            return live(call, output: nil, typography: typography, theme: theme)
-        }
-        // Other live rows (a spinner, a running group's preview line) already show what is
-        // happening and change under the pointer, so they don't peek.
-        switch item.payload {
-        case .toolGroup(let payload)
-            where !payload.isExpanded && payload.runningCount == 0 && payload.windowEntries.isEmpty:
-            return group(payload, typography: typography, theme: theme)
-        case .tool(let call, let isExpanded)
-            where !isExpanded && call.canExpand && !ToolCardView.isEffectivelyRunning(call):
-            return tool(call, typography: typography, theme: theme)
-        case .diff(let payload, let isExpanded) where !isExpanded && !payload.patch.isEmpty && !payload.isPreview:
-            return diff(payload, typography: typography, theme: theme)
-        case .narration(let note) where !note.isExpanded:
-            return narration(note, typography: typography, theme: theme)
-        default:
-            return nil
-        }
-    }
-
-    /// A command still running, whose output is worth watching.
-    static func isLiveCommand(_ call: PeekToolCall) -> Bool {
-        call.isRunning && call.isShellLike && !call.isDelegate
-    }
-
-    /// The running command a collapsed row stands for: its own, or the one a live group shows.
-    static func liveCall(in payload: TranscriptItem.Payload) -> PeekToolCall? {
-        switch payload {
-        case .tool(let call, let isExpanded) where !isExpanded && isLiveCommand(call):
-            return call
-        case .toolGroup(let group) where !group.isExpanded:
-            for entry in group.windowEntries.reversed() {
-                if case .tool(let call) = entry.content, isLiveCommand(call) { return call }
-            }
-            return nil
-        default:
-            return nil
-        }
-    }
-
-    /// The call `id` as a collapsed row has it now, running or not.
-    static func call(_ id: Int, in payload: TranscriptItem.Payload) -> PeekToolCall? {
-        switch payload {
-        case .tool(let call, let isExpanded) where !isExpanded && call.id == id:
-            return call
-        case .toolGroup(let group) where !group.isExpanded:
-            for entry in group.entries {
-                if case .tool(let call) = entry.content, call.id == id { return call }
-            }
-            return nil
-        default:
-            return nil
-        }
-    }
-
-    /// The command, then the end of its output, `output` being newer than the call's own.
-    static func live(
-        _ call: PeekToolCall,
-        output: String?,
-        typography: TypographySnapshot,
-        theme: TranscriptTheme
-    ) -> NSAttributedString {
-        let s = Styles(typography: typography, theme: theme)
-        let out = NSMutableAttributedString()
-        out.append(s.run(call.spokenDisplayName, s.primary, oneLine: true, font: s.label))
-        let summary = (call.isJobWait ? call.jobSubjectText : call.summaryText)
-            .split(separator: "\n").first.map(String.init) ?? ""
-        if !summary.isEmpty { out.append(s.run("  \(summary)", s.secondary, oneLine: true)) }
-        let shown = (output ?? call.output).trimmingCharacters(in: .newlines)
-        guard !shown.isEmpty else {
-            let empty = call.isRunning ? "Waiting for output…" : "No output"
-            out.append(s.run("\n\(empty)", s.dim, font: s.label))
-            return out
-        }
-        // One row per line, cut rather than wrapped, so a progress bar stays a bar.
-        let lines = shown.split(separator: "\n", omittingEmptySubsequences: false).suffix(maxOutputLines)
-        out.append(s.run("\n" + lines.joined(separator: "\n"), s.body, oneLine: true))
-        return out
+        // Only collapsed edit diffs hover-peek in the transcript; commands, tools, groups,
+        // and notes open in place on click.
+        guard case .diff(let payload, let isExpanded) = item.payload,
+              !isExpanded, !payload.patch.isEmpty, !payload.isPreview
+        else { return nil }
+        return diff(payload, typography: typography, theme: theme)
     }
 
     struct Styles {
@@ -459,7 +367,6 @@ enum RowPeekContent {
         /// (`ToolRowHeader`).
         let font: NSFont
         let label: NSFont
-        let typography: TypographySnapshot
         let style: NSParagraphStyle
         let lineStyle: NSParagraphStyle
         let primary: NSColor
@@ -468,7 +375,6 @@ enum RowPeekContent {
         let body: NSColor
 
         init(typography: TypographySnapshot, theme: TranscriptTheme) {
-            self.typography = typography
             font = ToolRowHeader.literalFont(typography)
             label = ToolRowHeader.labelFont(typography)
             let lineHeight = typography.lineHeight(scale: ToolRowHeader.lineScale)
@@ -497,290 +403,7 @@ enum RowPeekContent {
         }
     }
 
-    /// The full breakdown, then each call (or chronological work steps for work groups).
-    static func group(
-        _ payload: ToolGroupPayload,
-        typography: TypographySnapshot,
-        theme: TranscriptTheme
-    ) -> NSAttributedString {
-        if payload.isWorkGroup {
-            return workGroup(payload, typography: typography, theme: theme)
-        }
-        let s = Styles(typography: typography, theme: theme)
-        let out = NSMutableAttributedString()
-        out.append(s.run(payload.fullSummaryText, s.primary, font: s.label))
-        // Background commands overlap, so a folded `Commands` section has no total to give.
-        if payload.sectionTitle == nil, let total = payload.formattedTotalElapsed {
-            out.append(s.run("  \(total)", s.dim, font: s.label))
-        }
-        for entry in payload.entries.prefix(maxEntries) {
-            appendEntryLine(entry, to: out, styles: s, theme: theme)
-        }
-        if payload.entries.count > maxEntries {
-            out.append(s.run("\n+\(payload.entries.count - maxEntries) more", s.dim, oneLine: true, font: s.label))
-        }
-        return out
-    }
-
-    private static func appendEntryLine(
-        _ entry: ToolGroupEntry,
-        to out: NSMutableAttributedString,
-        styles s: Styles,
-        theme: TranscriptTheme
-    ) {
-        let line = ToolGroupCardView.entryLine(entry)
-        let (glyph, glyphColor) = ToolGroupCardView.windowGlyph(for: entry, theme: theme)
-        out.append(s.run("\n", s.secondary, oneLine: true))
-        out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
-        out.append(s.run(
-            line.name, s.primary, oneLine: true,
-            font: ToolRowHeader.nameFont(line.name, typography: s.typography)))
-        if !line.detail.isEmpty {
-            out.append(s.run(" \(line.detail)", s.secondary, oneLine: true, font: line.describes ? s.label : s.font))
-        }
-        if let elapsed = line.elapsed { out.append(s.run("  \(elapsed)", s.dim, oneLine: true, font: s.label)) }
-    }
-
-    private static func groupStepGlyph(
-        failedCount: Int,
-        succeededCount: Int,
-        theme: TranscriptTheme
-    ) -> (String, NSColor) {
-        if failedCount > 0 {
-            return succeededCount == 0
-                ? ("✗", theme.toolFailureForeground)
-                : ("•", theme.secondaryForeground.withAlphaComponent(0.68))
-        }
-        return ("✓", theme.secondaryForeground.withAlphaComponent(0.55))
-    }
-
-    private static func renderedNoteLine(
-        _ excerpt: String,
-        referenceDefinitions: String,
-        typography: TypographySnapshot,
-        theme: TranscriptTheme,
-        styles s: Styles
-    ) -> NSAttributedString? {
-        let baseFont = typography.proseNSFont(scale: 0.82)
-        let boldFont = typography.proseNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight)
-        let peekNoteTheme = TranscriptTheme(
-            palette: theme.palette,
-            isDark: theme.isDark,
-            background: theme.background,
-            foreground: s.body,
-            secondaryForeground: s.secondary,
-            accent: theme.accent,
-            linkColor: s.body,
-            promptBackground: theme.promptBackground,
-            codeBackground: theme.codeBackground,
-            inlineCodeFill: theme.inlineCodeFill,
-            inlineCodeForeground: theme.inlineCodeForeground,
-            toolBackground: theme.toolBackground,
-            toolFailureForeground: theme.toolFailureForeground)
-
-        let paragraphs = excerpt
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        for paragraph in paragraphs {
-            let rendered = NSMutableAttributedString(attributedString: TranscriptMarkdown.attributedString(
-                forProse: paragraph,
-                referenceDefinitions: referenceDefinitions,
-                typography: typography,
-                theme: peekNoteTheme,
-                scale: 0.82))
-            guard rendered.length > 0 else { continue }
-
-            // Strip thematic break placeholder runs (`\u{00A0}` with `.pcodeThematicBreak`).
-            var breakRanges: [NSRange] = []
-            rendered.enumerateAttribute(
-                .pcodeThematicBreak,
-                in: NSRange(location: 0, length: rendered.length),
-                options: []
-            ) { value, range, _ in
-                if value != nil { breakRanges.append(range) }
-            }
-            for range in breakRanges.reversed() {
-                rendered.deleteCharacters(in: range)
-            }
-            guard rendered.length > 0 else { continue }
-
-            // Strip block-level and interactive attributes that clash with a single-line peek.
-            let fullRange = NSRange(location: 0, length: rendered.length)
-            for key: NSAttributedString.Key in [
-                .pcodeBlockquoteDepth,
-                .pcodeCalloutColor,
-                .pcodeCodeBlockFill,
-                .pcodeThematicBreak,
-                .pcodeTableHeaderRule,
-                .pcodeTableWidth,
-                .link,
-            ] {
-                rendered.removeAttribute(key, range: fullRange)
-            }
-
-            // Clamp oversized heading fonts so lines never clip inside `s.lineStyle`.
-            rendered.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
-                if let font = value as? NSFont, font.pointSize > baseFont.pointSize + 0.5 {
-                    rendered.addAttribute(.font, value: boldFont, range: range)
-                }
-            }
-
-            // Normalize runs of newlines, tabs, and consecutive spaces into single spaces.
-            let ns = rendered.string as NSString
-            var idx = ns.length
-            var runEnd: Int?
-            while idx > 0 {
-                idx -= 1
-                let ch = ns.character(at: idx)
-                let isWS = ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D || ch == 0x2028 || ch == 0x2029
-                if isWS {
-                    if runEnd == nil { runEnd = idx + 1 }
-                } else if let end = runEnd {
-                    let start = idx + 1
-                    let len = end - start
-                    if len > 1 || ns.character(at: start) != 0x20 {
-                        rendered.replaceCharacters(in: NSRange(location: start, length: len), with: " ")
-                    }
-                    runEnd = nil
-                }
-            }
-            if let end = runEnd {
-                rendered.deleteCharacters(in: NSRange(location: 0, length: end))
-            }
-            while rendered.length > 0 {
-                let last = (rendered.string as NSString).character(at: rendered.length - 1)
-                if last == 0x20 || last == 0x09 || last == 0x0A || last == 0x0D || last == 0x2028 || last == 0x2029 {
-                    rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1))
-                } else {
-                    break
-                }
-            }
-            guard rendered.length > 0 else { continue }
-
-            // Clip rendered text cleanly (never mid-Markdown token or mid-surrogate pair).
-            let maxChars = 240
-            if rendered.length > maxChars {
-                let safeBoundary = (rendered.string as NSString)
-                    .rangeOfComposedCharacterSequence(at: maxChars - 1)
-                    .location
-                let cut = safeBoundary > 0 ? safeBoundary : maxChars
-                rendered.deleteCharacters(in: NSRange(location: cut, length: rendered.length - cut))
-                rendered.append(NSAttributedString(
-                    string: "…",
-                    attributes: [.font: baseFont, .foregroundColor: s.body]))
-            }
-
-            rendered.insert(NSAttributedString(
-                string: "  ",
-                attributes: [.font: baseFont, .foregroundColor: s.body]), at: 0)
-            rendered.addAttribute(
-                .paragraphStyle,
-                value: s.lineStyle,
-                range: NSRange(location: 0, length: rendered.length))
-            return rendered
-        }
-        return nil
-    }
-
-    /// Narrative timeline peek for a collapsed work stretch: uncapped summary, then each
-    /// note excerpt and tool burst in order.
-    private static func workGroup(
-        _ payload: ToolGroupPayload,
-        typography: TypographySnapshot,
-        theme: TranscriptTheme
-    ) -> NSAttributedString {
-        let s = Styles(typography: typography, theme: theme)
-        let out = NSMutableAttributedString()
-        out.append(s.run(payload.fullSummaryText, s.primary, font: s.label))
-        // A finished turn says how long it took; its tools' summed time would contradict it.
-        if payload.turnWork == nil, let total = payload.formattedTotalElapsed {
-            out.append(s.run("  \(total)", s.dim, font: s.label))
-        }
-        for step in payload.workSteps.prefix(maxEntries) {
-            switch step {
-            case .note(_, let excerpt, let refDefs):
-                guard let line = renderedNoteLine(
-                    excerpt,
-                    referenceDefinitions: refDefs,
-                    typography: typography,
-                    theme: theme,
-                    styles: s)
-                else {
-                    continue
-                }
-                out.append(s.run("\n", s.secondary, oneLine: true))
-                out.append(line)
-            case .toolGroup(_, let summary, let elapsed, let failedCount, let succeededCount):
-                let (glyph, glyphColor) = groupStepGlyph(
-                    failedCount: failedCount,
-                    succeededCount: succeededCount,
-                    theme: theme)
-                out.append(s.run("\n", s.secondary, oneLine: true))
-                out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
-                out.append(s.run(summary, s.primary, oneLine: true, font: s.label))
-                if let elapsed {
-                    out.append(s.run("  \(elapsed)", s.dim, oneLine: true, font: s.label))
-                }
-            case .entry(let entry), .marker(let entry):
-                appendEntryLine(entry, to: out, styles: s, theme: theme)
-            }
-        }
-        if payload.workSteps.count > maxEntries {
-            out.append(s.run("\n+\(payload.workSteps.count - maxEntries) more", s.dim, oneLine: true, font: s.label))
-        }
-        return out
-    }
-
-    /// The call's whole summary (or command), then the first lines of its output.
-    static func tool(
-        _ call: PeekToolCall,
-        typography: TypographySnapshot,
-        theme: TranscriptTheme
-    ) -> NSAttributedString {
-        let s = Styles(typography: typography, theme: theme)
-        let out = NSMutableAttributedString()
-        out.append(s.run(call.isDelegate ? call.displayName : call.spokenDisplayName, s.primary, font: s.label))
-        let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
-        if !summary.isEmpty {
-            // A sub-agent's summary is its task in words; a tool's quotes what it ran.
-            out.append(s.run("  \(summary)", s.secondary, font: call.isDelegate ? s.label : nil))
-        }
-        if let nested = call.nestedSummary, nested.totalCount > 0 {
-            var counts = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
-            if nested.failedCount > 0 { counts += " · \(nested.failedCount) failed" }
-            out.append(s.run("  · \(counts)", s.secondary, font: s.label))
-        }
-        if let elapsed = call.formattedElapsed {
-            out.append(s.run("  \(elapsed)", s.dim, font: s.label))
-        }
-        // A sub-agent's report arrives wrapped for the model (a spill notice, YAML
-        // frontmatter); the peek shows only the report itself.
-        let rawOutput = call.isDelegate
-            ? (AgentReportResolver.parseSpill(call.output)?.previewBody
-                ?? AgentReportResolver.stripWorkerHeader(call.output))
-            : call.output
-        let output = rawOutput.trimmingCharacters(in: .newlines)
-        guard !output.isEmpty else { return out }
-        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
-        let shown = lines.prefix(maxOutputLines).joined(separator: "\n")
-        out.append(s.run("\n", s.body))
-        if call.outputIsMarkdown {
-            out.append(TranscriptMarkdown.attributedString(
-                forProse: shown, typography: typography, theme: theme, scale: 0.86))
-        } else {
-            out.append(s.run(shown, s.body))
-        }
-        if lines.count > maxOutputLines {
-            out.append(s.run("\n… \(lines.count - maxOutputLines) more lines", s.dim, font: s.label))
-        }
-        return out
-    }
-
-    /// The edit's summary, then the start of its patch.
+    /// The edit's summary, then the start of its patch (fallback when a patch has no hunks).
     static func diff(
         _ payload: DiffPayload,
         typography: TypographySnapshot,
@@ -796,24 +419,6 @@ enum RowPeekContent {
         out.append(DiffCardView.attributedPatch(
             payload.patch, maxLines: maxOutputLines + 2, typography: typography, theme: theme))
         return out
-    }
-
-    /// More of the note than its two collapsed lines.
-    static func narration(
-        _ note: NarrationPayload,
-        typography: TypographySnapshot,
-        theme: TranscriptTheme
-    ) -> NSAttributedString {
-        var markdown = note.markdown.isEmpty ? note.excerpt : note.markdown
-        if markdown.count > maxNoteCharacters {
-            markdown = String(markdown.prefix(maxNoteCharacters)) + "…"
-        }
-        return TranscriptMarkdown.attributedString(
-            forProse: markdown,
-            referenceDefinitions: note.referenceDefinitions,
-            typography: typography,
-            theme: theme,
-            scale: 0.88)
     }
 }
 
@@ -838,15 +443,37 @@ extension TranscriptDocumentView {
             height: max(1, clip.height - insets.top - insets.bottom))
     }
 
+    /// Tell the peek scheduler what the pointer rests on: a link with something to show, or a
+    /// collapsed edit diff, and never while a mouse button is down (drag-selecting).
+    func updateRowPeekHover(at point: CGPoint) {
+        guard !textSelection.isDragging, NSEvent.pressedMouseButtons == 0 else {
+            rowPeek.hoverChanged(to: nil)
+            return
+        }
+        if let shown = rowPeek.shownItemID,
+           let location = window?.mouseLocationOutsideOfEventStream,
+           isPointerOverRowPeek(location)
+        {
+            rowPeek.hoverChanged(to: shown)
+            return
+        }
+        if let target = linkPeekTarget(at: point) {
+            // A shown card keeps its own target until it closes.
+            if target.id != rowPeek.shownItemID { linkPeekTarget = target }
+            rowPeek.hoverChanged(to: target.id)
+            return
+        }
+        guard let id = hoveredItemID, mountedViews[id]?.peekAnchorRect != nil
+        else {
+            rowPeek.hoverChanged(to: nil)
+            return
+        }
+        rowPeek.hoverChanged(to: id)
+    }
+
     func showRowPeek(for id: String) {
         if let target = linkPeekTarget, target.id == id {
             showLinkPeek(target)
-            return
-        }
-        if let item = item(withID: id), let call = RowPeekContent.liveCall(in: item.payload) {
-            livePeek = (call.id, nil)
-            showLivePeek(for: id, isUpdate: false)
-            if rowPeek.shownItemID == id, let jobID = call.jobID { followJob(jobID, in: id) }
             return
         }
         guard let item = item(withID: id),
@@ -871,66 +498,14 @@ extension TranscriptDocumentView {
         }
     }
 
-    /// Show the followed command's latest output, or close the card once its row no longer
-    /// has that command. One that just finished stays, on its result.
-    private func showLivePeek(for id: String, isUpdate: Bool) {
-        guard let live = livePeek, let item = item(withID: id),
-              let call = RowPeekContent.call(live.callID, in: item.payload),
-              let row = mountedRow(forItemID: id), let anchor = row.peekAnchorRect
-        else {
-            if isUpdate { rowPeek.cancel() } else { rowPeek.showFailed() }
-            return
-        }
-        let text = RowPeekContent.live(
-            call, output: call.isRunning ? live.output : nil, typography: typography, theme: theme)
-        let anchorRect = row.convert(anchor, to: self)
-        presentPeek(
-            text, on: item, row: row, anchorRect: anchorRect,
-            textX: anchorRect.minX - anchor.minX + ToolRowHeader.textX,
-            isUpdate: isUpdate, followsEnd: true)
-    }
-
-    /// How often an open card asks for its job's output.
-    private static let jobTailInterval: Duration = .milliseconds(300)
-    /// Unanswered asks in a row before an open card stops asking.
-    private static let jobTailMisses = 3
-
-    /// A background job's output isn't streamed to the transcript, so ask for it while its
-    /// card is open and it runs. A busy host may miss a turn; one that keeps not answering
-    /// (or is too old to) leaves the card on what it has.
-    private func followJob(_ jobID: String, in id: String) {
-        livePeekTask?.cancel()
-        livePeekTask = Task { [weak self] in
-            var missed = 0
-            while missed < Self.jobTailMisses, let ask = self?.jobTail {
-                let tail = await ask(jobID)
-                guard !Task.isCancelled, let self, self.rowPeek.shownItemID == id, let live = self.livePeek
-                else { return }
-                missed = tail == nil ? missed + 1 : 0
-                if let tail, live.output != tail.output {
-                    self.livePeek?.output = tail.output
-                    self.showLivePeek(for: id, isUpdate: true)
-                }
-                if tail?.isRunning == false { return }
-                try? await Task.sleep(for: Self.jobTailInterval)
-                if Task.isCancelled { return }
-            }
-        }
-    }
-
     /// Float `text` beside `anchorRect` (document coordinates), its own text starting at
-    /// `textX` where there is room. `isUpdate` replaces the text of a card already showing;
-    /// `followsEnd` keeps it scrolled to the end as it grows.
+    /// `textX` where there is room. `isUpdate` replaces the text of a card already showing.
     func presentPeek(
         _ text: NSAttributedString, on item: TranscriptItem, row: any TranscriptRowHosting,
-        anchorRect: CGRect, textX: CGFloat, isUpdate: Bool = false, followsEnd: Bool = false
+        anchorRect: CGRect, textX: CGFloat, isUpdate: Bool = false
     ) {
-        presentPeek(
-            on: item, row: row, anchorRect: anchorRect, textX: textX, isUpdate: isUpdate, followsEnd: followsEnd
-        ) { peek, room in
-            peek.configure(
-                text: text, maxWidth: room.width, maxHeight: room.height, theme: theme,
-                scroll: !followsEnd ? .toStart : isUpdate ? .following : .toEnd)
+        presentPeek(on: item, row: row, anchorRect: anchorRect, textX: textX, isUpdate: isUpdate) { peek, room in
+            peek.configure(text: text, maxWidth: room.width, maxHeight: room.height, theme: theme)
         }
     }
 
@@ -938,7 +513,7 @@ extension TranscriptDocumentView {
     /// returns its size.
     private func presentPeek(
         on item: TranscriptItem, row: any TranscriptRowHosting, anchorRect: CGRect, textX: CGFloat,
-        isUpdate: Bool = false, followsEnd: Bool = false, configure: (RowPeekView, CGSize) -> CGSize
+        isUpdate: Bool = false, configure: (RowPeekView, CGSize) -> CGSize
     ) {
         guard let scrollView = enclosingScrollView else {
             rowPeek.showFailed()
@@ -954,10 +529,8 @@ extension TranscriptDocumentView {
         let roomBelow = visible.maxY - margin - (anchorRect.maxY + Self.peekGap)
         let roomAbove = (anchorRect.minY - Self.peekGap) - (visible.minY + margin)
         let size = configure(peek, CGSize(width: visible.width - margin * 2, height: max(roomBelow, roomAbove)))
-        // A card that will grow picks its side for its full height, so it never switches.
-        let height = followsEnd ? RowPeekView.maxHeight : size.height
         let x = max(visible.minX + margin, min(textX - RowPeekView.padX, visible.maxX - size.width - margin))
-        let y = (height <= roomBelow || roomBelow >= roomAbove)
+        let y = (size.height <= roomBelow || roomBelow >= roomAbove)
             ? anchorRect.maxY + Self.peekGap
             : anchorRect.minY - Self.peekGap - size.height
         let frameInDocument = CGRect(x: x, y: y, width: size.width, height: size.height)
@@ -979,7 +552,7 @@ extension TranscriptDocumentView {
             peek.layer?.add(fade, forKey: "pcode.rowPeek.fade")
         }
         // Hint that a long peek scrolls.
-        if peek.isScrollable, !(followsEnd && isUpdate) { peek.flashScrollers() }
+        if peek.isScrollable { peek.flashScrollers() }
     }
 
     /// The pointer (window coordinates) is on a shown peek that takes the pointer (one that
@@ -993,9 +566,6 @@ extension TranscriptDocumentView {
 
     func hideRowPeek() {
         rowPeekShownState = nil
-        livePeek = nil
-        livePeekTask?.cancel()
-        livePeekTask = nil
         linkPeekTask?.cancel()
         linkPeekTask = nil
         guard let peek = rowPeekView, peek.superview != nil else { return }
@@ -1033,17 +603,6 @@ extension TranscriptDocumentView {
                 if let target = linkPeekTarget, mountedRow(forItemID: target.itemID) == nil { rowPeek.cancel() }
             } else if let pending = rowPeek.pendingItemID, mountedRow(forItemID: pending)?.peekAnchorRect == nil {
                 rowPeek.cancel()
-            }
-            return
-        }
-        if livePeek != nil {
-            guard let item = item(withID: shown.id), let row = mountedRow(forItemID: shown.id) else {
-                rowPeek.cancel()
-                return
-            }
-            // New output or a nudge from above is what this card expects.
-            if item.revision != shown.revision || row.frame != shown.frame {
-                showLivePeek(for: shown.id, isUpdate: true)
             }
             return
         }

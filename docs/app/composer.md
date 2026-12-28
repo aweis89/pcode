@@ -115,7 +115,7 @@ Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Inser
 ![Composer @ file completion popup listing acme-api repository files](../assets/screenshots/app/at-menu-light.png#only-light){ .shot-medium }
 ![Composer @ file completion popup listing acme-api repository files](../assets/screenshots/app/at-menu-dark.png#only-dark){ .shot-medium }
 
-*Typing @ anywhere in a prompt fuzzy-matches repository files without leaving the keyboard.*
+The first file is highlighted automatically. Press `Return` or `Tab` to insert it, or use `↑` and `↓` to choose another match. To send the literal `@` text instead, press `Escape` and then `Return`.
 
 ## Dictation
 

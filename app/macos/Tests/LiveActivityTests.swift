@@ -169,14 +169,14 @@ extension TranscriptTests {
             #expect(height(running) == height(Self.liveCall(2, output: "", running: true, isBackgroundJob: job)))
             #expect(height(running) == height(Self.liveCall(3, output: output, exitCode: 0, isBackgroundJob: job)))
 
-            // Its output is a hover away.
+            // Running commands open on click rather than hovering a popup over the transcript.
             let card = ToolCardView()
             _ = card.configure(
                 call: running, isExpanded: false,
                 attributedText: ToolCardView.attributedText(
                     for: running, isExpanded: false, typography: typography, theme: theme),
                 width: 600, theme: theme, selectedRange: nil, onToggle: {})
-            #expect(card.peekAnchorRect != nil)
+            #expect(card.peekAnchorRect == nil)
 
             // Its output is a click away, while it runs.
             #expect(running.canExpand)

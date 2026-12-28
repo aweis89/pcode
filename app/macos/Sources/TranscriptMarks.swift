@@ -24,7 +24,8 @@ struct TranscriptMark: Equatable {
                 case .chart(let spec): return TranscriptMark(
                     kind: .picture, rowID: item.id, text: spec.title.isEmpty ? "Chart" : spec.title)
                 case .drawing(let drawing): return TranscriptMark(kind: .picture, rowID: item.id, text: line(drawing.title ?? "Drawing"))
-                case .comparison: return TranscriptMark(kind: .picture, rowID: item.id, text: "Before and after")
+                case .comparison(let spec): return TranscriptMark(
+                    kind: .picture, rowID: item.id, text: spec.isPair ? "Before and after" : "Comparison (\(spec.sides.count))")
                 default: return nil
                 }
             case .note(let text, .error):

@@ -156,6 +156,132 @@ import Testing
         #expect(comparison("View: /a.png\nAfter: /b.png")?.before.label == "View")
     }
 
+    @Test func aSideCanSayWhatItShows() throws {
+        let made = try #require(comparison("Before: /a.png | $25 off, not 25%\nAfter: </b c.png> |  A | B "))
+        #expect(made.before.path == "/a.png" && made.before.description == "$25 off, not 25%")
+        #expect(made.after.path == "/b c.png" && made.after.description == "A | B")
+        let plain = try #require(comparison("Before: /a.png |\nAfter: /b|c.png"))
+        #expect(!plain.isDescribed && plain.after.path == "/b|c.png")
+        let barred = try #require(comparison("Before: /a|b.png | One\nAfter: /b.png"))
+        #expect(barred.before.path == "/a|b.png" && barred.before.description == "One")
+        #expect(made.isDescribed && comparison("Before: /a.png\nAfter: /b.png | x")?.isDescribed == true)
+    }
+
+    @Test func headersSitOverTheirPicturesInEveryView() throws {
+        let long = String(repeating: "words to wrap ", count: 20)
+        let made = try #require(comparison("Before: /a.png | Short\nAfter: /b.png | \(long)"))
+        let plain = try #require(comparison("Before: /a.png\nAfter: /b.png"))
+        for size in [CGSize(width: 1200, height: 800), CGSize(width: 40, height: 40), CGSize(width: 300, height: 1600)] {
+            for layout in ComparisonLayout.available(for: 2) {
+                for width in [CGFloat(300), 700, 1400] {
+                    let sizes: [CGSize?] = [size, size]
+                    let plan = ComparisonPlan(made, sizes: sizes, width: width, layout: layout)
+                    let bare = ComparisonPlan(plain, sizes: sizes, width: width, layout: layout)
+                    #expect(bare.captions.isEmpty && bare.size == ComparisonView.fitted(sizes, width: width, layout: layout))
+                    // A header takes nothing from the pictures, and covers none of them.
+                    #expect(plan.captions.count == 2 && plan.panes.map(\.size) == bare.panes.map(\.size))
+                    #expect(!plan.captions.contains { header in plan.panes.contains { $0.intersects(header) } })
+                    #expect(!plan.captions[0].intersects(plan.captions[1]) && plan.size.width <= width + 1)
+                    // The view works its own frames out again from the size it was given.
+                    #expect(ComparisonPlan(made, sizes: sizes, width: plan.size.width, layout: layout) == plan)
+                }
+            }
+        }
+    }
+
+    @Test func threePicturesEachHaveAHeader() throws {
+        let made = try #require(comparison("A: /a.png | One\nB: /b.png | \(String(repeating: "two ", count: 60))\nC: /c.png"))
+        let plain = try #require(comparison("A: /a.png\nB: /b.png\nC: /c.png"))
+        let sizes = [CGSize?](repeating: CGSize(width: 900, height: 600), count: 3)
+        for layout in ComparisonLayout.available(for: 3) {
+            for width in [CGFloat(320), 700, 1400] {
+                let plan = ComparisonPlan(made, sizes: sizes, width: width, layout: layout)
+                let bare = ComparisonPlan(plain, sizes: sizes, width: width, layout: layout)
+                #expect(bare.captions.isEmpty && bare.size == ComparisonView.fitted(sizes, width: width, layout: layout))
+                #expect(plan.captions.count == 3 && plan.panes.map(\.size) == bare.panes.map(\.size))
+                #expect(!plan.captions.contains { header in plan.panes.contains { $0.intersects(header) } })
+                #expect(plan.size.width <= width + 1)
+            }
+        }
+
+        let row = FigureRowView(frame: CGRect(x: 0, y: 0, width: 700, height: 900))
+        let height = row.configure(
+            figure: .comparison(made), sourceLength: 1, sizes: sizes, width: 700,
+            theme: .make(background: .black, foreground: .white), draws: true, ask: nil, layout: .slideshow)
+        #expect(row.captions.map(\.isHidden) == [false, true, true])
+        let view = try #require(row.comparison)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.filmstrip.frame.maxY <= view.bounds.height + 1 && view.frame.maxY == height)
+        #expect(view.canvas.frame.minY + view.frame.minY >= row.captions[1].frame.maxY)
+        view.step(1)
+        #expect(row.captions.map(\.isHidden) == [true, false, true])
+        row.setHovered(true)
+        #expect(!row.controls.isHidden)
+        // On a low strip they would cover the arrow to the next slide.
+        let strips = [CGSize?](repeating: CGSize(width: 1200, height: 100), count: 3)
+        _ = row.configure(
+            figure: .comparison(made), sourceLength: 1, sizes: strips, width: 700,
+            theme: .make(background: .black, foreground: .white), draws: true, ask: nil, layout: .slideshow)
+        #expect(row.controls.isHidden)
+
+        let stage = ComparisonStage(made, sizes: sizes, layout: .slideshow, initialIndex: 2) { _ in }
+        let viewer = MediaViewer(comparison: stage, ask: nil)
+        viewer.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.captions.map(\.isHidden) == [true, true, false])
+        let place = stage.frame
+        stage.step(1)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.captions.map(\.isHidden) == [false, true, true] && stage.frame == place)
+        stage.pick(.sideBySide)
+        #expect(viewer.captions.map(\.isHidden) == [false, false, false])
+    }
+
+    @Test func everyFigureHasTheSameButtons() throws {
+        let sides = "Before: /gone/a.png | One\nAfter: /gone/b.png | Two"
+        let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 300\"><rect width=\"9\" height=\"9\" fill=\"{{accent}}\"/></svg>"
+        let size = CGSize(width: 1200, height: 800)
+        for (language, code) in [("chart", chart), ("compare", sides), ("svg", drawing)] {
+            let made = try #require(figure(language, code))
+            let row = FigureRowView(frame: CGRect(x: 0, y: 0, width: 700, height: 600))
+            let height = row.configure(
+                figure: made, sourceLength: 1, sizes: [size, size], width: 700,
+                theme: .make(background: .black, foreground: .white), draws: true, ask: nil,
+                canExpandWidth: true, onToggleWidth: {})
+            #expect(height == FigureRowView.height(of: made, sizes: [size, size], width: 700))
+            #expect(row.controls.isHidden)
+            row.setHovered(true)
+            #expect(!row.controls.isHidden && row.controls.frame.width == MediaControls.width)
+            #expect(row.controls.frame.maxX <= 692 && row.controls.expandButton?.isHidden == false)
+            #expect(!row.captions.contains { $0.frame.intersects(row.controls.frame) })
+            #expect(row.captions.count == (language == "compare" ? 2 : 0))
+            #expect(row.figureMenu()?.items.prefix(2).map(\.title) == ["Open Large View", BlockActionButton.expandWidthTitle])
+            row.setHovered(false)
+            #expect(row.controls.isHidden)
+        }
+    }
+
+    @Test func theLargeViewKeepsTheHeadersOffThePictures() throws {
+        let spec = try #require(comparison("Before: /gone/a.png | One\nAfter: /gone/b.png | Two"))
+        let size = CGSize(width: 1200, height: 800)
+        let stage = ComparisonStage(spec, sizes: [size, size], layout: .sideBySide) { _ in }
+        let viewer = MediaViewer(comparison: stage, ask: nil)
+        viewer.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.captions.count == 2)
+        #expect(viewer.captions.allSatisfy { $0.frame.maxY < stage.frame.minY && $0.frame.minY >= 44 })
+        // One above the other when the pictures are.
+        stage.pick(.stacked)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.captions[0].frame.maxY < viewer.captions[1].frame.minY)
+        #expect(viewer.captions[1].frame.maxY < stage.frame.minY)
+        // Flipped to one picture, only its own shows.
+        stage.flip(toFirst: false)
+        #expect(viewer.captions.map(\.isHidden) == [true, false])
+        stage.pick(.sideBySide)
+        #expect(viewer.captions.map(\.isHidden) == [false, false])
+    }
+
     @Test func theReaderThenTheWriterThenTheShapePicksTheView() throws {
         let sides = "Before: /a.png\nAfter: /b.png"
         let plain = try #require(comparison(sides))
@@ -424,37 +550,34 @@ import Testing
 
         // Chart offers its inline Expand button and breaks out centered to chartWidth on click.
         let chartRow = try #require(doc.mountedRow(forItemID: "chart") as? FigureRowView)
-        #expect(!chartRow.expandButton.isHidden)
-        chartRow.expandButton.performClick(nil)
+        #expect(chartRow.controls.expandButton?.isHidden == false)
+        chartRow.controls.expandButton?.performClick(nil)
         let chartCol = currentColumn()
         let chartSpan = doc.rowSpan(at: 0)
         #expect(chartSpan.width == chartCol.chartWidth)
         #expect(chartSpan.x == chartCol.centeredMinX(forWidth: chartSpan.width))
-        chartRow.expandButton.performClick(nil)
+        chartRow.controls.expandButton?.performClick(nil)
         #expect(doc.rowSpan(at: 0).width == currentColumn().proseWidth)
 
         // Wide side-by-side comparison expands symmetrically beyond prose up to figureWidth on click,
-        // while keeping its layout & expand controls anchored at the prose column's left edge.
+        // while keeping its layout control anchored at the prose column's left edge.
         let row = try #require(doc.mountedRow(forItemID: "wide-cmp") as? FigureRowView)
         let control = try #require(row.layoutControl)
-        #expect(!row.expandButton.isHidden)
+        #expect(row.controls.expandButton?.isHidden == false)
         let beforePlace = control.convert(control.bounds, to: doc)
-        let beforeExpandPlace = row.expandButton.convert(row.expandButton.bounds, to: doc)
         #expect(abs(beforePlace.minX - currentColumn().originX) < 1)
-        row.expandButton.performClick(nil)
+        row.controls.expandButton?.performClick(nil)
         let cmpCol = currentColumn()
         let wideSpan = doc.rowSpan(at: 1)
         #expect(wideSpan.width > cmpCol.wideWidth)
         #expect(wideSpan.width <= cmpCol.figureWidth)
         #expect(wideSpan.x == cmpCol.centeredMinX(forWidth: wideSpan.width))
         let afterPlace = control.convert(control.bounds, to: doc)
-        let afterExpandPlace = row.expandButton.convert(row.expandButton.bounds, to: doc)
         #expect(abs(afterPlace.minX - cmpCol.originX) < 1)
-        #expect(abs((afterExpandPlace.minX - afterPlace.minX) - (beforeExpandPlace.minX - beforePlace.minX)) < 1)
 
         // Small comparison does not offer Expand and stays on the prose column.
         let smallRow = try #require(doc.mountedRow(forItemID: "small-cmp") as? FigureRowView)
-        #expect(smallRow.expandButton.isHidden)
+        #expect(smallRow.controls.expandButton?.isHidden == true)
         #expect(doc.rowSpan(at: 2).width == currentColumn().proseWidth)
 
         // Expanding a wide standalone image in place widens it centered up to wideWidth.
@@ -491,7 +614,7 @@ import Testing
         #expect(indentedSpan.x == column.originX + expectedIndent)
         #expect(indentedSpan.width == column.proseWidth - expectedIndent)
         let indentedRow = try #require(doc.mountedRow(forItemID: "indented-chart") as? FigureRowView)
-        #expect(indentedRow.expandButton.isHidden)
+        #expect(indentedRow.controls.expandButton?.isHidden == true)
 
         let imgRow = try #require(doc.mountedRow(forItemID: "expandable-img") as? ProseRowView)
         let imgButton = try #require(imgRow.imageButtons.first)
@@ -524,15 +647,15 @@ import Testing
         // to side-by-side and widens past prose.
         let row = try #require(doc.mountedRow(forItemID: "cmp") as? FigureRowView)
         #expect(row.comparison?.arrangement == .slider)
-        #expect(!row.expandButton.isHidden)
-        row.expandButton.performClick(nil)
+        #expect(row.controls.expandButton?.isHidden == false)
+        row.controls.expandButton?.performClick(nil)
         let expandedCol = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
         #expect(doc.isWidthExpanded(item))
         #expect(row.comparison?.arrangement == .sideBySide)
         #expect(doc.rowSpan(at: 0).width > expandedCol.proseWidth)
 
         // Switching explicitly back to Slider (which fits within prose width) clears the
-        // width-expanded state instead of leaving a no-op "Fit to column" button.
+        // width-expanded state instead of leaving a no-op "Shrink in answer" button.
         doc.showComparison(as: .slider, inRow: "cmp")
         #expect(!doc.isWidthExpanded(item))
         #expect(row.comparison?.arrangement == .slider)
@@ -659,7 +782,7 @@ import Testing
         #expect(host.appearance?.name == .darkAqua)
         #expect(host.figureRow.comparison?.arrangement == .stacked)
         let control = try #require(host.figureRow.layoutControl)
-        #expect(control.segmentCount == ComparisonLayout.allCases.count)
+        #expect(control.segmentCount == ComparisonLayout.available(for: 2).count)
         control.selectedSegment = 0
         control.sendAction(control.action, to: control.target)
         #expect(chosen == .slider)
@@ -687,5 +810,197 @@ import Testing
         chartHost.layoutSubtreeIfNeeded()
         #expect(chartHost.figureRow.comparison == nil && chartHost.figureRow.clips == nil)
         #expect(chartHost.figureRow.frame.height == ChartFigure.height)
+    }
+
+    @Test func multiItemComparisonsParseAndChooseLayoutWithoutSlider() throws {
+        let triple = "Current: /now.png\nOption A: /a.png\nOption B: /b.png"
+        let spec = try #require(comparison(triple))
+        #expect(!spec.isPair && spec.sides.count == 3)
+        #expect(spec.files.map(\.path) == ["/now.png", "/a.png", "/b.png"])
+        #expect(comparison("view: slideshow\n" + triple)?.layout == .slideshow)
+        #expect(comparison("view: slide show\n" + triple)?.layout == .slideshow)
+        #expect(comparison("Before: /a.png\nAfter: /b.png\nClip: /c.mp4") == nil)
+        #expect(comparison(triple + "\nnote: bad") == nil)
+
+        let available = ComparisonLayout.available(for: 3)
+        #expect(!available.contains(.slider))
+        #expect(available == [.slideshow, .sideBySide, .stacked])
+
+        let wideShot = CGSize(width: 1440, height: 900)
+        let wideSizes: [CGSize?] = [wideShot, wideShot, wideShot]
+        let stripSizes: [CGSize?] = Array(repeating: CGSize(width: 1488, height: 174), count: 3)
+        let tallSizes: [CGSize?] = Array(repeating: CGSize(width: 360, height: 760), count: 3)
+
+        // Narrower width falls back to slideshow; wide enough uses side-by-side.
+        #expect(ComparisonView.layout(for: spec, sizes: wideSizes, width: 680, chosen: nil) == .slideshow)
+        #expect(ComparisonView.layout(for: spec, sizes: wideSizes, width: 900, chosen: nil) == .sideBySide)
+        // Tall narrow screenshots fit side-by-side at prose width, slideshow when very narrow.
+        #expect(ComparisonView.layout(for: spec, sizes: tallSizes, width: 700, chosen: nil) == .sideBySide)
+        #expect(ComparisonView.layout(for: spec, sizes: tallSizes, width: 420, chosen: nil) == .slideshow)
+        // Wide strips default to stacked.
+        #expect(ComparisonView.layout(for: spec, sizes: stripSizes, width: 680, chosen: nil) == .stacked)
+        // Slider is never chosen for 3+ images, even if requested.
+        let askedSlider = try #require(comparison("view: slider\n" + triple))
+        #expect(ComparisonView.layout(for: askedSlider, sizes: wideSizes, width: 680, chosen: .slider) == .slideshow)
+        #expect(ComparisonView.layout(for: askedSlider, sizes: wideSizes, width: 900, chosen: nil) == .sideBySide)
+    }
+
+    @Test func inlineSlideshowNavigatesViaControlsAndFilmstripWithoutSlider() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let size = CGSize(width: 1440, height: 900)
+        let a = try picture(size, in: folder, named: "now.png")
+        let b = try picture(size, in: folder, named: "a.png")
+        let c = try picture(size, in: folder, named: "b.png")
+        let code = "Current: \(a.path)\nOption A: \(b.path)\nOption B: \(c.path)"
+        let (scroll, doc) = transcript([block("multi-1", "compare", code)])
+        defer { withExtendedLifetime(scroll) {} }
+        scroll.layoutSubtreeIfNeeded()
+
+        let row = try #require(doc.mountedRow(forItemID: "multi-1") as? FigureRowView)
+        let control = try #require(row.layoutControl)
+        let view = try #require(row.comparison)
+        #expect(control.layouts == [.slideshow, .sideBySide, .stacked])
+        #expect(!control.layouts.contains(.slider))
+        #expect(view.arrangement == .slideshow)
+        #expect(view.currentIndex == 0)
+        #expect(!view.filmstrip.isHidden && view.filmstrip.tiles.count == 3)
+
+        // Hit-testing through TranscriptDocumentView reaches prev/next and filmstrip tiles.
+        let nextCenter = view.nextButton.convert(
+            CGPoint(x: view.nextButton.bounds.midX, y: view.nextButton.bounds.midY), to: doc.superview)
+        #expect(doc.hitTest(nextCenter) === view.nextButton)
+        let thirdTile = view.filmstrip.tiles[2]
+        let tileCenter = thirdTile.convert(
+            CGPoint(x: thirdTile.bounds.midX, y: thirdTile.bounds.midY), to: doc.superview)
+        #expect(doc.hitTest(tileCenter) === thirdTile)
+
+        let initialHeight = doc.layoutEngine.entries[0].height
+        view.step(1, animated: false)
+        #expect(view.currentIndex == 1)
+        view.selectSlide(2, animated: false)
+        #expect(view.currentIndex == 2)
+        view.step(1, animated: false)
+        #expect(view.currentIndex == 0)
+        #expect(doc.layoutEngine.entries[0].height == initialHeight)
+
+        // Switching to Side by Side hides the filmstrip and adjusts row height.
+        control.selectedSegment = 1
+        control.sendAction(control.action, to: control.target)
+        #expect(view.arrangement == .sideBySide)
+        #expect(view.filmstrip.isHidden)
+        #expect(doc.layoutEngine.entries[0].height < initialHeight)
+    }
+
+    @Test func largeMultiComparisonPairsThreeZoomsAndStepsSlideshow() throws {
+        let spec = try #require(comparison("One: /gone/1.png\nTwo: /gone/2.png\nThree: /gone/3.png"))
+        let size = CGSize(width: 1200, height: 800)
+        var picked: [ComparisonLayout] = []
+        let stage = ComparisonStage(spec, sizes: [size, size, size], layout: .sideBySide, initialIndex: 1) {
+            picked.append($0)
+        }
+        let viewer = MediaViewer(comparison: stage, ask: nil)
+        viewer.frame = CGRect(x: 0, y: 0, width: 1200, height: 760)
+        viewer.layoutSubtreeIfNeeded()
+        defer { withExtendedLifetime(viewer) {} }
+
+        // All 3 panes zoom and pan together.
+        try #require(stage.zooms.count == 3)
+        #expect(viewer.filmstrip?.isHidden == true)
+        stage.zooms[0].zoom(by: 2.5)
+        for follower in stage.zooms.dropFirst() {
+            #expect(abs(follower.magnification - stage.zooms[0].magnification) < 0.001)
+        }
+
+        // Arrow keys switch into single-frame slideshow while preserving zoom and showing filmstrip.
+        let zoomed = stage.zooms[0].magnification
+        #expect(viewer.handles(try arrow(124)))
+        viewer.layoutSubtreeIfNeeded()
+        #expect(stage.arrangement == .slideshow && stage.activeIndex == 2)
+        #expect(viewer.filmstrip?.isHidden == false)
+        #expect(abs(stage.zooms[0].magnification - zoomed) < 0.001)
+        // Number key "1" jumps to slide 0.
+        let oneKey = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "1", charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18))
+        #expect(viewer.handles(oneKey))
+        #expect(stage.activeIndex == 0)
+        // Stepping never mutates the persisted layout choice.
+        #expect(picked.isEmpty)
+        stage.pick(.stacked)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(stage.arrangement == .stacked && stage.zooms.count == 3 && picked == [.stacked])
+    }
+
+    @Test func sessionAssetsCollectsDeduplicatesAndFiltersReadableFiles() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let a = try picture(CGSize(width: 400, height: 300), in: folder, named: "a.png")
+        let b = try picture(CGSize(width: 400, height: 300), in: folder, named: "b.png")
+        let c = try picture(CGSize(width: 400, height: 300), in: folder, named: "c.png")
+        let svg = "<svg viewBox=\"0 0 100 60\"><title>Flow</title><rect width=\"100\" height=\"60\" fill=\"{{accent}}\"/></svg>"
+
+        let items = [
+            TranscriptItem(id: "p1", payload: .prompt(label: "", text: "\(a.path) look at this", isSide: false)),
+            block("cmp1", "compare", "Current: \(a.path)\nOption A: \(b.path)\nMissing: /gone/nope.png"),
+            TranscriptItem(id: "prose1", payload: .prose(
+                markdown: "![Extra](\(c.path))", referenceDefinitions: "", copyMarkdown: nil)),
+            block("svg1", "svg", svg),
+        ]
+        let (scroll, doc) = transcript(items)
+        defer { withExtendedLifetime(scroll) {} }
+
+        let candidates = SessionAssets.candidates(in: items, baseDirectory: nil) { item in
+            guard case .prose(let md, let defs, _, _, let indent, _) = item.payload else { return nil }
+            return doc.cachedProseAttributedString(for: item.id, markdown: md, referenceDefinitions: defs, indent: indent)
+        }
+        // `a.png` was deduplicated and upgraded from filename to the comparison's "Current" label.
+        #expect(candidates.map(\.title) == ["Current", "Option A", "Missing", "c.png", "Flow"])
+        let readable = SessionAssets.filterReadable(candidates)
+        #expect(readable.map(\.title) == ["Current", "Option A", "c.png", "Flow"])
+        #expect(readable.last?.drawing != nil)
+    }
+
+    @Test func multiFileGalleryHandlesArrowsHomeEndAndAutoPlayCleanly() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let a = try picture(CGSize(width: 400, height: 300), in: folder, named: "a.png")
+        let b = try picture(CGSize(width: 400, height: 300), in: folder, named: "b.png")
+        let c = try picture(CGSize(width: 400, height: 300), in: folder, named: "c.png")
+
+        let viewer = MediaViewer(
+            files: [a, b, c], index: 0, player: nil, ask: nil,
+            titles: ["First", "Second", "Third"], rowIDs: ["r1", "r2", "r3"])
+        viewer.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        viewer.layoutSubtreeIfNeeded()
+        defer { viewer.close() }
+
+        #expect(viewer.shown.file == a)
+        // Left arrow wraps backward to the last slide (never swallowed by comparison case).
+        #expect(viewer.handles(try arrow(123)))
+        #expect(viewer.shown.file == c)
+        // Right arrow advances back to first slide.
+        #expect(viewer.handles(try arrow(124)))
+        #expect(viewer.shown.file == a)
+        // End jumps to last, Home jumps to first.
+        #expect(viewer.handles(try arrow(119)))
+        #expect(viewer.shown.file == c)
+        #expect(viewer.handles(try arrow(115)))
+        #expect(viewer.shown.file == a)
+
+        // Auto-play stays active across programmatic slide steps and stops on close.
+        viewer.toggleAutoPlay()
+        #expect(viewer.isAutoPlaying)
+        viewer.jump(to: 1)
+        #expect(viewer.shown.file == b && viewer.isAutoPlaying)
+        viewer.close()
+        #expect(!viewer.isAutoPlaying)
+
+        // Home/End in a 2-image comparison leaves ComparisonStage intact.
+        let (stage, pairViewer, _) = try largeView(.sideBySide)
+        defer { pairViewer.close() }
+        #expect(!pairViewer.handles(try arrow(119)))
+        #expect(!pairViewer.handles(try arrow(115)))
+        #expect(pairViewer.shown.view === stage)
     }
 }

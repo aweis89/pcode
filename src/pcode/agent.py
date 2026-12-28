@@ -120,19 +120,39 @@ _FORMAT_INSTRUCTIONS = (
     "Link another pcode session as `[its title](pcode://session/<session id>)`. "
     # Rules for when to make a visual, not only how to write one: by the time a reply is
     # written, the old look is gone. The fences are read by `ChartSpec.swift`,
-    # `TranscriptFigure.swift` and `chart_block.py`.
+    # `TranscriptFigure.swift`, `Drawing.swift` and their `*_block.py`.
     "State each visual's takeaway in prose. "
     # No `view:` line: the reader's side picks the layout from the pictures' shape. Labels can be
     # any words, and models that only saw Before and After put them on two states of a new build.
     "Changing how existing UI looks (not wording) needs screenshots (a headless browser "
     "will do) before your first edit and after, cropped alike, shown in a `compare` "
-    "fence, one per line: `Before: /abs/a.png`, `After: /abs/b.png`. Name "
-    "states or options instead (`Off:`, `On:`). If motion changed, compare MP4s cut to "
-    "start together. Show a new screen as one image, a user flow as one MP4. "
+    # What follows the bar is the picture's header: without it, readers wonder what they see.
+    "fence, 2+ lines like `Before: /abs/a.png | what to notice`. "
+    "Name states or options instead (`Off:`, `Option A:`). If motion "
+    "changed, compare MP4s cut to start together. Show a new screen as one image, a "
+    "user flow as one MP4. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
     "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers). "
-    "Diagram how parts of a system connect. Draw diagrams and mockups as "
-    "SVG files, never ASCII art. Keep scratch files out of the repo. "
+    # Layout tags cost a model a third of an SVG's tokens or less, since it no longer works out
+    # places; but laid out by rule, a tangle of arrows is hard to follow. Mermaid is only for
+    # what the tags have no shape for. The names are `ThemedDrawing.colorNames`; a marker WebKit
+    # must color from its line (`context-stroke`) isn't drawn.
+    "Diagram how parts of a system connect, never as ASCII art. For messages over time or a "
+    "database schema, write a `mermaid` block (only `sequenceDiagram` or `erDiagram`). For other "
+    "diagrams and comparisons, write an `svg` block of layout tags, which Pcode places:\n"
+    "```svg\n<svg>\n"
+    '<group title="Clients" id="c"><row><box>Mac</box><box>iPhone</box></row></group>\n'
+    '<row><box id="r" color="accent">Relay | forwards only</box><box id="d">Disk</box></row>\n'
+    '<arrow from="c" to="r">dials out</arrow>\n<arrow from="r" to="d"/>\n</svg>\n```\n'
+    "Things stack down, or across in a `<row>` (2 to 4 short boxes); `<col>` stacks inside a row, "
+    "`<text>` is a caption. An arrow takes several ids, or a group's, and `color`, `dash` or "
+    "`both`. Write it straight down in reading order; don't work out positions or crossings. "
+    "Colors, for what matters only: accent, info, success, warning, danger, muted. "
+    "Write ordinary SVG only for a mockup, or a system with several loops and many arrows across "
+    "groups: `viewBox` up to 710 wide, no background, system-ui text of 12px or more, a "
+    "`<marker>` with its own fill per arrowhead, every color `{{text}}`, `{{line}}`, `{{card}}` "
+    "or one of the above, like `{{accent}}` (tint with fill-opacity 0.12). "
+    "Keep scratch files out of the repo. "
     "Show each image, PDF, video or sound you make with `![what it shows](</absolute/path>)` "
     "on its own line. "
     "Use tables for lookups, and a `> [!WARNING]` callout only for real danger. "

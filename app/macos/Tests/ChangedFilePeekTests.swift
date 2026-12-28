@@ -132,6 +132,30 @@ struct ChangedFilePeekTests {
         .init(id: name, path: name, absolutePath: "/w/\(name)", kind: .modified, added: 1, removed: 0)
     }
 
+    @Test func aRowsWidthIsWhatItsWholePathNeeds() {
+        let files: [SessionResults.ChangedFile] = [
+            .init(id: "a", path: "a.swift", absolutePath: nil, kind: .added, added: 0, removed: 0),
+            .init(id: "b", path: "app/macos/Sources/TranscriptHeightEstimator.swift", absolutePath: nil,
+                  kind: .modified, added: 4240, removed: 1290),
+        ]
+        for file in files {
+            let needed = NSHostingView(rootView: ResultFileRow(file: file).fixedSize()).fittingSize.width
+            let width = ResultFileRow.width(of: file)
+            #expect(width >= needed)
+            #expect(width <= needed + 3)
+        }
+    }
+
+    @Test func theCardIsAsWideAsItsLongestPathUpToALimit() {
+        func width(_ files: CGFloat, _ style: NSScroller.Style = .overlay) -> CGFloat {
+            WorkDetailsLayout.width(filesWidth: files, scrollerStyle: style)
+        }
+        #expect(width(0) == WorkDetailsLayout.minWidth)
+        #expect(width(600) == 600 + 2 * WorkDetailsLayout.padding)
+        #expect(width(600, .legacy) > width(600))
+        #expect(width(5000) == WorkDetailsLayout.maxWidth)
+    }
+
     @Test func showsBesideTheListWithoutTakingTheKeyboardAndGoesWithIt() throws {
         let screen = try #require(NSScreen.main).visibleFrame
         let app = NSWindow(

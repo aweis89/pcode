@@ -213,6 +213,38 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     }
 }
 
+/// Mouse clicks, search edits and field arrows all select *and* reveal a row. A List
+/// won't write its binding again when the user clicks an already selected result.
+@MainActor
+struct SettingsResultSelection {
+    private(set) var id: String?
+
+    enum Action {
+        case first, move(Int), pick(String?), submit
+    }
+
+    mutating func apply(
+        _ action: Action, results: [SettingsSearch.Entry], changes: [SettingsChange]?,
+        open: (SettingsSearch.Entry) -> Void
+    ) {
+        // Changed rows have their own ids: several can point to one setting.
+        let rows = changes?.map { (id: $0.id, entry: $0.entry) } ?? results.map { (id: $0.id, entry: $0) }
+        let index: Int?
+        switch action {
+        case .first: index = rows.indices.first
+        case .move(let delta):
+            guard !rows.isEmpty else { id = nil; return }
+            let current = rows.firstIndex { $0.id == id } ?? (delta > 0 ? -1 : 0)
+            index = ((current + delta) % rows.count + rows.count) % rows.count
+        case .pick(let picked): index = rows.firstIndex { $0.id == picked }
+        case .submit: index = rows.firstIndex { $0.id == id }
+        }
+        let row = index.map { rows[$0] }
+        id = row?.id
+        if let row { open(row.entry) }
+    }
+}
+
 /// Settings: a sidebar of panes, each a grouped form filling the detail column.
 struct SettingsView: View {
     /// The pane shown last, so Settings reopens where it was left.
@@ -221,8 +253,7 @@ struct SettingsView: View {
     @ObservedObject private var navigator = SettingsNavigator.shared
 
     @State private var searchQuery = ""
-    /// The highlighted search result's entry id.
-    @State private var searchSelection: String?
+    @State private var resultSelection = SettingsResultSelection()
 
     /// Rebuild the dynamic index when typing, not again on every selection or highlight.
     @State private var searchResults: [SettingsSearch.Entry] = []
@@ -230,7 +261,6 @@ struct SettingsView: View {
     /// The Changed filter: list the settings that aren't at their defaults instead of the panes.
     @State private var showsChanges = false
     @State private var changes: [SettingsChange] = []
-    @State private var changeSelection: String?
 
     private var visibleChanges: [SettingsChange] { SettingsChanges.matching(searchQuery, in: changes) }
 
@@ -283,7 +313,7 @@ struct SettingsView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                SettingsSearchField(query: $searchQuery, move: moveSelection, submit: openSelection)
+                SettingsSearchField(query: $searchQuery, move: { select(.move($0)) }, submit: { select(.submit) })
                 Toggle(isOn: $showsChanges) {
                     Image(systemName: "line.3.horizontal.decrease")
                         .frame(width: 24, height: 24)
@@ -301,12 +331,7 @@ struct SettingsView: View {
                 SettingsChangeList(
                     changes: visibleChanges,
                     isSearching: !PickMatch.terms(searchQuery).isEmpty,
-                    selection: Binding(
-                        get: { changeSelection },
-                        set: { id in
-                            changeSelection = id
-                            openChange(id)
-                        }))
+                    selection: resultBinding)
                     .onReceive(SettingsChanges.updates) {
                         // The window lives on after it closes; coming back to it is an update too.
                         if SettingsController.shared.window?.isVisible == true { reloadChanges() }
@@ -319,7 +344,6 @@ struct SettingsView: View {
         }
         .onChange(of: searchQuery) { _, query in
             searchResults = SettingsSearch.results(for: query, in: SettingsSearch.entries)
-            searchSelection = searchResults.first?.id
             selectFirstMatch()
         }
         .onChange(of: showsChanges) { _, shown in
@@ -341,17 +365,13 @@ struct SettingsView: View {
         .listStyle(.sidebar)
     }
 
-    /// Search hits in place of the pane list. Clicking (or arrowing within the list) opens a
-    /// hit; from the field, ↑/↓ move the selection and Return opens it.
+    private var resultBinding: Binding<String?> {
+        Binding(get: { resultSelection.id }, set: { select(.pick($0)) })
+    }
+
     private var searchResultList: some View {
         let results = searchResults
-        return List(selection: Binding(
-            get: { searchSelection },
-            set: { id in
-                searchSelection = id
-                openSearchResult(id)
-            })
-        ) {
+        return List(selection: resultBinding) {
             if results.isEmpty {
                 Text("No Results")
                     .foregroundStyle(.secondary)
@@ -366,44 +386,23 @@ struct SettingsView: View {
         .accessibilityLabel("Settings search results")
     }
 
-    /// ↑/↓ in the search field, through whichever list is showing.
-    private func moveSelection(_ delta: Int) {
-        if showsChanges {
-            changeSelection = Self.step(delta, from: changeSelection, in: visibleChanges.map(\.id))
-        } else {
-            searchSelection = Self.step(delta, from: searchSelection, in: searchResults.map(\.id))
+    private func select(_ action: SettingsResultSelection.Action) {
+        resultSelection.apply(action, results: searchResults, changes: showsChanges ? visibleChanges : nil) {
+            navigator.open($0)
         }
     }
 
-    private static func step(_ delta: Int, from selected: String?, in ids: [String]) -> String? {
-        guard !ids.isEmpty else { return selected }
-        let current = selected.flatMap { ids.firstIndex(of: $0) } ?? (delta > 0 ? -1 : 0)
-        return ids[((current + delta) % ids.count + ids.count) % ids.count]
-    }
-
-    private func openSelection() {
-        if showsChanges { openChange(changeSelection) } else { openSearchResult(searchSelection) }
-    }
-
-    /// A search highlights its first hit, for Return; the whole list starts with none.
     private func selectFirstMatch() {
-        changeSelection = showsChanges && !PickMatch.terms(searchQuery).isEmpty ? visibleChanges.first?.id : nil
+        select(showsChanges || !PickMatch.terms(searchQuery).isEmpty ? .first : .pick(nil))
     }
 
     private func reloadChanges() {
         let next = SettingsChanges.current()
-        if next != changes { changes = next }
-    }
-
-    private func openChange(_ id: String?) {
-        guard let change = changes.first(where: { $0.id == id }) else { return }
-        navigator.open(change.entry)
-    }
-
-    private func openSearchResult(_ id: String?) {
-        guard let id, let entry = searchResults.first(where: { $0.id == id }) else { return }
-        // Switches the pane through `selectedTag`; never brings the app forward.
-        navigator.open(entry)
+        guard next != changes else { return }
+        changes = next
+        if let id = resultSelection.id, !visibleChanges.contains(where: { $0.id == id }) {
+            select(.pick(nil))
+        }
     }
 
     @ViewBuilder
@@ -483,7 +482,7 @@ private struct SettingsSearchResultRow: View {
     }
 }
 
-/// The sidebar's search field. ↑/↓ move through the results and Return opens one; Escape
+/// The sidebar's search field. ↑/↓ reveal results and Return reveals the selection again; Escape
 /// clears the search before it can close the window.
 private struct SettingsSearchField: View {
     @Binding var query: String
@@ -512,7 +511,7 @@ private struct SettingsSearchField: View {
                     return .handled
                 }
                 .accessibilityLabel("Search Settings")
-                .accessibilityHint("Lists matching settings. Use the arrow keys to choose one and Return to show it.")
+                .accessibilityHint("Lists matching settings. Use the arrow keys to show each result.")
             if !query.isEmpty {
                 Button {
                     query = ""

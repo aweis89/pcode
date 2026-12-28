@@ -1,12 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// A fenced block the app draws instead of printing: a `chart`, a `compare` or an `svg`. The row stays a
+/// A fenced block the app draws instead of printing: a `chart`, a `compare` or a
+/// drawing (`svg`, `mermaid`). The row stays a
 /// code block underneath, so copying, searching, streaming and the terminal still have its text.
 enum TranscriptFigure: Equatable {
     case chart(ChartSpec)
     case comparison(ComparisonSpec)
-    case drawing(ThemedDrawing)
+    case drawing(Drawing)
     /// A drawing still being written.
     case pending
 
@@ -21,8 +22,8 @@ enum TranscriptFigure: Equatable {
         case "compare":
             guard let comparison = ComparisonSpec(lines: lines) else { return nil }
             self = .comparison(comparison)
-        case "svg":
-            guard let drawing = ThemedDrawing(code) else { return nil }
+        case "svg", "mermaid":
+            guard let drawing = Drawing.of(language: language ?? "", code: code) else { return nil }
             self = .drawing(drawing)
         case Self.pendingLanguage: self = .pending
         default: return nil
@@ -32,12 +33,9 @@ enum TranscriptFigure: Equatable {
     /// What the row of a drawing still being written has for a language: no fence can say this.
     static let pendingLanguage = "\n"
 
-    /// Whether a fence in this language takes a while to write and shows nothing meanwhile.
-    static func isDrawn(by language: String) -> Bool { language.lowercased() == "svg" }
-
     /// Whether a fence in this language is meant as a figure, whatever its body holds.
     static func isNamed(by language: String) -> Bool {
-        language.utf8.count <= 7 && [pendingLanguage, "chart", "compare", "svg"].contains(language.lowercased())
+        language.utf8.count <= 7 && [pendingLanguage, "chart", "compare", "svg", "mermaid"].contains(language.lowercased())
     }
 
     /// `init`, remembered: every layout pass asks each row what kind it is.
@@ -81,35 +79,58 @@ extension ChartFigure {
     }
 }
 
-/// How a comparison shows its two pictures.
+/// How a comparison shows its pictures.
 enum ComparisonLayout: String, CaseIterable {
-    /// In one frame, with a line to drag between them.
+    /// In one frame, with a line to drag between them (pairs only).
     case slider
+    /// One picture at a time with navigation and filmstrip.
+    case slideshow
     case sideBySide = "side-by-side"
     /// One above the other, each at full width.
     case stacked
 
     /// As written in the block; nil for a name that isn't one.
     init?(written text: String) {
-        self.init(rawValue: text.lowercased().split { " -_".contains($0) }.joined(separator: "-"))
+        let normalized = text.lowercased().split { " -_".contains($0) }.joined(separator: "-")
+        if normalized == "slide-show" || normalized == "carousel" {
+            self = .slideshow
+            return
+        }
+        self.init(rawValue: normalized)
+    }
+
+    /// The layouts offered for a comparison with `count` pictures.
+    /// The drag slider only applies to pairs; 3+ pictures use slideshow instead.
+    static func available(for count: Int) -> [ComparisonLayout] {
+        count == 2 ? [.slider, .sideBySide, .stacked] : [.slideshow, .sideBySide, .stacked]
     }
 }
 
-/// Two pictures of the same thing: `Before: /path/a.png` and `After: /path/b.png`, with
-/// `view: side-by-side`, `view: stacked`, or `view: slider` above them when the writer knows which
-/// shows it best. Or two clips, which are always side by side: a line moving over moving pictures
-/// is hard to read.
+/// Two or more pictures of the same thing: `Before: /path/a.png`, `After: /path/b.png`, and any
+/// additional options/states, each with `| what to notice` after its path when the writer says
+/// what the reader is looking at, and `view: side-by-side`, `view: stacked`, `view: slider` (pairs),
+/// or `view: slideshow` (3+) above them when the writer knows which shows it best. Or two or more
+/// clips, which play side by side as one.
 struct ComparisonSpec: Equatable {
     struct Side: Equatable {
         let label: String
         let path: String
+        /// What this picture shows, for a header over it.
+        var description: String?
         var file: URL {
             URL(fileURLWithPath: path.hasPrefix("~/") ? NSHomeDirectory() + path.dropFirst() : path, isDirectory: false)
         }
     }
 
-    let before: Side
-    let after: Side
+    let sides: [Side]
+    var before: Side { sides[0] }
+    var after: Side { sides[1] }
+    var isPair: Bool { sides.count == 2 }
+
+    /// Readable title naming the comparison's sides.
+    var title: String {
+        isPair ? "\(before.label) and \(after.label)" : sides.map(\.label).joined(separator: " · ")
+    }
 
     /// The layout the writer asked for.
     let layout: ComparisonLayout?
@@ -120,29 +141,54 @@ struct ComparisonSpec: Equatable {
             let line = line.lowercased()
             return Self.side(line) == nil && (line.hasPrefix("view:") || "view:".hasPrefix(line))
         }
-        let sides = lines.filter { !isView($0) }, views = lines.filter(isView)
-        guard sides.count == 2, views.count <= 1,
-              let before = Self.side(sides[0]), let after = Self.side(sides[1]),
-              Self.isClip(before) == Self.isClip(after) else { return nil }
-        self.before = before
-        self.after = after
+        let sideLines = lines.filter { !isView($0) }, views = lines.filter(isView)
+        guard sideLines.count >= 2, views.count <= 1 else { return nil }
+        let parsed = sideLines.compactMap(Self.side)
+        guard parsed.count == sideLines.count else { return nil }
+        let firstIsClip = Self.isClip(parsed[0])
+        guard parsed.allSatisfy({ Self.isClip($0) == firstIsClip }) else { return nil }
+        self.sides = parsed
         // A view this version doesn't know must not cost the reader the pictures.
         layout = views.first.flatMap { ComparisonLayout(written: String($0.dropFirst("view:".count))) }
     }
 
-    /// Whether the two are clips, not pictures.
-    var hasClips: Bool { Self.isClip(before) }
+    /// Whether any side says what it shows. Then all get a header, so the pictures line up.
+    var isDescribed: Bool { sides.contains { $0.description != nil } }
+
+    /// Every side's name and description, for VoiceOver.
+    var spoken: String { isDescribed ? sides.map(\.spoken).joined(separator: "; ") : title }
+
+    /// `layout`, or the single-frame one when this many pictures can't be shown that way.
+    func resolved(_ layout: ComparisonLayout) -> ComparisonLayout {
+        ComparisonLayout.available(for: sides.count).contains(layout) ? layout : isPair ? .slider : .slideshow
+    }
+
+    /// Whether the sides are clips, not pictures.
+    var hasClips: Bool { Self.isClip(sides[0]) }
 
     private static func isClip(_ side: Side) -> Bool { MarkdownImage.Kind(side.file) == .video }
 
     static func side(_ line: String) -> Side? {
         guard let colon = line.firstIndex(of: ":") else { return nil }
         let label = line[..<colon].trimmingCharacters(in: .whitespaces)
-        let path = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces.union(.init(charactersIn: "<>\"")))
-        guard !label.isEmpty, label.count <= 40, path.hasPrefix("/") || path.hasPrefix("~/"), !path.contains("\0"),
-              [.image, .vector, .video].contains(MarkdownImage.Kind(URL(fileURLWithPath: path))) else { return nil }
-        return Side(label: label, path: path)
+        guard !label.isEmpty, label.count <= 40 else { return nil }
+        let rest = line[line.index(after: colon)...]
+        // A bar may also be in the file's own name.
+        for bar in rest.indices where rest[bar] == "|" {
+            guard let path = path(rest[..<bar]) else { continue }
+            let description = rest[rest.index(after: bar)...].trimmingCharacters(in: .whitespaces)
+            return Side(label: label, path: path, description: description.isEmpty ? nil : description)
+        }
+        return path(rest).map { Side(label: label, path: $0) }
     }
 
-    var files: [URL] { [before.file, after.file] }
+    /// The file `text` names, if it is one a comparison can show.
+    private static func path(_ text: Substring) -> String? {
+        let path = text.trimmingCharacters(in: .whitespaces.union(.init(charactersIn: "<>\"")))
+        guard path.hasPrefix("/") || path.hasPrefix("~/"), !path.contains("\0"),
+              [.image, .vector, .video].contains(MarkdownImage.Kind(URL(fileURLWithPath: path))) else { return nil }
+        return path
+    }
+
+    var files: [URL] { sides.map(\.file) }
 }

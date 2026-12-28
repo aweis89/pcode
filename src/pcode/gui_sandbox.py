@@ -33,8 +33,8 @@ until they hand them back. Taking over also ends a recording. For a changed look
 `gui_screenshot` with `close_up` before and after, with the app in the same state. For a \
 user flow, record it: `gui_record` with `start`, act it out, then `stop`. \
 For an animation or transition, record with `smooth`, the same steps before and after \
-the change, and show the two in a `compare` block. Every capture says where it is saved: \
-look at it before you put it in your final answer. \
+the change, and show the two in a `compare` block, each with what to notice. Every \
+capture says where it is saved: look at it before you put it in your final answer. \
 Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
 apps you launched in this session can be targeted; never try to reach other apps. \
 Close your apps with `gui_close` when you are done."""

@@ -61,9 +61,9 @@ private struct BlockStack: View {
                 ChartPlaceholder()
             } else if language.lowercased() == "chart", let spec = ChartSpec(code: code) {
                 ChartBlock(spec: spec, source: code)
-            } else if language.lowercased() == "svg", isOpen && isStreaming {
+            } else if Drawing.isNamed(by: language), isOpen && isStreaming {
                 DrawingPlaceholder()
-            } else if language.lowercased() == "svg", let drawing = ThemedDrawing(code) {
+            } else if !isOpen || language.lowercased() == "svg", let drawing = Drawing.of(language: String(language), code: code) {
                 DrawingBlock(drawing: drawing)
             } else {
                 CodeBlock(language: language, code: code)

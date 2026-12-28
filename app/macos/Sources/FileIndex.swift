@@ -11,7 +11,7 @@ import Foundation
 ///
 /// Reads are cheap and never block: `matches` answers from the cached listing
 /// and starts a background refresh once it is older than `cacheSeconds`.
-/// `didUpdate` is posted on the main queue when a refresh changes the listing, so
+/// `didUpdate` is posted on the main queue on first load or when the listing changes, so
 /// an open menu can re-query.
 final class FileIndex: @unchecked Sendable {
     /// One file a reference can name.
@@ -95,8 +95,8 @@ final class FileIndex: @unchecked Sendable {
 
     let root: URL
     let cacheSeconds: TimeInterval
-    /// Posted (object: the index) on the main queue after a refresh that changed the
-    /// listing. Indexes are shared per root, so every composer there observes this.
+    /// Posted (object: the index) on the main queue on first load (even if empty) or a
+    /// change. Indexes are shared per root, so every composer there observes this.
     static let didUpdate = Notification.Name("PCodeFileIndexDidUpdate")
 
     /// Runs on the main queue after a refresh that changed the listing.
@@ -226,10 +226,17 @@ final class FileIndex: @unchecked Sendable {
             if result.gitUnavailable { _gitUnavailable = true }
             guard generation > _applied else { return nil }
             _applied = generation
+            let firstLoad = _loadedAt == nil
             _loadedAt = Date()
-            guard let listing, _listing.paths != result.paths else { return nil }
-            _listing = listing
-            let callback = _onUpdate
+            let callback: (() -> Void)?
+            if let listing, _listing.paths != result.paths {
+                _listing = listing
+                callback = _onUpdate
+            } else {
+                // A composer waiting for its first ranking must also learn it has no matches.
+                guard firstLoad else { return nil }
+                callback = nil
+            }
             return { [self] in
                 callback?()
                 NotificationCenter.default.post(name: Self.didUpdate, object: self)
