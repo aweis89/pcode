@@ -4,6 +4,9 @@ import Foundation
 
 /// pcode's user preferences file, found as `pcode.preferences.config_dir` finds it.
 enum Preferences {
+    /// Posted on the main queue after `set` saves.
+    static let didChange = Notification.Name("PcodePreferencesDidChange")
+
     static func url(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         if let dir = environment["PCODE_CONFIG_DIR"], !dir.isEmpty {
             return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath).appendingPathComponent("preferences.json")
@@ -71,6 +74,7 @@ enum Preferences {
         close(tempFD)
         if written {
             _ = rename(tempURL.path, target.path)
+            DispatchQueue.main.async { NotificationCenter.default.post(name: didChange, object: nil) }
         } else {
             try? FileManager.default.removeItem(at: tempURL)
         }

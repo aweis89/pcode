@@ -11,8 +11,8 @@ enum StreamingPaceMode: String, CaseIterable, Equatable {
 
     /// Read pcode's `preferences.json` (the same file `Preferences.set` writes) as a local
     /// fallback. Unset is `.typed` here and `rows` in a terminal. Live host sessions override this when connected.
-    static func loadDefaultFromPreferences() -> StreamingPaceMode {
-        (Preferences.load()["paced_scrollback"] as? String).flatMap(Self.init(rawValue:)) ?? .typed
+    static func loadDefaultFromPreferences(_ preferences: [String: Any] = Preferences.load()) -> StreamingPaceMode {
+        (preferences["paced_scrollback"] as? String).flatMap(Self.init(rawValue:)) ?? .typed
     }
 }
 

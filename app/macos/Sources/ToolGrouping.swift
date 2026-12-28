@@ -293,7 +293,8 @@ final class TranscriptPreferences: ObservableObject {
         }
         self.foldFinishedWork = defaults.object(forKey: Keys.foldFinishedWork) as? Bool ?? true
         self.foldSections = defaults.object(forKey: Keys.foldSections) as? Bool ?? true
-        defaults.removeObject(forKey: Keys.legacyDemoteNotes)
+        // Only when there: removing nothing still posts a change, and `SettingsChanges` reads on each one.
+        if defaults.object(forKey: Keys.legacyDemoteNotes) != nil { defaults.removeObject(forKey: Keys.legacyDemoteNotes) }
         self.demoteNotes = Self.storedDemoteNotes(defaults)
         self.promptStyle = defaults.string(forKey: Keys.promptStyle)
             .flatMap(PromptStyle.init(rawValue:)) ?? .defaultStyle

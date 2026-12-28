@@ -227,6 +227,13 @@ struct SettingsView: View {
     /// Rebuild the dynamic index when typing, not again on every selection or highlight.
     @State private var searchResults: [SettingsSearch.Entry] = []
 
+    /// The Changed filter: list the settings that aren't at their defaults instead of the panes.
+    @State private var showsChanges = false
+    @State private var changes: [SettingsChange] = []
+    @State private var changeSelection: String?
+
+    private var visibleChanges: [SettingsChange] { SettingsChanges.matching(searchQuery, in: changes) }
+
     private var selection: Binding<SettingsPane?> {
         Binding(
             get: { SettingsPane(tag: selectedTag) },
@@ -275,14 +282,31 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            SettingsSearchField(
-                query: $searchQuery,
-                move: moveSearchSelection,
-                submit: { openSearchResult(searchSelection) })
-                .padding(.horizontal, 10)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
-            if PickMatch.terms(searchQuery).isEmpty {
+            HStack(spacing: 6) {
+                SettingsSearchField(query: $searchQuery, move: moveSelection, submit: openSelection)
+                Toggle(isOn: $showsChanges) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                }
+                .toggleStyle(.button)
+                .buttonStyle(.borderless)
+                .help(showsChanges ? "Show all settings" : "Show only settings changed from their defaults")
+                .accessibilityLabel("Changed settings only")
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+            if showsChanges {
+                SettingsChangeList(
+                    changes: visibleChanges,
+                    isSearching: !PickMatch.terms(searchQuery).isEmpty,
+                    selection: Binding(
+                        get: { changeSelection },
+                        set: { id in
+                            changeSelection = id
+                            openChange(id)
+                        }))
+                    .onReceive(SettingsChanges.updates) { reloadChanges() }
+            } else if PickMatch.terms(searchQuery).isEmpty {
                 paneList
             } else {
                 searchResultList
@@ -291,6 +315,11 @@ struct SettingsView: View {
         .onChange(of: searchQuery) { _, query in
             searchResults = SettingsSearch.results(for: query, in: SettingsSearch.entries)
             searchSelection = searchResults.first?.id
+            if showsChanges { changeSelection = PickMatch.terms(query).isEmpty ? nil : visibleChanges.first?.id }
+        }
+        .onChange(of: showsChanges) { _, shown in
+            changeSelection = nil
+            if shown { reloadChanges() }
         }
     }
 
@@ -332,11 +361,33 @@ struct SettingsView: View {
         .accessibilityLabel("Settings search results")
     }
 
-    private func moveSearchSelection(_ delta: Int) {
-        let ids = searchResults.map(\.id)
-        guard !ids.isEmpty else { return }
-        let current = searchSelection.flatMap { ids.firstIndex(of: $0) } ?? (delta > 0 ? -1 : 0)
-        searchSelection = ids[((current + delta) % ids.count + ids.count) % ids.count]
+    /// ↑/↓ in the search field, through whichever list is showing.
+    private func moveSelection(_ delta: Int) {
+        if showsChanges {
+            changeSelection = Self.step(delta, from: changeSelection, in: visibleChanges.map(\.id))
+        } else {
+            searchSelection = Self.step(delta, from: searchSelection, in: searchResults.map(\.id))
+        }
+    }
+
+    private static func step(_ delta: Int, from selected: String?, in ids: [String]) -> String? {
+        guard !ids.isEmpty else { return selected }
+        let current = selected.flatMap { ids.firstIndex(of: $0) } ?? (delta > 0 ? -1 : 0)
+        return ids[((current + delta) % ids.count + ids.count) % ids.count]
+    }
+
+    private func openSelection() {
+        if showsChanges { openChange(changeSelection) } else { openSearchResult(searchSelection) }
+    }
+
+    private func reloadChanges() {
+        let next = SettingsChanges.current()
+        if next != changes { changes = next }
+    }
+
+    private func openChange(_ id: String?) {
+        guard let change = changes.first(where: { $0.id == id }) else { return }
+        navigator.open(change.entry)
     }
 
     private func openSearchResult(_ id: String?) {

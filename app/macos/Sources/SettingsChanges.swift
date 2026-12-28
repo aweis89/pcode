@@ -1,0 +1,389 @@
+import AppKit
+import Combine
+import SwiftUI
+
+/// One setting that isn't at its default, and the Settings row that changes it.
+struct SettingsChange: Equatable, Identifiable {
+    /// The row to open.
+    let entry: SettingsSearch.Entry
+    let title: String
+    let value: String
+    let defaultValue: String
+
+    /// Two changes can open the same row (Effect Tuning has no row of its own).
+    var id: String { "\(entry.id)#\(title)" }
+}
+
+/// The settings that differ from their defaults, for the Settings sidebar's Changed filter.
+///
+/// Read afresh from what is saved, not from the live stores, and compared as the text shown.
+/// Where a store takes its `UserDefaults`, its default is what it reads from an empty one, so
+/// defaults aren't written down again here. Things with no default to differ from are left out:
+/// logins, folders, secrets, MCP servers, dictation terms, and the model new sessions start on.
+@MainActor
+enum SettingsChanges {
+    @MainActor
+    struct Saved {
+        var defaults: UserDefaults = .standard
+        var environment: [String: String] = ProcessInfo.processInfo.environment
+        var profiles: [Profile] = ProfileStore.shared.profiles
+        var quotaSpill: Bool = ImplementationRouting.shared.spillEnabled
+    }
+
+    /// Never written to, so every store reads its defaults from it.
+    private static let untouched = UserDefaults(suiteName: "com.pcode.settings.untouched")!
+
+    /// In the order of the Settings sidebar and its panes.
+    static func current(_ source: Saved? = nil) -> [SettingsChange] {
+        let saved = source ?? Saved()
+        var list = Builder()
+        addGeneral(&list, saved)
+        addAppearance(&list, saved)
+        addTranscript(&list, saved)
+        addEditor(&list, saved)
+        addSpeech(&list, saved)
+        addShortcuts(&list, saved)
+        addAgents(&list, saved)
+        addSurroundings(&list, saved)
+        addNotifications(&list, saved)
+
+        let entries = SettingsSearch.entries
+        let byAnchor = Dictionary(uniqueKeysWithValues: entries.enumerated().compactMap { offset, entry in
+            entry.anchor.map { ($0, (offset, entry)) }
+        })
+        // A row the index leaves out isn't drawn either, such as global shortcuts outside workspace mode.
+        return list.found
+            .compactMap { item in byAnchor[item.anchor].map { ($0.0, $0.1, item) } }
+            .sorted { $0.0 < $1.0 }
+            .map { _, entry, item in
+                SettingsChange(
+                    entry: entry, title: item.title ?? entry.title, value: item.value, defaultValue: item.defaultValue)
+            }
+    }
+
+    /// `changes` matching a sidebar search, in the same order; all of them for an empty query.
+    static func matching(_ query: String, in changes: [SettingsChange]) -> [SettingsChange] {
+        let terms = PickMatch.terms(query)
+        guard !terms.isEmpty else { return changes }
+        return changes.filter { SettingsSearch.score($0.entry, terms: terms) != nil }
+    }
+
+    /// Fires after a setting may have changed, here or in the terminal.
+    static let updates: AnyPublisher<Void, Never> = {
+        let center = NotificationCenter.default
+        let posted = [
+            UserDefaults.didChangeNotification, Preferences.didChange, AgentSettings.didChange,
+            NSApplication.didBecomeActiveNotification,
+        ].map { center.publisher(for: $0).map { _ in () }.eraseToAnyPublisher() }
+        return Publishers.MergeMany(posted + [
+            ProfileStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            ImplementationRouting.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+        ])
+        .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
+        .eraseToAnyPublisher()
+    }()
+
+    // MARK: - Collecting
+
+    private struct Builder {
+        var found: [(anchor: String, title: String?, value: String, defaultValue: String)] = []
+
+        mutating func add(_ anchor: String, _ value: String, default defaultValue: String, title: String? = nil) {
+            guard value != defaultValue else { return }
+            found.append((anchor, title, value, defaultValue))
+        }
+
+        mutating func add(_ anchor: String, _ value: Bool, default defaultValue: Bool) {
+            add(anchor, value ? "On" : "Off", default: defaultValue ? "On" : "Off")
+        }
+    }
+
+    private static func addGeneral(_ list: inout Builder, _ saved: Saved) {
+        let defaults = saved.defaults
+        list.add(
+            "general.sandbox", SandboxState.fromPreferences(Preferences.load(environment: saved.environment)).defaultEnabled,
+            default: SandboxState.fromPreferences([:]).defaultEnabled)
+        list.add("general.menuBar", StatusMenu.isEnabled(in: defaults), default: StatusMenu.isEnabled(in: untouched))
+        list.add(
+            "general.doneAfter", SessionDone.title(quietDays: HistoryStore.savedDoneAfterDays(in: defaults)),
+            default: SessionDone.title(quietDays: SessionDone.defaultQuietDays))
+        list.add("general.doneWhenDelivered", defaults.bool(forKey: HistoryStore.doneWhenDeliveredKey), default: false)
+        list.add("general.doneAfterReading", defaults.bool(forKey: HistoryStore.doneAfterReadingKey), default: false)
+
+        let model = Conductor.loadModel(environment: saved.environment)
+        list.add("general.conductorModel", model.isEmpty ? "Default session model" : model, default: "Default session model")
+        list.add(
+            "general.conductorEffort", effort(Conductor.loadEffort(environment: saved.environment)),
+            default: effort("default"))
+
+        list.add(
+            "general.modelAccess", ModelAccess.savedMode(defaults).label, default: ModelAccess.savedMode(untouched).label)
+        list.add("general.keepAwake", KeepAwake.savedMode(defaults).label, default: KeepAwake.savedMode(untouched).label)
+        list.add(
+            "general.keepAwakeOnAC", KeepAwake.savedOnlyOnACPower(defaults),
+            default: KeepAwake.savedOnlyOnACPower(untouched))
+    }
+
+    private static func addAppearance(_ list: inout Builder, _ saved: Saved) {
+        // Any value will do for the font check: it only decides how text is drawn.
+        let now = Typography(defaults: saved.defaults, codeFamilyAvailable: true)
+        let base = Typography(defaults: untouched, codeFamilyAvailable: true)
+        // Nil leaves the appearance to the user's Ghostty config, which Use Ghostty themes already says.
+        if let mode = now.canvasMode, let standard = base.canvasMode {
+            list.add("appearance.windowAppearance", mode.label, default: standard.label)
+        }
+        list.add("appearance.palette", now.palette.name, default: base.palette.name)
+        list.add("appearance.matchesModel", now.matchesModel, default: base.matchesModel)
+        list.add("appearance.proseColor", now.proseColor.label, default: base.proseColor.label)
+        list.add("appearance.style", now.style.label, default: base.style.label)
+        list.add(
+            "appearance.codeFont", now.codeFamily ?? Typography.defaultCodeFamily, default: Typography.defaultCodeFamily)
+        list.add(
+            "appearance.proseFont", now.proseFamily ?? Typography.defaultProseFamily,
+            default: Typography.defaultProseFamily)
+        list.add("appearance.weight", now.weight.label, default: base.weight.label)
+        list.add("appearance.size", "\(Int(now.size)) pt", default: "\(Int(base.size)) pt")
+        list.add("appearance.lineWidth", "\(Int(now.proseWidth)) ch", default: "\(Int(base.proseWidth)) ch")
+        list.add("appearance.usesGhosttyThemes", now.usesGhosttyThemes, default: base.usesGhosttyThemes)
+        list.add("appearance.lightTheme", now.lightTheme ?? "Ghostty config", default: "Ghostty config")
+        list.add("appearance.darkTheme", now.darkTheme ?? "Ghostty config", default: "Ghostty config")
+    }
+
+    private static func addTranscript(_ list: inout Builder, _ saved: Saved) {
+        let now = TranscriptPreferences(defaults: saved.defaults)
+        let base = TranscriptPreferences(defaults: untouched)
+        list.add("transcript.promptStyle", now.promptStyle.title, default: base.promptStyle.title)
+        let spinner = ActivitySpinnerStyle.resolve(saved.defaults.string(forKey: ActivitySpinnerStyle.defaultsKey) ?? "")
+        list.add("transcript.activitySpinner", spinner.label, default: ActivitySpinnerStyle.defaultStyle.label)
+        list.add("transcript.groupTools", now.groupTools, default: base.groupTools)
+        list.add("transcript.foldSummaryFade", now.foldSummaryFade, default: base.foldSummaryFade)
+        list.add("transcript.demoteNotes", now.demoteNotes, default: base.demoteNotes)
+        list.add("transcript.foldFinishedWork", now.foldFinishedWork, default: base.foldFinishedWork)
+        list.add("transcript.foldSections", now.foldSections, default: base.foldSections)
+        for category in AutoExpand.allCases {
+            list.add(
+                SettingsSearch.Anchor.autoExpand(category), now.autoExpand.contains(category),
+                default: base.autoExpand.contains(category))
+        }
+        list.add(
+            "transcript.pace",
+            StreamingPaceMode.loadDefaultFromPreferences(Preferences.load(environment: saved.environment)).rawValue.capitalized,
+            default: StreamingPaceMode.loadDefaultFromPreferences([:]).rawValue.capitalized)
+        list.add("transcript.blurRise", now.revealBlurRise, default: base.revealBlurRise)
+        list.add("transcript.accentTint", now.revealEdgeTint, default: base.revealEdgeTint)
+        list.add("transcript.effectOnBlocks", now.revealEffectOnBlocks, default: base.revealEffectOnBlocks)
+        // The sliders sit just under these rows, and only show while an effect is on.
+        if now.revealParams != base.revealParams, now.revealBlurRise || now.revealEdgeTint {
+            list.add("transcript.effectOnBlocks", "Custom", default: "Standard", title: "Effect tuning")
+        }
+    }
+
+    private static func addEditor(_ list: inout Builder, _ saved: Saved) {
+        let now = ViSettings(preferences: Preferences.load(environment: saved.environment))
+        let base = ViSettings()
+        func keys(_ settings: ViSettings) -> String { settings.enabled ? "Vi" : "Emacs" }
+        func leader(_ settings: ViSettings) -> String {
+            switch settings.leader {
+            case nil: "Off"
+            case " ": "Space"
+            case let key?: key
+            }
+        }
+        func escape(_ settings: ViSettings) -> String {
+            settings.escapeSequence.map { "Escape or \($0)" } ?? "Escape"
+        }
+        list.add("editor.keyBindings", keys(now), default: keys(base))
+        let style = saved.defaults.string(forKey: ComposerStyle.key).flatMap(ComposerStyle.init) ?? .classic
+        list.add("editor.composerStyle", style.label, default: ComposerStyle.classic.label)
+        let placement = saved.defaults.string(forKey: ModelPlacement.key).flatMap(ModelPlacement.init) ?? .aboveEditor
+        list.add("editor.modelPlacement", placement.label, default: ModelPlacement.aboveEditor.label)
+        list.add("editor.leader", leader(now), default: leader(base))
+        list.add("editor.escape", escape(now), default: escape(base))
+        list.add("editor.wrappedRows", now.wrappedRows, default: base.wrappedRows)
+    }
+
+    private static func addSpeech(_ list: inout Builder, _ saved: Saved) {
+        let now = SpeechPreferences(defaults: saved.defaults)
+        let base = SpeechPreferences(defaults: untouched)
+        list.add("speech.enabled", now.enabled, default: base.enabled)
+        list.add("speech.cleanup", now.cleanup, default: base.cleanup)
+        list.add("speech.waveformStyle", now.waveformStyle.title, default: base.waveformStyle.title)
+        list.add("speech.builtInTerms", now.useBuiltInTerms, default: base.useBuiltInTerms)
+        list.add("speech.keepDictations", now.keepDictations, default: base.keepDictations)
+
+        let hold = DictationHoldKeyPreferences(defaults: saved.defaults)
+        let baseHold = DictationHoldKeyPreferences(defaults: untouched)
+        // One trigger for both sides: changing Quick Keys' own is listed under Shortcuts.
+        let trigger = QuickKeysStore(defaults: saved.defaults).trigger
+        list.add("speech.holdKey", hold.holdKey.label(trigger: trigger), default: baseHold.holdKey.label(trigger: trigger))
+        list.add("speech.holdKeyEverywhere", hold.everywhere, default: baseHold.everywhere)
+    }
+
+    private static func addShortcuts(_ list: inout Builder, _ saved: Saved) {
+        typealias Anchor = SettingsSearch.Anchor
+        let none = "None"
+        let hotkeys = GlobalHotkeys.load(from: saved.defaults)
+        for action in GlobalAction.allCases {
+            list.add(
+                Anchor.globalShortcut(action), hotkeys[action]?.shortcut.label ?? none,
+                default: action.defaultHotkey?.shortcut.label ?? none)
+        }
+        for (action, shortcut) in ShortcutStore.load(from: saved.defaults) {
+            list.add(Anchor.shortcut(action), shortcut?.label ?? none, default: action.defaultShortcut.label)
+        }
+        let quick = QuickKeysStore(defaults: saved.defaults)
+        let base = QuickKeysStore(defaults: untouched)
+        func delay(_ store: QuickKeysStore) -> String {
+            store.delay == 0 ? "At once" : "After \(store.delay.formatted()) s"
+        }
+        list.add(Anchor.quickKeys("trigger"), quick.trigger.title, default: base.trigger.title)
+        list.add(Anchor.quickKeys("delay"), delay(quick), default: delay(base))
+        list.add(Anchor.quickKeys("hints"), quick.showsHints, default: base.showsHints)
+        let rebound = quick.map.overrides.count
+        list.add(Anchor.quickKeys("bindings"), rebound == 0 ? "Standard" : "\(rebound) changed", default: "Standard")
+    }
+
+    private static func addAgents(_ list: inout Builder, _ saved: Saved) {
+        let now = AgentSettings.load(environment: saved.environment)
+        let base = AgentSettings()
+        func workers(_ settings: AgentSettings) -> String {
+            let model = settings.model.fixedSpec ?? "Same as lead"
+            return settings.workerEffort == "default" ? model : "\(model), \(effort(settings.workerEffort)) effort"
+        }
+        func concurrency(_ settings: AgentSettings) -> String {
+            settings.maxConcurrent == 0 ? "Unlimited" : "\(settings.maxConcurrent)"
+        }
+        func allowed(_ settings: AgentSettings) -> String {
+            settings.allowedModels.isEmpty ? "Unrestricted" : "\(settings.allowedModels.count) allowed"
+        }
+        list.add("agents.usage", now.usage.label, default: base.usage.label)
+        list.add("agents.workerModels", workers(now), default: workers(base))
+        list.add("agents.concurrency", concurrency(now), default: concurrency(base))
+        list.add(
+            "agents.tokens", AgentSettings.displayTokenBudget(now.tokenBudget),
+            default: AgentSettings.displayTokenBudget(base.tokenBudget))
+        list.add("agents.advanced.spill", saved.quotaSpill, default: false)
+        list.add("agents.advanced.allowed", allowed(now), default: allowed(base))
+        list.add(
+            "agents.guiSandbox.access", GUISandbox.savedAccess(saved.defaults).label,
+            default: GUISandbox.savedAccess(untouched).label)
+        list.add("agents.guiSandbox.simulator", saved.defaults.bool(forKey: GUISandbox.simulatorKey), default: false)
+    }
+
+    /// Memory, Browser, Extensions and Language Servers.
+    private static func addSurroundings(_ list: inout Builder, _ saved: Saved) {
+        let preferences = Preferences.load(environment: saved.environment)
+        let memory = saved.profiles.compactMap { profile -> String? in
+            let parts = [
+                profile.memorySaving == .standard ? nil : profile.memorySaving.label,
+                profile.ownMemory ? "Its own global memory" : nil,
+            ].compactMap { $0 }
+            guard !parts.isEmpty else { return nil }
+            let text = parts.joined(separator: ", ")
+            return saved.profiles.count > 1 ? "\(profile.name): \(text)" : text
+        }
+        let standard = MemorySaving.standard.label
+        list.add("memory.saving", memory.isEmpty ? standard : memory.joined(separator: "; "), default: standard)
+
+        list.add(
+            "browser.app", BrowserChoice(path: preferences[BrowserChoice.key] as? String).title,
+            default: BrowserChoice.automatic.title)
+
+        let added = ExtensionStore.decode(
+            saved.defaults.string(forKey: ExtensionStore.key) ?? "",
+            board: TaskBoardVisibility.enabled(preferences: preferences))
+        for item in AppExtension.allCases {
+            list.add(item.settingsAnchor, added.contains(item) ? "Added" : "Not added", default: "Not added")
+        }
+
+        for override in LSPConfigStore.loadOverrides(defaults: saved.defaults) {
+            guard let server = LSPRegistry.builtIn.server(id: override.id) else { continue }
+            let standard = server.isEnabled ? "Automatic" : "Off"
+            let enabled = override.isEnabled ?? server.isEnabled
+            list.add(
+                SettingsSearch.Anchor.languageServer(server.id),
+                enabled ? override.command?.commandLine ?? "Automatic" : "Off", default: standard)
+        }
+    }
+
+    private static func addNotifications(_ list: inout Builder, _ saved: Saved) {
+        let now = NotificationSettings(defaults: saved.defaults)
+        let base = NotificationSettings(defaults: untouched)
+        func seconds(_ defaults: UserDefaults) -> String {
+            let seconds = defaults.integer(forKey: NotificationSettings.durationKey)
+            return seconds > 0 ? "\(seconds) seconds" : "Automatic"
+        }
+        func corner(_ defaults: UserDefaults) -> String {
+            defaults.bool(forKey: NotificationSettings.questionsCenteredKey) ? "Top center" : "Top right"
+        }
+        list.add("notifications.questionPanel", now.questionPanel, default: base.questionPanel)
+        list.add("notifications.questionPosition", corner(saved.defaults), default: corner(untouched))
+        list.add("notifications.inApp", now.inApp, default: base.inApp)
+        list.add("notifications.native", now.native, default: base.native)
+        list.add("notifications.backgroundOnly", now.backgroundOnly, default: base.backgroundOnly)
+        list.add("notifications.sounds", now.sounds, default: base.sounds)
+        list.add("notifications.badge", now.badge, default: base.badge)
+        list.add("notifications.questions", now.allows("question"), default: base.allows("question"))
+        list.add("notifications.issues", now.allows("failed"), default: base.allows("failed"))
+        list.add("notifications.completions", now.allows("completed"), default: base.allows("completed"))
+        list.add("notifications.info", now.allows("info"), default: base.allows("info"))
+        list.add("notifications.position", now.position.label, default: base.position.label)
+        list.add("notifications.duration", seconds(saved.defaults), default: seconds(untouched))
+        list.add(
+            "notifications.previews", now.previews ? "Use system setting" : "Hidden",
+            default: base.previews ? "Use system setting" : "Hidden")
+        list.add("notifications.groupBySession", now.groupBySession, default: base.groupBySession)
+    }
+
+    private static func effort(_ level: String) -> String { level == "xhigh" ? "XHigh" : level.capitalized }
+}
+
+// MARK: - Sidebar
+
+/// The Settings sidebar's Changed filter: every setting not at its default, by pane, with what
+/// it was and what it is. Picking one opens its row and leaves the list up, to step through them.
+struct SettingsChangeList: View {
+    let changes: [SettingsChange]
+    /// Whether a search is narrowing the list, for the empty text.
+    let isSearching: Bool
+    @Binding var selection: String?
+
+    var body: some View {
+        List(selection: $selection) {
+            if changes.isEmpty {
+                Text(isSearching ? "No Results" : "Everything is at its default")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .selectionDisabled()
+            }
+            ForEach(SettingsPane.groups.flatMap { $0 }) { pane in
+                let rows = changes.filter { $0.entry.pane == pane }
+                if !rows.isEmpty {
+                    Section(pane.title) {
+                        ForEach(rows) { SettingsChangeRow(change: $0).tag($0.id) }
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .accessibilityLabel("Settings changed from their defaults")
+    }
+}
+
+private struct SettingsChangeRow: View {
+    let change: SettingsChange
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(change.title).lineLimit(1)
+            Text("\(change.defaultValue) → \(change.value)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(.vertical, 1)
+        .help("\(change.title): \(change.value). Default: \(change.defaultValue).")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(change.title), \(change.value), default \(change.defaultValue)")
+    }
+}

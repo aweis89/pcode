@@ -10,12 +10,14 @@ final class StatusMenu: NSObject, NSWindowDelegate {
     static let enabledKey = "PCodeMenuBarItem"
 
     static var isEnabled: Bool {
-        get { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+        get { isEnabled(in: .standard) }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
             shared.apply()
         }
     }
+
+    static func isEnabled(in defaults: UserDefaults) -> Bool { defaults.object(forKey: enabledKey) as? Bool ?? true }
 
     private var item: NSStatusItem?
     private var panel: StatusPanel?

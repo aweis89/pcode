@@ -4,7 +4,18 @@ import UserNotifications
 
 /// Read a fresh snapshot when deciding how to deliver each event.
 struct NotificationSettings: Sendable {
-    enum Position: String, Sendable { case topRight, topLeft, bottomRight, bottomLeft }
+    enum Position: String, CaseIterable, Sendable {
+        case topRight, topLeft, bottomRight, bottomLeft
+
+        var label: String {
+            switch self {
+            case .topRight: "Top right"
+            case .topLeft: "Top left"
+            case .bottomRight: "Bottom right"
+            case .bottomLeft: "Bottom left"
+            }
+        }
+    }
 
     static let inAppKey = "PCodeNotificationInApp"
     static let nativeKey = "PCodeNotificationNative"
@@ -150,10 +161,7 @@ struct NotificationSettingsPane: View {
             }
             Section("In-app banners") {
                 Picker("Position", selection: $position) {
-                    Text("Top right").tag(Settings.Position.topRight)
-                    Text("Top left").tag(Settings.Position.topLeft)
-                    Text("Bottom right").tag(Settings.Position.bottomRight)
-                    Text("Bottom left").tag(Settings.Position.bottomLeft)
+                    ForEach(Settings.Position.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 .settingsAnchor("notifications.position")
                 Picker("Duration", selection: $seconds) {

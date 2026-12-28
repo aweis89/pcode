@@ -30,6 +30,10 @@ final class ModelAccess: ObservableObject {
     /// pcode's own socket commands (`AppHooksImpl.debugCommand`) that only look.
     static let viewCommands: Set<String> = ["menus"]
 
+    static func savedMode(_ defaults: UserDefaults) -> Mode {
+        defaults.string(forKey: defaultsKey).flatMap(Mode.init) ?? .off
+    }
+
     @Published var mode: Mode {
         didSet {
             guard mode != oldValue else { return }
@@ -42,7 +46,7 @@ final class ModelAccess: ObservableObject {
     @Published private(set) var problem: String?
 
     private init() {
-        mode = UserDefaults.standard.string(forKey: Self.defaultsKey).flatMap(Mode.init) ?? .off
+        mode = Self.savedMode(.standard)
     }
 
     /// Any other bundle ID (e.g. `Pcode Dev.app`'s `com.pcode.terminal.dev`)

@@ -61,8 +61,8 @@ struct EditorSettingsPane: View {
                     .settingsAnchor("editor.composerStyle")
 
                 Picker(selection: $placement) {
-                    Text("With editor").tag(ModelPlacement.aboveEditor)
-                    Text("Title bar").tag(ModelPlacement.titleBar)
+                    Text(ModelPlacement.aboveEditor.label).tag(ModelPlacement.aboveEditor)
+                    Text(ModelPlacement.titleBar.label).tag(ModelPlacement.titleBar)
                 } label: {
                     SettingLabel("Model and effort", detail: "Panes without a dedicated title bar keep these controls with the editor.")
                 }

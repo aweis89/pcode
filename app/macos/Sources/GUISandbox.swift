@@ -78,7 +78,7 @@ final class GUISandbox: ObservableObject {
     }
 
     /// Only an explicit "off" from the old toggle carries over: having it on still meant asking.
-    private static func savedAccess(_ defaults: UserDefaults) -> Access {
+    static func savedAccess(_ defaults: UserDefaults) -> Access {
         if let saved = defaults.string(forKey: accessKey).flatMap(Access.init) { return saved }
         return defaults.object(forKey: legacyEnabledKey) as? Bool == false ? .off : .ask
     }

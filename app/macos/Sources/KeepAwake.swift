@@ -165,6 +165,15 @@ final class KeepAwake: ObservableObject {
     static let modeDefaultsKey = "PCodeKeepAwakeMode"
     static let onlyOnACPowerDefaultsKey = "PCodeKeepAwakeOnlyOnACPower"
 
+    static func savedMode(_ defaults: UserDefaults) -> Mode {
+        defaults.string(forKey: modeDefaultsKey).flatMap(Mode.init) ?? .whileWorking
+    }
+
+    /// A mode chosen while this was off by default keeps working on battery.
+    static func savedOnlyOnACPower(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: onlyOnACPowerDefaultsKey) as? Bool ?? (defaults.object(forKey: modeDefaultsKey) == nil)
+    }
+
     @Published var mode: Mode {
         didSet {
             guard mode != oldValue else { return }
@@ -254,10 +263,8 @@ final class KeepAwake: ObservableObject {
         self.backend = backend
         self.powerMonitor = powerMonitor ?? IOKitPowerSourceMonitor()
         self.isOnACPowerReader = isOnACPowerReader
-        self.mode = defaults.string(forKey: Self.modeDefaultsKey).flatMap(Mode.init) ?? .whileWorking
-        // A mode chosen while this was off by default keeps working on battery.
-        self.onlyOnACPower = defaults.object(forKey: Self.onlyOnACPowerDefaultsKey) as? Bool
-            ?? (defaults.object(forKey: Self.modeDefaultsKey) == nil)
+        self.mode = Self.savedMode(defaults)
+        self.onlyOnACPower = Self.savedOnlyOnACPower(defaults)
         self.isOnACPower = isOnACPowerReader()
     }
 

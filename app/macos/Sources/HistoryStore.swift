@@ -545,8 +545,10 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    static var savedDoneAfterDays: Int {
-        SessionDone.quietDays(UserDefaults.standard.integer(forKey: doneAfterDaysKey))
+    static var savedDoneAfterDays: Int { savedDoneAfterDays(in: .standard) }
+
+    static func savedDoneAfterDays(in defaults: UserDefaults) -> Int {
+        SessionDone.quietDays(defaults.integer(forKey: doneAfterDaysKey))
     }
 
     /// Settings' choice: `open` is the running app's store, nil before it has one.
