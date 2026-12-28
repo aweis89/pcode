@@ -62,7 +62,7 @@ When the agent ends on a short last word ("already covered above") after a fulle
 
 Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill in the title bar (an eye icon in narrow windows; above the composer in Peek) or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
 
-When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌃⌘[` and `⌃⌘]` to cycle through Main and the workers.
+When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers.
 
 ## Expandable tool calls, diffs, and hover peek
 
@@ -128,6 +128,14 @@ The agent picks the view that suits the change, or else Pcode picks from the sha
 
 Click a comparison for the large view, where both pictures zoom and scroll together. There, `←` and `→` flip between them in one frame, which makes a small shift easy to spot.
 
+When what changed is how something moves, ask for videos instead. Two clips play side by side as one, over and over, with a single set of controls:
+
+- Drag the position and both follow, so you always compare the same moment. If one clip is shorter, it waits on its last frame.
+- Click the gauge to slow both down to a quarter or a tenth of the speed.
+- Click the picture to pause, then use `←` and `→` to step through the frames.
+
+They play without sound. The last button in the controls opens the large view. Right-click and choose **Add** to send both clips, with the moment you paused at, along with your next message.
+
 ### Charts
 
 Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
@@ -173,6 +181,12 @@ A message that is still waiting has the same pencil. Editing takes it out of the
 Move the pointer to the right edge, just beside the scrollbar, for marks showing where things are: your prompts in gray, pictures and charts in the accent color, failures in red. Point at one to see what it is, and click to go there.
 
 `⌘[` goes back to where you were reading after a jump, whether you used a mark, Find, **Latest ↓** or a link, and `⌘]` goes forward again.
+
+### Links to other sessions
+
+When an answer mentions another session, its title is a link: click it to open that session. If a window already shows it, that window comes forward. Ask something like "which session fixed the login bug?" to get one.
+
+The address is `pcode://session/<session id>`, so you can also put one in your notes or run `open pcode://session/<session id>`. The first 8 or more characters of the ID are enough when no other session starts with them.
 
 ## Conversation tree (`⌥⌘T`)
 

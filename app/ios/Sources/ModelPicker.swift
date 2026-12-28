@@ -28,12 +28,9 @@ enum ModelName {
         }
     }
 
-    /// `opus-5-6` for `claude:claude-opus-5-6`.
+    /// `Opus 5.6` for `claude:claude-opus-5-6`.
     static func short(_ model: String) -> String {
-        if model.isEmpty { return "Default model" }
-        if model == "auto" { return "Auto" }
-        let name = model.split(separator: ":", maxSplits: 1).last.map(String.init) ?? model
-        return name.hasPrefix("claude-") ? String(name.dropFirst("claude-".count)) : name
+        model.isEmpty ? "Default model" : ModelShorthand.name(model)
     }
 
     static func effort(_ effort: String) -> String {
@@ -124,6 +121,7 @@ private struct ModelPicker: View {
         var groups: [String: [Model]] = [:]
         for model in gateway.models where search.isEmpty
             || model.id.localizedCaseInsensitiveContains(search)
+            || ModelName.short(model.id).localizedCaseInsensitiveContains(search)
             || ModelName.providerTitle(ModelName.provider(model.id))
                 .localizedCaseInsensitiveContains(search) {
             let provider = ModelName.provider(model.id)

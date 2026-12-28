@@ -13,8 +13,9 @@ from urllib.parse import unquote, urlsplit
 
 # Markdown [label](url) first so the label survives; then bare URLs. Trailing
 # punctuation that prose attaches to a URL is not part of it.
-MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\(((?:https?|file)://[^\s)\\]+)\)", re.IGNORECASE)
-BARE_URL = re.compile(r"(?:https?|file)://[^\s<>\"'`\]\\]+", re.IGNORECASE)
+_SCHEME = r"(?:(?:https?|file)://|pcode://session/)"
+MARKDOWN_LINK = re.compile(rf"\[([^\]\n]+)\]\(({_SCHEME}[^\s)\\]+)\)", re.IGNORECASE)
+BARE_URL = re.compile(rf"{_SCHEME}[^\s<>\"'`\]\\]+", re.IGNORECASE)
 _TRAILING = ".,;:!?'\""
 _LINE_FRAGMENT = re.compile(
     r"^(?:L(\d+)(?:(?:C\d+)?(?:-(?:L?\d+(?:C\d+)?))?|:\d+)?|line=(\d+)|(\d+))$",

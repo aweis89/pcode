@@ -129,4 +129,13 @@ struct KeyboardShortcutsTests {
         #expect(Direction.shortcut("[", modifiers: .command, shortcuts: store) == nil)
         #expect(Direction.shortcut("h", modifiers: [.command, .control], shortcuts: store) == .back)
     }
+
+    /// ⌃⌘[ and ⌃⌘] move between panes; a second binding for agents was invisible to this check.
+    @Test func agentsAndPanesDoNotShareKeys() {
+        let store = ShortcutStore(defaults: freshDefaults())
+        for action in [ShortcutAction.previousAgent, .nextAgent, .focusLeftSpace, .focusRightSpace] {
+            #expect(store.conflicts(for: action).isEmpty, "\(action)")
+        }
+        #expect(PanelSwitcher.shortcut(.gui) == .inspectorApps)
+    }
 }

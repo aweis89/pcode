@@ -109,6 +109,7 @@ private struct SessionRow: View {
     let session: Session
     let group: SessionGroup
     let isLive: Bool
+    private var model: String { ModelShorthand.name(session.model) }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -116,11 +117,13 @@ private struct SessionRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.title).lineLimit(2)
                 HStack(spacing: 4) {
+                    // Only the project gives way when the line is full.
                     Text(session.project)
-                    Text("·")
-                    Text(session.shortModel)
-                    Spacer()
+                    if !model.isEmpty { Text("· \(model)").layoutPriority(1) }
+                    Spacer(minLength: 8)
                     Text(session.updatedAt, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                        .monospacedDigit()
+                        .layoutPriority(1)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)

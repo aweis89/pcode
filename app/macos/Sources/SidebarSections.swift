@@ -37,9 +37,8 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
     @ObservedObject var paneTitles: PaneTitleSignal
     let sections: [SidebarRowList.FlatSection]
     let now: Date
-    /// Off for a lone row of a folded tray.
+    /// Off for the one row of folded Read.
     var pagesHistory = true
-    let readMove: SidebarReadMove
     @ViewBuilder var rowMenu: (SidebarRow) -> RowMenu
 
     @Namespace private var sessionMoves
@@ -85,6 +84,16 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
         return fold(next.kind) != nil || (next.kind == .todo && canMarkAllDone)
     }
 
+    private var readMove: SidebarReadMove { list.readMove }
+
+    private func rowTransition(_ key: String, in kind: SidebarFlatSectionKind) -> AnyTransition {
+        switch kind {
+        case .unread: AnyTransition(SidebarReadMoveTransition(move: readMove, key: key))
+        case .read where !pagesHistory: AnyTransition(SidebarReadArrivalTransition(move: readMove, key: key))
+        default: .identity
+        }
+    }
+
     private func rowKeys(in kind: SidebarFlatSectionKind) -> Set<String> {
         Set(sections.first { $0.kind == kind }?.entries.map { $0.row.key } ?? [])
     }
@@ -124,8 +133,7 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                 )
                 .equatable()
                 .matchedGeometryEffect(id: entry.row.key, in: sessionMoves, properties: .position)
-                .transition(kind == .unread
-                    ? AnyTransition(SidebarReadMoveTransition(move: readMove, key: entry.row.key)) : .identity)
+                .transition(rowTransition(entry.row.key, in: kind))
             }
         }
     }
@@ -136,7 +144,9 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
         let families = ForkFamilies(workspace.rowFacts)
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
-        let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo)]
+        let movingQueues = [
+            rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo), pagesHistory ? [] : rowKeys(in: .read),
+        ]
         let titleDetails = SidebarTitleDetail.details(
             sections.flatMap { $0.entries }, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
         let canMarkAllDone = sections.first { $0.kind == .todo }?.entries.contains { list.marksDoneWithAll($0.row) } == true

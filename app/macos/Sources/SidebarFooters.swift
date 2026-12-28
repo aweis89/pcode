@@ -257,6 +257,9 @@ struct SidebarSectionEdge<Icon: View, Controls: View>: View {
                         Rectangle()
                             .fill(Color(nsColor: .separatorColor))
                             .frame(height: 1)
+                        Text(count, format: .number).monospacedDigit()
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.secondary.opacity(hovering ? 1 : 0.7))
                     }
                 }
                 .font(.system(size: 12, weight: .medium))
@@ -376,7 +379,7 @@ final class SidebarHeightCache {
 /// The section pinned below the list so its sessions stay out of the way: Done in To Do, Read
 /// in Status.
 /// Opened, it takes up to half the sidebar by default and its top edge can be dragged to resize.
-struct TrayFooter<Content: View, Selection: View>: View {
+struct TrayFooter<Content: View, FoldedRow: View>: View {
     private var headerHeight: CGFloat { 31 }
 
     let kind: SidebarFlatSectionKind
@@ -392,8 +395,8 @@ struct TrayFooter<Content: View, Selection: View>: View {
     let containerHeight: CGFloat
     let onResizeStateChange: (Bool) -> Void
     @ViewBuilder var content: () -> Content
-    /// The open session's row, left in view while the tray is folded.
-    @ViewBuilder var selection: () -> Selection
+    /// The row left in view while the tray is folded, if any.
+    @ViewBuilder var foldedRow: () -> FoldedRow
     @State private var resizeHovered = false
     @State private var dragStartHeight: CGFloat?
     @State private var renderedHeight: CGFloat = 0
@@ -504,7 +507,7 @@ struct TrayFooter<Content: View, Selection: View>: View {
                 }
             }
             if collapsed {
-                selection()
+                foldedRow()
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {

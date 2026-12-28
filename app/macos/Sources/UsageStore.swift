@@ -10,6 +10,7 @@ final class ImplementationRouting: ObservableObject {
     /// `src/pcode/models.py`), so a new Opus needs no change here.
     nonisolated static let latestOpus = "claude:claude-opus-latest"
     nonisolated static let preferredWorkers = ["antigravity:gemini-4-neon", latestOpus]
+    nonisolated static let defaultReserve = 20
     /// Schema version written to `implementation-routing.json`.
     nonisolated static let schemaVersion = 2
     /// Maximum age of a quota sync before Auto routing treats it as stale.
@@ -33,14 +34,14 @@ final class ImplementationRouting: ObservableObject {
         var version = ImplementationRouting.schemaVersion
         var mode = "off"
         var models = ImplementationRouting.preferredWorkers
-        var reserve = 20
+        var reserve = ImplementationRouting.defaultReserve
         var profiles: [String: Decision] = [:]
 
         init(
             version: Int = ImplementationRouting.schemaVersion,
             mode: String = "off",
             models: [String] = ImplementationRouting.preferredWorkers,
-            reserve: Int = 20,
+            reserve: Int = ImplementationRouting.defaultReserve,
             profiles: [String: Decision] = [:]
         ) {
             self.version = version

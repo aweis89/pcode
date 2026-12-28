@@ -17,8 +17,6 @@ struct Session: Decodable, Identifiable, Hashable {
     var mark: String?
 
     func isNamed(_ name: String) -> Bool { id == name || host == name }
-    /// The model without its provider: `claude:claude-opus` is `claude-opus`.
-    var shortModel: String { model.split(separator: ":").last.map(String.init) ?? model }
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
 }
 

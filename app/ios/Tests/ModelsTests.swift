@@ -250,8 +250,8 @@ struct ModelsTests {
     }
 
     @Test func modelNamesAreShortened() {
-        #expect(ModelName.short("claude:claude-opus-5-6") == "opus-5-6")
-        #expect(ModelName.short("grok:claude-haiku-5-5") == "haiku-5-5")
+        #expect(ModelName.short("claude:claude-opus-5-6") == "Opus 5.6")
+        #expect(ModelName.short("grok:claude-haiku-5-5") == "Haiku 5.5")
         #expect(ModelName.short("team:pair") == "pair")
         #expect(ModelName.provider("openai-codex:gpt-6-luna") == "openai-codex")
         #expect(ModelName.provider("auto") == "")

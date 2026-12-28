@@ -42,6 +42,7 @@
 		AC1050000000000000000009 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 		AC10500000000000000000B3 /* UITests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = UITests; sourceTree = "<group>"; };
 		AC10500000000000000000C1 /* Shared Figures */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Figures"; path = ../shared/Figures; sourceTree = "<group>"; };
+		AC10500000000000000000C6 /* Shared Names */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Names"; path = ../shared/Names; sourceTree = "<group>"; };
 		AC10500000000000000000C5 /* Shared Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Tests"; path = ../shared/Tests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
@@ -51,6 +52,7 @@
 			children = (
 				AC1050000000000000000008 /* Sources */,
 				AC10500000000000000000C1 /* Shared Figures */,
+				AC10500000000000000000C6 /* Shared Names */,
 				AC1050000000000000000009 /* Tests */,
 				AC10500000000000000000C5 /* Shared Tests */,
 				AC10500000000000000000B3 /* UITests */,
@@ -88,6 +90,7 @@
 			fileSystemSynchronizedGroups = (
 				AC1050000000000000000008 /* Sources */,
 				AC10500000000000000000C1 /* Shared Figures */,
+				AC10500000000000000000C6 /* Shared Names */,
 			);
 			name = PcodeMobile;
 			productName = PcodeMobile;

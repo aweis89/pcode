@@ -5,6 +5,7 @@ import SwiftUI
 struct QuickKeysSettings: View {
     @ObservedObject private var store = QuickKeysStore.shared
     @ObservedObject private var shortcuts = ShortcutStore.shared
+    @ObservedObject private var extensions = ExtensionStore.shared
 
     private var triggerDetail: String {
         let chord = ShortcutAction.quickKeys.hint
@@ -33,13 +34,15 @@ struct QuickKeysSettings: View {
             }
             .settingsAnchor(SettingsSearch.Anchor.quickKeys("delay"))
             Toggle(isOn: $store.showsHints) {
-                SettingLabel("Show key hints", detail: "The title bar button and the line of keys under the Board.")
+                SettingLabel("Show key hints", detail: extensions.isAdded(.board)
+                    ? "The title bar button and the line of keys under the Board." : "The title bar button.")
             }
             .settingsAnchor(SettingsSearch.Anchor.quickKeys("hints"))
             DisclosureGroup("Change keys") {
-                ForEach(QuickScope.all, id: \.self) { scope in
+                // Terminal's keys also work in the shell drawer, which is always there.
+                ForEach(QuickScope.all.filter { $0 != .surface(.board) || extensions.isAdded(.board) }, id: \.self) { scope in
                     Text(scope.title).font(.headline).padding(.top, 6)
-                    ForEach(QuickKeyMap.defaults.filter { $0.scope == scope }) { binding in
+                    ForEach(QuickKeyMap.defaults.filter { $0.scope == scope && $0.command.isOffered }) { binding in
                         QuickKeyRow(binding: binding, store: store)
                     }
                 }

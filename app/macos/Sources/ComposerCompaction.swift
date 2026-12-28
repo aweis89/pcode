@@ -4,6 +4,13 @@ enum ModelPlacement: String {
     case aboveEditor, titleBar
     static let key = "PCodeModelPlacement"
 
+    var label: String {
+        switch self {
+        case .aboveEditor: "With editor"
+        case .titleBar: "Title bar"
+        }
+    }
+
     func showsAboveEditor(hasTitleControls: Bool) -> Bool {
         self == .aboveEditor || !hasTitleControls
     }

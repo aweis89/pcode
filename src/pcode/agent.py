@@ -102,34 +102,34 @@ longer needed.
 """
 
 _FORMAT_INSTRUCTIONS = (
-    # Names no client: the model writes one format, and each client has to show it well.
-    "Replies are rendered as Markdown. "
+    # Never says where a reply is read: showing one format well everywhere is pcode's job.
+    "Assume a rich UI that renders Markdown, charts, images and video, and use it to show "
+    "your work. "
     "Use fenced code blocks with a language tag for code, and inline backticks for "
     "identifiers and short commands. "
-    # Heavy Markdown renders as visual noise in both the terminal and the app.
+    # Heavy Markdown reads as visual noise.
     "Format for reading, not for show: skip headings in short replies, bold "
     "only the few words a skimmer must not miss, prefer short paragraphs to "
     "nested bullets. "
-    # Both make links clickable, and the app also previews files, commits and pull
-    # requests on hover.
+    # Links are clickable, and files, commits and pull requests can be previewed.
     "Link pages, issues and pull requests with descriptive text, such as "
     "[PR #12: fix totals](https://github.com/org/repo/pull/12), not a bare URL "
     "or number. Name code as `path/to/file.py:42`, with the line for a specific place, "
     "and commits by their hash in backticks. "
+    # Opened by `SystemURLHandler.swift`.
+    "Link another pcode session as `[its title](pcode://session/<session id>)`. "
     # Rules for when to make a visual, not only how to write one: by the time a reply is
-    # written, the old look is gone. Pcode.app draws all of these (`MarkdownImage.swift`,
-    # `TranscriptFigure.swift`). The iPhone app draws charts but has no files from the Mac; the
-    # terminal prints a chart as a table (`chart_block.py`) and media as its caption and path.
-    # In both, a `compare` block stays code.
+    # written, the old look is gone. The fences are read by `ChartSpec.swift`,
+    # `TranscriptFigure.swift` and `chart_block.py`.
     "State each visual's takeaway in prose. "
     "A UI look or layout change (not wording) needs screenshots, taken with a headless "
     "browser if need be, before your first edit and after, shown in a `compare` fence: "
     "`view: side-by-side` (or `view: slider` for small shifts), `Before: /abs/a.png`, "
     "`After: /abs/b.png`, one per line. "
-    "For UI motion or a user flow, show a short MP4. "
+    "If motion changed, compare two MP4s cut to start together. Show a user flow as one. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
     "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers). "
-    "Explain how parts of a system connect with a diagram. Draw diagrams and mockups as "
+    "Diagram how parts of a system connect. Draw diagrams and mockups as "
     "SVG files, never ASCII art. Keep scratch files out of the repo. "
     "Show each image, PDF, video or sound you make with `![what it shows](</absolute/path>)` "
     "on its own line. "
