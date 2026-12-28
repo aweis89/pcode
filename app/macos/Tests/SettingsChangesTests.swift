@@ -23,10 +23,10 @@ struct SettingsChangesTests {
         }
 
         @MainActor func changes(
-            profiles: [Profile] = [.defaultProfile], quotaSpill: Bool = false
+            profiles: [Profile] = [.defaultProfile], spill: SettingsChanges.QuotaSpill = .init()
         ) -> [SettingsChange] {
             SettingsChanges.current(.init(
-                defaults: defaults, environment: environment, profiles: profiles, quotaSpill: quotaSpill))
+                defaults: defaults, environment: environment, profiles: profiles, spill: spill))
         }
     }
 
@@ -55,7 +55,7 @@ struct SettingsChangesTests {
         var work = Profile(name: "Work")
         work.memorySaving = .auto
 
-        let changes = scratch.changes(profiles: [.defaultProfile, work], quotaSpill: true)
+        let changes = scratch.changes(profiles: [.defaultProfile, work], spill: .init(enabled: true, reserve: 50))
         #expect(diff(changes) == [
             "general.sandbox#Sandbox new sessions": "Off → On",
             "appearance.size#Text size": "16 pt → 18 pt",
@@ -69,6 +69,7 @@ struct SettingsChangesTests {
             "shortcuts.openInEditor#Open in external editor": "⌘O → None",
             "agents.concurrency#Max concurrent workers": "10 → Unlimited",
             "agents.advanced.spill#Quota Spill": "Off → On",
+            "agents.advanced.spill#Quota Spill reserve": "20% → 50%",
             "memory.saving#When agents save": "Always ask → Work: Save without asking",
             "notifications.sounds#Play sounds": "On → Off",
         ])
@@ -100,6 +101,21 @@ struct SettingsChangesTests {
         let changes = scratch.changes()
         #expect(changes.map(\.title) == ["Blur and rise", "Also on diffs, code and tool output", "Effect tuning"])
         #expect(Set(changes.map(\.id)).count == 3)
+        #expect(SettingsChanges.matching("tuning", in: changes).map(\.title) == ["Blur and rise", "Effect tuning"])
+
+        Preferences.set("paced_scrollback", value: "off", environment: scratch.environment)
+        #expect(!scratch.changes().map(\.title).contains("Effect tuning"))
+    }
+
+    /// Only what its pane shows: effort a chain ignores isn't listed, a dark canvas behind System is.
+    @Test func hiddenPartsOfASettingFollowItsPane() throws {
+        let scratch = try Scratch()
+        let agents = scratch.folder.appendingPathComponent(AgentSettings.filename)
+        try Data(#"{"model": "chain:fast", "worker_effort": "high"}"#.utf8).write(to: agents)
+        #expect(scratch.changes().map(\.value) == ["chain:fast"])
+        try FileManager.default.removeItem(at: agents)
+        Typography(defaults: scratch.defaults, codeFamilyAvailable: true).darkCanvas = .softDark
+        #expect(scratch.changes().map(\.value) == ["System (Soft Dark)"])
     }
 
     @Test func searchNarrowsTheChanges() throws {

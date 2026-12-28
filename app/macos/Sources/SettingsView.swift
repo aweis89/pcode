@@ -305,7 +305,10 @@ struct SettingsView: View {
                             changeSelection = id
                             openChange(id)
                         }))
-                    .onReceive(SettingsChanges.updates) { reloadChanges() }
+                    .onReceive(SettingsChanges.updates) {
+                        // The window lives on after it closes; coming back to it is an update too.
+                        if SettingsController.shared.window?.isVisible == true { reloadChanges() }
+                    }
             } else if PickMatch.terms(searchQuery).isEmpty {
                 paneList
             } else {
@@ -315,11 +318,11 @@ struct SettingsView: View {
         .onChange(of: searchQuery) { _, query in
             searchResults = SettingsSearch.results(for: query, in: SettingsSearch.entries)
             searchSelection = searchResults.first?.id
-            if showsChanges { changeSelection = PickMatch.terms(query).isEmpty ? nil : visibleChanges.first?.id }
+            selectFirstMatch()
         }
         .onChange(of: showsChanges) { _, shown in
-            changeSelection = nil
             if shown { reloadChanges() }
+            selectFirstMatch()
         }
     }
 
@@ -378,6 +381,11 @@ struct SettingsView: View {
 
     private func openSelection() {
         if showsChanges { openChange(changeSelection) } else { openSearchResult(searchSelection) }
+    }
+
+    /// A search highlights its first hit, for Return; the whole list starts with none.
+    private func selectFirstMatch() {
+        changeSelection = showsChanges && !PickMatch.terms(searchQuery).isEmpty ? visibleChanges.first?.id : nil
     }
 
     private func reloadChanges() {

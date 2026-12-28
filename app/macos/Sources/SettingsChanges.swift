@@ -24,10 +24,31 @@ struct SettingsChange: Equatable, Identifiable {
 enum SettingsChanges {
     @MainActor
     struct Saved {
-        var defaults: UserDefaults = .standard
-        var environment: [String: String] = ProcessInfo.processInfo.environment
-        var profiles: [Profile] = ProfileStore.shared.profiles
-        var quotaSpill: Bool = ImplementationRouting.shared.spillEnabled
+        let defaults: UserDefaults
+        let environment: [String: String]
+        /// `preferences.json`, read once.
+        let preferences: [String: Any]
+        let profiles: [Profile]
+        let spill: QuotaSpill
+
+        init(
+            defaults: UserDefaults = .standard,
+            environment: [String: String] = ProcessInfo.processInfo.environment,
+            profiles: [Profile]? = nil,
+            spill: QuotaSpill? = nil
+        ) {
+            self.defaults = defaults
+            self.environment = environment
+            preferences = Preferences.load(environment: environment)
+            self.profiles = profiles ?? ProfileStore.shared.profiles
+            self.spill = spill ?? QuotaSpill(ImplementationRouting.shared)
+        }
+    }
+
+    struct QuotaSpill {
+        var enabled = false
+        var models = ImplementationRouting.preferredWorkers
+        var reserve = ImplementationRouting.defaultReserve
     }
 
     /// Never written to, so every store reads its defaults from it.
@@ -65,7 +86,11 @@ enum SettingsChanges {
     static func matching(_ query: String, in changes: [SettingsChange]) -> [SettingsChange] {
         let terms = PickMatch.terms(query)
         guard !terms.isEmpty else { return changes }
-        return changes.filter { SettingsSearch.score($0.entry, terms: terms) != nil }
+        return changes.filter { change in
+            SettingsSearch.score(change.entry, terms: terms) != nil
+                || CommandPalette.score(
+                    SettingsSearch.searchTerms(terms), title: change.title, details: [], fuzzy: false) != nil
+        }
     }
 
     /// Fires after a setting may have changed, here or in the terminal.
@@ -73,7 +98,7 @@ enum SettingsChanges {
         let center = NotificationCenter.default
         let posted = [
             UserDefaults.didChangeNotification, Preferences.didChange, AgentSettings.didChange,
-            NSApplication.didBecomeActiveNotification,
+            NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
         ].map { center.publisher(for: $0).map { _ in () }.eraseToAnyPublisher() }
         return Publishers.MergeMany(posted + [
             ProfileStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
@@ -101,7 +126,7 @@ enum SettingsChanges {
     private static func addGeneral(_ list: inout Builder, _ saved: Saved) {
         let defaults = saved.defaults
         list.add(
-            "general.sandbox", SandboxState.fromPreferences(Preferences.load(environment: saved.environment)).defaultEnabled,
+            "general.sandbox", SandboxState.fromPreferences(saved.preferences).defaultEnabled,
             default: SandboxState.fromPreferences([:]).defaultEnabled)
         list.add("general.menuBar", StatusMenu.isEnabled(in: defaults), default: StatusMenu.isEnabled(in: untouched))
         list.add(
@@ -130,7 +155,12 @@ enum SettingsChanges {
         let base = Typography(defaults: untouched, codeFamilyAvailable: true)
         // Nil leaves the appearance to the user's Ghostty config, which Use Ghostty themes already says.
         if let mode = now.canvasMode, let standard = base.canvasMode {
-            list.add("appearance.windowAppearance", mode.label, default: standard.label)
+            // System hides which dark canvas it uses for its dark side.
+            let dark = Typography.CanvasMode(now.darkCanvas)
+            let hidden = mode == .system && now.darkCanvas != base.darkCanvas && !now.usesGhosttyThemes
+            list.add(
+                "appearance.windowAppearance", hidden ? "\(mode.label) (\(dark.label))" : mode.label,
+                default: standard.label)
         }
         list.add("appearance.palette", now.palette.name, default: base.palette.name)
         list.add("appearance.matchesModel", now.matchesModel, default: base.matchesModel)
@@ -165,21 +195,28 @@ enum SettingsChanges {
                 SettingsSearch.Anchor.autoExpand(category), now.autoExpand.contains(category),
                 default: base.autoExpand.contains(category))
         }
+        let pace = StreamingPaceMode.loadDefaultFromPreferences(saved.preferences)
         list.add(
-            "transcript.pace",
-            StreamingPaceMode.loadDefaultFromPreferences(Preferences.load(environment: saved.environment)).rawValue.capitalized,
+            "transcript.pace", pace.rawValue.capitalized,
             default: StreamingPaceMode.loadDefaultFromPreferences([:]).rawValue.capitalized)
         list.add("transcript.blurRise", now.revealBlurRise, default: base.revealBlurRise)
         list.add("transcript.accentTint", now.revealEdgeTint, default: base.revealEdgeTint)
         list.add("transcript.effectOnBlocks", now.revealEffectOnBlocks, default: base.revealEffectOnBlocks)
-        // The sliders sit just under these rows, and only show while an effect is on.
-        if now.revealParams != base.revealParams, now.revealBlurRise || now.revealEdgeTint {
+        // The sliders sit just under these rows, and each only shows while its effect is on.
+        var tuning = base.revealParams
+        if pace != .off, now.revealBlurRise || now.revealEdgeTint { tuning.featherWidth = now.revealParams.featherWidth }
+        if pace != .off, now.revealBlurRise {
+            tuning.blurRadius = now.revealParams.blurRadius
+            tuning.rise = now.revealParams.rise
+        }
+        if pace != .off, now.revealEdgeTint { tuning.tintStrength = now.revealParams.tintStrength }
+        if tuning != base.revealParams {
             list.add("transcript.effectOnBlocks", "Custom", default: "Standard", title: "Effect tuning")
         }
     }
 
     private static func addEditor(_ list: inout Builder, _ saved: Saved) {
-        let now = ViSettings(preferences: Preferences.load(environment: saved.environment))
+        let now = ViSettings(preferences: saved.preferences)
         let base = ViSettings()
         func keys(_ settings: ViSettings) -> String { settings.enabled ? "Vi" : "Emacs" }
         func leader(_ settings: ViSettings) -> String {
@@ -248,7 +285,8 @@ enum SettingsChanges {
         let base = AgentSettings()
         func workers(_ settings: AgentSettings) -> String {
             let model = settings.model.fixedSpec ?? "Same as lead"
-            return settings.workerEffort == "default" ? model : "\(model), \(effort(settings.workerEffort)) effort"
+            let takesEffort = settings.model.fixedSpec.map(AgentSettings.takesWorkerEffort) ?? true
+            return settings.workerEffort == "default" || !takesEffort ? model : "\(model), \(effort(settings.workerEffort)) effort"
         }
         func concurrency(_ settings: AgentSettings) -> String {
             settings.maxConcurrent == 0 ? "Unlimited" : "\(settings.maxConcurrent)"
@@ -262,7 +300,13 @@ enum SettingsChanges {
         list.add(
             "agents.tokens", AgentSettings.displayTokenBudget(now.tokenBudget),
             default: AgentSettings.displayTokenBudget(base.tokenBudget))
-        list.add("agents.advanced.spill", saved.quotaSpill, default: false)
+        let spill = QuotaSpill()
+        list.add("agents.advanced.spill", saved.spill.enabled, default: spill.enabled)
+        list.add(
+            "agents.advanced.spill", saved.spill.models.isEmpty ? "None" : saved.spill.models.joined(separator: ", "),
+            default: spill.models.joined(separator: ", "), title: "Quota Spill workers")
+        list.add(
+            "agents.advanced.spill", "\(saved.spill.reserve)%", default: "\(spill.reserve)%", title: "Quota Spill reserve")
         list.add("agents.advanced.allowed", allowed(now), default: allowed(base))
         list.add(
             "agents.guiSandbox.access", GUISandbox.savedAccess(saved.defaults).label,
@@ -272,7 +316,7 @@ enum SettingsChanges {
 
     /// Memory, Browser, Extensions and Language Servers.
     private static func addSurroundings(_ list: inout Builder, _ saved: Saved) {
-        let preferences = Preferences.load(environment: saved.environment)
+        let preferences = saved.preferences
         let memory = saved.profiles.compactMap { profile -> String? in
             let parts = [
                 profile.memorySaving == .standard ? nil : profile.memorySaving.label,
@@ -336,6 +380,16 @@ enum SettingsChanges {
     }
 
     private static func effort(_ level: String) -> String { level == "xhigh" ? "XHigh" : level.capitalized }
+}
+
+extension SettingsChanges.QuotaSpill {
+    @MainActor
+    init(_ routing: ImplementationRouting) {
+        enabled = routing.spillEnabled
+        reserve = routing.reserve
+        // An unreadable file empties the pool; the user didn't.
+        if routing.saveError == nil { models = routing.models }
+    }
 }
 
 // MARK: - Sidebar
