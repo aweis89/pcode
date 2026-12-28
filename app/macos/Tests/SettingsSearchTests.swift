@@ -80,6 +80,8 @@ struct SettingsSearchTests {
         let rows = [Search.Entry(.transcript, "partial", "Call folds"),
                     Search.Entry(.transcript, "whole", "Call fold")]
         #expect(Search.results(for: "fold", in: rows).first?.id == "whole")
+        let servers = [Search.Entry.forPane(.browser), try entry("profiles.mcp")]
+        #expect(Search.results(for: "ser", in: servers).first?.id == "profiles.mcp")
     }
 
     @Test func searchTitlesGrowToTwoLinesAtSidebarWidth() {

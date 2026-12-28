@@ -95,7 +95,9 @@ enum SettingsSearch {
         else { return nil }
         // The palette ties all word prefixes. Prefer whole words and the start of the title:
         // “fold” and “fol” should find “Fold finished work” before “… a call folds in”.
-        guard score == 0, !terms.isEmpty else { return score }
+        // Reserve 1 for later prefixes, ahead of mid-word substrings and metadata.
+        guard score == 0 else { return score + 1 }
+        guard !terms.isEmpty else { return 0 }
         let title = PickMatch.casefold(entry.title)
         let words = title.split { !$0.isLetter && !$0.isNumber }
         return terms.allSatisfy { title.hasPrefix($0) || words.contains(Substring($0)) } ? 0 : 1
