@@ -18,7 +18,7 @@ from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 
 DESCRIPTION = (
     "Launch and drive macOS dev apps on a private virtual display "
-    "(screenshots, video, accessibility tree, clicks, typing)."
+    "(screenshots, clicks, typing, video)."
 )
 
 INSTRUCTIONS = """\
