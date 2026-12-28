@@ -708,13 +708,20 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         configure(attributedText: attributedText, width: width)
     }
 
-    private func fill(_ range: NSRange, color: NSColor, in context: CGContext, dirtyRect: NSRect) {
+    private func fill(
+        _ range: NSRange, color: NSColor, type: NSTextLayoutManager.SegmentType = .selection,
+        in context: CGContext, dirtyRect: NSRect
+    ) {
         guard let textRange = textRange(fromUTF16: range) else { return }
-        context.setFillColor(color.cgColor)
-        textLayoutManager.enumerateTextSegments(in: textRange, type: .selection, options: []) { _, segment, _, _ in
-            if segment.intersects(dirtyRect) { context.fill(segment) }
+        // One shape: standard segments can repeat a line, which would show in a see-through colour.
+        let shape = CGMutablePath()
+        textLayoutManager.enumerateTextSegments(in: textRange, type: type, options: []) { _, segment, _, _ in
+            if segment.intersects(dirtyRect) { shape.addRect(segment) }
             return true
         }
+        context.setFillColor(color.cgColor)
+        context.addPath(shape)
+        context.fillPath()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -731,7 +738,7 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
             }
         }
         if let hoveredQuestion {
-            fill(hoveredQuestion, color: highlightColor, in: context, dirtyRect: dirtyRect)
+            fill(hoveredQuestion, color: highlightColor, type: .standard, in: context, dirtyRect: dirtyRect)
         }
         if let range = selectedRange, range.length > 0 {
             fill(range, color: .selectedTextBackgroundColor, in: context, dirtyRect: dirtyRect)

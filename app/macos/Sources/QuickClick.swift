@@ -224,11 +224,10 @@ extension TranscriptDocumentView {
     private func questionTargets(at index: Int, in view: CGRect) -> [QuickClickTarget] {
         answerQuestions(at: index).compactMap { question in
             guard let line = characterRects(forItemAt: index, localRange: question.range).first,
-                  view.contains(CGPoint(x: line.midX, y: line.midY)),
-                  let text = question.textView.textContentStorage.attributedString else { return nil }
+                  view.contains(CGPoint(x: line.midX, y: line.midY)) else { return nil }
             return QuickClickTarget(
                 key: "\(question.itemID)?\(question.range.location)", frame: convert(line, to: nil),
-                title: text.attributedSubstring(from: question.range).string) { [weak self] in self?.ask(about: question) }
+                title: question.text) { [weak self] in self?.ask(about: question) }
         }
     }
 

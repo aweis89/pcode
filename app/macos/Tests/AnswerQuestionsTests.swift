@@ -22,6 +22,7 @@ struct AnswerQuestionsTests {
         ("It asked \"are you sure?\"", ["It asked “are you sure?”"]),
         ("Is it in https://example.com/a?b=c or not?", ["Is it in https://example.com/a?b=c or not?"]),
         ("完成了。要合并吗？", ["要合并吗？"]),
+        ("Ship it?👍 Then we go.", ["Ship it?"]),
         ("???", []),
         ("Use this:\n\n- item\n\n      is this code?\n", []),
         ("No questions here.", []),
@@ -100,6 +101,27 @@ struct AnswerQuestionsTests {
         // Nowhere to put a quote.
         fixture.doc.onAskAbout = nil
         #expect(fixture.doc.answerQuestions(at: 1).isEmpty)
+    }
+
+    @Test func aQuestionThatChangedOrLostTheKeyboardIsNotQuoted() async throws {
+        let fixture = Fixture()
+        let index = try #require(fixture.doc.indexOfItem(id: "a"))
+        let question = try #require(fixture.doc.answerQuestions(at: index).first)
+        try fixture.click(10)
+        fixture.doc.upsertItem(TranscriptItem(id: "a", payload: .prose(
+            markdown: "All fixed now. Should I merge it?", referenceDefinitions: "", copyMarkdown: nil)))
+        fixture.scroll.layoutSubtreeIfNeeded()
+        #expect(fixture.text?.questionRanges == [NSRange(location: 15, length: 18)])
+        await fixture.settle()
+        fixture.doc.ask(about: question)
+        #expect(fixture.quotes.isEmpty)
+
+        try fixture.click(20)
+        let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 80, height: 20))
+        fixture.scroll.addSubview(field)
+        fixture.window.makeFirstResponder(field)
+        await fixture.settle()
+        #expect(fixture.quotes.isEmpty)
     }
 
     @Test func pointingAtAQuestionMarksIt() throws {

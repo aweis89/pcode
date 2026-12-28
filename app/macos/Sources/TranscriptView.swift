@@ -873,9 +873,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             if let index = indexOfItem(id: item.id) {
                 for question in answerQuestions(at: index) {
-                    let text = question.textView.textContentStorage.attributedString?
-                        .attributedSubstring(from: question.range).string ?? ""
-                    actions.append(action("Add “\(text)” to message") { [weak self] in self?.ask(about: question) })
+                    actions.append(action("Add “\(question.text)” to message") { [weak self] in self?.ask(about: question) })
                 }
             }
         case .table(let table):

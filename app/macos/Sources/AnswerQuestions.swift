@@ -40,8 +40,9 @@ enum AnswerQuestions {
             // `String?` in code and `/a?b=c` in an address only look like an end: the sentence goes on.
             let end = NSMaxRange(enclosing)
             let isInWord = string.character(at: last.location) == 0x3F
+                && end < NSMaxRange(line) && (0x21...0x7E).contains(string.character(at: end))
                 && UnicodeScalar(string.character(at: end - 1)).map(CharacterSet.whitespaces.contains) != true
-            if end < NSMaxRange(line), isCode(last.location) || isInWord { return }
+            if isInWord || (isCode(last.location) && end < NSMaxRange(line)) { return }
             start = NSMaxRange(sentence)
             guard ["?", "？"].contains(string.substring(with: last)), !isCode(last.location),
                   string.rangeOfCharacter(from: .alphanumerics, range: sentence).location != NSNotFound
@@ -58,6 +59,7 @@ extension TranscriptDocumentView {
     struct AnswerQuestion {
         let itemID: String
         let range: NSRange
+        let text: String
         let textView: TextKit2BlockView
     }
 
@@ -69,8 +71,9 @@ extension TranscriptDocumentView {
         guard onAskAbout != nil, items.indices.contains(index), items[index].kind == .prose,
               let textView = mountedViews[items[index].id]?.primaryTextView, !textView.isHidden
         else { return [] }
+        let string = (textView.textContentStorage.attributedString?.string ?? "") as NSString
         return textView.questionRanges.map {
-            AnswerQuestion(itemID: items[index].id, range: $0, textView: textView)
+            AnswerQuestion(itemID: items[index].id, range: $0, text: string.substring(with: $0), textView: textView)
         }
     }
 
@@ -91,31 +94,25 @@ extension TranscriptDocumentView {
     }
 
     /// Put `question` above the editor, as selecting it and pressing "Add to Message" would.
+    /// Nothing if its row has scrolled away or its text has changed since it was found.
     func ask(about question: AnswerQuestion) {
         guard let onAskAbout, let index = indexOfItem(id: question.itemID),
-              let string = question.textView.textContentStorage.attributedString?.string as NSString?,
-              NSMaxRange(question.range) <= string.length,
+              answerQuestions(at: index).contains(where: { $0.range == question.range && $0.text == question.text }),
               let quote = ComposerQuote(
-                  text: string.substring(with: question.range), origin: .reply,
+                  text: question.text, origin: .reply,
                   turnPrompt: TranscriptRowTurn.owning(itemAt: index, in: items)?.promptText ?? "")
         else { return }
         onAskAbout(quote)
     }
 
-    /// Ask about `question` unless another press follows at once.
+    /// Ask about `question` unless another press follows at once, or the keyboard goes
+    /// somewhere else, which quoting would take it back from.
     func askAfterClick(about question: AnswerQuestion) {
         questionClick?.cancel()
-        let text = question.textView.textContentStorage.attributedString
+        let responder = window?.firstResponder
         questionClick = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.questionClickDelay))
-            // The row may have been reused or streamed on meanwhile.
-            guard !Task.isCancelled, let self,
-                  self.mountedViews[question.itemID]?.primaryTextView === question.textView,
-                  let now = question.textView.textContentStorage.attributedString, let text,
-                  now.length >= NSMaxRange(question.range),
-                  now.attributedSubstring(from: question.range).string
-                      == text.attributedSubstring(from: question.range).string
-            else { return }
+            guard !Task.isCancelled, let self, self.window?.firstResponder === responder else { return }
             self.ask(about: question)
         }
     }
