@@ -206,13 +206,13 @@ struct LayoutRoutes {
         // Where both ends can be reached in one straight line, or the middle of what is between.
         if from[keyPath: middle] != to[keyPath: middle] || high - low <= 20 { wanted.append((low + high) / 2) }
         wanted += [from[keyPath: middle], to[keyPath: middle]]
+        for area in routes.filter({ $0.arrow.from === $0.arrow.to }).map(\.loopArea) {
+            wanted += [area[keyPath: near] - 6, area[keyPath: far] + 6, area[keyPath: middle]]
+        }
         for offset in [11, -11, 22, -22] as [CGFloat] { wanted += [from[keyPath: middle] + offset, to[keyPath: middle] + offset] }
         for frame in (boxes + groups).map(\.frame) {
             // One through each box, so that no step can jump over it.
             wanted += [frame[keyPath: near] - 11, frame[keyPath: far] + 11, frame[keyPath: middle]]
-        }
-        for area in routes.filter({ $0.arrow.from === $0.arrow.to }).map(\.loopArea) {
-            wanted += [area[keyPath: near] - 6, area[keyPath: far] + 6]
         }
         for frame in (boxes + groups).map(\.frame) { wanted += [frame[keyPath: near] - 20, frame[keyPath: far] + 20] }
         wanted += [8, 17, 26].flatMap { [range.lowerBound + $0, range.upperBound - $0] }
