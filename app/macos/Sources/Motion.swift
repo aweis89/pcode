@@ -67,6 +67,8 @@ enum Motion {
     static let readMoveDuration: TimeInterval = 0.16
     static let readMoveDrop: CGFloat = 12
     static let readMoveGapDelay: TimeInterval = 0.09
+    /// The same row dropping in below folded Read, once the row it replaces is gone.
+    static let readArrivalDuration: TimeInterval = 0.22
     static let countPulseDuration: TimeInterval = 0.40
     /// Transcript tool-group fold/collapse and chevron rotation.
     static let foldDuration: CFTimeInterval = 0.20

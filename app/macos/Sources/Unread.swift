@@ -36,6 +36,15 @@ enum SidebarRow: Identifiable {
         }
     }
 
+    /// The model it last ran on (`provider:name`), else empty. A pane's is live: `PaneRow` reads it.
+    var savedModel: String {
+        switch self {
+        case .pane: return ""
+        case .dormant(let info), .recent(let info): return info.model ?? ""
+        case .hosted(let hosted): return hosted.info.model ?? ""
+        }
+    }
+
     /// The backlog task an open pane is gliding in from (`SessionPane.launchGlideTaskID`).
     var launchGlideTaskID: String? {
         if case .pane(let pane) = self { return pane.launchGlideTaskID }

@@ -211,6 +211,37 @@ struct SidebarStoreTests {
         #expect(move.arrivals == 1)
     }
 
+    /// Folded Read keeps the way back to the last session read, and only that one.
+    @Test func foldedReadShowsTheLastSessionRead() throws {
+        let fixture = try Fixture(mode: .status)
+        defer { fixture.tearDown() }
+        let list = fixture.list, move = SidebarReadMove()
+        let read = try #require(list.flatSections().first { $0.kind == .read }).entries
+        let keys = read.map(\.row.key)
+        try #require(keys.count >= 3)
+        // Nothing read yet since launch: the newest.
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[0])
+        // One leaves Unread, then the next takes its place.
+        move.sync(unread: [keys[1], keys[2]], read: [keys[0]])
+        move.sync(unread: [keys[2]], read: [keys[0], keys[1]])
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[1])
+        #expect(move.arriving == keys[1])
+        move.sync(unread: [], read: Set(keys))
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[2])
+        // Drawn again while it is still dropping in.
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[2])
+        #expect(move.arriving == keys[2])
+        // An open one shows itself, and stays when another session is selected. That is no arrival.
+        #expect(move.foldedRow(of: read, open: keys[0])?.row.key == keys[0])
+        #expect(move.arriving == nil)
+        move.note(keys[0])
+        #expect(move.foldedRow(of: read, open: "elsewhere")?.row.key == keys[0])
+        // Archived or unread again: the one read before it.
+        #expect(move.foldedRow(of: Array(read.dropFirst()), open: nil)?.row.key == keys[2])
+        #expect(move.arriving == nil)
+        #expect(move.foldedRow(of: [], open: nil) == nil)
+    }
+
     /// Long unused is done without a mark; a prompt brings it back before its turn starts.
     @Test func aPromptBringsAQuietSessionBackToToDo() throws {
         let fixture = try Fixture(mode: .todo)
