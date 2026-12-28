@@ -101,6 +101,21 @@ def test_only_pcode_mobile_counts_as_an_answer(monkeypatch, tmp_path):
     assert not mobile_network.answers(f"ws://127.0.0.1:{ports[0]}")
 
 
+def test_the_service_from_before_an_update_counts_as_an_answer_too(monkeypatch):
+    mobile_access.state_dir().mkdir(parents=True)
+    mobile_access.old_token_path().write_text("secret")
+    # It doesn't know the new question, and answers the old one.
+    monkeypatch.setattr(mobile, "CHALLENGE", "X-Unknown")
+
+    async def ask():
+        async with mobile.listen(0) as server:
+            return await asyncio.to_thread(mobile_network.answers, address(server))
+
+    assert asyncio.run(ask())
+    mobile_access.old_token_path().unlink()
+    assert not asyncio.run(ask())
+
+
 def test_on_hands_it_to_launchd_and_off_takes_it_back(home, monkeypatch):
     calls, up = [], []
 

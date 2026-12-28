@@ -37,7 +37,7 @@ struct PhoneAccess: Decodable, Equatable {
 
         func detail(now: Date = .now) -> String {
             let seen = connected ? "Connected now" : PhoneAccess.seen(lastSeen, now: now)
-            guard added > 0 else { return "\(seen). Until one gets its own key, they share one." }
+            guard added > 0 else { return "\(seen). They share a key until their app is updated." }
             let day = Date(timeIntervalSince1970: added).formatted(date: .abbreviated, time: .omitted)
             return "\(seen) · Added \(day)"
         }
@@ -90,6 +90,8 @@ final class PhoneAccessStore: ObservableObject {
     @Published private(set) var didConnect = false
     /// The code that is shown, as `PhoneAccess.codes` has it, and when it stops working.
     private var code: (id: String, expires: Date)?
+    /// The phones there were when it was first shown.
+    private var known: Set<String> = []
 
     /// Whether to hold the controls: not for a look at a state that is already on screen.
     var isBusy: Bool { running != nil && !(running == "status" && access != nil) }
@@ -126,11 +128,13 @@ final class PhoneAccessStore: ObservableObject {
     /// expire is replaced, so what is on screen always works.
     private func renewCode(now: Date = .now) async {
         guard link != nil, let code, let waiting = access?.codes else { return }
-        if now >= code.expires.addingTimeInterval(-30) {
-            await showCode()
-        } else if !waiting.contains(code.id) {
+        let isNew = access?.devices?.contains { !known.contains($0.id) } ?? false
+        if !waiting.contains(code.id), isNew || now < code.expires {
             hideCode()
-            didConnect = true
+            // Else it was a phone that is known, or the code was reset.
+            didConnect = isNew
+        } else if now >= code.expires.addingTimeInterval(-30) {
+            await showCode()
         }
     }
 
@@ -153,6 +157,7 @@ final class PhoneAccessStore: ObservableObject {
 
     func showCode() async {
         struct Reply: Decodable { let link, code, error: String?; let expires: Double? }
+        if link == nil { known = Set(access?.devices?.map(\.id) ?? []) }
         wantsCode = true
         didConnect = false
         guard let output = await perform("link"), wantsCode else { return }
@@ -250,7 +255,7 @@ struct PhoneSettingsPane: View {
             await store.refresh()
             while !Task.isCancelled {
                 // Someone is waiting for a code to be taken.
-                try? await Task.sleep(for: .seconds(store.link == nil ? 5 : 1))
+                try? await Task.sleep(for: .seconds(store.link == nil ? 5 : 2))
                 // A closed Settings window is only hidden, and this goes on.
                 if SettingsController.shared.window?.isVisible == true {
                     await store.poll()

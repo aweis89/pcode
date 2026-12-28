@@ -82,8 +82,8 @@ final class Gateway {
     private var waiting: [String: CheckedContinuation<Reply, Never>] = [:]
 
     private let phoneKey: () -> PhoneKey?
-    /// Told when what lets this phone in on a computer changed, to save it.
-    var onAccess: (Server) -> Void = { _ in }
+    /// Saves what lets this phone in on a computer when that changes. False when it could not.
+    var onAccess: (Server) -> Bool = { _ in true }
 
     init(machines: Machines = Machines(), phoneKey: @escaping () -> PhoneKey? = { PhoneKey.load() }) {
         self.machines = machines
@@ -497,9 +497,10 @@ final class Gateway {
     }
 
     private func change(_ access: Access, of server: Server) {
-        guard self.server?.id == server.id else { return }
-        self.server?.access = access
-        if let server = self.server { onAccess(server) }
+        guard var changed = self.server, changed.id == server.id else { return }
+        changed.access = access
+        // Not used unless it is saved: the next launch would come with the one before.
+        if onAccess(changed) { self.server = changed }
     }
 
     /// Hand in this phone's own key, in place of the token all phones shared. If the answer

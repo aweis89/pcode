@@ -119,11 +119,12 @@ final class ServerStore {
     }
 
     /// Remember what lets this phone in from now on, for a computer that is still here.
-    func update(_ server: Server) {
+    func update(_ server: Server) -> Bool {
         guard let index = servers.firstIndex(where: { $0.id == server.id }),
-              tokens.write(server.access.saved, for: server.id.uuidString) else { return }
+              tokens.write(server.access.saved, for: server.id.uuidString) else { return false }
         servers[index] = server
         if selected?.id == server.id { selected = server }
+        return true
     }
 
     func select(_ id: UUID) {

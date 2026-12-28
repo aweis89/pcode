@@ -66,6 +66,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import platform
@@ -118,6 +119,8 @@ KEEP_CHECK_SECONDS = 30.0
 UPDATE_SECONDS = 60.0
 # How soon a phone that was removed is cut off.
 ACCESS_SECONDS = 1.0
+# How many connections may be about to say who they are.
+MAX_STRANGERS = 16
 # Making a worktree and running its setup script can take minutes.
 START_SECONDS = 300.0
 # Switching to a model builds its agent, which can mean a first import of its SDK.
@@ -151,17 +154,22 @@ class _Phones:
     def __init__(self, noted: bool) -> None:
         self._noted = noted
         self._connections: dict = {}  # Phone IDs by socket.
+        self._handlers: dict[object, asyncio.Task] = {}
         self.note()  # A server that was killed left its count behind.
 
     @contextlib.contextmanager
     def connected(self, socket, phone: str) -> Iterator[None]:
-        self._connections[socket] = phone
-        self.note()
+        self._handlers[socket] = asyncio.current_task()
+        self.identify(socket, phone)
         try:
             yield
         finally:
-            del self._connections[socket]
-            self.note(left=phone)
+            del self._handlers[socket]
+            self.note(left=self._connections.pop(socket))
+
+    def identify(self, socket, phone: str) -> None:
+        self._connections[socket] = phone
+        self.note()
 
     def note(self, left: str = "") -> None:
         if not self._noted:
@@ -188,11 +196,17 @@ class _Phones:
                 noted = time.monotonic()
                 self.note()
             try:
+                if self._noted:
+                    last_used = seen_phones()["last_seen"].get(mobile_access.OLD_PHONES, 0.0)
+                    mobile_access.retire_old_token(last_used)
                 allowed = mobile_access.allowed()
             except OSError, ValueError:
                 continue
-            gone = [socket for socket, phone in self._connections.items() if phone not in allowed]
-            await asyncio.gather(*(socket.close() for socket in gone))
+            for socket, phone in self._connections.items():
+                if phone not in allowed:
+                    # Not `close`, which waits for the phone to agree and takes messages meanwhile.
+                    self._handlers[socket].cancel()
+                    socket.transport.abort()
 
 
 def list_projects() -> list[dict]:
@@ -507,10 +521,10 @@ class _Keeper:
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
-    def __init__(self, socket, keeper: _Keeper, index: SessionIndex, *, old: bool = False) -> None:
+    def __init__(self, socket, keeper: _Keeper, index: SessionIndex, on_enroll=None) -> None:
         self.socket = socket
-        # It came in with the shared token, and can hand in a key of its own.
-        self._old = old
+        # For one that came in with the shared token, until it handed in a key of its own.
+        self._on_enroll: Callable[[str], None] | None = on_enroll
         self._index = index
         self._keeper = keeper
         self._following: asyncio.Task | None = None
@@ -540,7 +554,7 @@ class _Connection:
         return asyncio.create_task(supervised())
 
     async def run(self) -> None:
-        key = {"key": mobile_access.public_key()} if self._old else {}
+        key = {"key": mobile_access.public_key()} if self._on_enroll else {}
         await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, **key)
         try:
             projects = await asyncio.to_thread(list_projects)
@@ -568,7 +582,7 @@ class _Connection:
                     self._keeper.run(self._start(message, [p["path"] for p in projects]))
                 elif message.get("type") == "diff":
                     self._spawn(self._send_diff(message))
-                elif message.get("type") == "enroll" and self._old:
+                elif message.get("type") == "enroll" and self._on_enroll:
                     await self._enroll(message)
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
@@ -596,7 +610,9 @@ class _Connection:
         error = ""
         try:
             key, name = str(message.get("key", "")), str(message.get("name", ""))
-            await asyncio.to_thread(mobile_access.enroll, key, name)
+            phone = await asyncio.to_thread(mobile_access.enroll, key, name)
+            self._on_enroll(phone.id)
+            self._on_enroll = None
         except OSError, ValueError:
             logger.exception("Could not take the phone's key")
             error = "Your Mac could not save this phone's key."
@@ -890,18 +906,31 @@ async def listen(port: int = DEFAULT_PORT, keeper: _Keeper | None = None, *, not
     from websockets.asyncio.server import serve
 
     keeper, index, phones = keeper or _Keeper(), SessionIndex(), _Phones(noted)
+    strangers: list = []  # Connections that have not said who they are, the oldest first.
+
+    async def identify(socket) -> str:
+        """The ID of the phone at the other end, or "" when it may not come in."""
+        if len(strangers) >= MAX_STRANGERS:
+            # Not the new one: a phone answers at once, and the others must not keep it out.
+            strangers.pop(0).transport.abort()
+        strangers.append(socket)
+        try:
+            phone = await mobile_access.shake_hands(socket)
+        finally:
+            if socket in strangers:
+                strangers.remove(socket)
+        return phone.id if phone else ""
 
     async def handle(socket) -> None:
         with contextlib.suppress(ConnectionClosed):
-            old = "Authorization" in socket.request.headers
-            if old:
+            if "Authorization" in socket.request.headers:
                 identity = mobile_access.OLD_PHONES
-            elif phone := await mobile_access.shake_hands(socket):
-                identity = phone.id
+                on_enroll = functools.partial(phones.identify, socket)
             else:
-                return
-            with phones.connected(socket, identity):
-                await _Connection(socket, keeper, index, old=old).run()
+                identity, on_enroll = await identify(socket), None
+            if identity:
+                with phones.connected(socket, identity):
+                    await _Connection(socket, keeper, index, on_enroll).run()
 
     # `origins=[None]` refuses web pages: a browser always says where it is from.
     options = {"process_request": _screen, "origins": [None], "ping_timeout": PONG_SECONDS}

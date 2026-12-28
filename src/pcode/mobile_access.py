@@ -20,9 +20,8 @@ to another computer or another time. That says who is there. It doesn't hide wha
 the network does (Tailscale's encryption).
 
 An app from before this sends the one token all phones shared (`old_token`), and no new one is
-ever made. Once updated it hands in its key over that connection (`enroll`), and the token
-goes when it comes back with that key. A phone that was let in by a code leaves it be: it
-says nothing about whether the older ones were updated.
+ever made. Once updated it hands in its key over that connection (`enroll`). Another phone may
+not be updated yet, so the token goes only once nobody used it for `OLD_TOKEN_SECONDS`.
 """
 
 from __future__ import annotations
@@ -51,6 +50,8 @@ HANDSHAKE_SECONDS = 15.0
 # Codes that work at once: Settings may show one while `make ios-device` uses another.
 MAX_CODES = 5
 MAX_NAME = 40
+# How long after a phone got its key, and after the last use, the shared token still works.
+OLD_TOKEN_SECONDS = 14 * 86400.0
 # What stands for the phones that use the shared token.
 OLD_PHONES = "old"
 
@@ -207,11 +208,14 @@ def new_code() -> Code:
 
 
 def remove(identity: str) -> None:
-    if identity == OLD_PHONES:
-        old_token_path().unlink(missing_ok=True)
-        return
     with _locked():
+        if identity == OLD_PHONES:
+            old_token_path().unlink(missing_ok=True)
+            return
         known, waiting = _read()
+        if any(phone.id == identity and phone.enrolled for phone in known):
+            # It had the token, and would get back in with it.
+            old_token_path().unlink(missing_ok=True)
         _write([phone for phone in known if phone.id != identity], waiting)
 
 
@@ -244,6 +248,8 @@ def enroll(key: str, name: str) -> Phone:
     if len(base64.b64decode(key, validate=True)) != 32:
         raise ValueError("That is not a key.")
     with _locked():
+        if not old_token():  # Removed, while the connection was still up.
+            raise ValueError("The shared token no longer works.")
         known, waiting = _read()
         found = next((phone for phone in known if phone.key == key), None)
         if found is None:
@@ -284,8 +290,6 @@ def _admit(answer: dict, mac: str, nonce: str) -> tuple[Phone | None, bytes]:
             phone = _add(known, key, name)
         if used:
             _write(known, [code for code in waiting if code is not used])
-        if phone and phone.enrolled:
-            old_token_path().unlink(missing_ok=True)
     return phone, _statement("mac", mac, key, nonce, phone_nonce)
 
 
@@ -295,7 +299,7 @@ async def shake_hands(socket) -> Phone | None:
     await socket.send(json.dumps({"type": "challenge", "nonce": nonce}))
     try:
         answer = json.loads(await asyncio.wait_for(socket.recv(), HANDSHAKE_SECONDS))
-    except TimeoutError, ValueError:
+    except TimeoutError, ValueError, RecursionError:
         return None
     if not isinstance(answer, dict):
         return None
@@ -322,6 +326,15 @@ def old_token() -> str:
         return old_token_path().read_text().strip()
     except FileNotFoundError:
         return ""
+
+
+def retire_old_token(last_used: float) -> None:
+    """Delete it once the phones that had it have keys, as far as anyone can tell."""
+    if not old_token():
+        return
+    enrolled = [phone.added for phone in phones() if phone.enrolled]
+    if enrolled and time.time() - max(*enrolled, last_used) > OLD_TOKEN_SECONDS:
+        remove(OLD_PHONES)
 
 
 def is_old_token(authorization: str) -> bool:

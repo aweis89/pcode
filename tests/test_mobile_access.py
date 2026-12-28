@@ -149,40 +149,113 @@ def test_removing_a_phone_cuts_off_that_one_alone():
     asyncio.run(run())
 
 
-def test_the_shared_token_works_until_a_phone_that_had_it_uses_its_key(state):
-    def write(token: str) -> None:
-        state.mkdir(exist_ok=True)
-        mobile_access.old_token_path().write_text(token)
+def share_token(token: str = "secret") -> dict:
+    """A Mac from before phones had keys. What its phones send."""
+    mobile_access.state_dir().mkdir(exist_ok=True)
+    mobile_access.old_token_path().write_text(token)
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def enroll(socket, phone: Phone, **change) -> str:
+    """Hand in the phone's key over a connection with the shared token. What went wrong."""
+    message = {"type": "enroll", "tag": "t", "key": phone.key, "name": "iPhone"} | change
+    await socket.send(json.dumps(message))
+    async with asyncio.timeout(10):
+        while (reply := json.loads(await socket.recv())).get("tag") != "t":
+            pass
+    return reply["error"]
+
+
+def test_a_phone_with_the_shared_token_swaps_it_for_a_key_and_others_keep_theirs():
+    async def run():
+        async with mobile.listen(0) as server:
+            url = address(server)
+            for token, sent in (
+                ("", "Bearer "),
+                ("", "Bearer secret"),
+                ("another", "Bearer secret"),
+            ):
+                share_token(token)
+                with pytest.raises(InvalidStatus) as refused:
+                    await connect(url, additional_headers={"Authorization": sent})
+                assert refused.value.response.status_code == 401
+            bearer = share_token()
+            assert mobile_setup._phones(running=True)[0]["id"] == mobile_access.OLD_PHONES
+            phone = Phone()
+            async with (
+                connect(url, additional_headers=bearer) as old,
+                connect(url, additional_headers=bearer) as other,
+            ):
+                phone.mac = (await hello(old))["key"]
+                assert await enroll(old, phone, key="x")
+                assert await enroll(old, phone) == ""
+                async with phone.connected(url):
+                    pass
+                assert (await hello(other))["key"]
+                # It goes by its key now, though it came with the token.
+                mobile_access.remove(mobile_access.phones()[0].id)
+                await cut_off(old)
+                # Which it may still have, so that goes too.
+                await cut_off(other)
+            with pytest.raises(InvalidStatus):
+                await connect(url, additional_headers=bearer)
+
+    asyncio.run(run())
+
+
+def test_no_key_is_taken_once_the_shared_token_is_gone(monkeypatch):
+    monkeypatch.setattr(mobile, "ACCESS_SECONDS", 60)  # The connection outlives it.
 
     async def run():
         async with mobile.listen(0) as server:
-            url, bearer = address(server), {"Authorization": "Bearer secret"}
-            for token in ("", "another"):
-                write(token)
-                for header in (bearer, {"Authorization": "Bearer "}):
-                    with pytest.raises(InvalidStatus) as refused:
-                        await connect(url, additional_headers=header)
-                    assert refused.value.response.status_code == 401
-            write("secret")
-            assert mobile_setup._phones(running=True)[0]["id"] == mobile_access.OLD_PHONES
-            async with scanned("New").connected(url):
-                assert mobile_access.old_token() == "secret"
-            phone = Phone()
-            async with connect(url, additional_headers=bearer) as old:
-                phone.mac = (await hello(old))["key"]
-                message = {"type": "enroll", "tag": "t", "key": phone.key, "name": "iPhone"}
-                for change, works in (({"key": "x"}, False), ({}, True), ({}, True)):
-                    await old.send(json.dumps(message | change))
-                    async with asyncio.timeout(10):
-                        while (reply := json.loads(await old.recv())).get("tag") != "t":
-                            pass
-                    assert (reply["error"] == "") is works
-                assert len(mobile_access.phones()) == 2
-                async with phone.connected(url):
-                    assert not mobile_access.old_token()
-                    await cut_off(old)
-            with pytest.raises(InvalidStatus):
-                await connect(url, additional_headers=bearer)
+            async with connect(address(server), additional_headers=share_token()) as old:
+                mobile_access.remove_all()
+                assert await enroll(old, Phone())
+
+    asyncio.run(run())
+    assert mobile_access.phones() == []
+
+
+def test_the_shared_token_goes_once_nobody_uses_it(monkeypatch):
+    share_token()
+    mobile_access.retire_old_token(0.0)
+    assert mobile_access.old_token()  # No phone was updated yet.
+    phone = mobile_access.enroll(Phone().key, "iPhone")
+    mobile_access.retire_old_token(0.0)
+    assert mobile_access.old_token()
+    later = phone.added + mobile_access.OLD_TOKEN_SECONDS + 60
+    monkeypatch.setattr(mobile_access.time, "time", lambda: later)
+    mobile_access.retire_old_token(later - 3600)
+    assert mobile_access.old_token()
+    mobile_access.retire_old_token(phone.added)
+    assert not mobile_access.old_token()
+
+
+def test_a_removed_phone_is_cut_off_without_its_consent():
+    async def run():
+        async with mobile.listen(0) as server:
+            async with scanned().connected(address(server)) as phone:
+                phone.transport.pause_reading()  # It never sees that it should close.
+                mobile_access.remove_all()
+                async with asyncio.timeout(3):
+                    while server.connections:
+                        await asyncio.sleep(0.01)
+
+    asyncio.run(run())
+
+
+def test_strangers_do_not_keep_a_phone_out(monkeypatch):
+    monkeypatch.setattr(mobile, "MAX_STRANGERS", 2)
+
+    async def run():
+        async with mobile.listen(0) as server:
+            url = address(server)
+            async with connect(url) as first, connect(url) as second, scanned().connected(url):
+                await cut_off(first)
+                assert json.loads(await second.recv())["type"] == "challenge"
+                # Nested too deep to read.
+                await second.send("[" * 100_000)
+                await cut_off(second)
 
     asyncio.run(run())
 

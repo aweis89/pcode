@@ -69,10 +69,10 @@ phones' public keys and unused codes in `mobile-access.json`, its own key in `mo
 is all in the first messages of the socket, not in HTTP headers, so a relay can pass it on.
 
 **The token phones shared before** (`mobile-token`) still lets in an app from then. Updated, the
-app hands in its key over that connection (`enroll`), and the token is deleted when it comes
-back with the key. A phone that scanned a code doesn't delete it: `make ios-run` would
-otherwise lock out a real phone that wasn't updated yet. All of this can go once no such app
-is left: `old_*`, `enroll` and `OLD_CHALLENGE` in Python, `Access.token` in Swift.
+app hands in its key over that connection (`enroll`). Another phone may not be updated yet, so
+the token stays until nobody used it for two weeks, or someone removes it in Settings. All of this can go once no such app
+is left: `old_*`, `enroll` and `OLD_CHALLENGE` in Python, `Access.token` in Swift, and
+the older proof in `mobile_network.answers`.
 
 **To replace Tailscale** (with a relay, say), write a class with `name`, `check` and
 `connect` in `src/pcode/mobile_network.py` and return it from `current`. The tab, the

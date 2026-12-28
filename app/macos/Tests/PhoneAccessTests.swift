@@ -105,11 +105,11 @@ struct PhoneAccessTests {
     }
 
     @Test func aCodeGoesOnceAPhoneUsedItAndIsReplacedBeforeItExpires() async {
-        struct Mac { var codes: [String] = [], made = 0, lifetime = 600.0 }
+        struct Mac { var codes: [String] = [], devices = "", made = 0, lifetime = 600.0 }
         let mac = OSAllocatedUnfairLock(initialState: Mac())
         let store = PhoneAccessStore { arguments in
             mac.withLock { mac in
-                guard arguments.last == "link" else { return Self.state(codes: mac.codes) }
+                guard arguments.last == "link" else { return Self.state(codes: mac.codes, devices: mac.devices) }
                 mac.made += 1
                 mac.codes = ["c\(mac.made)"]
                 let expires = Date.now.timeIntervalSince1970 + mac.lifetime
@@ -124,11 +124,20 @@ struct PhoneAccessTests {
         #expect(store.link == "pcode://2" && !store.didConnect)
         await store.poll()
         #expect(store.link == "pcode://2")
+        // Gone, and no new phone: it was reset, say.
         mac.withLock { $0.codes = [] }
+        await store.poll()
+        #expect(store.link == nil && !store.didConnect)
+        await store.showCode()
+        #expect(store.link == "pcode://3")
+        mac.withLock {
+            $0.codes = []
+            $0.devices = #"{"id": "a", "name": "iPhone", "added": 1, "last_seen": 1, "connected": true}"#
+        }
         await store.poll()
         #expect(store.link == nil && store.didConnect)
         await store.showCode()
-        #expect(store.link == "pcode://3" && !store.didConnect)
+        #expect(store.link == "pcode://4" && !store.didConnect)
     }
 
     @Test func eachPhoneIsListedAndRemovedByItsID() async throws {

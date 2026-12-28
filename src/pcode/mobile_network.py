@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
 
-from pcode.mobile_access import is_signed_check
+from pcode.mobile_access import is_signed_check, old_proof, old_token
 
 # As apps from before phones had keys know it.
 REFUSAL = "Wrong or missing token."
@@ -62,13 +62,18 @@ def answers(url: str, timeout: float = 3.0) -> bool:
     # Not through a proxy the environment names: this is where the phone goes directly.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        request = urllib.request.Request(http, headers={CHALLENGE: challenge})
+        # The service may still be the one from before phones had keys, until it isn't busy.
+        headers = {CHALLENGE: challenge, OLD_CHALLENGE: challenge}
+        request = urllib.request.Request(http, headers=headers)
         opener.open(request, timeout=timeout).close()
     except urllib.error.HTTPError as error:
         with error:
             given = error.read(200).decode(errors="replace").strip()
-            signature = given.removeprefix(REFUSAL).strip()
-            return error.code == 401 and is_signed_check(signature, challenge)
+            proof = given.removeprefix(REFUSAL).strip()
+            if error.code != 401:
+                return False
+            is_older = bool(old_token()) and proof == old_proof(challenge)
+            return is_older or is_signed_check(proof, challenge)
     except OSError, ValueError:
         pass
     return False

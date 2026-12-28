@@ -71,7 +71,7 @@ struct HandshakeTests {
         let address = try await mac.start()
         var server = try #require(Server(address: address, access: .key(computer: mac.publicKey, code: "c")))
         let gateway = Gateway(phoneKey: { key })
-        gateway.onAccess = { server = $0 }
+        gateway.onAccess = { server = $0; return true }
         gateway.connect(to: server)
         try await until { gateway.status == .connected }
         #expect(gateway.status == .connected)
