@@ -2637,12 +2637,11 @@ final class TranscriptEventReducer {
             appendNote(text, tone: .error, reveal: reveal, in: doc)
 
         case .forked(let mark):
-            // A turn copied while it was running has no ending of its own.
-            doc.finishStreamingMessage(reveal: reveal)
+            // A turn copied while it was running has no ending of its own: end it above the mark.
+            finalizeInterruptedTurn(reveal: reveal)
             noteCounter += 1
-            doc.upsertItem(
-                TranscriptItem(id: "fork-mark-\(noteCounter)", payload: .fork(mark), spacingAfter: 14),
-                reveal: reveal)
+            let row = TranscriptItem(id: "fork-mark-\(noteCounter)", payload: .fork(mark), spacingAfter: 14)
+            doc.upsertItem(row, reveal: reveal)
 
         case .sessionState(let delta):
             if let outcome = delta.turnOutcome {

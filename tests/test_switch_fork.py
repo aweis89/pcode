@@ -571,6 +571,17 @@ def test_a_fork_marks_where_its_copied_conversation_ends(tmp_path, options, tip)
         saved.close()
 
 
+def test_a_half_written_answer_is_copied_above_the_mark(tmp_path):
+    root, saved = mid_turn(tmp_path)
+    saved.append("TextDelta", text="half an ans", run_id="t2")
+    copy = SavedSession.open(saved.info.id, root, fork=True, fork_keep_turn=True)
+    try:
+        assert [r["kind"] for r in copy.transcript_records()][-2:] == ["partial", "forked"]
+    finally:
+        copy.close()
+        saved.close()
+
+
 def test_the_terminal_says_where_the_copied_conversation_ends(tmp_path):
     root, saved = mid_turn(tmp_path)
     saved.info.title = "Fix the parser"
@@ -583,7 +594,7 @@ def test_the_terminal_says_where_the_copied_conversation_ends(tmp_path):
         app.replay(copy)
         assert notes[-1] == (
             f"Forked from “Fix the parser” (session {saved.info.id[:8]}). "
-            "Everything below is only in this session."
+            "Nothing below is in the original."
         )
     finally:
         copy.close()

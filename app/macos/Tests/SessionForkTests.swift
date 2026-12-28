@@ -752,7 +752,7 @@ struct SessionForkTests {
         let answer = try #require(doc.items.firstIndex { $0.kind == .prose })
         let asked = try #require(doc.items.lastIndex { $0.kind == .prompt })
         #expect(answer < mark && mark < asked)
-        #expect(doc.items[mark].plainText == "Forked from Fix the parser. Everything below is only in this session.")
+        #expect(doc.items[mark].plainText == "Forked from Fix the parser. Nothing below is in the original.")
 
         let text = ContinuationRowView.attributedText(
             for: ForkOrigin(sourceID: "original-1", title: "Fix the parser"),
@@ -761,6 +761,22 @@ struct SessionForkTests {
         let url = text.attribute(.link, at: 12, effectiveRange: &linked) as? URL
         #expect(url.map(SystemURLHandler.isSessionLink) == true)
         #expect((text.string as NSString).substring(with: linked) == "Fix the parser")
+    }
+
+    @Test @MainActor func aTurnCopiedWhileItRanEndsAboveTheMark() throws {
+        let doc = TranscriptScrollView(
+            typography: .shared,
+            theme: TranscriptTheme.make(background: .black, foreground: .white)).transcriptDocumentView
+        let reducer = TranscriptEventReducer(documentView: doc)
+        for event in HostEventDecoder.decodeJournal([
+            ["kind": "turn_started", "prompt": "Copied question", "run_id": "t1"],
+            ["kind": "Message", "markdown": "Copied half", "run_id": "t1"],
+            ["kind": "forked", "source": "original-1", "title": "Fix the parser", "run_id": "t1"],
+        ]) { reducer.apply(event, reveal: false) }
+        #expect(!reducer.hasOpenMainTurn)
+        let badge = try #require(doc.items.firstIndex { $0.kind == .status })
+        let mark = try #require(doc.items.firstIndex { $0.kind == .fork })
+        #expect(badge < mark)
     }
 
     @Test func aMarkWithoutATitleNamesTheSession() {

@@ -190,7 +190,8 @@ struct ForkOrigin: Equatable {
     let title: String
 
     static let lead = "Forked from "
-    static let trail = ". Everything below is only in this session."
+    /// A fork of this fork copies the mark too, so it must stay true there.
+    static let trail = ". Nothing below is in the original."
 
     /// The original's name in the row, which links to it.
     var sourceName: String {

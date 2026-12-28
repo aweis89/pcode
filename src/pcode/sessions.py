@@ -826,7 +826,8 @@ class SessionJournal:
                 thinking_streamed = False
                 partial = ""
                 yield record
-            elif kind.startswith("turn_"):
+            elif kind.startswith("turn_") or kind == "forked":
+                # A turn copied while it ran has no ending before the fork's mark.
                 thinking_streamed = False
                 if partial:
                     yield {"kind": "partial", "markdown": partial}
