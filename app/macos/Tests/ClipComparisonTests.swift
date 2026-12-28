@@ -113,6 +113,7 @@ import Testing
         #expect(clips.bar.frame.maxY == clips.bounds.height && clips.bounds.height == height)
         #expect(row.namedActions.map(\.0) == ["Play", "Open large view"])
 
+        #expect(!clips.bar.enlargeButton.isHidden && MediaPlayerBar().onEnlarge == nil)
         clips.bar.playButton.performClick(nil)
         let player = try #require(clips.player)
         #expect(player.actionAtItemEnd == .none)

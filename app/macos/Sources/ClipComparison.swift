@@ -168,6 +168,7 @@ final class ClipComparisonView: NSView, TranscriptControl {
             .applying(.init(paletteColors: [.white, .black.withAlphaComponent(0.55)]))
         bar.isExact = true
         bar.onPlay = { [weak self] in self?.play() }
+        bar.onEnlarge = { [weak self] in self?.openLarge() }
         problem.textColor = .secondaryLabelColor
         problem.alignment = .center
         problem.isHidden = true

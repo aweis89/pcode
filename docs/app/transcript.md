@@ -134,7 +134,7 @@ When what changed is how something moves, ask for videos instead. Two clips play
 - Click the gauge to slow both down to a quarter or a tenth of the speed.
 - Click the picture to pause, then use `←` and `→` to step through the frames.
 
-They play without sound. Right-click and choose **Open Large View** for a bigger look. **Add to Message** sends both clips and the moment you paused at.
+They play without sound. The last button in the controls opens the large view. Right-click and choose **Add** to send both clips, with the moment you paused at, along with your next message.
 
 ### Charts
 
