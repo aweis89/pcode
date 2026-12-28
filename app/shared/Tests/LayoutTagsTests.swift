@@ -56,6 +56,119 @@ struct LayoutTagsTests {
         <arrow from="active" to="unknown" dash="true" both="true">node lost / restored</arrow>
         </svg>
         """,
+        // One whose label once hid its own arrowhead.
+        """
+        <svg>
+        <box id="u">Browser</box>
+        <box id="cdn" color="accent">CDN | serves cached files at the edge</box>
+        <box id="lb">Load balancer | picks a healthy server</box>
+        <group title="API servers" id="api"><row><box>API 1</box><box>API 2</box></row></group>
+        <row><box id="redis">Redis | cache</box><box id="q">Job queue</box><box id="pg">Postgres primary | reads and writes</box></row>
+        <row><box id="s3">Object storage | files</box><box id="w">Worker</box><box id="rep">Postgres replica | read-only copy</box></row>
+        <arrow from="u" to="cdn">HTTPS</arrow>
+        <arrow from="cdn" to="lb">cache miss or API call</arrow>
+        <arrow from="lb" to="api"/>
+        <arrow from="api" to="redis">check first</arrow>
+        <arrow from="api" to="q">slow work</arrow>
+        <arrow from="api" to="pg">query</arrow>
+        <arrow from="q" to="w" dash="true">async</arrow>
+        <arrow from="w" to="s3">store files</arrow>
+        <arrow from="w" to="pg">save results</arrow>
+        <arrow from="pg" to="rep" dash="true">replicates</arrow>
+        </svg>
+        """,
+        // Answers whose labels once landed on another arrow's line.
+        """
+        <svg>
+        <box id="pending" color="info">Pending | accepted, awaiting node and images</box>
+        <row>
+        <box id="running" color="accent">Running | bound to node, containers active</box>
+        <box id="unknown" color="warning">Unknown | kubelet unreachable</box>
+        </row>
+        <group title="Terminal (not restarted)" id="terminal">
+        <row>
+        <box id="succeeded" color="success">Succeeded | all containers exited 0</box>
+        <box id="failed" color="danger">Failed | non-zero exit or evicted</box>
+        </row>
+        </group>
+        <arrow from="pending" to="running">scheduled and started</arrow>
+        <arrow from="pending" to="failed">init fails or deadline</arrow>
+        <arrow from="running" to="succeeded">all exit 0</arrow>
+        <arrow from="running" to="failed">error exit or killed</arrow>
+        <arrow from="running" to="unknown" both="true" dash="true">node lost / recovers</arrow>
+        </svg>
+        """,
+        """
+        <svg>
+          <box id="pending" color="info">Pending | Waiting for scheduling, images, or setup</box>
+          <box id="running" color="accent">Running | At least one container running, starting, or restarting</box>
+          <row>
+            <box id="success" color="success">Succeeded | All containers exited successfully</box>
+            <box id="failed" color="danger">Failed | At least one container failed</box>
+          </row>
+          <box id="unknown" color="warning">Unknown | Kubernetes cannot determine Pod status</box>
+          <arrow from="pending" to="running">Scheduled and containers created</arrow>
+          <arrow from="running" to="success">All exit successfully; no restarts</arrow>
+          <arrow from="running" to="failed">Failure; no more restarts</arrow>
+          <arrow from="pending" to="failed">Terminal startup failure or eviction</arrow>
+          <arrow from="running" to="unknown" dash="true" both="true">Node communication lost or restored</arrow>
+          <text>Container restarts can occur within Running, depending on restartPolicy.</text>
+          <text>CrashLoopBackOff and Terminating are display statuses, not Pod phases.</text>
+        </svg>
+        """,
+        """
+        <svg>
+        <group title="Active" id="active">
+        <row>
+        <box id="pending" color="warning">Pending | scheduling, pulling, init</box>
+        <box id="running" color="accent">Running | running or restarting</box>
+        </row>
+        </group>
+        <row>
+        <box id="succeeded" color="success">Succeeded | all exited 0</box>
+        <box id="failed" color="danger">Failed | error exit or evicted</box>
+        <box id="unknown" color="muted">Unknown | node unreachable</box>
+        </row>
+        <arrow from="pending" to="running">scheduled, containers start</arrow>
+        <arrow from="running" to="succeeded" color="success">all exit 0, no restart</arrow>
+        <arrow from="running" to="failed" color="danger">error exit, no restart</arrow>
+        <arrow from="pending" to="failed" color="danger">init fails or deadline</arrow>
+        <arrow from="active" to="unknown" color="muted">kubelet contact lost</arrow>
+        <arrow from="unknown" to="running" color="muted">node reconnects</arrow>
+        </svg>
+        """,
+        """
+        <svg>
+        <group title="Clients">
+        <row><group title="Direct" id="clients"><row><box>Terminal UI</box><box>Pcode.app</box><box>ACP client</box></row></group><col><box id="iphone">iPhone app</box><box id="gw">Mobile gateway</box></col></row>
+        </group>
+        <group title="Session host">
+        <box id="sock">Socket server</box>
+        <box id="check">Turn running? | no: start, yes: steer</box>
+        </group>
+        <group title="Agent">
+        <box id="loop" color="accent">Agent loop</box>
+        <row><box id="plan">Plan store</box><box id="compact">Compaction</box><box id="tools">Tool runner</box></row>
+        </group>
+        <row><group title="Models" id="models"><col><box>Claude</box><box>Gemini</box><box>OpenAI</box></col></group><group title="Tools" id="work"><col><box>Shell jobs</box><box>File edits</box><box>MCP servers</box></col></group><box id="sub">Sub-agents</box></row>
+        <group title="Disk">
+        <row><box id="transcript">transcript.jsonl</box><box id="steps">steps.sqlite3</box><box id="errors" color="danger">errors.log</box></row>
+        </group>
+        <arrow from="iphone" to="gw"/>
+        <arrow from="clients, gw" to="sock"/>
+        <arrow from="sock" to="check"/>
+        <arrow from="check" to="loop">start or steer</arrow>
+        <arrow from="loop" to="plan, tools"/>
+        <arrow from="loop" to="compact" both="true">context full</arrow>
+        <arrow from="loop" to="models">calls</arrow>
+        <arrow from="tools" to="work, sub">runs</arrow>
+        <arrow from="sub" to="loop" dash="true">new agent loop</arrow>
+        <arrow from="loop" to="transcript, steps"/>
+        <arrow from="loop" to="errors" color="danger">on failure</arrow>
+        <arrow from="tools" to="transcript"/>
+        <arrow from="transcript" to="sock" dash="true">replay</arrow>
+        </svg>
+        """,
         """
         <svg><row><box id="a">Running</box><box id="b">Stopped</box></row><group title="Later"><box id="c">Done</box></group>
         <arrow from="a" to="a">retries a few times before it gives up</arrow><arrow from="a" to="b">stop</arrow>
@@ -89,6 +202,7 @@ struct LayoutTagsTests {
             guard !route.arrow.label.isEmpty else { continue }
             #expect(route.labelLines.joined(separator: " ") == route.arrow.label)
             #expect(boxes.allSatisfy { !$0.frame.intersects(route.label) }, "\(route.arrow.label) covers a box")
+            #expect(route.heads.allSatisfy { !$0.intersects(route.label) }, "\(route.arrow.label) hides an arrowhead")
             // On another's line it would read as that one's.
             for other in routes where other.arrow.tag != route.arrow.tag {
                 for (start, end) in zip(other.points, other.points.dropFirst()) {

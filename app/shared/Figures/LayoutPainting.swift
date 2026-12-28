@@ -9,10 +9,15 @@ extension LayoutTags {
         }
         guard var best = attempt(0) else { return nil }
         var bestRoom: CGFloat = 0, last = bestRoom
-        for room in [18, 36, 60] as [CGFloat] where best.1.misplaced > 0 {
+        // Lines led around a label in a tight spot may end up across another's arrowhead. Among
+        // many lines some always do, and trying again takes long.
+        func isPoor(_ routes: LayoutRoutes) -> Bool {
+            routes.misplaced > 0 || (routes.isRepaired && routes.crossedTips > 0 && arrows.count <= 12)
+        }
+        for room in [18, 36, 60] as [CGFloat] where isPoor(best.1) {
             last = room
             guard let wider = attempt(room) else { break }
-            if wider.1.misplaced < best.1.misplaced { (best, bestRoom) = (wider, room) }
+            if (wider.1.misplaced, wider.1.crossedTips) < (best.1.misplaced, best.1.crossedTips) { (best, bestRoom) = (wider, room) }
         }
         // The boxes hold the places of the last attempt.
         if last != bestRoom { _ = LayoutPlacement(self, room: bestRoom) }

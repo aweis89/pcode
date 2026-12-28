@@ -13,6 +13,34 @@ struct LayoutRoutes {
         var labelLines: [String] = []
         var label = CGRect.null
 
+        /// Whether its line runs through `area`.
+        func passes(_ area: CGRect) -> Bool {
+            zip(points, points.dropFirst()).contains { start, end in
+                max(start.x, end.x) >= area.minX && min(start.x, end.x) <= area.maxX
+                    && max(start.y, end.y) >= area.minY && min(start.y, end.y) <= area.maxY
+            }
+        }
+
+        /// Its first and last bit, where another line across it hides which box it belongs to.
+        var tips: [CGRect] {
+            [(points[0], points[1]), (points[points.count - 1], points[points.count - 2])].map { tip, next in
+                let length = min(18, abs(next.x - tip.x) + abs(next.y - tip.y))
+                let back = CGPoint(
+                    x: tip.x + min(length, max(-length, next.x - tip.x)), y: tip.y + min(length, max(-length, next.y - tip.y)))
+                return CGRect(x: min(tip.x, back.x), y: min(tip.y, back.y), width: abs(tip.x - back.x), height: abs(tip.y - back.y))
+            }
+        }
+
+        /// Where its arrowheads are: the last of the line, as long as one is drawn.
+        var heads: [CGRect] {
+            let ends = [(points[points.count - 1], points[points.count - 2])] + (arrow.pointsBack ? [(points[0], points[1])] : [])
+            return ends.map { tip, next in
+                let back = CGPoint(x: tip.x + min(9, max(-9, next.x - tip.x)), y: tip.y + min(9, max(-9, next.y - tip.y)))
+                return CGRect(x: min(tip.x, back.x), y: min(tip.y, back.y), width: abs(tip.x - back.x), height: abs(tip.y - back.y))
+                    .insetBy(dx: -0.5, dy: -0.5)
+            }
+        }
+
         /// What an arrow back to its own box takes up, words included.
         var loopArea: CGRect {
             points.reduce(label) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -2, dy: -4)
@@ -20,8 +48,17 @@ struct LayoutRoutes {
     }
 
     private(set) var routes: [Route] = []
-    /// Labels that found no place clear of the boxes and the other lines.
-    private(set) var misplaced = 0
+    /// The routes whose labels found no place clear of the boxes and the other lines.
+    private var unclear: [Int] = []
+    var misplaced: Int { unclear.count }
+    /// Whether lines were led again to make way for labels.
+    private(set) var isRepaired = false
+    /// Lines that run across the first or last bit of another.
+    private(set) var crossedTips = 0
+    /// Where labels are to go, which a line being led again keeps out of.
+    private var reserved: [CGRect] = []
+    /// How far a line keeps from others beside it.
+    private var berth: CGFloat = 16
 
     private let boxes: [LayoutTags.Node], groups: [LayoutTags.Node]
     /// Titles and captions, which a line must not run through.
@@ -57,7 +94,9 @@ struct LayoutRoutes {
                 routes.append(Route(arrow: arrow, points: points))
             }
         }
-        placeLabels()
+        placeLabels(first: nil)
+        clearLabels()
+        crossedTips = countCrossedTips()
     }
 
     private static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat { abs(a.midX - b.midX) + abs(a.midY - b.midY) }
@@ -107,7 +146,7 @@ struct LayoutRoutes {
         let columns = xs.count, count = columns * ys.count
 
         let solid = boxes.filter { box in ![arrow.from, arrow.to].contains { $0.contains(box) } }.map { $0.frame.insetBy(dx: -5, dy: -5) } + [from, to]
-            + routes.filter { $0.arrow.from === $0.arrow.to }.map(\.loopArea)
+            + routes.filter { $0.arrow.from === $0.arrow.to }.map(\.loopArea) + reserved.map { $0.insetBy(dx: -3, dy: -3) }
         let foreign = groups.filter { group in ![arrow.from, arrow.to].contains { $0.contains(group) || group.contains($0) } }.map(\.frame)
         var isBlocked = [Bool](repeating: false, count: count), weight = [CGFloat](repeating: 1, count: count)
         for (row, y) in ys.enumerated() {
@@ -130,6 +169,7 @@ struct LayoutRoutes {
             let isKin = Self.areKin(route.arrow, arrow)
             return zip(route.points, route.points.dropFirst()).map { Stretch($0, $1, isKin: isKin) }
         }
+        let tips = routes.filter { !Self.areKin($0.arrow, arrow) }.flatMap(\.tips)
         let frames = groups.filter { $0 !== arrow.from && $0 !== arrow.to }.map(\.frame)
         var known = [CGFloat](repeating: -1, count: count * 2)
         /// From a crossing to the next one right or down.
@@ -138,7 +178,7 @@ struct LayoutRoutes {
             if known[slot] >= 0 { return known[slot] }
             let next = cell + (isAcross ? 1 : columns)
             let price = cost(
-                CGPoint(x: xs[cell % columns], y: ys[cell / columns]), CGPoint(x: xs[next % columns], y: ys[next / columns]), laid, frames)
+                CGPoint(x: xs[cell % columns], y: ys[cell / columns]), CGPoint(x: xs[next % columns], y: ys[next / columns]), laid, tips, frames)
                 * (weight[cell] + weight[next]) / 2
             known[slot] = price
             return price
@@ -206,7 +246,7 @@ struct LayoutRoutes {
         // Where both ends can be reached in one straight line, or the middle of what is between.
         if from[keyPath: middle] != to[keyPath: middle] || high - low <= 20 { wanted.append((low + high) / 2) }
         wanted += [from[keyPath: middle], to[keyPath: middle]]
-        for area in routes.filter({ $0.arrow.from === $0.arrow.to }).map(\.loopArea) {
+        for area in routes.filter({ $0.arrow.from === $0.arrow.to }).map(\.loopArea) + reserved {
             wanted += [area[keyPath: near] - 6, area[keyPath: far] + 6, area[keyPath: middle]]
         }
         for offset in [11, -11, 22, -22] as [CGFloat] { wanted += [from[keyPath: middle] + offset, to[keyPath: middle] + offset] }
@@ -268,7 +308,7 @@ struct LayoutRoutes {
     }
 
     /// Its length, less where it joins its kin, and more for running into anything else.
-    private func cost(_ start: CGPoint, _ end: CGPoint, _ laid: [Stretch], _ frames: [CGRect]) -> CGFloat {
+    private func cost(_ start: CGPoint, _ end: CGPoint, _ laid: [Stretch], _ tips: [CGRect], _ frames: [CGRect]) -> CGFloat {
         let step = Stretch(start, end, isKin: false), isAcross = step.isAcross, at = step.at, low = step.low, high = step.high
         func along(_ rect: CGRect) -> (CGFloat, CGFloat) { isAcross ? (rect.minX, rect.maxX) : (rect.minY, rect.maxY) }
         func beside(_ rect: CGRect) -> (CGFloat, CGFloat) { isAcross ? (rect.minY, rect.maxY) : (rect.minX, rect.maxX) }
@@ -276,13 +316,17 @@ struct LayoutRoutes {
         for rect in words where at > beside(rect).0 - 3 && at < beside(rect).1 + 3 && min(high, along(rect).1) > max(low, along(rect).0) {
             total += 160
         }
+        for tip in tips where at >= beside(tip).0 && at <= beside(tip).1 && low < along(tip).1 + 1 && high > along(tip).0 - 1
+            && beside(tip).0 < beside(tip).1 {
+            total += Self.throughTip
+        }
         for frame in frames where min(abs(at - beside(frame).0), abs(at - beside(frame).1)) < 5 {
             total += max(0, min(high, along(frame).1) - max(low, along(frame).0)) * 2
         }
         for line in laid {
             if line.isAcross == isAcross {
                 let apart = abs(line.at - at), overlap = min(high, line.high) - max(low, line.low)
-                guard apart < 16, overlap > 0 else { continue }
+                guard apart < berth, overlap > 0 else { continue }
                 if line.isKin, apart < 1 { shared = max(shared, overlap) } else { total += overlap * (apart < 9 ? 7 : 1.5) }
             } else if !line.isKin, line.at > low, line.at <= high, at > line.low, at < line.high {
                 total += 45
@@ -290,6 +334,8 @@ struct LayoutRoutes {
         }
         return max((high - low) * 0.2, total - shared * 0.55)
     }
+
+    private static let throughTip: CGFloat = 120
 
     /// The cheapest first.
     private struct Queue {
@@ -321,56 +367,152 @@ struct LayoutRoutes {
 
     // MARK: Labels
 
-    /// Each on or beside its own line, where it covers least.
-    private mutating func placeLabels() {
-        var taken = boxes.map(\.frame) + words + routes.map(\.label).filter { !$0.isNull }
-        for index in routes.indices {
-            let route = routes[index], lines = LayoutPlacement.labelLines(route.arrow.label)
-            guard !lines.isEmpty, route.label.isNull else { continue }
-            let size = CGSize(
-                width: (lines.map { LayoutPlacement.width($0, size: LayoutPlacement.smallSize) }.max() ?? 0) + 8,
-                height: CGFloat(lines.count) * 15 + 1)
-            var best = (cost: CGFloat.infinity, frame: CGRect.null)
-            for (start, end) in zip(route.points, route.points.dropFirst()) {
-                let isDown = start.x == end.x, length = abs(start.x - end.x) + abs(start.y - end.y)
-                let places = max(4, min(24, (length / 10).rounded()))
-                for part in stride(from: 0, through: 1, by: 1 / places) {
-                    for side in [0, 1, -1] as [CGFloat] {
-                        var center = CGPoint(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part)
-                        if isDown { center.x += side * (size.width / 2 + 3) } else { center.y += side * (size.height / 2 + 2) }
-                        let frame = CGRect(
-                            x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
-                        // On its own line, enough of the line must still show.
-                        let hidden = side == 0 && length < (isDown ? size.height + 18 : size.width + 26)
-                        let cost = abs(part - 0.5) * 20 - min(length, 80) * 0.1 + (hidden ? 200 : side == 0 ? 0 : 4)
-                            + covered(by: frame, taken, except: side == 0 ? index : nil)
-                        if cost < best.cost { best = (cost, frame) }
-                    }
-                }
-            }
-            if best.cost >= Self.misleading { misplaced += 1 }
-            routes[index].labelLines = lines
+    /// Each on or beside its own line, where it covers least. `first` has the first choice.
+    private mutating func placeLabels(first: Int?) {
+        for index in routes.indices where !isLoop(index) { routes[index].label = .null }
+        unclear = []
+        var taken = fixed + routes.map(\.label).filter { !$0.isNull }
+        for index in [first].compactMap({ $0 }) + routes.indices.filter({ $0 != first }) where !isLoop(index) {
+            guard let best = spots(for: index, taken: taken, others: routes).min(by: { $0.cost < $1.cost }) else { continue }
+            if best.cost >= Self.misleading { unclear.append(index) }
+            routes[index].labelLines = LayoutPlacement.labelLines(routes[index].arrow.label)
             routes[index].label = best.frame
             taken.append(best.frame)
+        }
+    }
+
+    private func isLoop(_ index: Int) -> Bool { routes[index].arrow.from === routes[index].arrow.to }
+
+    /// What no label may cover, wherever the lines go.
+    private var fixed: [CGRect] { boxes.map(\.frame) + words }
+
+    /// Every place along its line where a label could go. Empty without one.
+    private func spots(for index: Int, taken: [CGRect], others: [Route]) -> [(cost: CGFloat, frame: CGRect)] {
+        let points = routes[index].points, heads = routes[index].heads, lines = LayoutPlacement.labelLines(routes[index].arrow.label)
+        guard !lines.isEmpty else { return [] }
+        let size = CGSize(
+            width: (lines.map { LayoutPlacement.width($0, size: LayoutPlacement.smallSize) }.max() ?? 0) + 8,
+            height: CGFloat(lines.count) * 15 + 1)
+        var spots: [(cost: CGFloat, frame: CGRect)] = []
+        for (start, end) in zip(points, points.dropFirst()) {
+            let isDown = start.x == end.x, length = abs(start.x - end.x) + abs(start.y - end.y)
+            let places = max(4, min(24, (length / 10).rounded()))
+            for part in stride(from: 0, through: 1, by: 1 / places) {
+                for side in [0, 1, -1] as [CGFloat] {
+                    var center = CGPoint(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part)
+                    if isDown { center.x += side * (size.width / 2 + 3) } else { center.y += side * (size.height / 2 + 2) }
+                    let frame = CGRect(
+                        x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
+                    // On its own line, enough of the line must still show, and which way it points.
+                    let hidden = side == 0 && length < (isDown ? size.height + 18 : size.width + 26)
+                        || heads.contains { $0.intersects(frame) }
+                    let cost = abs(part - 0.5) * 20 - min(length, 80) * 0.1 + (hidden ? 200 : side == 0 ? 0 : 4)
+                        + covered(by: frame, taken, others, except: side == 0 ? index : nil, own: index)
+                    spots.append((cost, frame))
+                }
+            }
+        }
+        return spots
+    }
+
+    /// Lines are led before there are labels, and may leave one no room. Such a label takes a
+    /// place all the same, and the lines there are led around it, if that leaves fewer unclear.
+    private mutating func clearLabels() {
+        var triesLeft = 24
+        while !unclear.isEmpty, triesLeft > 0 {
+            var best = self
+            for index in unclear {
+                for repaired in repairs(of: index) {
+                    triesLeft -= 1
+                    if (repaired.misplaced, repaired.untidiness) < (best.misplaced, best.untidiness) { best = repaired }
+                }
+            }
+            guard best.misplaced < misplaced else { return }
+            self = best
+            isRepaired = true
+        }
+    }
+
+    private func repairs(of index: Int) -> [LayoutRoutes] {
+        var repairs: [LayoutRoutes] = []
+        func add(_ repair: LayoutRoutes?) {
+            guard var repair else { return }
+            repair.placeLabels(first: index)
+            repairs.append(repair)
+        }
+        add(self)
+        // Its own line further from the rest, with room for the label.
+        let labels = routes.indices.filter { $0 != index }.map { routes[$0].label }.filter { !$0.isNull }
+        for berth in [48, 80] as [CGFloat] { add(led([index], around: labels, berth: berth)) }
+
+        let loops = routes.indices.filter(isLoop).map { routes[$0].loopArea }
+        var chosen: [CGRect] = []
+        for spot in spots(for: index, taken: fixed + loops, others: []).sorted(by: { $0.cost < $1.cost }) {
+            guard chosen.count < 6, spot.cost < 200 else { break }
+            // Another a little further along would lead to the same.
+            guard chosen.allSatisfy({ abs($0.midX - spot.frame.midX) + abs($0.midY - spot.frame.midY) > 24 }) else { continue }
+            chosen.append(spot.frame)
+            let inTheWay = routes.indices.filter { $0 != index && !isLoop($0) && routes[$0].passes(spot.frame.insetBy(dx: -3, dy: -3)) }
+            if !inTheWay.isEmpty { add(led(inTheWay, around: [spot.frame], berth: berth)) }
+        }
+        return repairs
+    }
+
+    /// The same with these lines led again, one by one. Nil if one finds no way.
+    private func led(_ indices: [Int], around labels: [CGRect], berth: CGFloat) -> LayoutRoutes? {
+        var result = self
+        for index in indices {
+            var others = result
+            others.routes.remove(at: index)
+            (others.reserved, others.berth) = (labels, berth)
+            guard let points = others.way(for: routes[index].arrow) else { return nil }
+            result.routes[index].points = points
+        }
+        return result
+    }
+
+    /// How long and crooked the lines are, and how often they cross.
+    private var untidiness: CGFloat {
+        var total: CGFloat = 0
+        for (index, route) in routes.enumerated() {
+            total += CGFloat(route.points.count) * 45
+            for (start, end) in zip(route.points, route.points.dropFirst()) {
+                total += abs(start.x - end.x) + abs(start.y - end.y)
+                let line = CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(start.x - end.x), height: abs(start.y - end.y))
+                total += CGFloat(routes[..<index].count { $0.passes(line) }) * 60
+            }
+        }
+        return total + CGFloat(countCrossedTips()) * Self.throughTip
+    }
+
+    private func countCrossedTips() -> Int {
+        routes.reduce(0) { total, route in
+            let tips = route.tips
+            return routes.reduce(total) { $0 + (Self.areKin($1.arrow, route.arrow) ? 0 : tips.count(where: $1.passes)) }
         }
     }
 
     /// What it costs a label to cover something, more than all else together.
     private static let misleading: CGFloat = 300
 
-    private func covered(by frame: CGRect, _ taken: [CGRect], except own: Int?) -> CGFloat {
+    /// `except` is a line it may lie on: its `own`, unless it stands beside it.
+    private func covered(by frame: CGRect, _ taken: [CGRect], _ others: [Route], except: Int?, own: Int) -> CGFloat {
         var cost: CGFloat = 0
         for other in taken {
             let both = other.intersection(frame)
             if !both.isEmpty { cost += Self.misleading + both.width * both.height }
         }
         for group in groups.map(\.frame) where group.intersects(frame) && !group.contains(frame) { cost += 35 }
-        for (index, route) in routes.enumerated() where index != own {
-            for (start, end) in zip(route.points, route.points.dropFirst())
-            where max(start.x, end.x) > frame.minX && min(start.x, end.x) < frame.maxX
-                && max(start.y, end.y) > frame.minY && min(start.y, end.y) < frame.maxY {
-                // On another's line it reads as that one's.
+        // Two in a pile read as one.
+        for (index, route) in others.enumerated() where index != own && route.label.insetBy(dx: -8, dy: -12).intersects(frame) {
+            cost += 60
+        }
+        for (index, route) in others.enumerated() where index != except {
+            // On another's line it reads as that one's, and right beside one it may.
+            if route.passes(frame) {
                 cost += Self.misleading * 1.5
+            } else if index != own, route.passes(frame.insetBy(dx: -5, dy: -5)) {
+                cost += 30
             }
         }
         return cost
