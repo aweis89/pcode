@@ -134,22 +134,24 @@ def managed(executable: str) -> dict[str, str] | None:
         if not bundle_id or _forces_extensions(bundle_id):
             continue
         # One macOS won't open, damaged or quarantined, can't say its version either.
-        if user_agent(str(app / "Contents" / "MacOS" / name)):
+        if user_agent(str(app / "Contents" / "MacOS" / name), seconds=5):
             instead = str(app)
             break
     app = _bundle(executable)
     return {"browser": app.stem if app else "", "instead": instead}
 
 
-def user_agent(executable: str) -> str | None:
+def user_agent(executable: str, seconds: float = CHROME_START_SECONDS) -> str | None:
     """What this Chrome calls itself with a window; hidden, it says HeadlessChrome.
 
     Sites turn that name away. A flag rather than a command per page, so popups, workers
     and first requests carry it too. Chrome itself reports only its major version.
+    A cold start on a busy machine can take over 5 seconds to say its version, and giving
+    up means sites see HeadlessChrome.
     """
     try:
         version = subprocess.run(
-            [executable, "--version"], capture_output=True, text=True, timeout=5
+            [executable, "--version"], capture_output=True, text=True, timeout=seconds
         ).stdout
     except OSError, subprocess.SubprocessError:
         return None

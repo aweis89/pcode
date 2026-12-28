@@ -234,7 +234,7 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(file.waitForExistence(timeout: 10))
         attach("changed files")
         file.tap()
-        XCTAssertTrue(app.buttons["Wrap Lines"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Don't Wrap Lines"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '+'")).element(boundBy: 1)
             .waitForExistence(timeout: 10))
         attach("diff")

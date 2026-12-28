@@ -50,6 +50,7 @@ struct PanelSwitcher: View {
             PanelSegmentLabel(tab: tab, status: status)
         }
         .buttonStyle(TitleBarButtonStyle(active: shown))
+        .quickCornerBadge(.app(Self.shortcut(tab)), in: workspace)
         .help(Self.help(tab, shown: shown))
         .accessibilityLabel(status.accessibilityLabel(for: tab))
         .accessibilityHint(shown ? "Closes the panel" : "Opens the panel")
@@ -57,14 +58,17 @@ struct PanelSwitcher: View {
     }
 
     static func help(_ tab: InspectorTab, shown: Bool) -> String {
-        // The Files and Activity shortcuts only open; what closes them is the panel's own.
-        if shown { return (tab == .live ? ShortcutAction.toggleLiveBrowser : .toggleInspector).help("Hide \(tab.title)") }
-        let name = tab.title
-        return switch tab {
-        case .files: ShortcutAction.inspectorFiles.help(name)
-        case .activity: ShortcutAction.inspectorActivity.help(name)
-        case .live: ShortcutAction.toggleLiveBrowser.help(name)
-        case .gui: "Apps the agent opened"
+        let name = tab == .gui ? "Apps the agent opened" : tab.title
+        return shortcut(tab).help(shown ? "Hide \(tab.title)" : name)
+    }
+
+    /// Shows the tab, or closes the panel when it is already showing.
+    static func shortcut(_ tab: InspectorTab) -> ShortcutAction {
+        switch tab {
+        case .files: .inspectorFiles
+        case .activity: .inspectorActivity
+        case .live: .toggleLiveBrowser
+        case .gui: .inspectorApps
         }
     }
 

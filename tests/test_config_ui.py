@@ -11,7 +11,8 @@ from pcode.config_ui import ConfigBrowser
 
 
 async def wait_for(predicate):
-    async with asyncio.timeout(5):
+    # Only a failure waits this long; starting the app took a busy macOS runner over 5 s.
+    async with asyncio.timeout(30):
         while not predicate():
             await asyncio.sleep(0.01)
 

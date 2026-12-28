@@ -4,6 +4,8 @@
 
 Use the search field in Settings or press `⌘K` from a session to find a control. For example, searching for `sandbox` shows **Sandbox new sessions** under General and **Let agents use the GUI Sandbox** under Agents. The first restricts what a session can change; the second lets agents launch and drive apps on a private display. Pick a result to open its pane and highlight the control.
 
+To see what you've customized, click the filter button beside the search field. The sidebar then lists every setting that isn't at its default, as `default → yours` (such as **Key bindings**, `Emacs → Vi`). Pick one to jump to its control; the list stays up so you can go through them, and a setting drops off once it is back at its default. Logins, folders, secrets and MCP servers aren't listed, and `pcode config diff` covers the terminal's own settings.
+
 Appearance, Transcript, and Editor include previews. In **Keyboard Shortcuts**, choose **Conflicts** to see only bindings that clash.
 
 ## Providers: connect a model
@@ -136,7 +138,7 @@ Tap **+** beside the message box to add screenshots and photos from your library
 
 A message leaves the box as soon as you tap Send and shows faded until your Mac has it, so you can keep typing or send another. Without a connection it waits and goes once there is one. If it can't be sent, tap **Try Again** or **Edit** under it.
 
-At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Long lines scroll sideways, and the button above the diff wraps them instead.
+At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Long lines wrap, and the button above the diff makes them scroll sideways instead.
 
 The iPhone app isn't in the App Store yet; for now you [build it from source](https://github.com/aweis89/pcode/blob/master/dev/ios.md).
 

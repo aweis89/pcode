@@ -10,12 +10,20 @@ final class MediaPlayerBar: NSView, TranscriptControl {
     var player: MediaPlayer? { didSet { if player !== oldValue { observe(oldValue) } } }
     /// Play was pressed with no player yet.
     var onPlay: () -> Void = {}
+    /// Opens the clip large, for one with no buttons of its own over it.
+    var onEnlarge: (() -> Void)? { didSet { needsLayout = true } }
     /// How long the clip runs, for before there is a player to ask.
     var length = "" { didSet { refresh() } }
+
+    /// Tell the time in hundredths, and keep up with it when played slowly. Set before `player`.
+    var isExact = false
 
     private(set) lazy var playButton = BarButton("play.fill", "Play") { [weak self] in self?.togglePlaying() }
     private lazy var muteButton = BarButton("speaker.wave.2.fill", "Mute") { [weak self] in self?.toggleMuted() }
     private lazy var speedButton = BarButton("gauge.with.dots.needle.67percent", "Playback speed") { [weak self] in self?.chooseSpeed() }
+    private(set) lazy var enlargeButton = BarButton("rectangle.center.inset.filled", "Open large view") { [weak self] in
+        self?.onEnlarge?()
+    }
     private(set) lazy var position = BarSlider("Position") { [weak self] in self?.scrub(to: $0) }
     private lazy var volume = BarSlider("Volume") { [weak self] in
         self?.player?.volume = Float($0)
@@ -36,7 +44,7 @@ final class MediaPlayerBar: NSView, TranscriptControl {
         clock.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         clock.textColor = .secondaryLabelColor
         clock.lineBreakMode = .byClipping
-        for view in [playButton, position, clock, speedButton, muteButton, volume] { addSubview(view) }
+        for view in [playButton, position, clock, speedButton, muteButton, volume, enlargeButton] { addSubview(view) }
         position.onRelease = { [weak self] in self?.endScrub() }
         setAccessibilityElement(false)
         refresh()
@@ -50,7 +58,7 @@ final class MediaPlayerBar: NSView, TranscriptControl {
     }
 
     /// In the order Tab goes through them.
-    var controls: [NSView] { [playButton, position, speedButton, muteButton, volume] }
+    var controls: [NSView] { [playButton, position, speedButton, muteButton, volume, enlargeButton] }
 
     // MARK: Following the player
 
@@ -64,7 +72,7 @@ final class MediaPlayerBar: NSView, TranscriptControl {
         hasSound = false
         defer { refresh() }
         guard let player else { return }
-        ticks = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) { [weak self] _ in
+        ticks = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: isExact ? 60 : 15), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
         let changed: @Sendable () -> Void = { [weak self] in DispatchQueue.main.async { self?.refresh() } }
@@ -93,8 +101,8 @@ final class MediaPlayerBar: NSView, TranscriptControl {
         let now = (wanted ?? player?.currentTime())?.seconds ?? 0
         position.isEnabled = duration != nil
         if !position.isDragging { position.doubleValue = duration.map { now / $0 } ?? 0 }
-        let whole = duration.map { MarkdownImage.timestamp($0) } ?? length
-        clock.stringValue = player == nil ? length : "\(MarkdownImage.timestamp(now)) / \(whole)"
+        let whole = duration.map { MarkdownImage.timestamp($0, exact: isExact) } ?? length
+        clock.stringValue = player == nil ? length : "\(MarkdownImage.timestamp(now, exact: isExact)) / \(whole)"
         position.setAccessibilityValueDescription(clock.stringValue)
         muteButton.show(isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", isMuted ? "Unmute" : "Mute")
         if !volume.isDragging { volume.doubleValue = isMuted ? 0 : Double(player?.volume ?? 1) }
@@ -121,6 +129,7 @@ final class MediaPlayerBar: NSView, TranscriptControl {
             right -= 6
         }
         let isPlayable = player != nil
+        trailing(enlargeButton, width: 24, height: 24, if: onEnlarge != nil)
         trailing(volume, width: 64, height: 20, if: isPlayable && hasSound && bounds.width >= 420)
         trailing(muteButton, width: 24, height: 24, if: isPlayable && hasSound && bounds.width >= 180)
         trailing(speedButton, width: 24, height: 24, if: isPlayable && bounds.width >= 260)
@@ -149,7 +158,7 @@ final class MediaPlayerBar: NSView, TranscriptControl {
     private func chooseSpeed() {
         guard let player else { return }
         let menu = NSMenu()
-        for speed in [0.5, 1, 1.25, 1.5, 2] as [Float] {
+        for speed in [0.1, 0.25, 0.5, 1, 1.25, 1.5, 2] as [Float] {
             let item = BlockMenuItem("\(speed.formatted())×") { [weak player] in
                 // The rate it plays at from now on, and right away if it is playing.
                 player?.defaultRate = speed

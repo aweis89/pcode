@@ -105,6 +105,8 @@ struct CommandPalette: Equatable {
                 case .toggleInspector, .expandInspector: return "sidebar.right"
                 case .inspectorFiles: return "doc.text"
                 case .inspectorActivity: return "bolt.horizontal"
+                case .inspectorApps: return InspectorTab.gui.systemImage
+                case .previousAgent, .nextAgent: return "person.2"
                 case .toggleLiveBrowser: return LiveBrowser.icon
                 case .conversationTree: return "point.3.connected.trianglepath.dotted"
                 case .showSessions, .showBoard, .splitSessions,
@@ -420,8 +422,18 @@ extension Workspace {
     /// Whether `action` can run now: the board's actions need the board turned on.
     @MainActor
     func canPerform(_ action: ShortcutAction) -> Bool {
+        switch action.pageExtension {
+        case .board: return TaskBoardVisibility.shared.enabled
+        // An open page can always be put away.
+        case .terminal: return ExtensionStore.shared.isAdded(.terminal) || spaceLayout.contains(.terminal)
+        case nil: break
+        }
         switch action {
-        case .toggleBoard, .showBoard, .splitBoard, .quickAddTask: return TaskBoardVisibility.shared.enabled
+        case .toggleSpaceSplit: return spaceLayout.isSplit || tabs().count > 1
+        case .previousAgent, .nextAgent: return selectedPane?.switchableAgents.isVisible == true
+        // Its tab is only there while the agent has apps open.
+        case .inspectorApps:
+            return selectedPane.flatMap { GUISandbox.shared.sessions[$0.guiSandboxKey] }?.apps.isEmpty == false
         case .navigateBack: return canNavigateBack
         case .navigateForward: return canNavigateForward
         case .zoomSplit: return isSplit(focusedPane)
@@ -488,8 +500,11 @@ extension Workspace {
         case .toggleSidebarAutoHide: sidebar.toggleAutoHide()
         case .toggleInspector: toggleInspector()
         case .expandInspector: toggleInspectorExpanded()
-        case .inspectorFiles: selectInspectorTab(.files)
-        case .inspectorActivity: selectInspectorTab(.activity)
+        case .inspectorFiles: togglePanel(.files)
+        case .inspectorActivity: togglePanel(.activity)
+        case .inspectorApps: if canPerform(action) { togglePanel(.gui) } else { NSSound.beep() }
+        case .previousAgent: selectedPane?.stepAgent(forward: false)
+        case .nextAgent: selectedPane?.stepAgent(forward: true)
         case .toggleLiveBrowser: togglePanel(.live)
         case .conversationTree: showConversationTree()
         case .showSessions: activateSurface(.sessions)
@@ -518,6 +533,8 @@ extension Workspace {
     /// idempotent for `pcode://space/terminal`.
     @MainActor
     func performShortcut(_ action: ShortcutAction) {
+        // A page whose extension is off can only be asked for by name (`SystemURLHandler`).
+        guard action.pageExtension == nil || canPerform(action) else { return NSSound.beep() }
         if action == .showTerminal {
             toggleTerminalSpace()
         } else {

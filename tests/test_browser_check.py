@@ -64,7 +64,7 @@ def test_a_stopped_check_takes_its_browser_with_it(browser, tmp_path):
     environment = os.environ | {"TMPDIR": str(tmp_path), "PCODE_BROWSER_CHROME": browser()}
     command = "import sys; from pcode.browser_check import main; main(['--json'])"
     checking = subprocess.Popen([sys.executable, "-c", command], env=environment)
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 40  # It says its version first, slowly when cold.
     while not (owners := list(tmp_path.glob("**/owner.json"))) and time.monotonic() < deadline:
         time.sleep(0.05)
     chrome = json.loads(owners[0].read_text())["chrome"]

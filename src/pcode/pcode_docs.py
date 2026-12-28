@@ -31,7 +31,7 @@ PCODE_DOCS_ID = "pcode_docs"
 PCODE_DOCS_DESCRIPTION = (
     "Search and read pcode's own documentation (commands, CLI flags, configuration, "
     "keybindings, sessions, MCP, providers, extensions, and harness capabilities). Load when asked "
-    "how pcode works, how to configure or extend it, or to look up pcode features."
+    "how pcode works or how to configure or extend it."
 )
 PCODE_DOCS_INSTRUCTIONS = (
     "You have `search_pcode_docs` and `read_pcode_docs` to consult pcode's documentation.\n"

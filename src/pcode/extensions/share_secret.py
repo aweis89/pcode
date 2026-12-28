@@ -23,8 +23,8 @@ from pcode.secret_sharing import SecretUnavailable, is_showing, share
 from pcode.session_secrets import STORE
 
 HTTP_DESCRIPTION = (
-    "Send an HTTP request with a user-shared secret filled in by pcode, for secrets shared "
-    "with specific hosts (`request_secret` with `hosts`)."
+    "Send an HTTP request with a user-shared secret that is limited to specific hosts "
+    "(`request_secret` with `hosts`)."
 )
 
 

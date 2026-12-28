@@ -153,13 +153,13 @@ struct TranscriptView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
-                    Text(title).font(.headline).lineLimit(1)
                     if let server = store.selected {
                         HStack(spacing: 2) {
                             MachineMark(state: gateway.state(of: server)).scaleEffect(0.8)
                             Text(server.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
+                    Text(title).font(.headline).lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
             }
