@@ -24,7 +24,7 @@ The live transcript is deliberately verbose. Verbose means the investigation and
 - Model-provided thinking is shown by default, with enough contrast and room to read.
 - The step in progress shows in full: its progress note is not dimmed or clamped. When the model moves on to the next step, the last one folds into a line with the note's opening words, so a long turn reads as a list of what was done with the current step under it.
 - Edits appear as they happen: files touched and line counts. Their diffs stay folded until opened, unless **Edits and writes** auto-expand is on.
-- A running command is one line, however long it runs or much it prints: purpose, a breathing dot and clock. Its output is evidence, not narrative, so it shows only in a row the reader opened. Finished calls fold into their group almost at once.
+- A running command is one line, however long it runs or much it prints: purpose, a breathing dot and clock. Its output is evidence, not narrative, so it shows only in a row the reader opened. Finished calls at the end of the transcript stay visible for 2–3 seconds before folding into their group, unless prose arrives or the turn ends sooner.
 - The current operation is always visible: generating, running a command, waiting on CI, waiting on a worker, and for how long.
 - A failed turn is conspicuous. A failed tool call is not: most are retried straight away, so it is marked and counted but never opens or keeps a row by itself.
 - Understanding what is happening never requires opening the inspector. The inspector adds depth.

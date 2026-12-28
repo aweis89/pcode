@@ -2556,14 +2556,33 @@ class SessionController:
             failed="Compaction failed",
         )
 
+    async def watch_quota(self) -> None:
+        """While idle, compact for a smaller backup model before the plan runs out."""
+        from pcode.next_backup import watch_quota
+
+        await self.holds.until_free(HoldKind.STARTUP)
+        await watch_quota(self)
+
+    def at_rest(self) -> bool:
+        """Whether nothing runs, waits or is about to, so the history can be rewritten unasked."""
+        return not (
+            self.superseded
+            or self.activity.busy
+            or self.activity.queued_prompts
+            or self.working()
+            or self.holds.held()
+            or self.session_model.adopting
+        )
+
     def start_history_task(
-        self, work, *, label, detail, status, note, done, cancelled, failed
+        self, work, *, label, detail, status, note, done, cancelled, failed, keep_queue=False
     ) -> None:
         """Run work that rewrites the conversation's history, holding prompts back.
 
         Prompts typed meanwhile queue behind it, the way they do
         behind a turn, so nothing reads the history while it changes. `done`
-        turns the result into the closing note.
+        turns the result into the closing note. A failure drops those prompts,
+        which were sent counting on it, unless `keep_queue`: nobody asked for it.
         """
         hold = self.holds.take(HoldKind.HISTORY)
 
@@ -2583,7 +2602,7 @@ class SessionController:
             finally:
                 if success:
                     self._persist_session_context()
-                elif not task.cancelling():
+                elif not task.cancelling() and not keep_queue:
                     # One asked to stop saw to the queue then: what was sent since stays.
                     self.clear_queue()
                 self.compact_task = None

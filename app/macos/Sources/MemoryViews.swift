@@ -56,6 +56,7 @@ struct MemoryButton: View {
 struct MemoryRequestsView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var center = MemoryCenter.shared
+    @ObservedObject private var profiles = ProfileStore.shared
 
     var body: some View {
         let session = workspace.selectedPane?.sessionID
@@ -77,6 +78,25 @@ struct MemoryRequestsView: View {
                 Text("Agents carry on while these wait. An approved one reaches sessions with their next message.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    let preferred = workspace.activeWindowProjectPath
+                        .map { profiles.profile(forProject: $0).id }
+                    let profileID = MemoryEntry.reviewProfileID(
+                        for: center.pending,
+                        currentProfileID: workspace.conductorProfileID,
+                        preferredProfileID: preferred,
+                        profiles: profiles.profiles,
+                        projectProfile: { profiles.profile(forProject: $0) })
+                    center.setPresented(false, by: workspace)
+                    DispatchQueue.main.async { workspace.reviewMemoryRequests(forProfile: profileID) }
+                } label: {
+                    Label("Review with Conductor", systemImage: Conductor.systemImage)
+                }
+                .controlSize(.small)
+                .disabled(workspace.isConductorRunning)
+                .help(workspace.isConductorRunning
+                    ? "Conductor is busy with another turn"
+                    : "Ask Conductor to analyze pending requests, clear stale ones, and summarize the rest")
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         section("From this session", here)

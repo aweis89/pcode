@@ -386,6 +386,9 @@ class MemoryStore:
         """Apply a request; returns the entry it added, changed or removed."""
         with self._lock():
             request = self._pending(memory_id)
+            if request.action in ("add", "update"):
+                if reason := problem(f"{request.title}\n{request.body}"):
+                    raise MemoryStoreError(f"Not approved: {reason}.")
             if request.action == "add":
                 return self._write(replace(request, status="active"))
             try:

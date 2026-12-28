@@ -77,6 +77,7 @@ Beyond triaging your Inbox, Conductor can run operations across your whole works
 - Describe a recurring job in plain English to create a [schedule](../schedules.md) in any project.
 - Fan out multiple sessions with specific models and efforts, steer running turns at their next step, wait for all or the first one to finish, and open any session in front of you.
 - List, create, edit, block, start, or mark tasks done on any project's [Task Board](board.md).
+- Review pending [memory](../workspace.md#memory-shared-between-sessions-memory) requests for your active profile, clear stale or duplicate ones, and summarize the rest for you to confirm.
 - Search the bundled pcode documentation shipped with your version.
 
 ### Example prompts

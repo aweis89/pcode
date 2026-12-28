@@ -625,7 +625,7 @@ _selected_model_box: ContextVar[list[Model] | None] = ContextVar(
 )
 
 
-def _find_failover_model(model: object) -> FailoverModel | None:
+def find_failover_model(model: object) -> FailoverModel | None:
     seen: set[int] = set()
     for _ in range(8):
         if model is None or id(model) in seen:
@@ -644,7 +644,7 @@ def _find_failover_model(model: object) -> FailoverModel | None:
 @contextmanager
 def observe_failover(target: object, callback: _FailoverCallback):
     """Observe which candidate a specific `FailoverModel` selects in this task."""
-    failover = _find_failover_model(target)
+    failover = find_failover_model(target)
     if failover is None:
         yield
         return
@@ -696,6 +696,14 @@ class FailoverModel(FallbackModel):
         self.prebound_models: dict[int, Model] = dict(prebound_models or {})
         self.candidate_settings: dict[int, dict | None] = dict(candidate_settings or {})
         self.active_index: int = min(self.prebound_models) if self.prebound_models else 0
+
+    def index_of(self, model: object) -> int | None:
+        """Which candidate `model` is, wrapped or not."""
+        inner = _unwrap_inner_model(model)
+        for index, _spec, candidate in self._candidate_entries():
+            if candidate is not None and _unwrap_inner_model(candidate) is inner:
+                return index
+        return None
 
     @property
     def active_model(self) -> Model:
