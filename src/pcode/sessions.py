@@ -797,6 +797,7 @@ class SessionJournal:
                 "EditCompleted",
                 "CacheBust",
                 "RunWarning",
+                "forked",
                 "steering",
                 "turn_started",
                 "turn_completed",
@@ -1041,6 +1042,15 @@ class SavedSession(SessionJournal):
                 session.append("tree_selected", node_id=running.parent, sync=True)
                 session.fork_draft = running.prompt
                 session.info.context = None  # The source's label counted that turn.
+            if session.tree.active:
+                # Where the copied conversation ends, for transcripts to mark. It names
+                # the turn it follows, so it shows on exactly the branches holding that turn.
+                session.append(
+                    "forked",
+                    source=source.name,
+                    title=info.title or "",
+                    run_id=session.tree.active,
+                )
             if session.info.status == "running":
                 session.info.status = session._resting_status()
             # Written last: until the manifest exists, listings skip the copy.

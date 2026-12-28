@@ -513,7 +513,7 @@ struct NativeSessionPaneContent: View {
                         if let toast = session.toast {
                             toastPill(toast)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .allowsHitTesting(false)
+                                .allowsHitTesting(session.toastAction != nil)
                                 .transition(Motion.toastTransition(reduceMotion: reduceMotion))
                         } else if interactive, let suggestion = dictation.suggestion(for: session) {
                             // The user just fixed a dictated word: offer to remember it.
@@ -1036,11 +1036,20 @@ struct NativeSessionPaneContent: View {
     }
 
     private func toastPill(_ toast: String) -> some View {
-        Text(toast)
+        HStack(spacing: 8) {
+            Text(toast)
+                .foregroundStyle(surfaceColors.foreground.opacity(0.72))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+            if let action = session.toastAction {
+                Button(action.title) { session.performToastAction() }
+                    .buttonStyle(.plain)
+                    .fontWeight(.medium)
+                    .foregroundStyle(Color(nsColor: theme.accent))
+                    .fixedSize()
+            }
+        }
             .font(.system(size: 11.5))
-            .foregroundStyle(surfaceColors.foreground.opacity(0.72))
-            .lineLimit(2)
-            .multilineTextAlignment(.center)
             .padding(.horizontal, 11)
             .padding(.vertical, 4)
             .background(

@@ -29,6 +29,8 @@ struct TranscriptItem: Identifiable, Equatable {
         case note
         case status
         case continuation
+        /// Where a fork's copied conversation ends (`ForkOrigin`).
+        case fork
         case answerActions
         case narration
     }
@@ -57,6 +59,7 @@ struct TranscriptItem: Identifiable, Equatable {
         case note(text: String, tone: NoteTone)
         case status(PeekTurn.Status)
         case continuation(ContinuationKind)
+        case fork(ForkOrigin)
         case answerActions(copyMarkdown: String)
         case narration(NarrationPayload)
     }
@@ -164,6 +167,7 @@ struct TranscriptItem: Identifiable, Equatable {
         case .note: return .note
         case .status: return .status
         case .continuation: return .continuation
+        case .fork: return .fork
         case .answerActions: return .answerActions
         case .narration: return .narration
         }
@@ -212,7 +216,7 @@ struct TranscriptItem: Identifiable, Equatable {
         switch kind {
         case .codeBlock, .table: return true
         case .diff: return depth == 0
-        case .prompt, .prose, .figure, .thinking, .note, .status, .continuation, .answerActions, .tool, .toolGroup, .narration: return false
+        case .prompt, .prose, .figure, .thinking, .note, .status, .continuation, .fork, .answerActions, .tool, .toolGroup, .narration: return false
         }
     }
 
@@ -250,6 +254,8 @@ struct TranscriptItem: Identifiable, Equatable {
             return StatusRowView.displayLabel(for: status)
         case .continuation(let kind):
             return kind.label
+        case .fork(let mark):
+            return mark.label
         case .answerActions:
             return ""
         case .narration(let note):
@@ -357,6 +363,8 @@ struct TranscriptItem: Identifiable, Equatable {
         case .continuation:
             let kind = ContinuationKind(rawValue: plainText.lowercased()) ?? .checkpoint
             self.payload = .continuation(kind)
+        case .fork:
+            self.payload = .fork(ForkOrigin(sourceID: "", title: plainText))
         case .answerActions:
             self.payload = .answerActions(copyMarkdown: plainText)
         case .narration:

@@ -1602,6 +1602,13 @@ class PreviewApp:
                     self.transcript.thinking(strip_controls(record["text"]).rstrip("\n") + "\n\n")
                 elif kind == "CacheBust":
                     continue  # Kept in the journal; live runs show it in the footer.
+                elif kind == "forked":
+                    origin = f"session {record['source'][:8]}"
+                    if title := strip_controls(record.get("title") or ""):
+                        origin = f"“{title}” ({origin})"
+                    self.transcript.retained_note(
+                        f"Forked from {origin}. Everything below is only in this session."
+                    )
                 elif kind == "RunWarning":
                     self.transcript.events((RunWarning(strip_controls(record["text"])),))
                 elif kind == "EditCompleted":

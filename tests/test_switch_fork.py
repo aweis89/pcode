@@ -11,7 +11,7 @@ from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
 from pcode.app import PreviewApp
-from pcode.host import fork_worktree
+from pcode.host import fork_worktree, observer_history
 from pcode.session_connection import Exit
 from pcode.session_ui import SessionBrowser, fork_forest
 from pcode.sessions import SavedSession, SessionInfo, list_sessions, read_info
@@ -545,6 +545,59 @@ def mid_turn(tmp_path, *, first_turn: bool = False, **running):
     saved.info.context = "88k/200k"
     saved.save_info()
     return root, saved
+
+
+@pytest.mark.parametrize(
+    ("options", "tip"),
+    [({}, "t1"), ({"fork_keep_turn": True}, "t2"), ({"fork_turn": "t1"}, "t1")],
+)
+def test_a_fork_marks_where_its_copied_conversation_ends(tmp_path, options, tip):
+    root, saved = mid_turn(tmp_path)
+    saved.info.title = "Fix the parser"
+    saved.save_info()
+    copy = SavedSession.open(saved.info.id, root, fork=True, **options)
+    try:
+        # Shown on the branch the fork continues, below everything it copied.
+        mark = list(copy.transcript_records())[-1]
+        assert (mark["kind"], mark["source"], mark["title"], mark["run_id"]) == (
+            "forked",
+            saved.info.id,
+            "Fix the parser",
+            tip,
+        )
+        assert observer_history(copy)[-1]["kind"] == "forked"
+    finally:
+        copy.close()
+        saved.close()
+
+
+def test_the_terminal_says_where_the_copied_conversation_ends(tmp_path):
+    root, saved = mid_turn(tmp_path)
+    saved.info.title = "Fix the parser"
+    saved.save_info()
+    copy = SavedSession.open(saved.info.id, root, fork=True)
+    app = PreviewApp(console=Console(file=StringIO(), width=200))
+    notes = []
+    app.transcript.retained_note = notes.append
+    try:
+        app.replay(copy)
+        assert notes[-1] == (
+            f"Forked from “Fix the parser” (session {saved.info.id[:8]}). "
+            "Everything below is only in this session."
+        )
+    finally:
+        copy.close()
+        saved.close()
+
+
+def test_a_fork_with_nothing_copied_has_no_mark(tmp_path):
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    saved.close()
+    copy = SavedSession.open(saved.info.id, tmp_path / "sessions", fork=True)
+    try:
+        assert not list(copy.records())
+    finally:
+        copy.close()
 
 
 def test_a_fork_made_mid_turn_rests_before_that_turn_with_its_prompt_to_edit(tmp_path):

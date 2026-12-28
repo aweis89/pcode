@@ -101,6 +101,27 @@ enum ContinuationKind: String, Equatable, Sendable {
     }
 }
 
+/// Where a fork's copied conversation ends and its own begins (the journal's `forked` record).
+struct ForkOrigin: Equatable {
+    let sourceID: String
+    /// What the original was called when it was forked.
+    let title: String
+
+    static let lead = "Forked from "
+    static let trail = ". Everything below is only in this session."
+
+    /// The original's name in the row, which links to it.
+    var sourceName: String {
+        title.isEmpty ? "session \(sourceID.prefix(8))" : ConversationTurnNode.singleLineExcerpt(title, limit: 60)
+    }
+
+    var label: String { Self.lead + sourceName + Self.trail }
+
+    var sourceURL: URL? {
+        PCode.valid(sourceID, length: 1...64) ? URL(string: "pcode://session/\(sourceID)") : nil
+    }
+}
+
 /// Unified domain event decoded from both saved `transcript.jsonl` (flat fields)
 /// and live `pcode.host` Unix socket RPC notifications (nested `fields` under `$event`).
 enum HostEvent: Equatable {
@@ -187,6 +208,7 @@ enum HostEvent: Equatable {
     case note(String)
     case warning(String)
     case error(String)
+    case forked(ForkOrigin)
     case conversationReset
     /// The whole settled conversation, replacing what is shown (`history`: the host loaded a
     /// resumed session, switched to another, or moved to another branch).
@@ -551,6 +573,10 @@ enum HostEvent: Equatable {
             guard case .error(let r) = other else { return false }
             return Self.fastStringEqual(l, r)
 
+        case .forked(let l):
+            guard case .forked(let r) = other else { return false }
+            return l == r
+
         case .conversationReset:
             guard case .conversationReset = other else { return false }
             return true
@@ -833,6 +859,9 @@ enum HostEventDecoder {
             return .turnEnded(
                 status: .failed,
                 error: journalErrorText(from: record["error"] ?? record["side_error"]))
+        case "forked":
+            guard let source = record["source"] as? String, !source.isEmpty else { return nil }
+            return .forked(ForkOrigin(sourceID: source, title: (record["title"] as? String) ?? ""))
         default:
             return decodeRuntimeEvent(kind: kind, fields: record)
         }
@@ -2627,6 +2656,14 @@ final class TranscriptEventReducer {
 
         case .error(let text):
             appendNote(text, tone: .error, reveal: reveal, in: doc)
+
+        case .forked(let mark):
+            // A turn copied while it was running has no ending of its own.
+            doc.finishStreamingMessage(reveal: reveal)
+            noteCounter += 1
+            doc.upsertItem(
+                TranscriptItem(id: "fork-mark-\(noteCounter)", payload: .fork(mark), spacingAfter: 14),
+                reveal: reveal)
 
         case .sessionState(let delta):
             if let outcome = delta.turnOutcome {

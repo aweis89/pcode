@@ -396,6 +396,8 @@ extension TranscriptDocumentView {
             return (.staticText, "Status", StatusRowView.displayLabel(for: status), false)
         case .continuation(let kind):
             return (.staticText, "Turn continuation", kind.label, false)
+        case .fork(let mark):
+            return (.staticText, "Fork point", mark.label, false)
         case .answerActions:
             return (.button, "Button", "Copy answer as Markdown", true)
         case .narration(let note):
