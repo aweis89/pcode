@@ -87,7 +87,8 @@ import Testing
         #expect(pair.still(maxPixels: 400) != nil)
         // One that is gone leaves the other to play, beside plain gray.
         let half = try #require(ClipPair([short, folder.appendingPathComponent("gone.mp4")]))
-        #expect(abs(try halves(half, at: 0)[1] - 0.35) < 0.05)
+        // How gray depends on the clip's own color space.
+        #expect((0.25..<0.5).contains(try halves(half, at: 0)[1]))
         #expect(ClipPair([folder.appendingPathComponent("gone.mp4")]) == nil)
     }
 
