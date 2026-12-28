@@ -22,8 +22,9 @@ struct SessionContext: Equatable, Sendable {
     var sandbox: String = ""
     /// The checked-out git branch, or `""` outside a repository or on a detached head.
     var branch: String = ""
-    /// Whether the session's directory is a git worktree rather than the main checkout.
-    var isWorktree: Bool = false
+    /// Whether the session's directory is a git worktree rather than the main checkout;
+    /// nil until the host has looked.
+    var isWorktree: Bool?
 
     var isEmpty: Bool { self == SessionContext() }
 
@@ -40,7 +41,7 @@ struct SessionContext: Equatable, Sendable {
         }
         sandbox = (payload["sandbox"] as? String) ?? ""
         branch = (payload["branch"] as? String) ?? ""
-        isWorktree = (payload["worktree"] as? Bool) ?? false
+        isWorktree = payload["worktree"] as? Bool
     }
 
     init() {}

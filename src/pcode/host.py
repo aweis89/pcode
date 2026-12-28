@@ -2104,7 +2104,9 @@ class SessionHost:
         """What the session started with, for Pcode.app's session pane (`session_context`).
 
         Sandbox and MCP servers come from `state` (a `session_state`), the rest
-        from the last `refresh_session_context`.
+        from the last `refresh_session_context`. Until its first read is done,
+        `worktree` is None: saying no would have the app offer one to a session
+        that has it.
         """
         sandbox = state.get("sandbox")
         servers = (state.get("mcp") or {}).get("servers") or []
@@ -2119,7 +2121,7 @@ class SessionHost:
             ],
             "sandbox": ("on" if sandbox["enabled"] else "off") if sandbox else "",
             "branch": found.get("branch") or "",
-            "worktree": bool(found.get("worktree")),
+            "worktree": found.get("worktree"),
         }
 
     def push_session_context(self, state: dict) -> None:

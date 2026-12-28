@@ -4035,11 +4035,11 @@ def test_session_context_is_empty_before_anything_is_known(tmp_path, host_dir):
                 "mcp_servers": [],
                 "sandbox": "",
                 "branch": "",
-                "worktree": False,
+                "worktree": None,  # Not known yet, which is not "no".
             }
             await host._context_read
             found = host.session_context(host._state)
-            assert (found["branch"], found["worktree"]) == ("", False)
+            assert found["branch"] == "" and found["worktree"] is False
             assert (found["instruction_files"], found["skills"]) == ([], [])
         finally:
             await stop_host(host)

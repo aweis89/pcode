@@ -1373,7 +1373,7 @@ private struct WorktreeOffer: View {
 
     /// Waits for the host to say where it runs: `worktree` may already have given it one.
     private var isEligible: Bool {
-        session.isOpenToWorktree && !pane.sessionContext.isEmpty && !pane.sessionContext.isWorktree
+        session.isOpenToWorktree && pane.sessionContext.isWorktree == false
     }
 
     var body: some View {

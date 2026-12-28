@@ -32,7 +32,7 @@ struct SessionContextTests {
         ])
         #expect(context.sandbox == "on")
         #expect(context.branch == "feature/start-pane")
-        #expect(context.isWorktree)
+        #expect(context.isWorktree == true)
         #expect(!context.isEmpty)
     }
 
@@ -46,6 +46,9 @@ struct SessionContextTests {
         expected.branch = "main"
         expected.skills = ["review"]
         #expect(event == .sessionContext(expected))
+        // A host still looking sends null, which must not read as the main checkout.
+        #expect(SessionContext(payload: ["sandbox": "on", "worktree": NSNull()]).isWorktree == nil)
+        #expect(SessionContext(payload: ["worktree": false]).isWorktree == false)
 
         // An empty payload is still a context; no payload at all is not a message.
         let empty: [String: Any] = [:]
