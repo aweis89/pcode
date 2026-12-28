@@ -453,16 +453,27 @@ struct StripStopButton: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.pcodePalette) private var palette
     @Environment(\.pcodeStripDensity) private var density
+    @Environment(\.pcodeStripMeasuring) private var measuring
+
+    /// The clock widens by itself as it ticks, without the row measuring again, so the
+    /// measurement allows for the widest it gets.
+    private static let widestClock = "00m 00s"
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 7.5, weight: .bold))
-                if density < .minimal {
+                if density.showsStopWord {
                     Text("Stop")
                         .font(.system(size: ComposerToolbarLayout.labelSize, weight: .semibold))
-                    if let startedAt {
+                }
+                if density.showsStopClock, let startedAt {
+                    if measuring {
+                        Text(Self.widestClock)
+                            .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium).monospacedDigit())
+                            .lineLimit(1)
+                    } else {
                         LiveClockLabel(
                             startedAt: startedAt, fontSize: ComposerToolbarLayout.labelSize, weight: .medium,
                             color: (palette ?? .current).color(.error).withAlphaComponent(0.78)

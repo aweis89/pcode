@@ -265,6 +265,9 @@ struct SessionAgentsPillLabel: View {
         display.tone == .waiting ? .orange : Color(nsColor: accent)
     }
 
+    /// In a tight row, running agents get the plain capsule the jobs count beside them has.
+    private var quiet: Bool { density.hasOverflow && display.tone == .active }
+
     var body: some View {
         HStack(spacing: 3.5) {
             Image(systemName: display.icon)
@@ -276,12 +279,14 @@ struct SessionAgentsPillLabel: View {
         .foregroundStyle(tint.opacity(display.tone == .waiting ? 0.95 : 0.92))
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 7)
-        .padding(.vertical, 3.5)
-        .background(Capsule(style: .continuous).fill(tint.opacity(isDark ? 0.14 : 0.10)))
+        .padding(.vertical, density.hasOverflow ? 1.5 : 3.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(quiet ? Color.primary.opacity(0.06) : tint.opacity(isDark ? 0.14 : 0.10)))
         .overlay(
             Capsule(style: .continuous)
                 .strokeBorder(
-                    tint.opacity(display.tone == .waiting ? (isDark ? 0.48 : 0.42) : (isDark ? 0.36 : 0.30)),
+                    quiet ? .clear : tint.opacity(display.tone == .waiting ? (isDark ? 0.48 : 0.42) : (isDark ? 0.36 : 0.30)),
                     lineWidth: 0.75)
         )
         .contentShape(Capsule())

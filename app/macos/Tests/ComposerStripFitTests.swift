@@ -17,8 +17,10 @@ struct ComposerStripFitTests {
             #expect(density.showsMCP(needsAttention: true) && density.showsSide(active: true))
             #expect(density.showsContext(fill: 0.8))
         }
-        #expect(!Density.minimal.showsJobs(failed: false) && Density.tight.showsJobs(failed: false))
-        #expect(!Density.minimal.showsContext(fill: nil) && Density.tight.showsContext(fill: 0.1))
+        #expect(!Density.minimal.showsJobs(failed: false) && Density.snug.showsJobs(failed: false))
+        #expect(!Density.snug.showsContext(fill: nil) && Density.tight.showsContext(fill: 0.1))
+        #expect(!Density.snug.showsSide(active: false) && Density.tight.showsSide(active: false))
+        #expect(!Density.snug.showsStopClock && Density.tight.showsStopClock && Density.snug.showsStopWord)
         // Anything that can leave the row does so only where there is a menu to hold it.
         let withoutMCP = Density.allCases.filter { !$0.showsMCP(needsAttention: false) }
         #expect(withoutMCP == Density.allCases.filter(\.hasOverflow))
@@ -126,6 +128,41 @@ struct ComposerStripFitTests {
                 width, model: "google-cloud:gemini-4-carbon-extended-thinking-preview-latest",
                 cacheNote: "Prompt cache expired, the next turn re-reads everything", queued: 2).probe
             #expect(probe.width <= width + 0.5, "\(probe.width) in \(width)")
+        }
+    }
+
+    /// The Stop button's clock is an AppKit view that widens by itself (`9s` to `24m 45s`),
+    /// which doesn't make the row measure again. Its density must already allow for it.
+    @Test @MainActor func rowStillFitsOnceTheClockGrows() {
+        for width in stride(from: 150 as CGFloat, through: 300, by: 10) {
+            let probe = Probe()
+            let strip = ComposerStripFit {
+                HStack(spacing: 4) {
+                    StripDensityReader { Color.gray.frame(width: 140 - 30 * CGFloat($0.rawValue), height: 10) }
+                    StripStopButton(help: "Stop", startedAt: Date()) {}
+                }
+                .fixedSize()
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probe.width = $0 }
+            let host = NSHostingView(rootView: strip)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 40),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = host
+            func settle() {
+                for _ in 0..<4 {
+                    window.layoutIfNeeded()
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                }
+            }
+            func clocks(_ view: NSView) -> [ElapsedLabelNSView] {
+                (view as? ElapsedLabelNSView).map { [$0] } ?? view.subviews.flatMap(clocks)
+            }
+            settle()
+            for clock in clocks(host) { clock.refreshText(at: Date().addingTimeInterval(24 * 60 + 45)) }
+            settle()
+            #expect(probe.width > 0 && probe.width <= width + 0.5, "\(probe.width) in \(width)")
         }
     }
 
