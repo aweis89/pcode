@@ -121,7 +121,7 @@ Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Inser
 
 On macOS 26 or later, you can talk instead of type. Start in whichever way suits you:
 
-- **Hold `⌃`** by itself, talk, and let go. It's the [Quick Keys](shortcuts.md#quick-keys) key: a tap opens Quick Keys, a hold talks. `⌃C` and other shortcuts still work.
+- **Hold `⌃`** by itself, talk, and let go. It's the [Quick Keys](shortcuts.md#quick-keys) key: a tap opens Quick Keys, a hold talks. `⌃C` and other shortcuts still work. Use one of the other ways the first time: macOS then asks for the microphone, which holding `⌃` never does.
 - **Tap `⌃`, then `v`**, and do the same again to stop.
 - **Press `⌥⌘V`** to start and again to stop, or hold it while you talk.
 - **Click the microphone** beside Send.

@@ -328,6 +328,7 @@ struct PaneRow<Actions: View>: View {
                 subtitle: SidebarRowProps.subtitle(project: folderName, age: age),
                 folderName: folderName,
                 folderPath: folderPath,
+                model: pane.modelName.isEmpty ? info?.model ?? "" : pane.modelName,
                 ageText: age,
                 activity: activity,
                 runningCommands: runningCommands,
@@ -419,6 +420,8 @@ struct SessionRow<Actions: View>: View {
     var folderName: String? = nil
     /// Abbreviated project path shown on a second line in the row's hover tooltip.
     var folderPath: String? = nil
+    /// What it runs on (`provider:name`), shown in short where the project is.
+    var model = ""
     /// Short relative age shown at the trailing edge at rest (e.g. "4m", "1d").
     var ageText: String? = nil
     /// Resolved conversation status (idle draws nothing).
@@ -634,6 +637,11 @@ struct SessionRow<Actions: View>: View {
         return (folderName ?? "").isEmpty ? titleDetail : "· \(titleDetail)"
     }
 
+    private var modelDetail: String? {
+        let name = ModelShorthand.name(model)
+        return Self.metadataDetail(folderName: folderName, titleDetail: name)
+    }
+
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
         unread: Bool, activity: SessionPane.Activity?, attention: SessionAttention? = nil,
@@ -739,6 +747,9 @@ struct SessionRow<Actions: View>: View {
                                                 .lineLimit(1)
                                                 .fixedSize()
                                         }
+                                        if let modelDetail {
+                                            Text(modelDetail).lineLimit(1).layoutPriority(1)
+                                        }
                                     }
                                     .font(.system(size: 11))
                                     .foregroundStyle(Color.secondary)
@@ -773,7 +784,8 @@ struct SessionRow<Actions: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Peek already names the session, and a tooltip would cover its card.
                     .help(isPeeked ? "" : [
-                        Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName), forkOrigin,
+                        Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName),
+                        model.isEmpty ? nil : model, forkOrigin,
                     ].compactMap { $0 }.joined(separator: "\n"))
                     if !isFlat, !hovering {
                         restingTrailingControls(compact: isNested)
@@ -875,7 +887,7 @@ struct SessionRow<Actions: View>: View {
         .focusable(false)
         .accessibilityLabel(Self.accessibilityTitle(
             title: title, titleDetail: titleDetail,
-            subtitle: [subtitleText, forkOrigin ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
+            subtitle: [subtitleText, ModelShorthand.name(model), forkOrigin ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
         .accessibilityValue(
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,

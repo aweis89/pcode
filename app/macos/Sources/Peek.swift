@@ -156,19 +156,7 @@ struct WorkerIdentity: Equatable, Sendable {
         return "\(provider): \(name)"
     }
 
-    static func shortName(_ spec: String) -> String {
-        let name = SessionMetadataDisplay.splitModel(spec).name
-        let parts = name.split(separator: "-")
-        guard parts.count >= 3 else { return name }
-        switch parts[0] {
-        case "gemini", "gpt":
-            guard parts[1].first?.isNumber == true, parts.count == 3, parts[2].allSatisfy(\.isLetter) else { return name }
-            return "\(parts[2].capitalized) \(parts[1])"
-        case "claude" where parts[2].first?.isNumber == true:
-            return parts[1].capitalized + " " + parts.dropFirst(2).joined(separator: ".")
-        default: return name
-        }
-    }
+    static func shortName(_ spec: String) -> String { ModelShorthand.name(spec) }
 }
 
 struct WorkerActivity: Equatable {

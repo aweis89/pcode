@@ -62,7 +62,7 @@ When the agent ends on a short last word ("already covered above") after a fulle
 
 Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill in the title bar (an eye icon in narrow windows; above the composer in Peek) or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
 
-When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌃⌘[` and `⌃⌘]` to cycle through Main and the workers.
+When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers.
 
 ## Expandable tool calls, diffs, and hover peek
 

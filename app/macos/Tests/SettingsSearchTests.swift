@@ -92,7 +92,7 @@ struct SettingsSearchTests {
             ("token budget", "agents.tokens"),
             ("quota spill", "agents.advanced.spill"),
             ("worker effort", "agents.workerModels"),
-            ("keyboard terminal", "shortcuts.showTerminal"),
+            ("keyboard conductor", "shortcuts.toggleConductor"),
             ("api key", "providers.apiKeys"),
             ("mcp servers", "profiles.mcp"),
             ("approve memory", "memory.saving"),
@@ -111,10 +111,16 @@ struct SettingsSearchTests {
 
     @Test func shortcutTiesPreferInAppActionsUnlessSearchingForGlobal() {
         guard WorkspaceMode.enabled else { return }
+        let was = ExtensionStore.shared.isAdded(.terminal)
+        defer { ExtensionStore.shared.set(.terminal, added: was) }
+        ExtensionStore.shared.set(.terminal, added: true)
         let terminals = ids("keyboard terminal")
         #expect(terminals.first == "shortcuts.showTerminal")
         #expect(terminals.contains("shortcuts.global.terminal"))
         #expect(ids("global terminal").first == "shortcuts.global.terminal")
+        // Without the page there is nothing to set.
+        ExtensionStore.shared.set(.terminal, added: false)
+        #expect(!ids("terminal").contains { $0 == "shortcuts.showTerminal" || $0 == "shortcuts.global.terminal" })
     }
 
     @Test func naturalPhrasingMatches() {

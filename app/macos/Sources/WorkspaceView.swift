@@ -206,23 +206,29 @@ enum SidebarLayout {
 private struct WorkspaceShortcutKeys: View {
     let workspace: Workspace
     let boardEnabled: Bool
+    let terminalOffered: Bool
     @ObservedObject private var shortcuts = ShortcutStore.shared
 
     /// Back/Forward, Next/Previous Unread, and Insert File are caught by
     /// the navigation monitor, their menu items, or the composer instead.
     static let actions: [ShortcutAction] = [
-        .showSessions, .showTerminal, .splitSessions, .splitTerminal,
+        .showSessions, .splitSessions,
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
         .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .reviewChanges,
-        .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .toggleLiveBrowser, .conversationTree,
-        .toggleConductor, .quickOpenFile,
+        .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .inspectorApps, .toggleLiveBrowser, .conversationTree,
+        .previousAgent, .nextAgent, .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
         .dictate,
     ]
 
     var body: some View {
         ForEach(Self.actions, id: \.self) { key($0) }
+        // Not while the page can't be shown: the chord may be another action's by then.
+        if terminalOffered {
+            key(.showTerminal)
+            key(.splitTerminal)
+        }
         if boardEnabled {
             key(.showBoard)
             key(.splitBoard)
@@ -629,7 +635,8 @@ struct WorkspaceView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.
-        .background { WorkspaceShortcutKeys(workspace: workspace, boardEnabled: taskBoard.enabled) }
+        .background { WorkspaceShortcutKeys(
+                workspace: workspace, boardEnabled: taskBoard.enabled, terminalOffered: workspace.canPerform(.showTerminal)) }
         .onChange(of: taskBoard.enabled) { enabled in
             // Its entry points just disappeared, so don't leave the board up with no way out.
             if !enabled {

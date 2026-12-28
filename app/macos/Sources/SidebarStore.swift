@@ -126,6 +126,7 @@ final class SidebarStore: ObservableObject {
     @Published private(set) var unreadFilterSticky: String?
     /// Preserve the selected queue position without changing live status or read state.
     @Published private(set) var statusGroupSticky: SidebarStickyRow?
+    let readMove = SidebarReadMove()
     /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
     @Published private(set) var nothingUnreadSignal = 0
 
@@ -149,6 +150,7 @@ final class SidebarStore: ObservableObject {
 
     /// `pane` is about to be selected: keep its row where it was clicked.
     func willSelect(_ pane: SessionPane) {
+        if let leaving = selectedRowKey { readMove.note(leaving) }
         if unreadFilterOn {
             unreadFilterSticky = Unread.sticky(
                 afterSelecting: Unread.key(sessionID: pane.sessionID, paneID: pane.id),

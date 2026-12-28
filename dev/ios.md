@@ -87,6 +87,7 @@ relay that needs more than the bearer token also needs a change to the link and 
   platform parts (hover or tap, menus, sheets) stay in each app. `tests/data/chart_cases.json`
   holds the format's cases, for both apps and the terminal's parser. A `compare` block stays
   code: its pictures are files on the Mac, which the phone cannot read.
+- **Models are named by one rule for both apps,** `app/shared/Names/ModelShorthand.swift`.
 - **What is still arriving doesn't change kind.** While an answer streams, a chart holds its
   place at its final height, and a table's header, a half-written row and a fence's language
   wait until it is clear what they are (`MarkdownBlock.parse(isStreaming:)`).

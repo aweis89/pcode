@@ -64,6 +64,9 @@ enum GlobalAction: Hashable, CaseIterable {
     var inAppAction: ShortcutAction? {
         if case .space(let space) = self { space.showAction } else { nil }
     }
+
+    /// Not while the page's extension is off: the hotkey is kept, but not taken from other apps.
+    @MainActor var isOffered: Bool { inAppAction?.isOffered ?? true }
 }
 
 /// Settings › Keyboard Shortcuts › Global: hotkeys that work from any app. Saved in
@@ -97,6 +100,7 @@ final class GlobalHotkeys: ObservableObject {
         didSet { if suspended != oldValue { apply() } }
     }
     private var handler: EventHandlerRef?
+    private var extensionsObserver: AnyCancellable?
     /// Overridable for tests.
     var onPress: (GlobalAction) -> Void = { action in
         switch action {
@@ -123,7 +127,7 @@ final class GlobalHotkeys: ObservableObject {
     /// Actions other than `action` bound to the same chord.
     func conflicts(for action: GlobalAction) -> [GlobalAction] {
         guard let mine = hotkeys[action] else { return [] }
-        return GlobalAction.allCases.filter { $0 != action && hotkeys[$0]?.binding == mine.binding }
+        return GlobalAction.allCases.filter { $0 != action && $0.isOffered && hotkeys[$0]?.binding == mine.binding }
     }
 
     /// Install the Carbon handler and register the saved hotkeys. Called at launch.
@@ -147,6 +151,9 @@ final class GlobalHotkeys: ObservableObject {
             }, 1, &spec, nil, &handler)
         }
         apply()
+        // `$added` publishes before it is stored.
+        extensionsObserver = ExtensionStore.shared.$added.dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.apply() } }
     }
 
     /// Re-register everything: simpler than diffing a handful of hotkeys.
@@ -159,7 +166,7 @@ final class GlobalHotkeys: ObservableObject {
         var refused: Set<GlobalAction> = []
         // Two actions on one chord: only the first registers, and the UI flags the clash.
         var taken: Set<[UInt32]> = []
-        for action in GlobalAction.allCases {
+        for action in GlobalAction.allCases where action.isOffered {
             guard let hotkey = hotkeys[action], taken.insert(hotkey.binding).inserted else { continue }
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(
