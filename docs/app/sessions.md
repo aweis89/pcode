@@ -282,7 +282,7 @@ Press `⇧⌘B` (or pick **Fork Session…** from a row's menu) to branch a conv
 
 In a git repository with commits, the fork automatically starts in a new git worktree branched from the current commit, leaving uncommitted changes behind. In a non-git folder, the fork shares the directory.
 
-A session with forks, or forked from another, has a **fork button** beside its name in the title bar, with the number of sessions in its family. Click it, or press `⌃⌘B`, to see them all as a tree with what each one is doing: archived ones too, whatever the sidebar is showing. A dot on the button means another session in the family is running, or needs you if it is orange.
+A session with forks, or forked from another, has a **fork button** beside its name in the title bar, with the number of sessions in its family. Click it, or press `⌃⌘B`, to see them all as a tree with what each one is doing and how long ago it last responded (hover the age for the exact time): archived ones too, whatever the sidebar is showing. A dot on the button means another session in the family is running, or needs you if it is orange.
 
 Rest the pointer on a session in the tree to [peek](#peek-and-quick-reply-without-switching-sessions) at it, or click it to go there. The tree stays open, so you can step through several forks and compare them; `↑`, `↓` and `Return` do the same from the keyboard. `⌘`-click opens one alongside. Start typing, click elsewhere or press `Esc` to close it.
 

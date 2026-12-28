@@ -351,7 +351,7 @@ struct ForkTreeCard: View {
                 Button(action: open) { label }
                     .buttonStyle(.plain)
                     .focusable(false)
-                    .accessibilityLabel([member.title, isCurrent ? "viewing" : nil, member.status]
+                    .accessibilityLabel([member.title, isCurrent ? "viewing" : nil, member.detail(now: Date())]
                         .compactMap { $0 }.joined(separator: ", "))
                     .accessibilityAddTraits(isCurrent ? .isSelected : [])
                 if member.presence == .archived, let info = workspace.rowFacts.savedForks.archived[member.id] {
@@ -387,18 +387,14 @@ struct ForkTreeCard: View {
                     .truncationMode(.tail)
                     .help(member.title)
                 Spacer(minLength: 8)
-                Group {
-                    if let status = member.status {
-                        Text(status)
-                    } else if let date = member.lastActive {
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
-                            Text(TimeFormat.relative(date, now: context.date) ?? "")
-                        }
-                    }
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(member.detail(now: context.date) ?? "")
                 }
                 .cardFont(.detail)
+                .monospacedDigit()
                 .foregroundStyle(member.needsUser ? AnyShapeStyle(Color.pcodeAttention) : AnyShapeStyle(.secondary))
                 .fixedSize()
+                .help(member.lastResponse.map { "Last response \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
                 // Its place is Restore's in an archived row.
                 if member.presence != .archived { CardCheckmark().opacity(isCurrent ? 1 : 0) }
             }

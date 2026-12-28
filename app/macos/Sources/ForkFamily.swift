@@ -30,11 +30,19 @@ struct ForkFamily: Equatable {
         var isUnread = false
         /// What it is doing, or else that it is finished with.
         var status: String?
-        var lastActive: Date?
+        /// When its latest response finished, the same as on its sidebar row. Nil while a turn is
+        /// under way: its session is saved as of the turn's start.
+        var lastResponse: Date?
         var layout: SidebarForkTree.LaidOut<String>
 
         var needsUser: Bool { activity == .waiting || activity == .failed }
         var canOpen: Bool { presence == .listed }
+
+        /// The status and how long ago it last responded, which tells forks with the same title apart.
+        func detail(now: Date) -> String? {
+            let parts = [status, TimeFormat.relative(lastResponse, now: now)].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
     }
 
     /// Parents first, siblings oldest first.
@@ -163,13 +171,15 @@ struct ForkFamilies {
             if let info = facts.savedForks.archived[id] {
                 return .init(
                     id: id, title: info.label, presence: .archived, status: "Archived",
-                    lastActive: info.updatedDate, layout: layout)
+                    lastResponse: info.updatedDate, layout: layout)
             }
             return .init(
                 id: id, title: title(of: id),
                 activity: facts.hosts[id]?.isWorking == true ? .running : .idle, layout: layout)
         }
-        let activity = facts.activity(for: row)
+        let resolution = facts.statusResolution(for: row)
+        let activity = resolution.activity
+        let isMidTurn = activity == .running || (activity == .waiting && !resolution.waitsOnFlagOnly)
         let status: String? = switch activity {
         case .running: "Running"
         case .waiting: "Needs You"
@@ -179,7 +189,7 @@ struct ForkFamilies {
         }
         return .init(
             id: id, title: facts.displayTitle(for: row), activity: activity, isUnread: facts.isUnread(row),
-            status: status, lastActive: facts.recentActivityDate(for: row), layout: layout)
+            status: status, lastResponse: isMidTurn ? nil : facts.responseDate(for: row), layout: layout)
     }
 }
 
