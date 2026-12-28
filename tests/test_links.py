@@ -35,6 +35,10 @@ def test_extract_markdown_labels_bare_urls_and_trailing_punctuation():
         Link("https://example.com/docs", "the docs", "assistant"),
     ]
     assert extract_links("no links here") == []
+    # Other sessions are links; the app's own pages are not.
+    assert extract_links("[Fix login](pcode://session/abc) and pcode://space/board") == [
+        Link("pcode://session/abc", "Fix login")
+    ]
 
 
 def test_conversation_links_follow_active_path_and_dedupe():

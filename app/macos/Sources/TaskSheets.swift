@@ -598,6 +598,7 @@ struct TaskDetailSheet: View {
             isDark: isDark,
             jira: activeJira,
             onAddDetails: { isEditing = true },
+            onOpenedSession: onDismiss,
             onCopyCode: { code in
                 SystemActions.copy(code)
                 flashNotice("Code copied")
@@ -1659,6 +1660,7 @@ struct TaskDocumentBody: View {
     let isDark: Bool
     var jira: JiraIssue? = nil
     var onAddDetails: (() -> Void)? = nil
+    var onOpenedSession: () -> Void = {}
     let onCopyCode: (String) -> Void
 
     private func dateSummary(now: Date) -> (label: String, tooltip: String)? {
@@ -1760,7 +1762,8 @@ struct TaskDocumentBody: View {
                         embedInScrollView: false,
                         maxContentWidth: nil,
                         contentPadding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0),
-                        onCopyCode: onCopyCode
+                        onCopyCode: onCopyCode,
+                        onOpenedSession: onOpenedSession
                     )
                 }
 

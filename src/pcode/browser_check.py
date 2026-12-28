@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 STEP_SECONDS = 30
+START_SECONDS = 60  # It says its version first, then starts: up to 20 s each when cold.
 LOGINS_SECONDS = 120  # These start several browsers, which take their time on a busy Mac.
 SETTLE_SECONDS = 5  # For a picture of the page as it was asked for.
 # Settings gives up on a quick check after 60 s, which must have cleaned up before then.
@@ -279,7 +280,7 @@ async def check(app: str, *, quick: bool = False, report: Report = lambda *_: No
         workspace.mkdir()
         with _apart(Path(folder) / "state", quick):
             session = _Session(app, workspace)
-            if not await step("Starts", session.__aenter__()):
+            if not await step("Starts", session.__aenter__(), START_SECONDS):
                 return first
             try:
                 drew = await step("Draws pages at the right size", _draws(session))

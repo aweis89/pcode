@@ -61,6 +61,7 @@
       "Conductor",
       "DisclosureHeaderButton",
       "LocalPrompt",
+      "ModifierTap",
       "Paths",
       "ProfileStore",
       "ProjectGroup",

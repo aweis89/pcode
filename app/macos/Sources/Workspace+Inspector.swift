@@ -81,15 +81,6 @@ extension Workspace {
         }
     }
 
-    func selectInspectorTab(_ tab: InspectorTab) {
-        guard !showingDirectoryPicker, let pane = selectedPane else { return }
-        MainActor.assumeIsolated {
-            dismissDockedConductorIfNeeded()
-            makeRoomForPanel()
-            pane.inspectorState.selectTab(tab)
-        }
-    }
-
     /// Select `pane` and show `tab` of its panel, clearing anything in its way.
     func showPanel(_ tab: InspectorTab, of pane: SessionPane) {
         MainActor.assumeIsolated {

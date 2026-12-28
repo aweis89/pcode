@@ -127,8 +127,11 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case expandInspector
     case inspectorFiles
     case inspectorActivity
+    case inspectorApps
     case toggleLiveBrowser
     case conversationTree
+    case previousAgent
+    case nextAgent
     case showSessions
     case showBoard
     case showTerminal
@@ -168,7 +171,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile, .dictate:
             .composer
         case .commandPalette, .quickKeys, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
-             .inspectorActivity, .toggleLiveBrowser, .conversationTree, .toggleBoard,
+             .inspectorActivity, .inspectorApps, .toggleLiveBrowser, .conversationTree, .previousAgent, .nextAgent, .toggleBoard,
              .showSessions, .showBoard, .showTerminal,
              .splitSessions, .splitBoard, .splitTerminal,
              .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
@@ -206,8 +209,11 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .expandInspector: "Expand inspector"
         case .inspectorFiles: "Inspector: Files"
         case .inspectorActivity: "Inspector: Activity"
+        case .inspectorApps: "Inspector: Apps"
         case .toggleLiveBrowser: "Browser"
         case .conversationTree: "Conversation tree"
+        case .previousAgent: "Previous agent"
+        case .nextAgent: "Next agent"
         case .showSessions: "Show Sessions"
         case .showBoard: "Show Board"
         case .showTerminal: "Show Terminal"
@@ -256,8 +262,11 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .expandInspector: Shortcut("f", [.command, .shift])
         case .inspectorFiles: Shortcut("1", [.command, .option])
         case .inspectorActivity: Shortcut("2", [.command, .option])
+        case .inspectorApps: Shortcut("3", [.command, .option])
         case .toggleLiveBrowser: Shortcut("l", [.command, .option])
         case .conversationTree: Shortcut("t", [.command, .option])
+        case .previousAgent: Shortcut("[", [.command, .option])
+        case .nextAgent: Shortcut("]", [.command, .option])
         case .showSessions: Shortcut("1", [.command, .control])
         case .showBoard: Shortcut("3", [.command, .control])
         case .showTerminal: Shortcut("4", [.command, .control])
@@ -279,6 +288,20 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .toggleUnread: Shortcut("u", [.command, .option])
         }
     }
+}
+
+extension ShortcutAction {
+    /// The extension whose page this is about, if any.
+    var pageExtension: AppExtension? {
+        switch self {
+        case .showBoard, .splitBoard, .toggleBoard, .quickAddTask: .board
+        case .showTerminal, .splitTerminal: .terminal
+        default: nil
+        }
+    }
+
+    /// Whether Settings and the conflict check know it: not while its extension is off.
+    @MainActor var isOffered: Bool { pageExtension.map(ExtensionStore.shared.isAdded) ?? true }
 }
 
 /// The user's shortcut overrides, saved in `UserDefaults["PCodeKeyboardShortcuts"]` as

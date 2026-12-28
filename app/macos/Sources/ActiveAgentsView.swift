@@ -215,10 +215,9 @@ struct AgentSwitcher: View {
                 }
             }
             Divider()
-            Button("Previous agent") { pane.showActiveAgent(model.adjacentID(forward: false)) }
-                .keyboardShortcut("[", modifiers: [.control, .command])
-            Button("Next agent") { pane.showActiveAgent(model.adjacentID(forward: true)) }
-                .keyboardShortcut("]", modifiers: [.control, .command])
+            // The chords are the workspace's own (`WorkspaceShortcutKeys`).
+            Button("Previous agent") { pane.stepAgent(forward: false) }
+            Button("Next agent") { pane.stepAgent(forward: true) }
             Button("Show sub-agent overview") {
                 pane.showAgentOverview(in: pane.commandWorkspace, callID: model.selectedWorkerID)
             }
