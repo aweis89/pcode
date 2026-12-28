@@ -31,6 +31,8 @@ changes. The user can use the apps too, or take them over: your actions then wai
 until they hand them back. Taking over also ends a recording. To show the user what \
 you built or tested, record it: `gui_record` with \
 `start`, act it out, then `stop`, and put the saved video in your final answer. \
+For an animation or transition, record with `smooth`, the same steps before and after \
+the change, and show the two in a `compare` block. \
 Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
 apps you launched in this session can be targeted; never try to reach other apps. \
 Close your apps with `gui_close` when you are done."""
@@ -248,15 +250,23 @@ def gui_sandbox_capability(pcode: Any):
             content=[BinaryContent(data=png, media_type="image/png")],
         )
 
-    async def gui_record(ctx: RunContext, action: Literal["start", "stop"]) -> str:
+    async def gui_record(
+        ctx: RunContext, action: Literal["start", "stop"], smooth: bool = False
+    ) -> str:
         """Record a video of your apps on the virtual display, to show the user.
 
         Clicks, keys and scrolling are marked on the video and still stretches are
         cut, so take the time you need between steps. `stop` returns the saved
         file. Only record what is worth watching: get the app ready first, then
         record the part that matters.
+
+        Args:
+            action: `start`, or `stop` to save it.
+            smooth: Start at 60 frames a second instead of 15, when how something
+                moves is what matters.
         """
-        result = await _call(ctx, "record", on=action == "start")
+        start = action == "start"
+        result = await _call(ctx, "record", on=start, smooth=(start and smooth) or None)
         if isinstance(result, str):
             return result
         message = sanitize_agent_text(str(result.get("message") or "")) or "Done."

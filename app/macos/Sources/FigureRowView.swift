@@ -1,4 +1,5 @@
 import AppKit
+import CoreMedia
 import SwiftUI
 
 /// A view in a row that takes its own clicks and pointer, rather than the transcript's.
@@ -14,6 +15,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     private let card = CALayer()
     private var chart: ChartHost?
     private(set) var comparison: ComparisonView?
+    private(set) var clips: ClipComparisonView?
     private(set) var layoutControl: ComparisonLayoutControl?
     private var shown: (figure: TranscriptFigure, theme: TranscriptTheme)?
 
@@ -47,6 +49,8 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     ) -> CGFloat {
         switch figure {
         case .chart: return ChartFigure.height
+        case .comparison(let spec) where spec.hasClips:
+            return ClipComparisonView.fitted(sizes, width: width).height
         case .comparison:
             return top(sizes) + ComparisonView.fitted(sizes, width: width, layout: layout).height
         }
@@ -76,15 +80,27 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         CATransaction.commit()
         switch figure {
         case .chart(let spec):
-            drop(comparison: true)
+            drop(comparison: true, clips: true)
             card.isHidden = false
             let host = chart ?? ChartHost()
             if chart == nil { addSubview(host); chart = host }
             if changed { host.show(spec, theme: theme) }
             host.ask = ask
             host.frame = CGRect(x: 0, y: 0, width: width, height: height).insetBy(dx: Self.padding.width, dy: Self.padding.height)
+        case .comparison(let spec) where spec.hasClips:
+            drop(chart: true, comparison: true)
+            card.isHidden = true
+            let view = clips?.spec == spec ? clips! : ClipComparisonView(spec)
+            if view !== clips {
+                drop(clips: true)
+                addSubview(view)
+                clips = view
+            }
+            view.ask = ask
+            view.sizes = sizes
+            view.frame = CGRect(origin: .zero, size: ClipComparisonView.fitted(sizes, width: width))
         case .comparison(let spec):
-            drop(chart: true)
+            drop(chart: true, clips: true)
             card.isHidden = true
             let view = comparison?.spec == spec ? comparison! : ComparisonView(spec)
             if view !== comparison {
@@ -121,8 +137,14 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         control.frame = CGRect(origin: .zero, size: control.fittingSize)
     }
 
-    private func drop(chart dropsChart: Bool = false, comparison dropsComparison: Bool = false) {
+    /// What the row offers VoiceOver.
+    var namedActions: [(String, () -> Void)] { comparison?.namedActions ?? clips?.namedActions ?? [] }
+
+    private func drop(
+        chart dropsChart: Bool = false, comparison dropsComparison: Bool = false, clips dropsClips: Bool = false
+    ) {
         if dropsChart { chart?.removeFromSuperview(); chart = nil }
+        if dropsClips { clips?.removeFromSuperview(); clips = nil }
         if dropsComparison {
             comparison?.removeFromSuperview()
             comparison = nil
@@ -132,7 +154,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     }
 
     func resetForTranscriptReuse() {
-        drop(chart: true, comparison: true)
+        drop(chart: true, comparison: true, clips: true)
         shown = nil
         selectableTextLength = 0
         setSelectedRange(nil)
@@ -463,18 +485,25 @@ final class ComparisonView: NSView, TranscriptControl {
         if let ask {
             menu.addItem(BlockMenuItem("Add to Message") { [spec] in ComparisonView.quote(spec).map(ask) })
         }
-        for side in [spec.before, spec.after] {
-            menu.addItem(BlockMenuItem("Copy \(side.label)") { MediaActions.copy(side.file) })
-        }
-        menu.addItem(BlockMenuItem("Show in Finder") { [spec] in
-            NSWorkspace.shared.activateFileViewerSelecting(spec.files)
-        })
+        Self.addFileItems(for: spec, to: menu)
         return menu
     }
 
-    static func quote(_ spec: ComparisonSpec) -> ComposerQuote? {
-        ComposerQuote(
-            text: "\(spec.before.label): \(spec.before.path)\n\(spec.after.label): \(spec.after.path)", origin: .reply)
+    static func addFileItems(for spec: ComparisonSpec, to menu: NSMenu) {
+        for side in [spec.before, spec.after] {
+            menu.addItem(BlockMenuItem("Copy \(side.label)") { MediaActions.copy(side.file) })
+        }
+        menu.addItem(BlockMenuItem("Show in Finder") {
+            NSWorkspace.shared.activateFileViewerSelecting(spec.files)
+        })
+    }
+
+    /// `time` is the moment on screen, in two clips.
+    static func quote(_ spec: ComparisonSpec, at time: CMTime? = nil) -> ComposerQuote? {
+        let moment = time.map { "\nBoth at \(MarkdownImage.timestamp($0.seconds, exact: true))" } ?? ""
+        return ComposerQuote(
+            text: "\(spec.before.label): \(spec.before.path)\n\(spec.after.label): \(spec.after.path)\(moment)",
+            origin: .reply)
     }
 }
 

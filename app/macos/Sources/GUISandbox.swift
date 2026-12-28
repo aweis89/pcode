@@ -392,7 +392,8 @@ final class GUISandbox: ObservableObject {
     private func run(_ action: String, _ params: [String: Any], target: GUIActionTarget) async -> [String: Any] {
         switch action {
         case "screenshot": return await target.screenshot(closeUp: params["close_up"] as? Bool == true)
-        case "record": return await startRecording(target.session, displayID: target.displayID)
+        case "record": return await startRecording(
+            target.session, displayID: target.displayID, isSmooth: params["smooth"] as? Bool == true)
         case "tree": return target.tree(params)
         case "click": return target.click(params)
         case "type": return await target.type(params)
@@ -547,14 +548,18 @@ final class GUISandbox: ObservableObject {
 
     // MARK: Recording
 
-    private func startRecording(_ session: GUISandboxSession, displayID: CGDirectDisplayID) async -> [String: Any] {
+    private func startRecording(
+        _ session: GUISandboxSession, displayID: CGDirectDisplayID, isSmooth: Bool
+    ) async -> [String: Any] {
         guard session.recorder?.isRecording != true, !session.startingRecording else {
             return Self.failure(.badArgs, "This session is already recording.")
         }
         session.startingRecording = true
         defer { session.startingRecording = false }
         do {
-            let recorder = try await GUIRecorder.start(displayID: displayID, scope: session.captureScope(), windows: session.onScreenWindows().map(\.frame))
+            let recorder = try await GUIRecorder.start(
+                displayID: displayID, scope: session.captureScope(), windows: session.onScreenWindows().map(\.frame),
+                isSmooth: isSmooth)
             // The pane closed, or the user paused it, while the capture started.
             guard isLive(session), !session.paused, !session.apps.isEmpty else {
                 if let left = await recorder.finish().value { try? FileManager.default.removeItem(at: left.file) }
