@@ -3340,7 +3340,7 @@ final class Workspace: ObservableObject {
             guard windowVisible() else { return .hidden }
             if let window {
                 return MainActor.assumeIsolated {
-                    WindowActivityMonitor.forWindow(window).state
+                    WindowActivityState.current(for: window)
                 }
             }
             return .active

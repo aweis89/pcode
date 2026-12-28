@@ -367,7 +367,6 @@ enum RowPeekContent {
         /// (`ToolRowHeader`).
         let font: NSFont
         let label: NSFont
-        let typography: TypographySnapshot
         let style: NSParagraphStyle
         let lineStyle: NSParagraphStyle
         let primary: NSColor
@@ -376,7 +375,6 @@ enum RowPeekContent {
         let body: NSColor
 
         init(typography: TypographySnapshot, theme: TranscriptTheme) {
-            self.typography = typography
             font = ToolRowHeader.literalFont(typography)
             label = ToolRowHeader.labelFont(typography)
             let lineHeight = typography.lineHeight(scale: ToolRowHeader.lineScale)

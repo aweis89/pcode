@@ -78,7 +78,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return measure
     }
 
-    private struct AppliedRowState: Equatable {
+    struct AppliedRowState: Equatable {
         let itemID: String
         let revision: UInt64
         let width: CGFloat
@@ -313,7 +313,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private(set) var mountedViews: [String: any TranscriptRowHosting] = [:] {
         didSet { lastMountedState = nil }
     }
-    private var appliedStates: [String: AppliedRowState] = [:] {
+    var appliedStates: [String: AppliedRowState] = [:] {
         didSet { lastMountedState = nil }
     }
     var rawItemIndexByID: [String: Int] = [:]
@@ -619,7 +619,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func trackRunningState(for item: TranscriptItem) {
-        if case .tool(let call, _) = item.payload, call.isRunning && call.startedAt != nil {
+        if case .tool(let call, _) = item.payload, call.isRunning && (call.startedAt != nil || call.isBackgroundJob) {
             runningToolIDs.insert(item.id)
         } else {
             runningToolIDs.remove(item.id)
@@ -859,7 +859,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             actions += (mountedViews[item.id] as? PromptRowView)?.lineCards.namedActions.map(action) ?? []
         case .codeBlock where item.figure != nil:
             actions += (mountedViews[item.id] as? FigureRowView)?.namedActions.map(action) ?? []
-        case .tool(let call, _):
+        case .tool(let call, let isExpanded):
             if let inspect = toolInspectAction(itemID: item.id, call: call) {
                 let name = call.isDelegate
                     ? "Show in Sub-agent Overview"
@@ -868,7 +868,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                         : "Open command in Inspector")
                 actions.append(action(name, inspect))
             }
-            let text = !call.output.isEmpty ? call.output : call.summaryText
+            if isExpanded, CommandCard.applies(to: call), CommandCard.hidesText(call) {
+                let title = fullCommandIDs.contains(item.id) ? "Show less" : "Show all"
+                actions.append(action(title) { [weak self] in self?.toggleFullCommand(id: item.id) })
+            }
+            let text = CommandCard.applies(to: call)
+                ? CommandCard.copyText(for: call)
+                : (!call.output.isEmpty ? call.output : call.summaryText)
             if !text.isEmpty { actions.append(action("Copy", copy(text))) }
         case .toolGroup(let payload):
             if let inspect = groupInspectAction(at: index, item: item, payload: payload) {
@@ -974,6 +980,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         liveTurn.rowsReplaced()
         reveals.rowsReplaced()
         draftedCodeIDs.removeAll(keepingCapacity: false)
+        fullCommandIDs.removeAll(keepingCapacity: true)
+        openJobsTask?.cancel()
+        openJobsTask = nil
         following.rowsReplaced(passing: pinToBottom ? latestAnswerID : nil)
         reportGlide()
         refreshJumpToBottomVisibility()
@@ -1007,12 +1016,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             mountViews(in: pcodeClipViewportRect)
         }
-        fullCommandIDs.removeAll(keepingCapacity: true)
-        openJobsTask?.cancel()
-        openJobsTask = nil
         runningToolIDs.removeAll(keepingCapacity: true)
         for item in items {
-            if case .tool(let call, _) = item.payload, call.isRunning && call.startedAt != nil {
+            if case .tool(let call, _) = item.payload, call.isRunning && (call.startedAt != nil || call.isBackgroundJob) {
                 runningToolIDs.insert(item.id)
             }
         }
@@ -3805,7 +3811,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// Scroll without it reading as the reader scrolling.
-    private func moveClip(to origin: CGPoint, in scrollView: NSScrollView) {
+    func moveClip(to origin: CGPoint, in scrollView: NSScrollView) {
         isApplyingDocumentHeight = true
         scrollView.contentView.scroll(to: origin)
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -5552,13 +5558,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             proxy.setAccessibilityLabel(accessibilityMetadata(for: items[updatedIdx]).label)
         }
         NSAccessibility.post(element: self, notification: .layoutChanged)
-    }
-
-    func bumpItemRevision(at index: Int) {
-        let item = items[index]
-        items[index] = TranscriptItem(
-            id: item.id, payload: item.payload, spacingAfter: item.spacingAfter,
-            revision: item.revision &+ 1, depth: item.depth)
     }
 
     private func toggleToolExpansion(id: String) {

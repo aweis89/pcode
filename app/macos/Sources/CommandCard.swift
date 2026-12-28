@@ -34,22 +34,54 @@ enum CommandCard {
         PeekToolCall.stripJobEnvelope(call.output).trimmingCharacters(in: .newlines)
     }
 
+    /// Plain text copied for a shell command (its printed output without model envelopes, or
+    /// the command itself when nothing was printed).
+    static func copyText(for call: PeekToolCall) -> String {
+        let printed = output(of: call)
+        return printed.isEmpty ? command(of: call) : printed
+    }
+
+    /// Failure reason carried in `detail` when a failed shell call has no stdout/stderr.
+    static func failureDetail(of call: PeekToolCall) -> String? {
+        guard call.failed else { return nil }
+        let subject = call.collapsedShellSubject
+        guard let arrow = subject.range(of: " → ") else { return nil }
+        let reason = String(subject[arrow.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return reason.isEmpty ? nil : reason
+    }
+
     struct Window: Equatable {
         var lines: [Substring]
-        /// Lines above the first one shown.
+        /// Lines above the first one shown (including any omitted by `capTailLines`).
         var earlier: Int
+        /// Whether `limit` dropped locally available lines that "Show all" can reveal.
+        var canRevealMore: Bool
     }
 
     static func window(_ output: String, total: Int?, limit: Int?) -> Window {
-        guard !output.isEmpty else { return Window(lines: [], earlier: 0) }
+        guard !output.isEmpty else { return Window(lines: [], earlier: 0, canRevealMore: false) }
         var lines = output.split(separator: "\n", omittingEmptySubsequences: false)
-        // The reducer's own note about the lines it dropped: counted here instead.
+        // The reducer's own note about the lines it dropped: parse its count and fold it here.
+        var omittedByReducer = 0
         if let first = lines.first, first.hasPrefix("… ("), first.hasSuffix(" earlier lines omitted)") {
+            let digits = first.dropFirst(3).prefix { $0.isNumber }
+            omittedByReducer = Int(digits) ?? 0
             lines.removeFirst()
         }
-        let count = max(total ?? 0, lines.count)
-        if let limit, lines.count > limit { lines.removeFirst(lines.count - limit) }
-        return Window(lines: lines, earlier: count - lines.count)
+        // Only trust an external `total` to report omitted lines beyond `lines` when the output
+        // was actually truncated by the reducer; otherwise `lines` already has every trimmed line
+        // and `total` may only differ by leading/trailing blank lines.
+        let totalCount = omittedByReducer > 0
+            ? max(total ?? 0, lines.count + omittedByReducer)
+            : lines.count
+        let droppedLocally: Int
+        if let limit, lines.count > limit {
+            droppedLocally = lines.count - limit
+            lines.removeFirst(droppedLocally)
+        } else {
+            droppedLocally = 0
+        }
+        return Window(lines: lines, earlier: max(0, totalCount - lines.count), canRevealMore: droppedLocally > 0)
     }
 
     static func shortened(_ command: String, characters: Int = commandCharacters) -> (text: String, isCut: Bool) {
@@ -67,7 +99,7 @@ enum CommandCard {
 
     /// Whether some of the command or output is held back until the reader asks.
     static func hidesText(_ call: PeekToolCall) -> Bool {
-        window(output(of: call), total: call.outputLineCount, limit: windowLines).earlier > 0
+        window(output(of: call), total: call.outputLineCount, limit: windowLines).canRevealMore
             || shortened(command(of: call)).isCut
     }
 
@@ -84,12 +116,18 @@ enum CommandCard {
         let codeLineHeight = ceil(lineHeight * 0.92)
         let running = ToolCardView.isEffectivelyRunning(call)
 
-        func style(_ height: CGFloat, indent: CGFloat, wraps: Bool, after: CGFloat = 0, hang: CGFloat = 0) -> NSParagraphStyle {
+        func style(
+            _ height: CGFloat,
+            firstIndent: CGFloat,
+            headIndent: CGFloat? = nil,
+            wraps: Bool,
+            after: CGFloat = 0
+        ) -> NSParagraphStyle {
             let style = NSMutableParagraphStyle()
             style.minimumLineHeight = height
             style.maximumLineHeight = height
-            style.firstLineHeadIndent = indent
-            style.headIndent = indent + hang
+            style.firstLineHeadIndent = firstIndent
+            style.headIndent = headIndent ?? firstIndent
             style.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
             style.paragraphSpacing = after
             return style
@@ -97,8 +135,9 @@ enum CommandCard {
 
         let out = NSMutableAttributedString()
         let titleStyle = NSMutableParagraphStyle()
-        titleStyle.setParagraphStyle(style(lineHeight, indent: 0, wraps: false, after: titleGap))
-        // Room for the job id, exit code and clock at the end of the line.
+        titleStyle.setParagraphStyle(style(lineHeight, firstIndent: 0, wraps: false, after: titleGap))
+        // Default room for trailing metadata when rendered standalone; `ToolCardView` overrides
+        // this dynamically with the exact reserve for the laid-out width.
         titleStyle.tailIndent = -titleTrailingRoom
         let full = command(of: call)
         let shellPrompt = "$ "
@@ -115,8 +154,9 @@ enum CommandCard {
             .paragraphStyle: titleStyle,
         ]))
 
-        // A short command is already all there on the row's line.
-        let isOnTitle = call.purpose.isEmpty && full.count <= titleCommandCharacters && !full.contains("\n")
+        // A short single-line command without a separate purpose is already readable whole on the
+        // row's title line.
+        let isOnTitle = call.purpose.isEmpty && full.count <= titleCommandCharacters && !full.contains(where: \.isNewline)
         if !full.isEmpty, !isOnTitle {
             let text = showsAll ? full : shortened(full).text
             let hang = ceil((shellPrompt as NSString).size(withAttributes: [.font: codeFont]).width)
@@ -129,15 +169,33 @@ enum CommandCard {
             ]))
             body.append(highlighted(text, font: codeFont, theme: theme))
             let range = NSRange(location: start, length: body.length - start)
+            let ns = body.string as NSString
+            // First paragraph hangs after `$ `; every continuation paragraph aligns under the text.
+            let firstPara = ns.paragraphRange(for: NSRange(location: start, length: 0))
+            let lastPara = ns.paragraphRange(for: NSRange(location: body.length - 1, length: 0))
+            let isSinglePara = firstPara.location == lastPara.location
             body.addAttribute(
                 .paragraphStyle,
-                value: style(codeLineHeight, indent: textIndent, wraps: true, hang: hang), range: range)
-            // The gap to the output follows the command's last line.
-            let last = (body.string as NSString).paragraphRange(for: NSRange(location: body.length - 1, length: 0))
-            let lastStyle = style(
-                codeLineHeight, indent: textIndent + (last.location > start ? hang : 0), wraps: true,
-                after: commandGap, hang: last.location > start ? 0 : hang)
-            body.addAttribute(.paragraphStyle, value: lastStyle, range: NSIntersectionRange(last, range))
+                value: style(
+                    codeLineHeight,
+                    firstIndent: textIndent,
+                    headIndent: textIndent + hang,
+                    wraps: true,
+                    after: isSinglePara ? commandGap : 0),
+                range: NSIntersectionRange(firstPara, range))
+            if !isSinglePara {
+                let restStart = firstPara.location + firstPara.length
+                if restStart < body.length {
+                    body.addAttribute(
+                        .paragraphStyle,
+                        value: style(codeLineHeight, firstIndent: textIndent + hang, wraps: true),
+                        range: NSRange(location: restStart, length: body.length - restStart))
+                }
+                body.addAttribute(
+                    .paragraphStyle,
+                    value: style(codeLineHeight, firstIndent: textIndent + hang, wraps: true, after: commandGap),
+                    range: NSIntersectionRange(lastPara, range))
+            }
             body.addAttribute(partKey, value: Part.command.rawValue, range: range)
             out.append(body)
         }
@@ -149,7 +207,7 @@ enum CommandCard {
             }
             out.append(NSAttributedString(string: string, attributes: [
                 .font: font, .foregroundColor: color, partKey: Part.output.rawValue,
-                .paragraphStyle: style(codeLineHeight, indent: textIndent, wraps: wraps),
+                .paragraphStyle: style(codeLineHeight, firstIndent: textIndent, wraps: wraps),
             ]))
         }
 
@@ -163,7 +221,11 @@ enum CommandCard {
             if commandWasCut {
                 appendOutput("Long command", label, dim, wraps: false)
             }
-            appendOutput(running ? "Waiting for output…" : "No output", label, dim, wraps: false)
+            if let reason = failureDetail(of: call) {
+                appendOutput(reason, label, theme.toolFailureForeground, wraps: true)
+            } else {
+                appendOutput(running ? "Waiting for output…" : "No output", label, dim, wraps: false)
+            }
             return out
         }
         if shown.earlier > 0 {
@@ -179,13 +241,40 @@ enum CommandCard {
         return out
     }
 
+    /// Adjust the title paragraph's trailing indent to the exact room taken by metadata, clock,
+    /// and controls at the current row width.
+    static func withTitleTrailingReserve(
+        _ attributedText: NSAttributedString,
+        reserve: CGFloat,
+        textWidth: CGFloat,
+        minTitleWidth: CGFloat
+    ) -> NSAttributedString {
+        guard attributedText.length > 0 else { return attributedText }
+        let clamped = min(max(0, reserve), max(0, textWidth - minTitleWidth))
+        let targetIndent: CGFloat = clamped > 0 ? -clamped : 0
+        let firstPara = (attributedText.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+        if let existing = attributedText.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
+           abs(existing.tailIndent - targetIndent) < 0.5
+        {
+            return attributedText
+        }
+        let mutable = NSMutableAttributedString(attributedString: attributedText)
+        let base = (attributedText.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+            ?? NSParagraphStyle.default
+        let updated = base.mutableCopy() as! NSMutableParagraphStyle
+        updated.tailIndent = targetIndent
+        mutable.addAttribute(.paragraphStyle, value: updated, range: firstPara)
+        return mutable
+    }
+
     static func earlierText(_ count: Int) -> String {
         count == 1 ? "1 earlier line" : "\(count) earlier lines"
     }
 
     static let titleTrailingRoom: CGFloat = 150
-    /// The longest command the row's line shows whole beside its clock.
-    static let titleCommandCharacters = 48
+    /// The longest single-line command the row's title line shows whole without repeating it
+    /// under the rail, even in narrower panes beside the Inspector.
+    static let titleCommandCharacters = 30
 
     // MARK: Highlighting
 
@@ -225,7 +314,7 @@ enum CommandCard {
             let character = command[index]
             if character.isWhitespace {
                 let space = take { $0.isWhitespace }
-                if space.contains("\n") { expectsProgram = true }
+                if space.contains(where: \.isNewline) { expectsProgram = true }
                 out.append((space, .plain))
             } else if ";|&(){}<>".contains(character) {
                 let plumbing = take { ";|&(){}<>".contains($0) }
@@ -310,7 +399,10 @@ extension TranscriptDocumentView {
             payload: .tool(
                 call.withFollowedOutput(text, lineCount: ToolCardView.countLines(output)), isExpanded: true),
             spacingAfter: item.spacingAfter,
-            depth: item.depth))
+            depth: item.depth,
+            turnID: item.turnID,
+            isMainTurnPrompt: item.isMainTurnPrompt,
+            promptSource: item.promptSource))
     }
 
     /// Show all of an open command's text, or only the end of it again.
@@ -318,13 +410,27 @@ extension TranscriptDocumentView {
         guard let index = itemIndexByID[id], items.indices.contains(index) else { return }
         shrinkHolds.readerResized(id)
         find.contentWillChange()
-        if fullCommandIDs.remove(id) == nil {
+        let wasShowingAll = fullCommandIDs.remove(id) != nil
+        if !wasShowingAll {
             fullCommandIDs.insert(id)
             unpinFromBottom()
         }
         removeAttributedCache(for: id)
-        bumpItemRevision(at: index)
+        appliedStates.removeValue(forKey: id)
         find.contentDidChange()
         mountViews(in: pcodeClipViewportRect)
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+        // Collapsing from "Show less" at the bottom of a long command keeps its header in view.
+        if wasShowingAll, let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(index) {
+            let entry = layoutEngine.entries[index]
+            let vis = scrollView.documentVisibleRect
+            if entry.yOffset < vis.minY {
+                finishWidthSettling()
+                unpinFromBottom()
+                let targetY = max(-scrollView.contentInsets.top, entry.yOffset - scrollView.contentInsets.top - 12)
+                moveClip(to: CGPoint(x: 0, y: targetY), in: scrollView)
+                mountViews(in: pcodeClipViewportRect)
+            }
+        }
     }
 }

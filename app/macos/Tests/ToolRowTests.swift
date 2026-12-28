@@ -697,6 +697,103 @@ extension TranscriptTests {
         #expect(!cardText.contains("Its exit status"))
     }
 
+    @Test @MainActor func commandCardReviewEdgeCases() {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let snap = Typography.shared.snapshot
+
+        // Blank lines counted in `outputLineCount` don't fabricate earlier lines when not truncated.
+        let trimmedCall = PeekToolCall(
+            id: 60, name: "shell", detail: "check", failed: false, elapsedSeconds: 0.2,
+            command: "check", output: "\nPASS\n\n", purpose: "checking", outputLineCount: 3)
+        let trimmedWindow = CommandCard.window(
+            CommandCard.output(of: trimmedCall), total: trimmedCall.outputLineCount, limit: CommandCard.windowLines)
+        #expect(trimmedWindow.earlier == 0)
+        #expect(!trimmedWindow.canRevealMore)
+        #expect(!CommandCard.hidesText(trimmedCall))
+
+        // `capTailLines` omitted count is preserved even when `total == nil`.
+        let cappedOutput = "… (25 earlier lines omitted)\n" + (26...45).map { "line \($0)" }.joined(separator: "\n")
+        let cappedWindow = CommandCard.window(cappedOutput, total: nil, limit: CommandCard.windowLines)
+        #expect(cappedWindow.lines.count == CommandCard.windowLines)
+        #expect(cappedWindow.earlier == 25 + (20 - CommandCard.windowLines))
+        #expect(cappedWindow.canRevealMore)
+        let cappedFull = CommandCard.window(cappedOutput, total: nil, limit: nil)
+        #expect(cappedFull.earlier == 25)
+        #expect(!cappedFull.canRevealMore)
+
+        // CRLF resets program token detection in the highlighter.
+        let crlfTokens = CommandCard.tokens("echo a\r\nls -la")
+        #expect(crlfTokens.map(\.text).joined() == "echo a\r\nls -la")
+        #expect(crlfTokens.contains { $0.text == "ls" && $0.kind == .program })
+
+        // Multiline command indents all continuation paragraphs consistently after `$ `.
+        let multiline = PeekToolCall(
+            id: 61, name: "shell", detail: "script", failed: false, elapsedSeconds: 0.2,
+            command: "echo one\necho two\necho three", output: "ok", purpose: "running script")
+        let multiAttr = CommandCard.attributedText(for: multiline, typography: snap, theme: theme)
+        let ns = multiAttr.string as NSString
+        let p2 = ns.range(of: "echo two")
+        let p3 = ns.range(of: "echo three")
+        let s2 = multiAttr.attribute(.paragraphStyle, at: p2.location, effectiveRange: nil) as? NSParagraphStyle
+        let s3 = multiAttr.attribute(.paragraphStyle, at: p3.location, effectiveRange: nil) as? NSParagraphStyle
+        #expect(s2 != nil && s3 != nil && s2?.firstLineHeadIndent == s3?.firstLineHeadIndent)
+        #expect((s2?.firstLineHeadIndent ?? 0) > CommandCard.textIndent)
+
+        // Failed shell call with empty output preserves the error reason from detail.
+        let failedEmpty = PeekToolCall(
+            id: 62, name: "shell", detail: "permission denied", failed: true, elapsedSeconds: 0.1,
+            command: "./deploy.sh", output: "", purpose: "deploying")
+        let failedText = CommandCard.attributedText(for: failedEmpty, typography: snap, theme: theme).string
+        #expect(failedText.contains("permission denied"))
+        #expect(!failedText.contains("No output"))
+
+        // Clock digit-width relayout on an expanded running command preserves `moreButton` and `showsAll`.
+        let manyLines = (1...30).map { "line \($0)" }.joined(separator: "\n")
+        let liveLong = PeekToolCall(
+            id: 63, name: "shell", detail: "suite", failed: false, elapsedSeconds: nil,
+            command: "pytest -q tests/", output: manyLines, isRunning: true,
+            startedAt: Date().addingTimeInterval(-9.5), purpose: "running suite")
+        let card = ToolCardView()
+        let attr = ToolCardView.attributedText(for: liveLong, isExpanded: true, showsAll: false, typography: snap, theme: theme)
+        var showAllClicks = 0
+        _ = card.configure(
+            call: liveLong, isExpanded: true, attributedText: attr, width: 600, theme: theme,
+            selectedRange: nil, typography: snap, onToggle: {}, showsAll: false,
+            onShowAll: { showAllClicks += 1 })
+        #expect(!card.moreButton.isHidden)
+        // Cross 9.5s -> 10.5s to trigger `relayout`.
+        card.updateLiveElapsed(now: Date().addingTimeInterval(2.0))
+        #expect(!card.moreButton.isHidden)
+        card.moreButton.performClick(nil)
+        #expect(showAllClicks == 1)
+
+        // `setItems` clears `fullCommandIDs` BEFORE mounting reused IDs, and accessibility exposes Show all/Show less.
+        let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 420)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
+        doc.groupTools = false
+        let settledLong = PeekToolCall(
+            id: 64, name: "shell", detail: "suite", failed: false, elapsedSeconds: 1.5,
+            command: "pytest -q tests/", output: "\(manyLines)\n[j5 · exit 0 · 1.5s]",
+            purpose: "running suite", jobID: "j5")
+        doc.setItems([TranscriptItem(id: "call-64", payload: .tool(settledLong, isExpanded: true), spacingAfter: 8)], pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+        let initialActions = doc.rowAccessibilityActions(at: 0).map(\.name)
+        #expect(initialActions.contains("Show all"))
+        doc.toggleFullCommand(id: "call-64")
+        #expect(doc.fullCommandIDs.contains("call-64"))
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains("Show less"))
+
+        // Replacing items with the same ID must mount compactly ("Show all"), not stuck on "Show less".
+        doc.setItems([TranscriptItem(id: "call-64", payload: .tool(settledLong, isExpanded: true), spacingAfter: 8)], pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(!doc.fullCommandIDs.contains("call-64"))
+        let mounted = doc.mountedRow(forItemID: "call-64") as? ToolCardView
+        #expect(mounted?.moreButton.attributedTitle.string == "Show all")
+    }
+
     @Test @MainActor func hoverOnlyControlsAreAccessibilityActions() {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let doc = TranscriptDocumentView(typography: Typography.shared.snapshot, theme: theme)

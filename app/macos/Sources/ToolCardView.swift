@@ -122,7 +122,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     /// Quiet vertical rail drawn beside an opened shell command's body (`CommandCard`).
     private let commandRail = CALayer()
     /// Shows the lines a long command or output holds back, or hides them again.
-    private let moreButton = NSButton()
+    let moreButton = NSButton()
     private var onShowAll: (() -> Void)?
     /// The picture this call showed the agent: small beside the line, larger once expanded.
     let pictures = RowPictures()
@@ -692,11 +692,12 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         // The same call going from running to settled: fade between the two looks.
         let settlesInPlace = currentCall.map { $0.id == call.id && Self.isEffectivelyRunning($0) } ?? false
         self.currentCall = call
-        if CommandCard.applies(to: call) {
-            let printed = CommandCard.output(of: call)
-            self.textToCopy = printed.isEmpty ? CommandCard.command(of: call) : printed
+        if isExpanded {
+            self.textToCopy = CommandCard.applies(to: call)
+                ? CommandCard.copyText(for: call)
+                : (!call.output.isEmpty ? call.output : call.summaryText)
         } else {
-            self.textToCopy = !call.output.isEmpty ? call.output : call.summaryText
+            self.textToCopy = ""
         }
 
         let canExpand = call.canExpand
@@ -770,7 +771,14 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             durationWidth: durationWidth,
             controlsWidth: reserveControls)
         let textWidth = isExpanded ? max(1, width - textX - Self.expandedTrailingPad) : maxTextWidth
-        let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+        let renderedText = isCommand
+            ? CommandCard.withTitleTrailingReserve(
+                attributedText,
+                reserve: textWidth - maxTextWidth,
+                textWidth: textWidth,
+                minTitleWidth: Self.minCollapsedTextWidth)
+            : attributedText
+        let textHeight = textView.configure(attributedText: renderedText, width: textWidth)
         textView.selectedRange = selectedRange
         let lineHeight = textView.lineFrames(limit: 1).frames.first?.height ?? textHeight
         let topPad = header.textY(headerHeight: header.height, lineHeight: lineHeight)
@@ -888,7 +896,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             controlsX = inspectButton.frame.maxX + header.controlGap
         }
         if isCommand {
-            layOutCommand(width: width, height: totalHeight, showsAll: showsAll, copyWidth: copyWidth, theme: theme)
+            layOutCommand(
+                width: width, contentHeight: contentHeight, showsAll: showsAll,
+                copyWidth: copyWidth, typography: typography, theme: theme)
         } else {
             hideCommandShapes()
         }
@@ -912,7 +922,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
                     call: call, isExpanded: isExpanded, attributedText: attributedText, width: width,
                     theme: theme, selectedRange: self?.textView.selectedRange,
                     trailingMeta: .some(metaText), typography: typography,
-                    onToggle: onToggle, onInspect: onInspect)
+                    onToggle: onToggle, onInspect: onInspect,
+                    showsAll: showsAll, onShowAll: onShowAll)
             }
             : nil
 
@@ -973,7 +984,12 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
     /// Place the quiet vertical rail and controls for an opened shell command.
     private func layOutCommand(
-        width: CGFloat, height: CGFloat, showsAll: Bool, copyWidth: CGFloat, theme: TranscriptTheme
+        width: CGFloat,
+        contentHeight: CGFloat,
+        showsAll: Bool,
+        copyWidth: CGFloat,
+        typography: TypographySnapshot,
+        theme: TranscriptTheme
     ) {
         let textX = ToolRowHeader.textX
         let output = commandRect(.output)
@@ -981,7 +997,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         commandRail.isHidden = false
-        commandRail.frame = CGRect(x: textX, y: top + 2, width: 2, height: max(1, height - top - 6))
+        commandRail.frame = CGRect(x: textX, y: top + 2, width: 2, height: max(1, contentHeight - top - 6))
         CATransaction.commit()
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -994,15 +1010,25 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         let holdsBack = currentCall.map(CommandCard.hidesText) ?? false
         moreButton.isHidden = !holdsBack || onShowAll == nil
         guard !moreButton.isHidden else { return }
-        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let font = typography.proseNSFont(scale: 0.78, weight: .medium)
         moreButton.attributedTitle = NSAttributedString(
             string: showsAll ? "Show less" : "Show all",
             attributes: [.font: font, .foregroundColor: theme.linkColor])
         moreButton.sizeToFit()
         if showsAll {
-            moreButton.frame.origin = CGPoint(x: textX + CommandCard.textIndent, y: height - Self.bottomCollapseBarHeight - 4)
+            moreButton.frame.origin = CGPoint(
+                x: textX + CommandCard.textIndent,
+                y: contentHeight - Self.bottomCollapseBarHeight - 4)
         } else if let output {
-            moreButton.frame.origin = CGPoint(x: textX + CommandCard.textIndent + moreButtonOffset(), y: output.minY + 2.5)
+            let lineHeight = typography.lineHeight(scale: ToolRowHeader.lineScale) * 0.92
+            let offsetY = max(0, round((lineHeight - moreButton.frame.height) * 0.5))
+            moreButton.frame.origin = CGPoint(
+                x: textX + CommandCard.textIndent + moreButtonOffset(),
+                y: output.minY + offsetY)
+            // Keep Copy from overlapping "Show all" in very narrow panes.
+            if showsCopy, moreButton.frame.maxX + 8 > copyButton.frame.minX {
+                copyButton.frame.origin.y = max(top - 2, output.minY + lineHeight)
+            }
         } else {
             moreButton.isHidden = true
         }
@@ -1011,8 +1037,16 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     /// Where the `41 earlier lines` (or `Long command`) caption ends, for the button that follows it.
     private func moreButtonOffset() -> CGFloat {
         guard let text = textView.textContentStorage.attributedString else { return 0 }
+        var outputRange: NSRange?
+        text.enumerateAttribute(CommandCard.partKey, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard value as? String == CommandCard.Part.output.rawValue else { return }
+            outputRange = outputRange.map { NSUnionRange($0, range) } ?? range
+        }
+        guard let outputRange else { return 0 }
         let line = (text.string as NSString).range(
-            of: #"(?m)^(?:\d+ earlier lines?|Long command)$"#, options: .regularExpression)
+            of: #"(?m)^(?:\d+ earlier lines?|Long command)$"#,
+            options: .regularExpression,
+            range: outputRange)
         guard line.location != NSNotFound, let rect = textView.boundingRect(forUTF16: line) else { return 0 }
         return rect.width + 10
     }

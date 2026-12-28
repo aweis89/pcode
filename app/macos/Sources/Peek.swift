@@ -296,8 +296,6 @@ struct PeekToolCall: Identifiable, Equatable {
         return copy
     }
 
-    /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
-    /// already settled is drawn while its running look is held (`isClockFrozen`).
     /// A running job with the end of what it has printed so far (`TranscriptDocumentView.followOpenJobs`).
     func withFollowedOutput(_ text: String, lineCount: Int) -> PeekToolCall {
         var copy = self
@@ -307,6 +305,8 @@ struct PeekToolCall: Identifiable, Equatable {
         return copy
     }
 
+    /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
+    /// already settled is drawn while its running look is held (`isClockFrozen`).
     func withFrozenClock(elapsedSeconds: Double) -> PeekToolCall {
         var copy = self
         copy.elapsedSeconds = elapsedSeconds
