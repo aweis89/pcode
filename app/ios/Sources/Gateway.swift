@@ -194,7 +194,7 @@ final class Gateway {
         send(["type": "open", "session": session])
     }
 
-    /// Which section `session` is in, given what was read here.
+    /// Which group `session` is in, given what was read here.
     func group(of session: Session) -> SessionGroup {
         let isSeen = session.mark != nil && seen[session.id] == session.mark
         switch session.group {

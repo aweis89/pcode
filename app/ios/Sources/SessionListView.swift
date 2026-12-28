@@ -39,6 +39,8 @@ struct SessionListView: View {
                     case .failed:
                         EmptyView()
                     }
+                } else if rows.isEmpty {
+                    ContentUnavailableView.search(text: search)
                 }
             }
             // Only the back button and VoiceOver need the title: this is the app's first page.
