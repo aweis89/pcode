@@ -215,7 +215,13 @@ final class TranscriptAccessibilityRowElement: NSAccessibilityElement {
 
     override func accessibilityValue() -> Any? {
         guard let doc = documentView, let idx = doc.indexOfItem(id: itemID) else { return "" }
-        return doc.plainTextForCopy(at: idx)
+        let text = doc.plainTextForCopy(at: idx)
+        let item = doc.items[idx]
+        guard case .prompt(_, let prompt, _) = item.payload, item.promptSource.isEmpty else { return text }
+        // The text may not name the pictures shown below it.
+        let images = PromptImages.files(in: prompt).count
+        guard images > 0 else { return text }
+        return (text.isEmpty ? "" : text + "\n") + (images == 1 ? "1 image" : "\(images) images")
     }
 
     override func accessibilityFrame() -> NSRect {

@@ -89,14 +89,16 @@ struct ComposerAttachmentStrip: View {
     private func picture(_ image: PromptImages.Reference, among files: [URL]) -> some View {
         Thumbnail(file: image.file, files: files, label: image.label, ask: { session.addQuote($0) })
             .overlay(alignment: .bottomLeading) {
-                Text("\(image.number)")
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(.black.opacity(0.55)))
-                    .padding(4)
-                    .allowsHitTesting(false)
+                if !image.mark.isEmpty {
+                    Text(image.mark)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                        .padding(4)
+                        .allowsHitTesting(false)
+                }
             }
             .overlay(alignment: .topTrailing) {
                 Button { session.removeDraftImage(image.file) } label: {
@@ -142,6 +144,7 @@ private struct Thumbnail: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ThumbnailView { ThumbnailView(file: file, label: label) }
     func updateNSView(_ view: ThumbnailView, context: Context) {
+        view.setAccessibilityLabel("Enlarge \(label)")
         view.files = files
         view.ask = ask
     }

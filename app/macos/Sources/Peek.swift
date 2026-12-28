@@ -885,7 +885,16 @@ final class PeekController: ObservableObject {
     /// Where Peek is from the row last hovered.
     private var peekSide = PeekClearing.Side.right
     /// A floating card with rows of its own is open, so rows under it don't open Peek.
-    var isUnderCard = false
+    var isUnderCard: Bool { !openCards.isEmpty }
+    private var openCards: Set<Card> = []
+
+    enum Card { case forks, running }
+
+    /// One closes only after the next has opened, so each answers for itself.
+    func setCard(_ card: Card, isOpen: Bool) {
+        if isOpen { openCards.insert(card) } else { openCards.remove(card) }
+    }
+
     /// The pointer is on the tree beside Peek: scrolling that isn't scrolling the sidebar.
     var hoveringTree = false
 
