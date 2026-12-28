@@ -16,10 +16,11 @@ extension TranscriptDocumentView {
         + "and stores the result so the next request returns quickly."
 
     /// Horizontal reading column. Rows are `proseWidth` wide and start at `originX`; code,
-    /// tables, and diffs grow to fit their content up to `wideWidth`, while figures (charts,
-    /// comparisons) and wide standalone images break out centered up to `figureWidth`. A wider
-    /// top-level code/table/diff row shares `originX` unless `minX(forWidth:)` slides it left
-    /// to stay inside `maxX`; indented rows keep `originX + indent` and are capped at `maxX`.
+    /// tables, and diffs grow to fit their content up to `wideWidth`. Top-level charts break
+    /// out centered up to `chartWidth`, single standalone images up to `wideWidth`, and
+    /// comparisons up to `figureWidth`. A wider top-level code/table/diff row shares `originX`
+    /// unless `minX(forWidth:)` slides it left to stay inside `maxX`; indented rows keep
+    /// `originX + indent` and are capped at `maxX`.
     struct Column: Equatable {
         let originX: CGFloat
         let proseWidth: CGFloat
@@ -71,6 +72,12 @@ extension TranscriptDocumentView {
         let wide = max(prose, ceil(averageAdvance(codeFont) * wideCodeColumns + wideCardChrome))
         measureCache = (typography, prose, wide)
         return (prose, wide)
+    }
+
+    /// Widest breakout width any top-level row (code, table, diff, figure) can take on a
+    /// roomy screen, so side-by-side Peek leaves enough room without shrinking rows on hover.
+    static func maxBreakoutWidth(for typography: TypographySnapshot) -> CGFloat {
+        max(readingMeasures(for: typography).wide, maxFigureWidth)
     }
 
     static func columnMetrics(forAvailableWidth availableWidth: CGFloat, typography: TypographySnapshot) -> Column {
@@ -136,23 +143,30 @@ extension TranscriptDocumentView {
     private func columnSpan(for item: TranscriptItem, column: Column) -> (x: CGFloat, width: CGFloat) {
         let isLiveWork = indexOfItem(id: item.id).map { $0 >= liveWorkStart } ?? false
         let indent = item.leadingIndent(typography: typography) + (isLiveWork ? TranscriptItem.depthIndent : 0)
-        if let figure = item.figure, item.usesWideMeasure, indent == 0 {
+        if let figure = item.figure {
+            guard item.usesWideMeasure, indent == 0 else {
+                return (column.originX + indent, max(1, column.proseWidth - indent))
+            }
             let width = figureRowWidth(for: figure, itemID: item.id, column: column)
             return (column.centeredMinX(forWidth: width), width)
         }
         if case .prose(let markdown, let refDefs, _, _, let mdIndent, let quoteCopyText) = item.payload,
-           indent == 0, mdIndent == .none, quoteCopyText == nil, markdown.contains("![")
+           indent == 0, mdIndent == .none, quoteCopyText?.isEmpty != false, markdown.contains("![")
         {
             let attr = cachedProseAttributedString(
                 for: item.id, markdown: markdown, referenceDefinitions: refDefs, indent: .none)
             let files = MarkdownImage.files(in: attr, directory: pathLinkBaseDirectories.first)
-            let previews = imagePreviews(files, row: item.id)
-            if MarkdownImage.replacesText(attr, with: previews) {
-                let insetX = ProseRowView.textInsetX * 2
-                let maxImageWidth = max(1, column.wideWidth - insetX)
-                let needed = previews.map { $0.size(fitting: maxImageWidth).width }.max() ?? 0
-                let width = min(column.wideWidth, max(column.proseWidth, ceil(needed + insetX)))
-                return (column.centeredMinX(forWidth: width), width)
+            if files.count == 1 {
+                let previews = imagePreviews(files, row: item.id)
+                if MarkdownImage.replacesText(attr, with: previews),
+                   case .size = previews[0].extent
+                {
+                    let insetX = ProseRowView.textInsetX * 2
+                    let maxImageWidth = max(1, column.wideWidth - insetX)
+                    let needed = previews[0].size(fitting: maxImageWidth).width
+                    let width = min(column.wideWidth, max(column.proseWidth, ceil(needed + insetX)))
+                    return (column.centeredMinX(forWidth: width), width)
+                }
             }
         }
         guard item.usesWideMeasure else {
@@ -174,6 +188,10 @@ extension TranscriptDocumentView {
         switch figure {
         case .chart:
             return column.chartWidth
+        case .comparison(let spec) where spec.hasClips:
+            let sizes = imagePreviews.sizes(in: figure, row: itemID)
+            let fitted = ClipComparisonView.fitted(sizes, width: column.figureWidth).width
+            return min(column.figureWidth, max(column.proseWidth, fitted))
         case .comparison:
             let sizes = imagePreviews.sizes(in: figure, row: itemID)
             let layout = imagePreviews.layout(of: figure, row: itemID, width: column.figureWidth, isDrawn: false)

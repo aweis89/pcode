@@ -454,8 +454,9 @@ struct SpaceReorderDrop: DropDelegate {
 
 /// Pure horizontal layout math for the three-zone window title bar:
 /// places leading and trailing pill clusters at the outer edges, centers the
-/// session title over the full window when there is room, and smoothly shifts
-/// it into the available gap when the window narrows.
+/// session title over the content canvas (or full window when no canvas bounds
+/// are given) when there is room, and smoothly shifts it into the available gap
+/// when the window narrows.
 enum TitleBarGeometry {
     struct Placement: Equatable {
         let leadingX: CGFloat

@@ -131,7 +131,10 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         guard let control = layoutControl else { return }
         let size = control.fittingSize
         let x = max(0, min(originX, bounds.width - size.width))
-        control.frame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
+        let nextFrame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
+        if control.frame != nextFrame {
+            control.frame = nextFrame
+        }
     }
 
     private func place(

@@ -5187,6 +5187,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 : nil
             let files = markdown.contains("![")
                 ? MarkdownImage.files(in: attr, directory: pathLinkBaseDirectories.first) : []
+            let previews = imagePreviews(files, row: item.id)
+            let standaloneMaxImageWidth: CGFloat? = (
+                item.depth == 0 && index < liveWorkStart && indent == .none
+                    && quoteCopyText?.isEmpty != false && files.count == 1
+                    && MarkdownImage.replacesText(attr, with: previews)
+            ) ? max(1, column.wideWidth - ProseRowView.textInsetX * 2) : nil
             return view.configure(
                 attributedText: attr,
                 copyMarkdown: copyMarkdown,
@@ -5196,7 +5202,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel,
                 turnActions: actions,
-                images: imagePreviews(files, row: item.id),
+                images: previews,
+                imageMaxWidth: standaloneMaxImageWidth,
                 // Offscreen measurements need the same space but must not decode anything.
                 showsImages: !attributedCache.isMeasuringOffscreen,
                 onToggleImage: { [weak self] in self?.toggleImage($0, inRow: item.id) })

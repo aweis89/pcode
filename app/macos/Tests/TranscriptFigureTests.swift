@@ -442,5 +442,35 @@ import Testing
         let afterPlace = control.convert(control.bounds, to: doc)
         #expect(abs(afterPlace.minX - beforePlace.minX) < 1)
         #expect(abs(afterPlace.minY - beforePlace.minY) < 1)
+
+        // List-indented figures stay inside the indented prose column rather than measuring
+        // their raw CSV or file-path text as a code block.
+        let longPathChart = "bar | " + String(repeating: "very long chart title ", count: 8) + " | ms\n"
+            + "route, before, after\n" + String(repeating: "segment_", count: 16) + ", 10, 5"
+        let listIndent = MarkdownIndent(listMaxIndices: [nil])
+        let indentedChart = TranscriptItem(
+            id: "indented-chart",
+            payload: .codeBlock(
+                language: "chart", code: longPathChart, fullCopyCode: longPathChart,
+                showHeader: true, groupID: nil, indent: listIndent))
+        let compactImg = try picture(CGSize(width: 760, height: 360), in: folder, named: "compact.png")
+        doc.setItems([
+            indentedChart,
+            TranscriptItem(id: "expandable-img", payload: .prose(
+                markdown: "![Compact Retina](\(compactImg.path))", referenceDefinitions: "", copyMarkdown: nil)),
+        ], pinToBottom: false)
+        scroll.layoutSubtreeIfNeeded()
+
+        let expectedIndent = indentedChart.leadingIndent(typography: doc.typography)
+        let indentedSpan = doc.rowSpan(at: 0)
+        #expect(indentedSpan.x == column.originX + expectedIndent)
+        #expect(indentedSpan.width == column.proseWidth - expectedIndent)
+
+        // A standalone image that fits within maxHeight still gets the wide-column budget for
+        // `canExpand` so the reader can grow it in place up to `wideWidth`.
+        let imgRow = try #require(doc.mountedRow(forItemID: "expandable-img") as? ProseRowView)
+        let imgButton = try #require(imgRow.imageButtons.first)
+        #expect(imgButton.columnWidth == column.wideWidth - ProseRowView.textInsetX * 2)
+        #expect(imgButton.preview.canExpand(fitting: imgButton.columnWidth))
     }
 }

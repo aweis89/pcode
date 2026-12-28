@@ -1200,18 +1200,17 @@ struct TranscriptTests {
         // A medium-wide table that overflows prose but fits unwrapped inside `wideWidth`
         // hugs its natural width instead of stretching all the way to `wideWidth`.
         let mediumTable = MarkdownTable(
-            headers: ["Surface", "Width", "Align", "Overflow", "Notes"].map(cell),
-            alignments: Array(repeating: .natural, count: 5),
-            rows: [["Medium table", "Natural", "Left", "Clamped", "Fits cleanly"].map(cell)])
+            headers: ["Surface Area", "Target Width", "Alignment", "Overflow Mode", "Scroll Axis", "Behavior Notes"].map(cell),
+            alignments: Array(repeating: .natural, count: 6),
+            rows: [["Medium transcript", "Natural unwrapped", "Left-anchored", "Clamped to wide", "Horizontal only", "Avoids empty stretch"].map(cell)])
         let mediumMetrics = try #require(TableBlockView.metrics(
             table: mediumTable, typography: doc.typography, theme: theme))
+        #expect(!mediumMetrics.fits(in: column.proseWidth - TableGridView.leadingInset))
         let preferred = TableBlockView.preferredRowWidth(
             mediumMetrics, prose: column.proseWidth, wide: column.wideWidth)
-        if !mediumMetrics.fits(in: column.proseWidth - TableGridView.leadingInset) {
-            #expect(preferred > column.proseWidth)
-            #expect(preferred < column.wideWidth)
-            #expect(preferred == mediumMetrics.naturalRowWidth)
-        }
+        #expect(preferred > column.proseWidth)
+        #expect(preferred < column.wideWidth)
+        #expect(preferred == mediumMetrics.naturalRowWidth)
 
         // A small table hugs its content; a wrapping one fills its row to the edge.
         let grids = doc.subviews.compactMap { $0 as? TableBlockView }
