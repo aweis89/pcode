@@ -1013,7 +1013,7 @@ extension ComposerEditorView: NSTextContentStorageDelegate {
     /// long as the text it stands for: the pill, then characters with no width.
     func textContentStorage(_ storage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         guard let text = storage.textStorage, NSMaxRange(range) <= text.length else { return nil }
-        let pills = (textView.images.map { ($0.range, $0.label, PromptImages.imageSymbol) }
+        let pills = (textView.images.map { ($0.range, $0.mark, PromptImages.imageSymbol) }
             + textView.lines.map { ($0.range, $0.reference.label, PromptImages.linesSymbol) })
             .filter { NSLocationInRange($0.0.location, range) && NSMaxRange($0.0) <= NSMaxRange(range) }
         guard !pills.isEmpty else { return nil }

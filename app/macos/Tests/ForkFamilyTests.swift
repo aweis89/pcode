@@ -71,6 +71,33 @@ struct ForkFamilyTests {
         #expect(!family.members[0].canOpen)
     }
 
+    /// Forks often share a title, so the age is what tells the latest one apart.
+    @Test func finishedForksSayWhenTheyLastResponded() throws {
+        func host(_ id: String, _ state: String, waiting: Bool = false) -> HostStatus {
+            HostStatus(
+                hostID: "h-\(id)", pid: 1, sessionID: id, state: state, title: "", outcome: "", turns: 1,
+                unseen: false, updated: 0, waitingForUser: waiting)
+        }
+        let listed = [Self.info("parent")] + ["working", "asking", "flagged"].enumerated().map {
+            Self.info($1, from: "parent", created: $0 + 2)
+        }
+        let archived = Self.info("old", from: "parent", created: 5, archived: true)
+        let families = ForkFamilies(SidebarRowFacts(
+            historyByID: Dictionary(uniqueKeysWithValues: listed.map { ($0.id, $0) }),
+            hosts: ["working": host("working", "working"), "asking": host("asking", "working", waiting: true)],
+            attention: ["flagged": SessionAttention(id: "q", sessionID: "flagged", kind: "question", message: "Ready?")],
+            savedForks: SavedForks(listed: listed, archived: [archived])))
+        // Quiet for long enough to be done.
+        let now = try #require(archived.updatedDate).addingTimeInterval(20 * 86_400)
+        let family = try #require(families.family(of: "parent", now: now))
+        // A turn under way has no response to date yet.
+        #expect(family.members.map { "\($0.id): \($0.detail(now: now) ?? "")" } == [
+            "parent: Done · 2w", "working: Running", "asking: Needs You", "flagged: Needs You · 2w", "old: Archived · 2w",
+        ])
+        let recent = try #require(families.family(of: "parent", now: now.addingTimeInterval(-20 * 86_400 + 7200)))
+        #expect(recent.members[0].detail(now: now.addingTimeInterval(-20 * 86_400 + 7200)) == "2h")
+    }
+
     @Test func sessionsForkedInALoopAreAllListedOnce() throws {
         let sessions = [Self.info("a", from: "b"), Self.info("b", from: "a"), Self.info("tail", from: "b")]
         let first = try #require(Self.tree(Self.families(sessions).family(of: "tail")))
@@ -183,13 +210,13 @@ struct PeekClearingTests {
         let peek = PeekController()
         var scheduled = 0
         peek.scheduleAfter = { _, _ in scheduled += 1 }
-        peek.isUnderCard = true
+        peek.setCard(.forks, isOpen: true)
         let target = PeekTarget(
             sessionID: "a", title: "A", subtitle: nil, directory: "/tmp", turnsHint: nil, updatedDate: nil,
             isOpen: false, paneID: nil, info: nil)
         peek.rowHoverChanged(target, hovering: true)
         #expect(scheduled == 0)
-        peek.isUnderCard = false
+        peek.setCard(.forks, isOpen: false)
         peek.rowHoverChanged(target, hovering: true)
         #expect(scheduled > 0)
         peek.dismiss()

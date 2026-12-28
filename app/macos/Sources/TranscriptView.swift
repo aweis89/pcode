@@ -6490,14 +6490,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     baseWeight: baseWeight,
                     inlineCodeFill: codePillFill))
             } else {
-                out.append(TranscriptMarkdown.attributedString(
+                let body = NSMutableAttributedString(attributedString: TranscriptMarkdown.attributedString(
                     forHumanPrompt: trimmedText,
                     typography: typography,
                     theme: theme,
                     baseWeight: baseWeight,
                     inlineCodeFill: codePillFill))
-                PromptImages.label(out, of: trimmedText, color: theme.accent)
-                LineReference.label(out, of: trimmedText, color: theme.accent)
+                // The pictures show below only for a prompt with no source of its own.
+                PromptImages.label(body, of: trimmedText, color: theme.accent, picturesShown: promptSource.isEmpty)
+                LineReference.label(body, of: trimmedText, color: theme.accent)
+                if body.length == 0, !label.isEmpty { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+                out.append(body)
             }
         }
         attributedCache.store(out, for: id)

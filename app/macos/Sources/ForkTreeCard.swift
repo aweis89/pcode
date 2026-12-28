@@ -61,12 +61,16 @@ final class ForkTreePresenter {
         closing = nil
         close()
         guard !wasOpenHere, let family = ForkFamilies(workspace.rowFacts).family(of: sessionID),
-              let window = view?.window ?? workspace.window, let content = window.contentView else { return }
+              // A button in another card can't hold the tree: that card closes for it.
+              let window = view?.window.flatMap({ $0 is FloatingPanel ? nil : $0 }) ?? workspace.window, let content = window.contentView else { return }
         workspace.peek.clearHoverAndUnpinned()
         self.family = family
-        workspace.peek.isUnderCard = true
+        workspace.peek.setCard(.forks, isOpen: true)
         let anchor = FloatingAnchorView(frame: {
-            if let view { return content.convert(view.bounds, from: view) }
+            if let view, let source = view.window {
+                let onScreen = source.convertToScreen(view.convert(view.bounds, to: nil))
+                return content.convert(window.convertFromScreen(onScreen), from: nil)
+            }
             let point = atPointer ? content.convert(window.mouseLocationOutsideOfEventStream, from: nil)
                 : CGPoint(x: content.bounds.midX, y: content.isFlipped ? Self.titleBottom : content.bounds.maxY - Self.titleBottom)
             return CGRect(origin: point, size: CGSize(width: 1, height: 1))
@@ -93,12 +97,8 @@ final class ForkTreePresenter {
         if let pane, workspace.hasSessionPlace(pane.id) { return holdPeek(hovering) }
         guard let target = pane.map(workspace.peekTarget(for:))
             ?? workspace.resources.sessionHistory.historyByID[id].map(workspace.peekTarget(for:)) else { return holdPeek(hovering) }
-        guard let window = workspace.window, let content = window.contentView, let card = controller.cardFrame else {
-            return workspace.peek.rowHoverChanged(target, hovering: hovering, in: .besidePeek)
-        }
-        var frame = content.convert(window.convertFromScreen(card), from: nil)
-        if !content.isFlipped { frame.origin.y = content.bounds.maxY - frame.maxY }
-        workspace.peek.rowHoverChanged(target, hovering: hovering, in: .card(frame))
+        let place = controller.cardFrame.map(workspace.peekPlace(besideCard:)) ?? .besidePeek
+        workspace.peek.rowHoverChanged(target, hovering: hovering, in: place)
     }
 
     /// The pointer is on a part of the tree beside Peek that has nothing else to show.
@@ -119,7 +119,7 @@ final class ForkTreePresenter {
         anchor = nil
         guard family != nil else { return }
         family = nil
-        workspace.peek.isUnderCard = false
+        workspace.peek.setCard(.forks, isOpen: false)
         workspace.peek.rowsClosed()
         // Closed because the user went to another window or app.
         if workspace.window?.isKeyWindow != true { workspace.windowStoppedViewing() }
@@ -351,7 +351,7 @@ struct ForkTreeCard: View {
                 Button(action: open) { label }
                     .buttonStyle(.plain)
                     .focusable(false)
-                    .accessibilityLabel([member.title, isCurrent ? "viewing" : nil, member.status]
+                    .accessibilityLabel([member.title, isCurrent ? "viewing" : nil, member.detail(now: Date())]
                         .compactMap { $0 }.joined(separator: ", "))
                     .accessibilityAddTraits(isCurrent ? .isSelected : [])
                 if member.presence == .archived, let info = workspace.rowFacts.savedForks.archived[member.id] {
@@ -387,18 +387,14 @@ struct ForkTreeCard: View {
                     .truncationMode(.tail)
                     .help(member.title)
                 Spacer(minLength: 8)
-                Group {
-                    if let status = member.status {
-                        Text(status)
-                    } else if let date = member.lastActive {
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
-                            Text(TimeFormat.relative(date, now: context.date) ?? "")
-                        }
-                    }
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(member.detail(now: context.date) ?? "")
                 }
                 .cardFont(.detail)
+                .monospacedDigit()
                 .foregroundStyle(member.needsUser ? AnyShapeStyle(Color.pcodeAttention) : AnyShapeStyle(.secondary))
                 .fixedSize()
+                .help(member.lastResponse.map { "Last active \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
                 // Its place is Restore's in an archived row.
                 if member.presence != .archived { CardCheckmark().opacity(isCurrent ? 1 : 0) }
             }

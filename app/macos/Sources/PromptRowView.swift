@@ -387,13 +387,20 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         eventTint = event.flatMap { $0.neutral ? nil : $0.role.map(theme.palette.color) ?? theme.accent }
         eventDisclosure.isHidden = event == nil
         eventAction.isHidden = true
-        textView.isHidden = false
+        // Pictures alone have no words above them.
+        let hasText = attributedText.length > 0
+        textView.isHidden = !hasText
         lastTheme = theme
         lastIsSide = isSidePrompt
         lastStyle = style
         self.promptPayload = promptText ?? turnActions?.promptText ?? ""
         self.turnActions = turnActions
         self.siblingActions = siblingActions
+
+        func configureText(width: CGFloat) -> CGFloat {
+            let height = textView.configure(attributedText: attributedText, width: width)
+            return hasText ? height : 0
+        }
 
         /// The widest thing under the text.
         func widestAttachment(in width: CGFloat) -> CGFloat {
@@ -402,7 +409,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
         /// Place the referenced lines, then the pictures, under the text; how much taller they make it.
         func placeAttachments(x: CGFloat, below y: CGFloat, width: CGFloat) -> CGFloat {
-            var height: CGFloat = 0
+            var height: CGFloat = hasText ? 0 : -ThumbnailGrid.gap
             if !lines.isEmpty {
                 let size = LineCardStack.size(lines, width: width)
                 lineCards.frame = CGRect(origin: CGPoint(x: x, y: y + LineCardView.gap), size: size)
@@ -441,7 +448,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
-            let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+            let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
             let attachmentsWidth = widestAttachment(in: maxTextWidth)
             // Hug the text as laid out, not the measured width with its slack, so both sides
@@ -469,7 +476,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let attachmentsWidth = widestAttachment(in: maxTextWidth)
             let pillWidth = min(width, max(textWidth, attachmentsWidth) + padX * 2)
-            let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+            let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: padX, y: padY, width: textWidth, height: textHeight)
             accentBar.isHidden = true
@@ -488,7 +495,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let inset = ProseRowView.textInsetX
             let columnX = max(0, bandColumn?.originX ?? 0) + inset
             let textWidth = max(1, min((bandColumn?.width ?? width) - inset * 2, width - columnX))
-            let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+            let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: columnX, y: topPad, width: textWidth, height: textHeight)
             accentBar.isHidden = true
@@ -546,7 +553,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let bottomPad: CGFloat = 3
             let textX: CGFloat = min(15, floor(width * 0.25))
             let textWidth = max(1, width - textX - 4)
-            let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+            let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: textX, y: topPad, width: textWidth, height: textHeight)
             accentBar.isHidden = false

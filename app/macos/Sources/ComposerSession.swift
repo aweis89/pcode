@@ -2079,7 +2079,7 @@ final class ComposerSession: ObservableObject {
     func updateDraftIndicators(for text: String) {
         let nonEmpty = BlankPane.hasDraft(text)
         if hasDraft != nonEmpty { hasDraft = nonEmpty }
-        let title = nonEmpty ? BlankPane.draftTitle(text) : nil
+        let title = nonEmpty ? BlankPane.draftTitle(PromptImages.excerpt(text)) : nil
         if draftTitle.title != title { draftTitle.title = title }
         let mode = ComposerDraftMode.classify(text, catalog: completion.catalog)
         if editorMade { editor.updateCommandColor(for: mode) }

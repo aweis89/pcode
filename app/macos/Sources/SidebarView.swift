@@ -335,7 +335,7 @@ private struct SidebarSessionList: View, Equatable {
                         .padding(.trailing, 10)
                 }
             if hasRunningTray, let runningSection = running.first {
-                runningFooter(running, of: sections, liveCount: runningSection.liveCount)
+                runningFooter(running, liveCount: runningSection.liveCount)
             }
             VStack(spacing: 0) {
                 if let trayKind {
@@ -559,7 +559,6 @@ private struct SidebarSessionList: View, Equatable {
     /// here they don't move the rows that do.
     private func runningFooter(
         _ running: [SidebarRowList.FlatSection],
-        of allSections: [SidebarRowList.FlatSection],
         liveCount: Int
     ) -> some View {
         let selectedKey = list.selectedRowKey
@@ -567,17 +566,14 @@ private struct SidebarSessionList: View, Equatable {
             running.contains { $0.entries.contains { $0.row.key == key } } ? key : nil
         }
         return RunningFooter(
-            count: liveCount, selectedRowKey: selectedRunningKey, revealedRowKey: $revealedRunningKey,
-            workspace: workspace,
-            showsOverflowLine: trayKind.map { trayCollapsed($0).wrappedValue } ?? true
-        ) {
+            count: liveCount, rows: running.flatMap(\.entries), selectedRowKey: selectedRunningKey,
+            revealedRowKey: $revealedRunningKey, workspace: workspace
+        ) { rows in
             SidebarAgeClock { now in
-                VStack(alignment: .leading, spacing: 2) {
-                    flatSections(running, now: now)
-                }
-                .padding(.leading, 6)
-                .padding(.trailing, 8)
-                .padding(.bottom, 6)
+                flatSections([(kind: .running, liveCount: rows.count, entries: rows)], now: now)
+                    .padding(.leading, 6)
+                    .padding(.trailing, 8)
+                    .padding(.bottom, 6)
             }
         }
     }
@@ -1023,6 +1019,8 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
     /// duplicate of a row, so the marker's id stays unique.
     var isScrollAnchor = true
     @ViewBuilder var menu: (SidebarRow) -> RowMenu
+    @Environment(\.sidebarRowHost) private var host
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Closures are left out: they act on `props.row` and the workspace, which don't change
     /// while the props are equal.
@@ -1063,6 +1061,10 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             // A scroll target only, so the row's own identity is untouched.
             if state.isSelected && isScrollAnchor {
                 Color.clear.id(SidebarScrollTarget.selectedRowID)
+            }
+            if host.focusedKey == row.key {
+                RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
+                    .fill(SidebarStyle.selectionFill(colorScheme: colorScheme))
             }
         }
         .quickJump(
@@ -1110,6 +1112,11 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
         if let id = state.sessionID { workspace.forkTree.toggle(for: id, from: button, alignment: .leading) }
     }
 
+    private func peekHover(_ target: PeekTarget, _ hovering: Bool) {
+        guard let place = host.peekPlace else { return }
+        workspace.peek.rowHoverChanged(target, hovering: hovering, in: place)
+    }
+
     private func markDone() {
         if state.doneAction == .markRead {
             workspace.setUnread(false, row: row)
@@ -1124,6 +1131,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
         } else {
             workspace.choose(row)
         }
+        host.opened()
     }
 
     @ViewBuilder
@@ -1180,7 +1188,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
                 guard !inSplit else { return }
                 // A new draft has no saved transcript to preview in a second window.
                 if hovering, workspace.otherOwner(of: pane) != nil, workspace.info(for: pane) == nil { return }
-                workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
+                peekHover(workspace.peekTarget(for: pane), hovering)
             }
         ) { rowActions }
             .contextMenu { rowActions }
@@ -1235,7 +1243,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             onDone: markDone,
             onHoverChange: { hovering in
                 if hovering { workspace.columnSpotlight.clear(.hovered) }
-                workspace.peek.rowHoverChanged(peekTarget(), hovering: hovering)
+                peekHover(peekTarget(), hovering)
             }
         ) { rowActions }
             .contextMenu { rowActions }
