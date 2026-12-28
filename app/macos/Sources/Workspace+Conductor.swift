@@ -726,7 +726,9 @@ extension Workspace {
     func submitConductorPrompt(_ prompt: String, forProject projectPath: String? = nil) {
         if let projectPath, !projectPath.isEmpty {
             openConductor(forProject: projectPath)
-        } else if !conductor.isShowing && !conductor.isPoppedOut {
+        } else if conductor.isPoppedOut {
+            conductor.windowController?.present()
+        } else if !conductor.isShowing || !spaceLayout.visible.contains(.sessions) {
             showConductor()
         }
         if let pendingID = resources.conductorPendingStopSessionID {
@@ -752,6 +754,16 @@ extension Workspace {
             Conductor.summarizeInboxPrompt(projectName: projectName),
             forProject: projectPath
         )
+    }
+
+    /// Ask Conductor to review pending memory requests, clear stale ones, and summarize the rest.
+    @MainActor
+    func reviewMemoryRequests(forProfile profileID: UUID? = nil) {
+        guard !isConductorRunning else { return }
+        if let profileID, profileID != conductorProfileID {
+            setConductorProfile(profileID)
+        }
+        submitConductorPrompt(Conductor.reviewMemoryRequestsPrompt())
     }
 
     @MainActor

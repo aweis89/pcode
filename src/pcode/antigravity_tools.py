@@ -207,9 +207,10 @@ CONDUCTOR_ANTIGRAVITY_NOTE = (
 CONDUCTOR_WORKER_ANTIGRAVITY_NOTE = (
     "You are a read-only Conductor triage worker running inside Antigravity. Use the "
     "read-only `mcp_pcode_*` tools (`mcp_pcode_list_workspace_sessions`, "
-    "`mcp_pcode_get_workspace_context`, `mcp_pcode_list_tasks`, `mcp_pcode_list_hosts`, "
-    "`mcp_pcode_inspect_host`, `mcp_pcode_search_sessions`, `mcp_pcode_read_session`, "
-    "`mcp_pcode_search_pcode_docs`, `mcp_pcode_read_pcode_docs`) to inspect sessions; "
+    "`mcp_pcode_get_workspace_context`, `mcp_pcode_list_tasks`, `mcp_pcode_list_memories`, "
+    "`mcp_pcode_list_hosts`, `mcp_pcode_inspect_host`, `mcp_pcode_search_sessions`, "
+    "`mcp_pcode_read_session`, `mcp_pcode_search_pcode_docs`, "
+    "`mcp_pcode_read_pcode_docs`) to inspect sessions; "
     "you may also use the built-in file, search, and shell tools to read code, git/PR "
     "state, and logs. Never edit or write files, commit, or run builds or tests. Return "
     "a concise summary."
