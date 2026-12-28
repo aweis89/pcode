@@ -26,6 +26,25 @@ and drive it:
 Before reporting a UI change as done, check the result yourself: snapshot it and
 look at it with `read_file`, then drive the interaction that broke.
 
+## Showing the result
+
+Read this before editing: the old look is gone once you build over it.
+
+- **Take the "before" from the unedited build, before your first edit.** A control
+  added to an existing screen is a change to it, so it needs one too. If you
+  missed it, build the base commit in another worktree; never pass off a state of
+  the new build as "before".
+- **Keep both alike:** the same window size, theme, content, focus and scroll
+  position, and the same `snap --rect X Y W H --retina`. A whole window hides a
+  small change.
+- **Label what each side is.** `Before:` and `After:` mean the old and new build.
+  Two states of one build are `Filter off:` and `Filter on:`. For options, use the
+  current look as the same baseline each time.
+- **A new screen is one picture, a click flow one video.**
+- **Open the final files with `read_file` before you send them.** Retake one with a
+  blank or white area, mirrored text, or an empty web view: that is the capture,
+  not the app.
+
 ## Build, launch, look
 
 ```sh

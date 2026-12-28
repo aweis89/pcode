@@ -200,6 +200,22 @@ Enable **Pcode Settings > General > Model Access** to let any agent with a shell
 
 Tell any agent to run `pcode app-ui --help` for full usage. View Only still exposes terminal scrollback inside Pcode.app; [remote-profile](email.md#the-remote-profile) sessions cannot reach the app socket at all.
 
+## Checking a UI change
+
+When an agent changes how something looks, it is asked to take a picture before its first edit and another after, and show you [both together](app/transcript.md#before-and-after). A changed animation comes as two videos, a new screen as one picture, and a series of clicks as one video.
+
+What it can take them with depends on what it is working on:
+
+| Working on | Pictures and videos come from |
+| --- | --- |
+| A web page | The [browser](#browser-per-conversation) once you open one, or a headless browser it runs from the shell |
+| A macOS app | The [GUI Sandbox](app/gui-sandbox.md), which also records video |
+| Pcode.app itself | [`pcode app-ui`](#seeing-pcodeapp) |
+
+Screenshots from the browser and the GUI Sandbox are saved on your computer for 30 days, readable only by you, so the agent can put them in its answer.
+
+For a good comparison, both pictures should show the same window size, theme and content, cropped to what changed. If an answer has only the new look, ask for the old one: the agent can take it from the last commit.
+
 ## Browser (per conversation)
 
 | Command | In Pcode.app | In a terminal |

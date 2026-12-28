@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
+from pcode import tool_pictures
 from pcode.agent_redact import sanitize_agent_text
 from pcode.app_control import CONTROL
 from pcode.images import unsendable
@@ -28,11 +29,12 @@ with `gui_launch`, then loop: `gui_screenshot` to see it, `gui_tree` to get \
 element refs (`@gN`), and act with `gui_click`, `gui_type`, `gui_press` or \
 `gui_scroll`. Prefer refs over coordinates, and fetch a fresh tree after the UI \
 changes. The user can use the apps too, or take them over: your actions then wait \
-until they hand them back. Taking over also ends a recording. To show the user what \
-you built or tested, record it: `gui_record` with \
-`start`, act it out, then `stop`, and put the saved video in your final answer. \
+until they hand them back. Taking over also ends a recording. For a changed look, take \
+`gui_screenshot` with `close_up` before and after, with the app in the same state. For a \
+user flow, record it: `gui_record` with `start`, act it out, then `stop`. \
 For an animation or transition, record with `smooth`, the same steps before and after \
-the change, and show the two in a `compare` block. \
+the change, and show the two in a `compare` block. Every capture says where it is saved: \
+look at it before you put it in your final answer. \
 Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
 apps you launched in this session can be targeted; never try to reach other apps. \
 Close your apps with `gui_close` when you are done."""
@@ -142,7 +144,7 @@ def _show_recording(result: dict[str, Any]) -> str:
     if not isinstance(path, str) or not path:
         return ""
     return (
-        " To show it, put this on a line of its own in your final answer: "
+        " To show it by itself, put this on a line of its own in your final answer: "
         f"![what the video shows](<{path}>)"
     )
 
@@ -245,9 +247,10 @@ def gui_sandbox_capability(pcode: Any):
             return f"Error: the screenshot is too large to send ({why})."
         size = f"{result.get('width', 1440)}x{result.get('height', 810)}"
         message = sanitize_agent_text(str(result.get("message") or ""))
+        image = BinaryContent(data=png, media_type="image/png")
+        saved = await asyncio.to_thread(tool_pictures.saved_note, image)
         return ToolReturn(
-            f"Screenshot captured ({size}). {message}".rstrip(),
-            content=[BinaryContent(data=png, media_type="image/png")],
+            f"Screenshot captured ({size}). {message}".rstrip() + saved, content=[image]
         )
 
     async def gui_record(

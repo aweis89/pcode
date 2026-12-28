@@ -35,6 +35,7 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import math
 import os
 import shutil
 import socket
@@ -44,7 +45,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
-from pcode import browser_controls, browser_reply
+from pcode import browser_controls, browser_reply, tool_pictures
 
 # A coding agent's usual target is its own dev server on localhost, which the
 # Harness default (an SSRF guard for untrusted deployments) would refuse.
@@ -64,6 +65,19 @@ CHROME_CANDIDATES = (
     "chromium-browser",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
 )
+
+
+def _clip_area(text: str) -> dict[str, float] | None:
+    """`'x,y,width,height'` as Playwright takes it, or None when it isn't one."""
+    try:
+        x, y, width, height = (float(part) for part in text.split(","))
+    except ValueError:
+        return None
+    if not (0 <= x < math.inf and 0 <= y < math.inf):
+        return None
+    if not (0 < width < math.inf and 0 < height < math.inf):
+        return None
+    return {"x": x, "y": y, "width": width, "height": height}
 
 
 def chrome_executable() -> str | None:
@@ -922,7 +936,10 @@ def _toolset_class():
                 whole.reset(token)
 
         async def screenshot(
-            self, full_page: bool = False, timeout_ms: int | None = None
+            self,
+            full_page: bool = False,
+            timeout_ms: int | None = None,
+            clip: str | None = None,
         ) -> Any:  # str | ToolReturn; the import is local, so not resolvable here.
             """Capture a screenshot of the current page.
 
@@ -934,21 +951,29 @@ def _toolset_class():
                     current viewport.
                 timeout_ms: Override the default timeout for this call, in milliseconds.
                     Must be greater than 0.
+                clip: Only this part, as `'x,y,width,height'`, to show the user a
+                    detail. Points read off it are not the page's.
 
             Returns:
-                A short note with the page URL, and the PNG as image content so
-                vision models can see it.
+                A short note with the page URL and the file it is saved to, and the
+                PNG as image content so vision models can see it.
             """
+            area = _clip_area(clip) if clip else None
+            if clip and area is None:
+                return self._error("clip must be 'x,y,width,height', with a size above 0.")
 
             async def _screenshot(page, deadlines):
                 png = await page.screenshot(
-                    full_page=full_page, scale="css", timeout=deadlines.action
+                    full_page=full_page, clip=area, scale="css", timeout=deadlines.action
                 )
                 if (oversized := self._oversized_screenshot_error(png)) is not None:
                     return self._error(oversized)
+                image = BinaryContent(data=png, media_type="image/png")
+                saved = await asyncio.to_thread(tool_pictures.saved_note, image)
                 return ToolReturn(
-                    f"Screenshot captured (CSS pixels). URL: {_without_credentials(page.url)}",
-                    content=[BinaryContent(data=png, media_type="image/png")],
+                    f"Screenshot captured (CSS pixels). URL: {_without_credentials(page.url)}"
+                    + (f"\n{saved.strip()}" if saved else ""),
+                    content=[image],
                 )
 
             return await self._in_operation("screenshot", timeout_ms, _screenshot)

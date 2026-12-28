@@ -26,6 +26,23 @@ def seen_path() -> Path:
     return pastes_path().with_name("seen")
 
 
+def keep_image(image: BinaryContent) -> str:
+    """The path `image` is kept at, or "" when it isn't a picture or can't be saved."""
+    if not (suffix := _SUFFIXES.get(image.media_type)):
+        return ""
+    name = f"seen-{sha256(image.data).hexdigest()[:12]}.{suffix}"
+    try:
+        return str(save_image(seen_path(), name, image.data))
+    except OSError:
+        return ""
+
+
+def saved_note(image: BinaryContent) -> str:
+    """Where a screenshot tool's picture is, for a model to show it in its answer."""
+    # The same file `keep` finds for the tool's row.
+    return f" Saved to {path}" if (path := keep_image(image)) else ""
+
+
 def keep(event: FunctionToolResultEvent) -> str:
     """The path of the first picture in a tool's result, or "" when it has none."""
     # `read_file` returns a picture in its result; a `ToolReturn`, beside it.
@@ -35,11 +52,7 @@ def keep(event: FunctionToolResultEvent) -> str:
         if not isinstance(part, Sequence) or isinstance(part, str):
             continue
         for item in part:
-            if isinstance(item, BinaryContent) and (suffix := _SUFFIXES.get(item.media_type)):
-                name = f"seen-{sha256(item.data).hexdigest()[:12]}.{suffix}"
-                try:
-                    return str(save_image(seen_path(), name, item.data))
-                except OSError:
-                    # Only the row's thumbnail is lost.
-                    return ""
+            if isinstance(item, BinaryContent) and item.media_type in _SUFFIXES:
+                # Unsaved, only the row's thumbnail is lost.
+                return keep_image(item)
     return ""

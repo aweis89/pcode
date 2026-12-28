@@ -971,6 +971,19 @@ def test_screenshots_are_taken_in_css_pixels(fresh_state):
     assert result.content[0].data == b"\x89PNG"
 
 
+def test_a_screenshot_says_where_it_is_saved_and_can_be_a_detail(fresh_state):
+    page = _fake_page(screenshot=AsyncMock(return_value=b"\x89PNG"))
+    toolset = _toolset_on(fresh_state, page)
+    result = asyncio.run(toolset.screenshot(clip="10, 20, 300, 40"))
+    clip = {"x": 10, "y": 20, "width": 300, "height": 40}
+    assert page.screenshot.await_args.kwargs["clip"] == clip
+    assert Path(result.return_value.rpartition("Saved to ")[2]).read_bytes() == b"\x89PNG"
+    page.screenshot.reset_mock()
+    for bad in ("10,20", "0,0,0,5", "a,b,c,d", "0,0,nan,5", "-1,0,5,5"):
+        assert "clip must be" in asyncio.run(toolset.screenshot(clip=bad))
+    page.screenshot.assert_not_awaited()
+
+
 def _response(status, body=b"", location=None):
     return SimpleNamespace(
         status=status,

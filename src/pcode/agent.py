@@ -122,11 +122,13 @@ _FORMAT_INSTRUCTIONS = (
     # written, the old look is gone. The fences are read by `ChartSpec.swift`,
     # `TranscriptFigure.swift` and `chart_block.py`.
     "State each visual's takeaway in prose. "
-    "A UI look or layout change (not wording) needs screenshots, taken with a headless "
-    "browser if need be, before your first edit and after, shown in a `compare` fence: "
-    "`view: side-by-side` (or `view: slider` for small shifts), `Before: /abs/a.png`, "
-    "`After: /abs/b.png`, one per line. "
-    "If motion changed, compare two MP4s cut to start together. Show a user flow as one. "
+    # No `view:` line: the reader's side picks the layout from the pictures' shape. Labels can be
+    # any words, and models that only saw Before and After put them on two states of a new build.
+    "Changing how existing UI looks (not wording) needs screenshots (a headless browser "
+    "will do) before your first edit and after, cropped alike, in a `compare` "
+    "fence, one per line: `Before: /abs/a.png`, `After: /abs/b.png`. Name "
+    "states or options instead (`Off:`, `On:`). If motion changed, compare two MP4s cut to "
+    "start together. Show a new screen as one image, a user flow as one MP4. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
     "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers). "
     "Diagram how parts of a system connect. Draw diagrams and mockups as "
@@ -140,7 +142,7 @@ _FORMAT_INSTRUCTIONS = (
     "without the rest of the conversation, then anything the user must do or decide, "
     "then the details. "
     "After longer work or mid-turn messages, make it a recap that someone returning "
-    "later can follow without scrolling back, even if repetitive. Keep simple answers brief. "
+    "later can follow without scrolling back. Keep simple answers brief. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
     # make them hard to select by hand.
     "Put text for the user to paste elsewhere in a > blockquote."
