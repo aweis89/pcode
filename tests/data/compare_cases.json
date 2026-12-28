@@ -1,0 +1,120 @@
+{
+  "about": "`compare` blocks: what the apps (`ComparisonSpec.swift`) and the terminal (`compare_block.py`) read in each. A side is its label, path and description.",
+  "blocks": [
+    {
+      "name": "two pictures",
+      "code": "Before: /tmp/a.png\nAfter: /tmp/b.png",
+      "sides": [
+        [
+          "Before",
+          "/tmp/a.png",
+          ""
+        ],
+        [
+          "After",
+          "/tmp/b.png",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "what each shows",
+      "code": "Before: /tmp/a.png | Total is $125\nAfter: /tmp/b.png | Discount takes $25 off",
+      "sides": [
+        [
+          "Before",
+          "/tmp/a.png",
+          "Total is $125"
+        ],
+        [
+          "After",
+          "/tmp/b.png",
+          "Discount takes $25 off"
+        ]
+      ]
+    },
+    {
+      "name": "a view and three states",
+      "code": "view: slideshow\nOff: ~/a.webp\nHover: /b.JPG\n\nOn: /c.svg",
+      "sides": [
+        [
+          "Off",
+          "~/a.webp",
+          ""
+        ],
+        [
+          "Hover",
+          "/b.JPG",
+          ""
+        ],
+        [
+          "On",
+          "/c.svg",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "a bar in a file's name",
+      "code": "One: /tmp/a|b.png | first\nTwo: </tmp/c d.png>",
+      "sides": [
+        [
+          "One",
+          "/tmp/a|b.png",
+          "first"
+        ],
+        [
+          "Two",
+          "/tmp/c d.png",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "two clips",
+      "code": "Before: /a.mp4\nAfter: /b.mov",
+      "sides": [
+        [
+          "Before",
+          "/a.mp4",
+          ""
+        ],
+        [
+          "After",
+          "/b.mov",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "a clip beside a picture",
+      "code": "Before: /a.mp4\nAfter: /b.png",
+      "sides": null
+    },
+    {
+      "name": "only one",
+      "code": "Before: /a.png",
+      "sides": null
+    },
+    {
+      "name": "not a full path",
+      "code": "Before: a.png\nAfter: /b.png",
+      "sides": null
+    },
+    {
+      "name": "not pictures",
+      "code": "Before: /a.sh\nAfter: /b.sh",
+      "sides": null
+    },
+    {
+      "name": "words that are neither",
+      "code": "Before: /a.png\nAfter: /b.png\nLook at the margin",
+      "sides": null
+    },
+    {
+      "name": "two views",
+      "code": "view: slider\nview: stacked\nBefore: /a.png\nAfter: /b.png",
+      "sides": null
+    }
+  ]
+}

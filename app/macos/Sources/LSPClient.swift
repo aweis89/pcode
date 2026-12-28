@@ -33,6 +33,7 @@ actor LSPClient {
     private nonisolated let process = LSPProcessBox()
     private nonisolated let onExit: @Sendable (_ status: Int32, _ expected: Bool) -> Void
     private var connection: JSONRPCServerConnection?
+    private nonisolated let gate = LSPChannelGate()
     private var isRunning = false
 
     private enum Outgoing: Sendable {
@@ -65,7 +66,7 @@ actor LSPClient {
         let connection = try launchProcess()
         self.connection = connection
 
-        let pumpKey = key
+        let pumpKey = key, gate = gate
         Task.detached(priority: .utility) {
             // The single consumer of the event sequence.
             let events = await connection.eventSequence
@@ -76,7 +77,7 @@ actor LSPClient {
 
         do {
             let response: InitializationResponse = try await LSPTimeout.run(seconds: 60) {
-                try await connection.initialize(Self.initializeParams(root: pumpKey.root))
+                try await gate.request { try await connection.initialize(Self.initializeParams(root: pumpKey.root)) }
             }
             try await connection.initialized(InitializedParams())
             capabilities = response.capabilities
@@ -97,8 +98,11 @@ actor LSPClient {
         let wasRunning = isRunning
         isRunning = false
         if wasRunning, let connection {
+            let gate = gate
             // Bounded: a server that stopped reading stdin blocks writes.
-            _ = try? await LSPTimeout.run(seconds: 2) { try await connection.shutdown() }
+            _ = try? await LSPTimeout.run(seconds: 2) {
+                try await gate.request { try await connection.shutdown() }
+            }
             _ = try? await LSPTimeout.run(seconds: 1) { try await connection.exit() }
         }
         outgoingContinuation.finish()
@@ -173,8 +177,9 @@ actor LSPClient {
         timeout: TimeInterval = 10
     ) async throws -> Response {
         guard isRunning, let connection else { throw LSPClientError.notRunning }
+        let gate = gate
         return try await LSPTimeout.run(seconds: timeout) {
-            try await connection.sendRequest(request)
+            try await gate.request { try await connection.sendRequest(request) }
         }
     }
 
@@ -240,11 +245,13 @@ actor LSPClient {
         var dataContinuation: AsyncStream<Data>.Continuation!
         let dataSequence = AsyncStream<Data> { dataContinuation = $0 }
         let dataSink = dataContinuation!
+        let gate = gate
+        gate.onClose { dataSink.finish() }
         stdout.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
-                dataSink.finish()
+                gate.close()
             } else {
                 dataSink.yield(chunk)
             }
@@ -268,7 +275,7 @@ actor LSPClient {
         let outgoing = outgoingContinuation
         let stdinHandle = stdin.fileHandleForWriting
         proc.terminationHandler = { finished in
-            dataSink.finish()
+            gate.close()
             // End our pump (resolving pending flushes) and release the stdin descriptor.
             outgoing.finish()
             try? stdinHandle.close()
@@ -287,7 +294,8 @@ actor LSPClient {
         )
 
         let writer = LSPPipeWriter(handle: stdin.fileHandleForWriting)
-        let channel = DataChannel(writeHandler: { data in try await writer.write(data) }, dataSequence: dataSequence)
+        let channel = DataChannel(
+            writeHandler: { data in try await gate.write { try await writer.write(data) } }, dataSequence: dataSequence)
         return JSONRPCServerConnection(dataChannel: channel)
     }
 
@@ -460,6 +468,70 @@ final class LSPPipeWriter: @unchecked Sendable {
                 }
             }
         }
+    }
+}
+
+/// Ends the connection's incoming stream only when no request is on its way to the server.
+///
+/// `JSONRPCSession` remembers a request, then writes it in a task of its own. When the stream
+/// ends it fails every request it remembers, and when the write throws, or finds the stream has
+/// ended, it fails that one again: resumed twice, which crashes the app. So a request holds the
+/// stream open until its write begins, and that write never throws.
+final class LSPChannelGate: @unchecked Sendable {
+    /// One request that has not reached its write. The session's own task inherits it.
+    private final class Pass: @unchecked Sendable { var isHeld = true }
+    @TaskLocal private static var pass: Pass?
+
+    private let lock = NSLock()
+    private var held = 0
+    private var isClosing = false
+    private var finish: (@Sendable () -> Void)?
+
+    func onClose(_ finish: @escaping @Sendable () -> Void) {
+        lock.withLock { self.finish = finish }
+    }
+
+    /// End the stream, once the requests that have started are written.
+    func close() {
+        let finish = lock.withLock {
+            isClosing = true
+            return finishIfIdle()
+        }
+        finish?()
+    }
+
+    func request<T>(_ send: () async throws -> T) async throws -> T {
+        let pass = Pass()
+        try lock.withLock {
+            guard !isClosing else { throw LSPClientError.notRunning }
+            held += 1
+        }
+        // Also one that failed before it was written.
+        defer { release(pass) }
+        return try await Self.$pass.withValue(pass) { try await send() }
+    }
+
+    /// A request's failed write ends the stream, which fails it with the others.
+    func write(_ body: () async throws -> Void) async throws {
+        guard let pass = Self.pass else { return try await body() }
+        release(pass)
+        do { try await body() } catch { close() }
+    }
+
+    private func release(_ pass: Pass) {
+        let finish: (@Sendable () -> Void)? = lock.withLock {
+            guard pass.isHeld else { return nil }
+            pass.isHeld = false
+            held -= 1
+            return finishIfIdle()
+        }
+        finish?()
+    }
+
+    private func finishIfIdle() -> (@Sendable () -> Void)? {
+        guard isClosing, held == 0 else { return nil }
+        defer { finish = nil }
+        return finish
     }
 }
 

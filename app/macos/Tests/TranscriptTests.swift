@@ -3406,8 +3406,9 @@ struct TranscriptTests {
         let url = try #require(URL(string: "https://example.com"))
         let menu = doc.menus.contextMenu(
             for: .init(link: url), textResponder: doc)
-        // What AppKit does as a menu opens: ask each item's target whether it applies.
-        menu.update()
+        // What AppKit does as a menu opens: ask each item's target whether it applies. Items
+        // hold it weakly, and without one AppKit asks whatever windows other tests left behind.
+        withExtendedLifetime(doc) { menu.update() }
         let linkItems = menu.items.prefix { !$0.isSeparatorItem }
         #expect(linkItems.map(\.title) == ["Open Link", "Copy Link"])
         #expect(linkItems.filter { !$0.isEnabled }.map(\.title) == [])

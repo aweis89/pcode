@@ -1,4 +1,5 @@
 import Foundation
+import JSONRPC
 import Testing
 @testable import Pcode
 
@@ -284,6 +285,45 @@ struct LSPSettingsTests {
             return status != missing && status != .starting
         }
         #expect(checkCaptures.value == 2)
+    }
+
+    /// The connection's output ends while a request is being written, and then the write fails.
+    /// The session fails the request for each, and failing it twice crashes the app.
+    @Test(arguments: [true, false]) func aRequestToADyingServerFailsOnce(endsFirst: Bool) async throws {
+        let (output, end) = AsyncStream<Data>.makeStream()
+        let gate = LSPChannelGate()
+        gate.onClose { end.finish() }
+        let channel = DataChannel(
+            writeHandler: { _ in
+                try await gate.write {
+                    if endsFirst {
+                        gate.close()
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                    throw POSIXError(.EPIPE)
+                }
+            }, dataSequence: output)
+        let session = JSONRPCSession(channel: channel)
+        await #expect(throws: (any Error).self) {
+            try await gate.request { _ = try await session.sendDataRequest("hi", method: "initialize") }
+        }
+        // A second failure would come now.
+        try await Task.sleep(for: .milliseconds(100))
+        // Nor does one start once the server is gone, which the session would fail twice too.
+        await #expect(throws: LSPClientError.notRunning) { try await gate.request {} }
+    }
+
+    /// One that has started keeps the connection's output open until it is written.
+    @Test func theOutputEndsAfterRequestsOnTheirWay() async throws {
+        let gate = LSPChannelGate(), ended = LSPCounter()
+        gate.onClose { ended.increment() }
+        try await gate.request {
+            gate.close()
+            #expect(ended.value == 0)
+            // As the session does, in a task of its own.
+            try await Task { try await gate.write { #expect(ended.value == 1) } }.value
+        }
+        #expect(ended.value == 1)
     }
 
     // MARK: - Helpers

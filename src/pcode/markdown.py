@@ -15,7 +15,7 @@ from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 
-from pcode import chart_block, drawing_block
+from pcode import chart_block, compare_block, drawing_block
 from pcode.block import RULE
 from pcode.row_marks import row_mark
 from pcode.smooth_scroll import MARK_BLOCK
@@ -89,9 +89,21 @@ class _BlockCodeBlock(CodeBlock):
 
 
 class _Fence(_BlockCodeBlock):
-    """A fenced block; a `chart` one prints as a table, an `svg` one as its words."""
+    """A fenced block; a `chart` prints as a table, an `svg` as its words, a `compare` as a list."""
+
+    hyperlinks = True
+
+    @classmethod
+    def create(cls, markdown: RichMarkdown, token: Token) -> "_Fence":
+        fence = super().create(markdown, token)
+        fence.hyperlinks = markdown.hyperlinks
+        return fence
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        if self.lexer_name == "compare" and (sides := compare_block.parse(str(self.text))):
+            yield from row_mark(MARK_BLOCK)
+            yield compare_block.render(sides, hyperlinks=self.hyperlinks)
+            return
         block = {"chart": chart_block, "svg": drawing_block}.get(self.lexer_name)
         figure = block.parse(str(self.text)) if block else None
         if figure is None:
