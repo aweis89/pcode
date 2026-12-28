@@ -2839,4 +2839,54 @@ extension TranscriptTests {
         #expect(doc.layoutEngine.entries[1].yOffset == answerY)
         #expect(row.frame.height == rowHeight)
     }
+
+    /// A long quoted prompt lands already clamped so answer text below it never moves up on
+    /// its own; only the reader's Show more / Show less click resizes the prompt row.
+    @Test @MainActor func longQuotedPromptArrivesClampedAndOnlyReaderToggleMovesAnswer() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        let longLines = (1...10).map { "Quoted line \($0): enough text to overflow three lines." }.joined(separator: "\n")
+        let quote = try #require(ComposerQuote(text: longLines, origin: .reply, turnPrompt: "review the layout"))
+        let prompt = ComposerQuote.prompt("sounds good", about: [quote])
+
+        doc.setItems([
+            TranscriptItem(id: "p", payload: .prompt(label: "", text: prompt, isSide: false)),
+            Self.prose("answer", "First line of the answer."),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+
+        let row = try #require(doc.mountedRow(forItemID: "p") as? PromptRowView)
+        let quoteView = try #require(row.quoteStack.quoteViews.first)
+        #expect(quoteView.isClamped)
+        let clampedHeight = row.frame.height
+        let initialAnswerY = doc.layoutEngine.entries[1].yOffset
+
+        // More prose streaming below never resizes the prompt or moves the answer up.
+        doc.setItems([
+            TranscriptItem(id: "p", payload: .prompt(label: "", text: prompt, isSide: false)),
+            Self.prose("answer", "First line of the answer.\n\nSecond paragraph streaming in."),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(row.frame.height - clampedHeight) < 0.5)
+        #expect(abs(doc.layoutEngine.entries[1].yOffset - initialAnswerY) < 0.5)
+
+        // Clicking Show more expands the quote; clicking Show less shrinks it cleanly back.
+        let hitPoint = doc.superview!.convert(
+            quoteView.toggleButton.convert(
+                CGPoint(x: quoteView.toggleButton.bounds.midX, y: quoteView.toggleButton.bounds.midY), to: nil),
+            from: nil)
+        #expect(doc.hitTest(hitPoint) === quoteView.toggleButton)
+
+        quoteView.toggleButton.performClick(nil)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(!quoteView.isClamped)
+        #expect(row.frame.height > clampedHeight + 40)
+        #expect(doc.layoutEngine.entries[1].yOffset > initialAnswerY + 40)
+
+        quoteView.toggleButton.performClick(nil)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(quoteView.isClamped)
+        #expect(abs(row.frame.height - clampedHeight) < 0.5)
+        #expect(abs(doc.layoutEngine.entries[1].yOffset - initialAnswerY) < 0.5)
+    }
 }

@@ -57,6 +57,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     }
 
     let itemKind: TranscriptItem.Kind = .prompt
+    let promptLabelView = NSTextField(labelWithString: "")
+    let quoteStack = PromptQuoteStack()
     let textView = TextKit2BlockView()
     let imageGrid = ThumbnailGrid()
     let lineCards = LineCardStack()
@@ -142,6 +144,17 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         accentBar.wantsLayer = true
         accentBar.layer?.cornerRadius = 1.5
         addSubview(accentBar)
+
+        promptLabelView.isEditable = false
+        promptLabelView.isSelectable = false
+        promptLabelView.drawsBackground = false
+        promptLabelView.isBezeled = false
+        promptLabelView.lineBreakMode = .byTruncatingTail
+        promptLabelView.isHidden = true
+        addSubview(promptLabelView)
+
+        quoteStack.isHidden = true
+        addSubview(quoteStack)
 
         addSubview(textView)
         addSubview(imageGrid)
@@ -255,6 +268,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         promptPayload = ""
         turnActions = nil
         siblingActions = nil
+        promptLabelView.isHidden = true
+        promptLabelView.stringValue = ""
+        quoteStack.resetForReuse()
         imageGrid.show([], row: "", width: 0, ask: nil)
         lineCards.cards.forEach { $0.open = nil }
         needsOpaqueActionBackdrop = false
@@ -327,6 +343,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         super.viewDidChangeEffectiveAppearance()
         applyLayerColors()
         applyActionAppearance()
+        quoteStack.applyColors()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -376,10 +393,15 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         selectedRange: NSRange?,
         bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
         promptText: String? = nil,
+        promptLabel: String = "",
+        quotes: [ComposerQuote] = [],
+        expandedQuotes: Set<Int> = [],
+        typography: TypographySnapshot = Typography.shared.snapshot,
         images: [URL] = [],
         lines: [ReferencedLines] = [],
         rowID: String = "",
         showsImages: Bool = true,
+        onToggleQuote: ((Int) -> Void)? = nil,
         onOpenLines: ((LineReference) -> Void)? = nil,
         onAskAbout: ((ComposerQuote) -> Void)? = nil,
         turnActions: TurnRowActions? = nil,
@@ -403,6 +425,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         eventIcon.isHidden = true
         // Pictures alone have no words above them.
         let hasText = attributedText.length > 0
+        let hasQuotes = !quotes.isEmpty && event == nil
+        let hasHeaderLabel = hasQuotes && !promptLabel.isEmpty
+        let hasAboveAttachments = hasText || hasQuotes
         textView.isHidden = !hasText
         lastTheme = theme
         lastIsSide = isSidePrompt || isRelay
@@ -410,6 +435,57 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         self.promptPayload = promptText ?? turnActions?.promptText ?? ""
         self.turnActions = turnActions
         self.siblingActions = siblingActions
+
+        let quoteBaseWeight = style.bodyWeight(base: typography.weight)
+        func measureHeaderAndQuotes(maxWidth: CGFloat) -> (labelHeight: CGFloat, quotesSize: CGSize, naturalWidth: CGFloat) {
+            var labelHeight: CGFloat = 0
+            var labelWidth: CGFloat = 0
+            if hasHeaderLabel {
+                let font = typography.proseNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight)
+                promptLabelView.stringValue = promptLabel
+                promptLabelView.font = font
+                promptLabelView.textColor = lastIsSide ? theme.palette.color(.sideThread) : theme.accent
+                promptLabelView.isHidden = false
+                labelHeight = ceil(typography.lineHeight(scale: 0.82))
+                labelWidth = min(maxWidth, ceil(promptLabelView.fittingSize.width))
+            } else {
+                promptLabelView.isHidden = true
+                promptLabelView.frame = .zero
+            }
+            guard hasQuotes else {
+                quoteStack.resetForReuse()
+                quoteStack.frame = .zero
+                return (0, .zero, 0)
+            }
+            let quotesSize = quoteStack.configure(
+                quotes: quotes,
+                expandedIndices: expandedQuotes,
+                width: maxWidth,
+                typography: typography,
+                theme: theme,
+                baseWeight: quoteBaseWeight,
+                onToggle: onToggleQuote)
+            return (labelHeight, quotesSize, max(labelWidth, quotesSize.width))
+        }
+
+        /// Place the optional `/btw` label and quote stack at `(x, y)` and return the height
+        /// consumed before `textView` (including the gap to `textView` when `hasText`).
+        func placeHeaderAndQuotes(
+            x: CGFloat, y: CGFloat, width: CGFloat,
+            measured: (labelHeight: CGFloat, quotesSize: CGSize, naturalWidth: CGFloat)
+        ) -> CGFloat {
+            var cursorY = y
+            if hasHeaderLabel {
+                promptLabelView.frame = CGRect(x: x, y: cursorY, width: width, height: measured.labelHeight)
+                cursorY += measured.labelHeight + 2
+            }
+            if hasQuotes {
+                quoteStack.frame = CGRect(x: x, y: cursorY, width: width, height: measured.quotesSize.height)
+                cursorY += measured.quotesSize.height
+                if hasText { cursorY += PromptQuoteStack.textGap }
+            }
+            return cursorY - y
+        }
 
         func configureText(width: CGFloat) -> CGFloat {
             let height = textView.configure(attributedText: attributedText, width: width)
@@ -423,7 +499,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
         /// Place the referenced lines, then the pictures, under the text; how much taller they make it.
         func placeAttachments(x: CGFloat, below y: CGFloat, width: CGFloat) -> CGFloat {
-            var height: CGFloat = hasText ? 0 : -ThumbnailGrid.gap
+            var height: CGFloat = hasAboveAttachments ? 0 : -ThumbnailGrid.gap
             if !lines.isEmpty {
                 let size = LineCardStack.size(lines, width: width)
                 lineCards.frame = CGRect(origin: CGPoint(x: x, y: y + LineCardView.gap), size: size)
@@ -459,7 +535,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let maxPillWidth = Self.maxPillWidth(rowWidth: width)
             let maxTextWidth = max(1, maxPillWidth - padX * 2)
             let folded = event?.expanded == false
-            let naturalWidth = folded ? 0 : ceil(attributedText.boundingRect(
+            let quotesMeasured = folded ? (labelHeight: CGFloat(0), quotesSize: CGSize.zero, naturalWidth: CGFloat(0))
+                : measureHeaderAndQuotes(maxWidth: maxTextWidth)
+            let naturalWidth = folded || !hasText ? 0 : ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
@@ -469,8 +547,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let attachmentsWidth = widestAttachment(in: maxTextWidth)
             // Hug the text as laid out, not the measured width with its slack, so both sides
             // get the same padding. Indented blocks (fenced code) fill the width they were given.
-            let hugWidth = indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX))
-            var bodyWidth = max(hugWidth, attachmentsWidth)
+            let hugWidth = !hasText ? 0 : (indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX)))
+            var bodyWidth = max(hugWidth, quotesMeasured.naturalWidth, attachmentsWidth)
             var header: CGFloat = 0
             if let event {
                 bodyWidth = layoutRelayHeader(event, theme: theme, inset: padX, bodyWidth: bodyWidth, limit: maxTextWidth)
@@ -479,9 +557,13 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let pillWidth = min(width, bodyWidth + padX * 2)
             let pillX = isRelay ? 0 : max(0, width - pillWidth)
             // Line spacing sits above the glyphs, so even padding reads a point low.
-            textView.frame = CGRect(x: pillX + padX, y: header + padY - 1, width: textWidth, height: textHeight)
-            promptHeight = header + textHeight + padY * 2
-                + placeAttachments(x: pillX + padX, below: padY + textHeight, width: maxTextWidth)
+            let contentTopY = header + padY - 1
+            let aboveTextHeight = folded ? 0
+                : placeHeaderAndQuotes(x: pillX + padX, y: contentTopY, width: bodyWidth, measured: quotesMeasured)
+            textView.frame = CGRect(x: pillX + padX, y: contentTopY + aboveTextHeight, width: textWidth, height: textHeight)
+            let stackHeight = aboveTextHeight + textHeight
+            promptHeight = header + stackHeight + padY * 2
+                + placeAttachments(x: pillX + padX, below: header + padY + stackHeight, width: maxTextWidth)
             accentBar.isHidden = true
             accentBar.frame = .zero
             surfaceRect = CGRect(x: pillX, y: 0, width: pillWidth, height: promptHeight)
@@ -492,19 +574,23 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let padX: CGFloat = min(15, floor(width * 0.25))
             let padY: CGFloat = 10
             let maxTextWidth = max(1, width - padX * 2)
-            let naturalWidth = ceil(attributedText.boundingRect(
+            let quotesMeasured = measureHeaderAndQuotes(maxWidth: maxTextWidth)
+            let naturalWidth = !hasText ? 0 : ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let attachmentsWidth = widestAttachment(in: maxTextWidth)
-            let pillWidth = min(width, max(textWidth, attachmentsWidth) + padX * 2)
+            let bodyWidth = max(hasText ? textWidth : 0, quotesMeasured.naturalWidth, attachmentsWidth)
+            let pillWidth = min(width, bodyWidth + padX * 2)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
-            textView.frame = CGRect(x: padX, y: padY, width: textWidth, height: textHeight)
+            let aboveTextHeight = placeHeaderAndQuotes(x: padX, y: padY, width: bodyWidth, measured: quotesMeasured)
+            textView.frame = CGRect(x: padX, y: padY + aboveTextHeight, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
-            promptHeight = textHeight + padY * 2
-                + placeAttachments(x: padX, below: padY + textHeight, width: maxTextWidth)
+            let stackHeight = aboveTextHeight + textHeight
+            promptHeight = stackHeight + padY * 2
+                + placeAttachments(x: padX, below: padY + stackHeight, width: maxTextWidth)
             surfaceRect = CGRect(x: 0, y: 0, width: pillWidth, height: promptHeight)
             contentMinX = 0
             contentMaxX = width
@@ -517,13 +603,16 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let inset = ProseRowView.textInsetX
             let columnX = max(0, bandColumn?.originX ?? 0) + inset
             let textWidth = max(1, min((bandColumn?.width ?? width) - inset * 2, width - columnX))
+            let quotesMeasured = measureHeaderAndQuotes(maxWidth: textWidth)
+            let aboveTextHeight = placeHeaderAndQuotes(x: columnX, y: topPad, width: textWidth, measured: quotesMeasured)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
-            textView.frame = CGRect(x: columnX, y: topPad, width: textWidth, height: textHeight)
+            textView.frame = CGRect(x: columnX, y: topPad + aboveTextHeight, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
-            promptHeight = textHeight + topPad + bottomPad
-                + placeAttachments(x: columnX, below: topPad + textHeight, width: textWidth)
+            let stackHeight = aboveTextHeight + textHeight
+            promptHeight = stackHeight + topPad + bottomPad
+                + placeAttachments(x: columnX, below: topPad + stackHeight, width: textWidth)
             lastBandSize = CGSize(width: width, height: promptHeight)
             surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
             let scale = max(1.0, DisplayScale.of(self))
@@ -535,6 +624,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             contentMaxX = columnX + textWidth
 
         case .bar where lastIsReportLink:
+            promptLabelView.isHidden = true
+            quoteStack.resetForReuse()
             let card = event!
             promptHeight = ToolRowHeader.height
             textView.isHidden = true
@@ -571,6 +662,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             eventDisclosure.frame = surfaceRect
             contentMaxX = right
         case .bar where event != nil:
+            promptLabelView.isHidden = true
+            quoteStack.resetForReuse()
             let card = event!
             let header: CGFloat = 32
             let hasBody = card.expanded && card.source != "event_group"
@@ -611,13 +704,16 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let bottomPad: CGFloat = 3
             let textX: CGFloat = min(15, floor(width * 0.25))
             let textWidth = max(1, width - textX - 4)
+            let quotesMeasured = measureHeaderAndQuotes(maxWidth: textWidth)
+            let aboveTextHeight = placeHeaderAndQuotes(x: textX, y: topPad, width: textWidth, measured: quotesMeasured)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
-            textView.frame = CGRect(x: textX, y: topPad, width: textWidth, height: textHeight)
+            textView.frame = CGRect(x: textX, y: topPad + aboveTextHeight, width: textWidth, height: textHeight)
             accentBar.isHidden = false
-            let attachmentsHeight = placeAttachments(x: textX, below: topPad + textHeight, width: textWidth)
-            accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, textHeight + attachmentsHeight - 2))
-            promptHeight = textHeight + attachmentsHeight + topPad + bottomPad
+            let stackHeight = aboveTextHeight + textHeight
+            let attachmentsHeight = placeAttachments(x: textX, below: topPad + stackHeight, width: textWidth)
+            accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, stackHeight + attachmentsHeight - 2))
+            promptHeight = stackHeight + attachmentsHeight + topPad + bottomPad
             contentMinX = textX
             contentMaxX = width - 4
         }
@@ -802,7 +898,13 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         branchSwitcherView.frame = .zero
 
         if hasActionBar {
-            let isSingleLine = textView.frame.height <= 28
+            let isSingleLine = quoteStack.isHidden && promptLabelView.isHidden && textView.frame.height <= 28
+            let topLineEndX: CGFloat = !promptLabelView.isHidden
+                ? promptLabelView.frame.maxX
+                : (!quoteStack.isHidden
+                    ? quoteStack.frame.minX + quoteStack.firstLineMaxX
+                    : textView.frame.minX + textView.firstLineFrame.maxX)
+            let hasTopLine = !promptLabelView.isHidden || !quoteStack.isHidden || !textView.firstLineFrame.isEmpty
             switch style {
             case .rightPill:
                 let outsideX = surfaceRect.minX - pillWidth - 6
@@ -836,15 +938,13 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 }
             case .band:
                 let x = max(contentMinX, contentMaxX - pillWidth)
-                let firstLineEndX = textView.frame.minX + textView.firstLineFrame.maxX
-                needsOpaqueActionBackdrop = !textView.firstLineFrame.isEmpty && (firstLineEndX + 8 > x)
+                needsOpaqueActionBackdrop = hasTopLine && (topLineEndX + 8 > x)
                 let size = needsOpaqueActionBackdrop ? (width: pillWidth, height: pillHeight) : layoutActionButtons(insetY: 0)
                 let y = isSingleLine ? max(0, min(promptHeight - size.height, floor((promptHeight - size.height) * 0.5))) : 6
                 actionBarView.frame = CGRect(x: max(contentMinX, contentMaxX - size.width), y: y, width: size.width, height: size.height)
             case .bar:
                 let x = max(contentMinX, contentMaxX - pillWidth)
-                let firstLineEndX = textView.frame.minX + textView.firstLineFrame.maxX
-                needsOpaqueActionBackdrop = !textView.firstLineFrame.isEmpty && (firstLineEndX + 8 > x)
+                needsOpaqueActionBackdrop = hasTopLine && (topLineEndX + 8 > x)
                 let size = needsOpaqueActionBackdrop ? (width: pillWidth, height: pillHeight) : layoutActionButtons(insetY: 0)
                 let maxY = max(0, promptHeight - size.height)
                 let y = isSingleLine ? max(0, min(maxY, floor((promptHeight - size.height) * 0.5))) : min(2, maxY)
@@ -1004,5 +1104,109 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             }
             CATransaction.commit()
         }
+    }
+}
+
+// MARK: - TranscriptDocumentView prompt helpers
+
+extension TranscriptDocumentView {
+    func togglePromptQuote(itemID: String, quoteIndex: Int) {
+        guard indexOfItem(id: itemID) != nil else { return }
+        let nowExpanded = folding.togglePromptQuote(quoteIndex, in: itemID)
+        if nowExpanded { unpinFromBottom() }
+        shrinkHolds.readerResized(itemID)
+        appliedStates.removeValue(forKey: itemID)
+        mountViews(in: pcodeClipViewportRect)
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    func cachedPromptAttributedString(
+        for id: String,
+        label: String,
+        text: String,
+        isSide: Bool,
+        promptSource: String = ""
+    ) -> NSAttributedString {
+        if let cached = attributedCache.value(for: id) {
+            return cached
+        }
+        // The event header already owns the source label and worker ID.
+        let event = promptSource.isEmpty ? nil : TranscriptEventCard(source: promptSource, text: text)
+        let label = event == nil ? label : ""
+        let usesMarkdown = TranscriptItem.usesMarkdown(forSource: promptSource)
+        let labelStyle = NSMutableParagraphStyle()
+        let labelLineHeight = typography.lineHeight(scale: 0.82)
+        labelStyle.minimumLineHeight = labelLineHeight
+        labelStyle.maximumLineHeight = labelLineHeight
+        labelStyle.paragraphSpacing = usesMarkdown ? 4 : 2
+
+        var trimmedText = text
+        if promptSource.hasPrefix("worker"), let split = text.firstIndex(of: "\n") {
+            trimmedText = String(text[text.index(after: split)...])
+        }
+        while trimmedText.last?.isNewline == true {
+            trimmedText.removeLast()
+        }
+
+        let out = NSMutableAttributedString()
+        let labelAttrs: [NSAttributedString.Key: Any] = [
+            .font: typography.proseNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight),
+            .foregroundColor: isSide ? theme.palette.color(.sideThread) : theme.accent,
+            .paragraphStyle: labelStyle,
+        ]
+        // Main prompts carry no label: the card and accent bar already say
+        // whose turn it is. A `/btw` inline or agent-authored handoff keeps one
+        // to set it apart; the /btw drawer's own prompts drop it.
+        if trimmedText.isEmpty {
+            out.append(NSAttributedString(string: label, attributes: labelAttrs))
+        } else {
+            let baseWeight = promptStyle.bodyWeight(base: typography.weight)
+            // Slightly stronger slate pill fill on tinted prompt bubbles/bands so inline code stays crisp.
+            let codePillFill: NSColor = promptStyle == .bar
+                ? theme.inlineCodeFill
+                : (theme.isDark
+                    ? NSColor(srgbRed: 0.50, green: 0.62, blue: 0.86, alpha: 0.18)
+                    : NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 0.10))
+            if usesMarkdown {
+                if !label.isEmpty {
+                    out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
+                }
+                out.append(TranscriptMarkdown.attributedString(
+                    forPromptMarkdown: trimmedText,
+                    typography: typography,
+                    theme: theme,
+                    baseWeight: baseWeight,
+                    inlineCodeFill: codePillFill))
+            } else if event == nil, let split = QuotedPrompt.split(of: trimmedText) {
+                // Quotes and any `/btw` header sit in `PromptRowView`'s own quote stack above
+                // `textView`, so `textView` holds only what the user typed.
+                let body = NSMutableAttributedString(attributedString: TranscriptMarkdown.attributedString(
+                    forHumanPrompt: split.text,
+                    typography: typography,
+                    theme: theme,
+                    baseWeight: baseWeight,
+                    inlineCodeFill: codePillFill))
+                PromptImages.label(body, of: trimmedText, color: theme.accent, picturesShown: promptSource.isEmpty)
+                LineReference.label(body, of: trimmedText, color: theme.accent)
+                out.append(body)
+            } else {
+                if !label.isEmpty {
+                    out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
+                }
+                let body = NSMutableAttributedString(attributedString: TranscriptMarkdown.attributedString(
+                    forHumanPrompt: trimmedText,
+                    typography: typography,
+                    theme: theme,
+                    baseWeight: baseWeight,
+                    inlineCodeFill: codePillFill))
+                // The pictures show below only for a prompt with no source of its own.
+                PromptImages.label(body, of: trimmedText, color: theme.accent, picturesShown: promptSource.isEmpty)
+                LineReference.label(body, of: trimmedText, color: theme.accent)
+                if body.length == 0, !label.isEmpty { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+                out.append(body)
+            }
+        }
+        attributedCache.store(out, for: id)
+        return out
     }
 }
