@@ -53,6 +53,27 @@ def shell(command, result, **extra):
     )
 
 
+def test_nested_fork_only_credits_its_own_work(project):
+    save(
+        project,
+        *turn(run="original"),
+        dict(kind="forked", source="original", run_id="original"),
+        *turn(shell("git commit -m old", "[parent 1122334] old"), run="inherited"),
+        dict(kind="forked", source="parent", run_id="inherited"),
+        *turn(shell("git commit -m new", "[child 5566778] new"), run="own"),
+        forked_from="parent",
+    )
+    result = evidence(project, "session")
+    assert result and result.commits == ["5566778"] and result.revision == "own"
+
+
+@pytest.mark.parametrize("source", [None, "other", "parent"])
+def test_fork_without_attributable_turns_is_not_delivered(project, source):
+    marker = [dict(kind="forked", source=source, run_id="first")] if source else []
+    save(project, *turn(), *marker, forked_from="parent")
+    assert evidence(project, "session") is None
+
+
 @pytest.mark.parametrize("legacy", [True, False])
 def test_removed_worktree(project, legacy):
     workspace = project / ".worktrees" / "gone"
