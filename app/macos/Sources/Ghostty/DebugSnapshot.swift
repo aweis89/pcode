@@ -161,11 +161,13 @@ enum DebugSnapshot {
 
         guard let sublayers = layer.sublayers, !sublayers.isEmpty else { return }
         if layer.masksToBounds {
-            ctx.addPath(CGPath(roundedRect: bounds, cornerWidth: layer.cornerRadius,
-                               cornerHeight: layer.cornerRadius, transform: nil))
+            ctx.addPath(CGPath(roundedRect: bounds, cornerWidth: now.cornerRadius,
+                               cornerHeight: now.cornerRadius, transform: nil))
             ctx.clip()
         }
         if let mask = layer.mask {
+            // A mask faded out hides everything; `maskImage` can't tell it from one it can't draw.
+            guard shown(mask).opacity > 0 else { return }
             if let image = maskImage(mask, flipped: flipped) {
                 // The image's first row is the mask's visual top; in y-down space
                 // that edge is the rect's minY, so flip around the clip.

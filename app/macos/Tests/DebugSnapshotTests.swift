@@ -239,6 +239,32 @@ import Testing
         #expect(pixels(50, 30)[0] == 0 && pixels(90, 30)[0] == 0)
     }
 
+    @Test func aMaskThatIsFadedOutForNowHidesEverything() throws {
+        #expect(try halfway("opacity", from: -1, to: 1, masking: true)(50, 30)[0] == 0)
+    }
+
+    @Test func aRunningCornerRadiusClipsPartWay() throws {
+        let content = CALayer()
+        content.frame = Self.full
+        content.backgroundColor = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+        let view = FlippableView(frame: Self.full)
+        view.wantsLayer = true
+        let clip = CALayer()
+        clip.frame = Self.full
+        clip.masksToBounds = true
+        clip.addSublayer(content)
+        view.layer?.addSublayer(clip)
+        let animation = CABasicAnimation(keyPath: "cornerRadius")
+        animation.fromValue = 60
+        animation.toValue = 0
+        animation.duration = 1
+        animation.speed = 0
+        animation.timeOffset = 0.5
+        clip.add(animation, forKey: "test")
+        let pixels = try snapshot([view])
+        #expect(pixels(2, 2)[0] == 0 && pixels(50, 30)[0] == 255)
+    }
+
     @Test func aTranslucentLayerFadesOnce() throws {
         let layer = CALayer()
         layer.frame = Self.full
