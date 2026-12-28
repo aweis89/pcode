@@ -33,7 +33,9 @@ Messages are one JSON object per frame. From the server:
                                                         # for an upload's end, "file": how
                                                         # a message's text names it;
                                                         # for a diff, "patch": str and
-                                                        # "cut": whether there is more
+                                                        # "cut": whether there is more;
+                                                        # for a file, "data": base64 and
+                                                        # "bytes": how long all of it is
 
 From the app:
 
@@ -48,6 +50,22 @@ From the app:
     {"type": "upload", "file": id, "tag": str, "data": base64}    # its pieces in order;
                                                         # "name" on the last one saves it
     {"type": "diff", "session": id, "tag": str, "file": id}       # one of its `changes`
+    {"type": "file", "session": id, "tag": str, "path": str, "offset": int, "stamp": str}
+                                                        # a piece of one of its `media`
+
+The files an answer shows stay on the Mac until the phone asks for them. Once it is
+finished, an `answer` row that shows any has `media`, one entry for each:
+
+    {"path": as written, "bytes": int, "stamp": str}    # with "width" and "height" when a
+                                                        # picture says, "title" for a page
+    {"path": as written, "missing": why}                # "refused": true when it is no use
+                                                        # to try again
+    {"path": as written, "pending": true}               # not looked at yet: the row comes
+                                                        # again once it was
+
+The app asks for the next piece once it has the one before. `stamp` changes with the
+file, and asking with an old one gets an `error` and the file's `media` entry as it is
+now. A pcode without `media` never answers `file`, so only ask for what a row lists.
 
 A session is named by its own ID or its host's. One that is not running is shown from
 its journal, and a message (or another model) starts it again.
@@ -89,6 +107,7 @@ from pcode.host_protocol import (
 )
 from pcode.host_protocol import _alive as alive
 from pcode.mobile_changes import SessionChanges, follow
+from pcode.mobile_files import AnswerFiles, describe
 from pcode.mobile_network import CHALLENGE, REFUSAL, proof
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
@@ -121,6 +140,10 @@ START_SECONDS = 300.0
 TUNE_SECONDS = 60.0
 # How often a phone that stays connected is noted as seen.
 SEEN_SECONDS = 60.0
+# How long an answer waits for what is known of its files. A disk can be asleep.
+LOOK_SECONDS = 1.0
+# After this a disk isn't going to answer.
+READ_SECONDS = 20.0
 # A phone answers a ping only after what was sent before it, which can be a long conversation.
 PONG_SECONDS = 60.0
 
@@ -495,6 +518,9 @@ class _Connection:
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
         self._uploads = Uploads()
+        # What the open session's answers show, which is all the phone may ask for.
+        self._files = AnswerFiles("")
+        self._looking = asyncio.Semaphore(4)
 
     async def send(self, **message) -> None:
         await self.socket.send(json.dumps(message, ensure_ascii=False))
@@ -542,6 +568,8 @@ class _Connection:
                     self._keeper.run(self._start(message, [p["path"] for p in projects]))
                 elif message.get("type") == "diff":
                     self._spawn(self._send_diff(message))
+                elif message.get("type") == "file":
+                    self._spawn(self._send_file(message))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") in ("send", "stop", "tune"):
@@ -661,6 +689,7 @@ class _Connection:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._following = self._following_changes = self._changes = None
+        self._files = AnswerFiles("")
 
     async def _watch_sessions(self) -> None:
         sent = None
@@ -734,6 +763,14 @@ class _Connection:
         tag = str(message.get("tag", ""))
         await self.send(type="done", tag=tag, error=error, patch=patch, cut=cut)
 
+    async def _send_file(self, message: dict) -> None:
+        try:
+            read = asyncio.to_thread(self._files.answer, message)
+            answer = await asyncio.wait_for(read, READ_SECONDS)
+        except TimeoutError:
+            answer = {"error": "Your Mac took too long to read this file."}
+        await self.send(type="done", tag=str(message.get("tag", "")), **answer)
+
     async def _send_saved(self, identity: str, found: Found, working: bool) -> None:
         """The conversation of a session with no host."""
         from pcode.host import observer_history
@@ -803,14 +840,72 @@ class _Connection:
             writer.close()
 
     async def _send_transcript(self, identity: str, transcript: Transcript) -> None:
+        self._files = AnswerFiles(identity)
+        # Also from answers too old to be sent.
+        shown = self._files.take(transcript.rows)
         truncated = transcript.trim(ROW_LIMIT)
         transcript.take_changed()
+        left = {row["id"] for row in transcript.rows}
+        shown = [(row, names) for row, names in shown if row["id"] in left]
+        await self._look(identity, transcript, shown, transcript.rows)
         rows = transcript.rows
         await self.send(type="transcript", session=identity, rows=rows, truncated=truncated)
 
     async def _send_changed(self, identity: str, transcript: Transcript) -> None:
         if rows := transcript.take_changed():
-            await self.send(type="rows", session=identity, rows=rows)
+            files = self._files
+            await self._look(identity, transcript, files.take(rows), rows)
+            # Else the conversation was replaced meanwhile, and these are of the old one.
+            if files is self._files:
+                await self.send(type="rows", session=identity, rows=rows)
+
+    async def _look(
+        self,
+        identity: str,
+        transcript: Transcript,
+        shown: list[tuple[dict, list[str]]],
+        rows: list[dict],
+    ) -> None:
+        """Say in the rows of the answers `shown` what their files are, before `rows` are
+        sent. Those that take long to look at follow later, as a change to the row."""
+        files = self._files
+        looks: dict[str, asyncio.Task[dict]] = {}
+
+        def fill(row: dict, names: list[str]) -> bool:
+            row["media"] = [
+                looks[name].result() if looks[name].done() else {"path": name, "pending": True}
+                for name in names
+            ]
+            return all(looks[name].done() for name in names)
+
+        async def follow_up(row: dict, names: list[str]) -> None:
+            await asyncio.wait([looks[name] for name in names])
+            fill(row, names)
+            if files is self._files and any(row is known for known in transcript.rows):
+                await self.send(type="rows", session=identity, rows=[row])
+
+        def start(answers: list[tuple[dict, list[str]]]) -> None:
+            for name in {name for _, names in answers for name in names} - looks.keys():
+                looks[name] = asyncio.create_task(self._describe(name))
+
+        start(shown)
+        if looks:
+            await asyncio.wait(looks.values(), timeout=LOOK_SECONDS)
+            # An answer among them can have finished while waiting.
+            if files is self._files:
+                late = files.take(rows)
+                start(late)
+                shown = shown + late
+        for row, names in shown:
+            if not fill(row, names):
+                self._spawn(follow_up(row, names))
+
+    async def _describe(self, name: str) -> dict:
+        async with self._looking:
+            try:
+                return await asyncio.wait_for(asyncio.to_thread(describe, name), READ_SECONDS)
+            except TimeoutError:
+                return {"path": name, "missing": "Your Mac took too long to read this file."}
 
     async def _flush(
         self, identity: str, entry: HostEntry, transcript: Transcript, leave: Callable[[], None]

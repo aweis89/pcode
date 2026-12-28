@@ -110,7 +110,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
             let still = isCard ? nil : MarkdownImage.thumbnail(file, maxPixels: maxPixels)
             let detail = MarkdownImage.detail(file)
             let frames = mayMove ? MarkdownImage.animation(file) : nil
-            let ink = still.flatMap(MarkdownImage.inkLightness)
+            let ink = still.flatMap(\.inkLightness)
             DispatchQueue.main.async { [weak self] in
                 self?.show(still, detail: detail, frames: frames, inkLightness: ink)
             }

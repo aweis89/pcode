@@ -52,10 +52,6 @@ final class ComparisonCaption: NSView {
     }
 }
 
-extension ComparisonSpec.Side {
-    var spoken: String { [label, description].compactMap { $0 }.joined(separator: ": ") }
-}
-
 /// Where a comparison's headers and pictures go in the width its row has.
 struct ComparisonPlan: Equatable {
     /// One for each side, or empty when none is described: then the labels sit on the pictures.

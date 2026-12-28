@@ -12,11 +12,11 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
-_PICTURES = {
+PICTURES = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".avif", ".tiff", ".tif", ".bmp",
     ".svg",
 }  # fmt: skip
-_CLIPS = {".mp4", ".m4v", ".mov"}
+CLIPS = {".mp4", ".m4v", ".mov"}
 MAX_LABEL = 40
 
 
@@ -29,7 +29,7 @@ class Side:
 
 def _kind(path: str) -> str:
     suffix = os.path.splitext(path)[1].lower()
-    return "clip" if suffix in _CLIPS else "picture" if suffix in _PICTURES else ""
+    return "clip" if suffix in CLIPS else "picture" if suffix in PICTURES else ""
 
 
 def _path(text: str) -> str:

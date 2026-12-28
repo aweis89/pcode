@@ -2,15 +2,18 @@ import SwiftUI
 import UIKit
 
 /// Markdown at phone width: lists hang, tables take the layout that fits, charts are drawn,
-/// and long code folds.
+/// files on the Mac show, and long code folds.
 struct MarkdownText: View {
     let markdown: String
     /// More of it is still to come.
     var isStreaming = false
+    /// What the Mac says of the files it shows (`Row.media`).
+    var media: [MediaFile]?
 
     var body: some View {
         BlockStack(blocks: MarkdownBlock.parse(markdown, isStreaming: isStreaming), isStreaming: isStreaming)
             .textSelection(.enabled)
+            .environment(\.answerFiles, AnswerFiles(media, isStreaming: isStreaming))
     }
 
     /// `codeFont` is a step below the text it is in: monospace looks larger at the same size.
@@ -32,6 +35,7 @@ struct MarkdownText: View {
 private struct BlockStack: View {
     let blocks: [MarkdownBlock]
     let isStreaming: Bool
+    @Environment(\.answerFiles) private var files
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -61,6 +65,14 @@ private struct BlockStack: View {
                 ChartPlaceholder()
             } else if language.lowercased() == "chart", let spec = ChartSpec(code: code) {
                 ChartBlock(spec: spec, source: code)
+            } else if language.lowercased() == "compare", isOpen && isStreaming {
+                MediaPlaceholder(caption: "Comparison", kind: .image)
+            } else if language.lowercased() == "compare", let spec = ComparisonSpec(lines: ChartSpec.lines(of: code)),
+                      let place = files.place(of: spec) {
+                switch place {
+                case .files(let files): ComparisonBlock(spec: spec, files: files)
+                case .expected: MediaPlaceholder(caption: spec.title, kind: .image)
+                }
             } else if Drawing.isNamed(by: language), isOpen && isStreaming {
                 DrawingPlaceholder()
             } else if !isOpen || language.lowercased() == "svg", let drawing = Drawing.of(language: String(language), code: code) {
@@ -70,6 +82,8 @@ private struct BlockStack: View {
             }
         case .quote(let callout, let blocks):
             QuoteBlock(callout: callout, blocks: blocks, isStreaming: isGrowing)
+        case .file(let reference, let isAlone):
+            AnswerFile(reference: reference, isAlone: isAlone)
         case .rule:
             Divider()
         }
@@ -121,21 +135,34 @@ private extension MarkdownCallout {
 
 private struct ListBlock: View {
     let items: [MarkdownBlock.Item]
+    @Environment(\.answerFiles) private var files
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(item.marker)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 12, alignment: .trailing)
-                    Text(MarkdownText.inline(item.text)).lineSpacing(2)
+                let (text, shown) = split(item.text)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(item.marker)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 12, alignment: .trailing)
+                        Text(MarkdownText.inline(text)).lineSpacing(2)
+                    }
+                    .accessibilityElement(children: .combine)
+                    ForEach(Array(shown.enumerated()), id: \.offset) { _, file in
+                        AnswerFile(reference: file, isAlone: false).padding(.leading, 20)
+                    }
                 }
                 .padding(.leading, CGFloat(min(item.depth, 4)) * 18)
-                .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    /// An item's text and the files under it. With any that can't be shown it stays whole.
+    private func split(_ text: String) -> (String, [MediaReference]) {
+        let (rest, shown) = MediaReference.split(text)
+        return shown.allSatisfy { files.place(of: $0) != nil } ? (rest, shown) : (text, [])
     }
 }
 
@@ -207,10 +234,12 @@ enum MarkdownBlock: Equatable {
     case code(String, String, isOpen: Bool = false)
     /// What it holds, and the callout it is, if it is one.
     indirect case quote(MarkdownCallout?, [MarkdownBlock])
+    /// A file on the Mac. `isAlone` unless its caption also shows, in the text above.
+    case file(MediaReference, isAlone: Bool)
     case rule
 
     /// While `isStreaming`, what can't be told yet (a table's header, a fence's language, half
-    /// a row) waits, instead of showing as something else first.
+    /// a row, a link to a picture) waits, instead of showing as something else first.
     /// Within a quote (`isQuoted`), another quote is never a callout, as on the Mac.
     static func parse(_ markdown: String, isStreaming: Bool = false, isQuoted: Bool = false) -> [MarkdownBlock] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
@@ -222,8 +251,35 @@ enum MarkdownBlock: Equatable {
         var index = 0
 
         func flush() {
-            if !text.isEmpty { blocks.append(.text(text.joined(separator: "\n"))) }
+            var spoken: [String] = [], within: [MediaReference] = []
+            func endText() {
+                if !spoken.isEmpty { blocks.append(.text(spoken.joined(separator: "\n"))) }
+                blocks += within.map { .file($0, isAlone: false) }
+                (spoken, within) = ([], [])
+            }
+            for line in text {
+                if let files = MediaReference.alone(on: line) {
+                    endText()
+                    blocks += files.map { .file($0, isAlone: true) }
+                } else {
+                    spoken.append(line)
+                    within += MediaReference.all(in: line).map(\.reference)
+                }
+            }
+            endText()
             text = []
+        }
+
+        /// Take away a link to a file that the text so far ends in the middle of.
+        func dropUnfinished() {
+            guard isStreaming, lines.last?.isEmpty == false else { return }
+            if let last = text.popLast() {
+                let whole = MediaReference.withoutUnfinished(last)
+                if !whole.allSatisfy(\.isWhitespace) { text.append(whole) }
+            } else if case .list(var items)? = blocks.last {
+                items[items.count - 1].text = MediaReference.withoutUnfinished(items[items.count - 1].text)
+                blocks[blocks.count - 1] = .list(items)
+            }
         }
 
         while index < lines.count {
@@ -325,6 +381,7 @@ enum MarkdownBlock: Equatable {
             }
             isAfterBlank = false
         }
+        dropUnfinished()
         flush()
         return blocks
     }

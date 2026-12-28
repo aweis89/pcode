@@ -423,7 +423,7 @@ final class MediaViewer: NSView {
         read { file in
             let picture = MarkdownImage.thumbnail(file, maxPixels: isVector ? 4096 : 8192)
             return (size: MarkdownImage.naturalSize(file), picture: picture,
-                    ink: picture.flatMap(MarkdownImage.inkLightness), frames: MarkdownImage.animation(file))
+                    ink: picture.flatMap(\.inkLightness), frames: MarkdownImage.animation(file))
         } then: { viewer, read in
             guard let size = read.size, let picture = read.picture else { return viewer.showQuickLook() }
             viewer.naturalSize = size
