@@ -7,7 +7,7 @@ import Foundation
 /// (`FileIndex`, ranked off the main thread).
 ///
 /// It follows the terminal editor's menu (prompt_toolkit's, with
-/// `complete_while_typing`): the menu opens as you type with nothing selected,
+/// `complete_while_typing`), except `@` files start with the first row selected.
 /// Up/Down (and Ctrl+P/Ctrl+N) select, Tab and Ctrl+L take the selection or else
 /// the first row, Enter takes a selected row and otherwise sends, and Escape closes
 /// it until the text changes. Unlike prompt_toolkit, moving through the rows does
@@ -31,6 +31,8 @@ final class ComposerCompletion: ObservableObject {
     let files: FileIndex?
     /// Bumped per query so a slow file ranking never lands over newer text.
     private var generation = 0
+    /// Keep the old list on screen while ranking, but never apply its replacement range.
+    private var pendingFile: FileIndex.Token?
     /// Escape closed the menu for this text; it reopens once the text changes.
     private var dismissed: String?
     private var last: (text: String, caret: Int)?
@@ -46,7 +48,7 @@ final class ComposerCompletion: ObservableObject {
             forName: FileIndex.didUpdate, object: files, queue: .main
         ) { [weak self] _ in
             // A refresh changed the listing: an open `@` menu ranks again.
-            guard let self, let last = self.last, !self.rows.isEmpty else { return }
+            guard let self, let last = self.last, self.isOpen else { return }
             self.update(text: last.text, caret: last.caret)
         }
     }
@@ -55,7 +57,8 @@ final class ComposerCompletion: ObservableObject {
         if let filesObserver { NotificationCenter.default.removeObserver(filesObserver) }
     }
 
-    var isOpen: Bool { !rows.isEmpty }
+    /// Keep Escape and the completion keys active even before the first ranking lands.
+    var isOpen: Bool { !rows.isEmpty || pendingFile != nil }
 
     /// The text or caret changed: work out what the menu offers now.
     func update(text: String, caret: Int) {
@@ -67,17 +70,20 @@ final class ComposerCompletion: ObservableObject {
         }
         if let token = FileIndex.activeToken(in: text, caret: caret) {
             guard let files else { return show([]) }
-            if rows.isEmpty {
+            if rows.isEmpty || !files.isLoaded {
                 // The menu is opening: a file made a moment ago should be in it. The
                 // refresh lands in the background, and `didUpdate` ranks again.
                 files.refreshIfStale(maxAge: Self.openRefreshAge)
             }
+            // A cold index would rank an empty snapshot. Wait for the first didUpdate.
+            let loaded = files.isLoaded
+            if !loaded { show([]) }
+            pendingFile = token
+            guard loaded else { return }
             let wanted = generation
             files.matches(token.fragment) { [weak self] items in
                 guard let self, self.generation == wanted else { return }
-                self.show(items.map {
-                    Row(display: $0.path, meta: "", range: token.range, insertion: $0.insertion)
-                })
+                self.showFiles(items, for: token)
             }
             return
         }
@@ -97,16 +103,32 @@ final class ComposerCompletion: ObservableObject {
         }
     }
 
-    private func show(_ next: [Row]) {
+    private func showFiles(_ items: [FileIndex.Item], for token: FileIndex.Token) {
+        show(items.map {
+            Row(display: $0.path, meta: "", range: token.range, insertion: $0.insertion)
+        }, selectFirst: true)
+    }
+
+    /// Only a key racing the background ranking needs to rank the cached listing
+    /// synchronously. This never waits for a disk scan.
+    private func resolvePendingFiles() {
+        guard let token = pendingFile, let files, files.isLoaded else { return }
+        generation += 1
+        showFiles(files.matches(token.fragment), for: token)
+    }
+
+    private func show(_ next: [Row], selectFirst: Bool = false) {
+        pendingFile = nil
         if next != rows {
             rows = next
-            selected = nil
+            selected = selectFirst && !next.isEmpty ? 0 : nil
             revision &+= 1
         }
     }
 
     /// Up (-1) or Down (+1): select the next row, wrapping as prompt_toolkit does.
     func move(_ delta: Int) {
+        resolvePendingFiles()
         guard !rows.isEmpty else { return }
         guard let current = selected else {
             selected = delta > 0 ? 0 : rows.count - 1
@@ -139,12 +161,28 @@ final class ComposerCompletion: ObservableObject {
     }
 
     /// The row Tab or Ctrl+L takes: the selected one, else the first.
-    var offered: Row? { selected.map { rows[$0] } ?? rows.first }
+    var offered: Row? {
+        resolvePendingFiles()
+        return chosen ?? rows.first
+    }
+
+    /// Return during a file lookup belongs to completion even if the latest
+    /// fragment has no matches. Never send a draft on that keypress.
+    func handleReturn(in textView: NSTextView) -> Bool {
+        let wasPending = pendingFile != nil
+        resolvePendingFiles()
+        guard let row = chosen else { return wasPending }
+        take(row, into: textView)
+        return true
+    }
 
     /// The row Enter takes: only a selected one (otherwise Enter sends).
     var chosen: Row? { selected.map { rows[$0] } }
 
-    func row(_ index: Int) -> Row? { rows.indices.contains(index) ? rows[index] : nil }
+    func row(_ index: Int) -> Row? {
+        guard pendingFile == nil, rows.indices.contains(index) else { return nil }
+        return rows[index]
+    }
 
     /// Put `row` into the draft it was offered for, and close.
     func take(_ row: Row, into textView: NSTextView) {

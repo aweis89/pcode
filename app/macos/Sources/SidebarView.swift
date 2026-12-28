@@ -107,6 +107,7 @@ struct SidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             sidebarHeader
+            ContinueFailedOffer(workspace: workspace)
             Group {
                 if workspace.sessionSearch.isActive {
                     SessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
@@ -226,7 +227,7 @@ private struct SidebarSessionControls: View {
 }
 
 /// One of the header's icon buttons.
-private struct SidebarIconButton: View {
+struct SidebarIconButton: View {
     let systemName: String
     let help: String
     let active: Bool
