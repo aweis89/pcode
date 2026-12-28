@@ -1535,6 +1535,7 @@ name = "pcode"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
+    { name = "cryptography" },
     { name = "filelock" },
     { name = "genai-prices" },
     { name = "google-genai" },
@@ -1570,6 +1571,7 @@ docs = [
 requires-dist = [
     { name = "anthropic", specifier = ">=2.7.0,<3" },
     { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = ">=0.2.180,<0.3" },
+    { name = "cryptography", specifier = ">=45" },
     { name = "filelock", specifier = ">=4,<5" },
     { name = "genai-prices", specifier = ">=0.4.0,<0.5" },
     { name = "google-genai", specifier = ">=2.34.0,<4" },

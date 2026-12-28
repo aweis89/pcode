@@ -6,6 +6,7 @@ import os
 import shutil
 
 import pytest
+from mobile_phone import phone_connected
 from test_mobile import receive
 from test_session_changes import saved as saved
 from test_session_changes import sessions as sessions
@@ -13,7 +14,6 @@ from test_session_changes import tree as tree
 from test_session_host import host_dir as host_dir
 from test_worktree import commit, git
 from test_worktree import repo as repo
-from websockets.asyncio.client import connect
 
 from pcode import mobile, mobile_changes, session_changes
 from pcode.mobile_changes import Pulls, SessionChanges
@@ -159,10 +159,8 @@ def test_a_phone_gets_the_changes_of_the_session_it_opens(saved, tree, host_dir,
     monkeypatch.setattr(mobile_changes, "POLL_SECONDS", 0.05)
 
     async def run():
-        async with mobile.listen("secret", 0) as server:
-            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-            headers = {"Authorization": "Bearer secret"}
-            async with connect(url, additional_headers=headers) as socket:
+        async with mobile.listen(0) as server:
+            async with phone_connected(server) as socket:
 
                 async def ask(**message) -> None:
                     await socket.send(json.dumps({"session": saved.info.id, **message}))
