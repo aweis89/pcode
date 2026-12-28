@@ -230,15 +230,22 @@ struct EventTranscriptView: FillingRepresentable {
         }
     }
 
-    static func themeKey(_ theme: TranscriptTheme) -> [CGFloat] {
-        [theme.background, theme.foreground, theme.prose].flatMap { color -> [CGFloat] in
+    struct ThemeKey: Equatable {
+        let colors: [CGFloat]
+        let isDark: Bool
+        let palette: AppPalette
+    }
+
+    static func themeKey(_ theme: TranscriptTheme) -> ThemeKey {
+        let colors = [theme.background, theme.foreground, theme.prose].flatMap { color -> [CGFloat] in
             guard let rgb = color.usingColorSpace(.sRGB) else { return [-1] }
             return [rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent]
-        } + [theme.isDark ? 1 : 0, CGFloat(AppPalette.all.firstIndex(of: theme.palette) ?? 0)]
+        }
+        return ThemeKey(colors: colors, isDark: theme.isDark, palette: theme.palette)
     }
 
     final class Coordinator {
-        var lastThemeKey: [CGFloat] = []
+        var lastThemeKey: ThemeKey?
         var position: ActiveAgentsUIState.ReadingPosition?
     }
 }

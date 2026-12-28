@@ -162,7 +162,14 @@ enum SettingsChanges {
                 "appearance.windowAppearance", hidden ? "\(mode.label) (\(dark.label))" : mode.label,
                 default: standard.label)
         }
-        list.add("appearance.palette", now.palette.name, default: base.palette.name)
+        // A fixed appearance shows only its own side's colors.
+        if now.fixedAppearance != .dark {
+            list.add(
+                "appearance.palette", now.lightPalette.name, default: base.lightPalette.name, title: "Light colors")
+        }
+        if now.fixedAppearance != .light {
+            list.add("appearance.palette", now.darkPalette.name, default: base.darkPalette.name, title: "Dark colors")
+        }
         list.add("appearance.matchesModel", now.matchesModel, default: base.matchesModel)
         list.add("appearance.proseColor", now.proseColor.label, default: base.proseColor.label)
         list.add("appearance.style", now.style.label, default: base.style.label)

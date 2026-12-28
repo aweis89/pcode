@@ -116,6 +116,14 @@ struct SettingsChangesTests {
         try FileManager.default.removeItem(at: agents)
         Typography(defaults: scratch.defaults, codeFamilyAvailable: true).darkCanvas = .softDark
         #expect(scratch.changes().map(\.value) == ["System (Soft Dark)"])
+
+        let type = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        type.darkCanvas = .dark
+        type.lightPalette = .rose
+        type.darkPalette = .jade
+        #expect(scratch.changes().map(\.title) == ["Light colors", "Dark colors"])
+        type.canvasMode = .light
+        #expect(scratch.changes().map(\.value) == ["Light", "Rose"])
     }
 
     @Test func searchNarrowsTheChanges() throws {

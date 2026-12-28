@@ -122,7 +122,8 @@ struct AppCanvasTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("override.conf").path
         let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
-        typography.palette = .forest
+        typography.lightPalette = .forest
+        typography.darkPalette = .midnight
         typography.lightTheme = "Nord Light"
         typography.canvasMode = .hardDark
         #expect(typography.canvasMode == .hardDark)
@@ -132,7 +133,7 @@ struct AppCanvasTests {
         }
         var text = try override()
         #expect(text.contains("window-theme = dark\n"))
-        #expect(text.contains("light:\"\(dir.path)/pcode-theme-forest-light\",dark:\"\(dir.path)/pcode-theme-forest-hard-dark\""))
+        #expect(text.contains("light:\"\(dir.path)/pcode-theme-forest-light\",dark:\"\(dir.path)/pcode-theme-midnight-hard-dark\""))
         #expect(try String(contentsOf: dir.appendingPathComponent("pcode-theme-forest-light"), encoding: .utf8)
             == AppCanvas(palette: .forest, tone: .light).ghosttyTheme)
 

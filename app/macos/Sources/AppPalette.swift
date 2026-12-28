@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The colours Pcode's own controls and status marks take (Settings › Appearance › Colors),
-/// each chosen for what it means. Separate from the Ghostty theme, which paints the canvas.
+/// each chosen for what it means. Light and dark windows each have their own choice. Separate from the Ghostty theme, which paints the canvas.
 struct AppPalette: Equatable, Identifiable, Sendable {
     enum Role: CaseIterable, Sendable {
         /// What the user chooses or writes: prompts, selection, buttons.
@@ -70,10 +70,10 @@ struct AppPalette: Equatable, Identifiable, Sendable {
     // MARK: - Current
 
     private static let lock = NSLock()
-    private static var stored = adaptive
+    private static var stored = standard
     private static var storedProse = ProseColor.defaultValue
 
-    /// The palette in use. `Typography.palette` persists it; read this from any thread.
+    /// The palette in use, from `Typography.palette`. Read this from any thread.
     static var current: AppPalette { lock.withLock { stored } }
 
     /// The agent's prose colour in use, persisted by `Typography.proseColor`.
@@ -109,19 +109,28 @@ struct AppPalette: Equatable, Identifiable, Sendable {
     // MARK: - Choices
 
     static let all = [
-        adaptive, violet, aurora, midnight, lagoon, velvet, ember, jade, cobalt, forest, rose, graphite, classic,
+        violet, aurora, midnight, lagoon, velvet, ember, jade, cobalt, forest, rose, graphite, classic,
     ]
 
-    static func named(_ id: String?) -> AppPalette { all.first { $0.id == id } ?? adaptive }
+    static func named(_ id: String?) -> AppPalette? { all.first { $0.id == id } }
 
-    /// Keep both appearances in one palette so each window resolves its own colours.
+    /// `light` in light windows and `dark` in dark ones, as one palette, so each window resolves
+    /// its own colours.
+    static func paired(light: AppPalette, dark: AppPalette) -> AppPalette {
+        guard light != dark else { return light }
+        return AppPalette(
+            "\(light.id)+\(dark.id)", "\(light.name) and \(dark.name)",
+            "\(light.name) in light windows, \(dark.name) in dark windows.",
+            paperHue: light.paperHue, ink: dark.ink,
+            Dictionary(uniqueKeysWithValues: Role.allCases.map { role in
+                (role, Pair(dark.pair(role).dark, light.pair(role).light))
+            }))
+    }
+
+    static let defaultLight = ember
+    static let defaultDark = violet
     /// Its accent also drives the AccentColor asset for native controls.
-    static let adaptive = AppPalette(
-        "adaptive", "Adaptive", "Ember in light windows, Violet in dark windows.",
-        paperHue: ember.paperHue, ink: violet.ink,
-        Dictionary(uniqueKeysWithValues: Role.allCases.map { role in
-            (role, Pair(violet.pair(role).dark, ember.pair(role).light))
-        }))
+    static let standard = paired(light: defaultLight, dark: defaultDark)
 
     static let violet = AppPalette("violet", "Violet", "One violet for your messages, buttons and running work.", [
         .accent: Pair(0x998AF7, 0x6B54D9), .running: Pair(0x998AF7, 0x6B54D9),

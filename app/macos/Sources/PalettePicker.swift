@@ -1,34 +1,104 @@
 import SwiftUI
 
-/// Settings › Appearance: every palette as a tiny session in its own colours, on the canvas it
-/// would paint right now.
-struct PalettePicker: View {
+/// Settings › Appearance › Theme: the colours of light and of dark windows. The ones on screen
+/// come first and open; when the other side can come up too, it is folded below and says when it
+/// applies, so a click on a card in view always changes something.
+struct PaletteSettings: View {
     @ObservedObject var typography: Typography
+    /// The appearance on screen.
+    let current: AppTheme.Appearance
+
+    @State private var showsOther = false
+
+    private var other: AppTheme.Appearance { current == .light ? .dark : .light }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            label(current)
+            PalettePicker(typography: typography, appearance: current)
+        }
+        .settingsAnchor("appearance.palette")
+        if typography.fixedAppearance == nil {
+            shade(for: current)
+            DisclosureGroup(isExpanded: $showsOther) {
+                PalettePicker(typography: typography, appearance: other)
+                shade(for: other)
+            } label: {
+                LabeledContent {
+                    Text(typography[keyPath: other.palette].name)
+                } label: {
+                    label(other)
+                }
+            }
+        }
+    }
+
+    private func label(_ side: AppTheme.Appearance) -> some View {
+        SettingLabel(
+            side == .light ? "Light colors" : "Dark colors",
+            detail: typography.usage(of: side, current: current))
+    }
+
+    /// The Appearance setting picks the dark canvas itself, except on System.
+    @ViewBuilder private func shade(for side: AppTheme.Appearance) -> some View {
+        if side == .dark, !typography.usesGhosttyThemes {
+            Picker("Dark background", selection: $typography.darkCanvas) {
+                ForEach(AppCanvas.Tone.allCases.filter { !$0.isLight }, id: \.self) { tone in
+                    Text(Typography.CanvasMode(tone).label).tag(tone)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+}
+
+extension AppTheme.Appearance {
+    /// Where this side's palette is kept.
+    fileprivate var palette: ReferenceWritableKeyPath<Typography, AppPalette> {
+        self == .light ? \.lightPalette : \.darkPalette
+    }
+}
+
+extension Typography {
+    /// When the settings for `side` apply, given the appearance on screen.
+    func usage(of side: AppTheme.Appearance, current: AppTheme.Appearance) -> String {
+        let name = side == .light ? "light" : "dark"
+        if side == current { return "In use now" }
+        return fixedAppearance == nil
+            ? "Used when macOS is in \(name) mode" : "Not used while Appearance is \(canvasMode?.label ?? "")"
+    }
+}
+
+/// Every palette as a tiny session in its own colours, on the canvas it paints in `appearance`.
+private struct PalettePicker: View {
+    @ObservedObject var typography: Typography
+    let appearance: AppTheme.Appearance
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 10)], spacing: 12) {
             ForEach(AppPalette.all) { palette in
-                PaletteCard(palette: palette, canvas: canvas(palette), isSelected: palette == typography.palette) {
-                    typography.palette = palette
+                PaletteCard(palette: palette, canvas: canvas(palette), isSelected: palette == typography[keyPath: appearance.palette]) {
+                    typography[keyPath: appearance.palette] = palette
                 }
             }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Color palette")
+        .accessibilityLabel(appearance == .light ? "Light color palette" : "Dark color palette")
     }
 
     private func canvas(_ palette: AppPalette) -> AppCanvas? {
-        guard !typography.usesGhosttyThemes else { return nil }
-        let systemTone = colorScheme == .light ? .light : typography.darkCanvas
-        return AppCanvas(palette: palette, tone: (typography.canvasMode ?? .dark).tone ?? systemTone)
+        let tone = appearance == .light ? .light : typography.darkCanvas
+        guard typography.usesGhosttyThemes else { return AppCanvas(palette: palette, tone: tone) }
+        // Only the Ghostty theme on screen has its colours loaded; the other side gets a grey canvas.
+        return (colorScheme == .light) == (appearance == .light) ? nil : AppCanvas(palette: .graphite, tone: tone)
     }
 }
 
 private struct PaletteCard: View {
     let palette: AppPalette
-    /// Nil under a Ghostty theme, which every palette then shares.
+    /// Nil for the Ghostty theme on screen, which every palette then shares.
     let canvas: AppCanvas?
     let isSelected: Bool
     let select: () -> Void
