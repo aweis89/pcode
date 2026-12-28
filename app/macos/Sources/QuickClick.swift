@@ -1,12 +1,12 @@
 import AppKit
 import SwiftUI
 
-// Click by letter (`⌃ f`): each thing in the transcript a click would act on gets a letter, and
-// pressing it does what the click would. `QuickKeys` feeds it keys. The sidebar's `QuickJump`
-// letters SwiftUI rows, which bring a marker each; transcript rows are plain AppKit views that
-// come and go as it scrolls, so these are read from the document instead.
+// Click by letter (`⌃ f`): each thing in the window a click would act on gets a letter, and
+// pressing it does what the click would. `QuickKeys` feeds it keys. Transcript rows are plain
+// AppKit views that come and go as it scrolls, so theirs are read from the document; the rest
+// is `QuickControl`s.
 
-/// Something in a transcript a click acts on.
+/// Something a click acts on.
 struct QuickClickTarget {
     /// The same thing after the transcript moved, for a letter to stay on.
     let key: String
@@ -30,28 +30,48 @@ struct QuickClick {
     /// The first letter of a two-letter label.
     private(set) var typed = ""
     private weak var content: NSView?
+    /// Found once: walking the window's controls again for every step of a stream is too slow.
+    private var controls: [String: QuickControl] = [:]
 
     init() {}
 
     init(in window: NSWindow?) {
         guard let content = window?.contentView else { return }
         self.content = content
-        let found = Self.targets(in: content)
+        let foundControls = QuickControl.inSight(in: content)
+        controls = Dictionary(foundControls.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        // The conversation's first, which gives them the shortest labels.
+        let found = TranscriptDocumentView.reachable(in: content).flatMap { $0.clickTargets() }
+            + foundControls.compactMap { $0.target(in: content) }
         targets = zip(QuickJump.labels(found.count), found).map { ($0, $1) }
         draw()
     }
 
     var isEmpty: Bool { targets.isEmpty }
 
-    private static func targets(in content: NSView) -> [QuickClickTarget] {
-        TranscriptDocumentView.reachable(in: content).flatMap { $0.clickTargets() }
-    }
-
     /// Keep each letter on its own thing as a streaming answer moves it, and drop those that
     /// left. New ones wait: a letter must not change hands while someone reaches for it.
     mutating func follow() {
         guard let content else { return }
-        let now = Dictionary(Self.targets(in: content).map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        var now: [String: QuickClickTarget] = [:]
+        var needsTranscript = false
+        for entry in targets {
+            if let control = controls[entry.target.key] {
+                if let live = control.target(in: content) {
+                    now[live.key] = live
+                } else {
+                    controls.removeValue(forKey: entry.target.key)
+                }
+            } else {
+                needsTranscript = true
+            }
+        }
+        if needsTranscript {
+            for target in TranscriptDocumentView.reachable(in: content).flatMap({ $0.clickTargets() })
+            where now[target.key] == nil {
+                now[target.key] = target
+            }
+        }
         targets = targets.compactMap { entry in now[entry.target.key].map { (entry.label, $0) } }
         draw()
     }
@@ -93,7 +113,7 @@ struct QuickClick {
     }
 }
 
-/// The letters over the transcript, each at the start of its thing.
+/// The letters over the window, each at the start of its thing.
 struct QuickClickTags: View {
     let tags: [QuickClickTag]
     let typed: String
@@ -102,18 +122,35 @@ struct QuickClickTags: View {
         GeometryReader { proxy in
             let origin = proxy.frame(in: .global).origin
             ForEach(tags) { tag in
-                HStack(spacing: 2) {
-                    ForEach(Array(tag.label.dropFirst(typed.count).enumerated()), id: \.offset) { _, letter in
-                        QuickKeycap(key: String(letter), size: .small, highlighted: true)
+                let rest = String(tag.label.dropFirst(typed.count))
+                // Two letters share a key: toolbar buttons are too close together for two.
+                QuickKeycap(key: rest.count > 1 ? rest.uppercased() : rest, size: .small, highlighted: true)
+                    .fixedSize()
+                    // Mostly before the text, so what it says can still be read.
+                    .alignmentGuide(.leading) { size in
+                        -max(2, tag.frame.minX - origin.x + 3.5 - size.width)
                     }
-                }
-                .fixedSize()
-                // Mostly before the text, so what it says can still be read.
-                .position(x: max(10, tag.frame.minX - origin.x - 5), y: tag.frame.minY - origin.y + min(9, tag.frame.height / 2))
+                    .alignmentGuide(.top) { size in
+                        -max(1, tag.frame.minY - origin.y + min(9, tag.frame.height / 2) - size.height / 2)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Over the whole window, title bar included, which `QuickKeysOverlay` lies under.
+@MainActor
+struct QuickClickOverlay: View {
+    let workspace: Workspace
+    @ObservedObject private var keys = QuickKeys.shared
+
+    var body: some View {
+        if keys.workspace === workspace, keys.state?.clicking == true {
+            QuickClickTags(tags: keys.click.tags, typed: keys.click.typed)
+        }
     }
 }
 

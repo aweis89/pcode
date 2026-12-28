@@ -164,7 +164,7 @@ extension Workspace {
     private func canPerformQuick(_ action: QuickKeyAction, card: BoardCard?) -> Bool {
         let shells = terminalTabs.count
         switch action {
-        case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter,
+        case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .clickByLetter,
              .newTerminalTab: return true
         case .lastSession: return previousSelection != nil
         case .nextSession, .previousSession: return steppedRows.contains { $0.key != sidebarList.selectedRowKey }
@@ -173,8 +173,9 @@ extension Workspace {
         case .equalPanes, .widerPane, .narrowerPane: return spaceLayout.isSplit
         case .nextWindow: return Self.quickWindows.count > 1
         case .previousSpace: return spaceStore.spaces.count > 1
-        case .sideChat, .clickByLetter, .previousPrompt, .nextPrompt, .foldWork: return selectedPane != nil
+        case .sideChat, .previousPrompt, .nextPrompt, .foldWork: return selectedPane != nil
         case .mainAgent: return selectedPane?.switchableAgents.isVisible == true
+        case .openFork: return selectedPane?.composer.backgroundFork != nil
         case .nextQuestion: return !questionRows.isEmpty
         case .closeTerminalTab, .findInTerminal: return shells > 0
         case .nextTerminalTab, .previousTerminalTab: return shells > 1
@@ -247,6 +248,7 @@ extension Workspace {
         case .previousPrompt: stepPrompt(-1)
         case .nextPrompt: stepPrompt(1)
         case .foldWork: if quickTranscript?.toggleWorkInView() != true { NSSound.beep() }
+        case .openFork: selectedPane?.composer.backgroundFork?.open()
         case .mainAgent: selectedPane?.showActiveAgent(ActiveAgents.mainID)
 
         case .newTerminalTab:

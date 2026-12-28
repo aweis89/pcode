@@ -86,7 +86,6 @@ struct CommandPalette: Equatable {
                 case .findSession: return "text.magnifyingglass"
                 case .forkSession: return "arrow.triangle.branch"
                 case .showForks: return ForkTree.symbol
-                case .openFork: return "arrow.right.circle"
                 case .quickAddTask: return "plus.rectangle.on.rectangle"
                 case .reviewChanges: return "eye"
                 case .openInEditor: return "arrow.up.forward.app"
@@ -446,8 +445,6 @@ extension Workspace {
             return sessionSplit.neighbour(1) != nil && spaceLayout.visible.contains(.sessions)
         case .showForks:
             return !showingDirectoryPicker && ForkFamilies(rowFacts).mark(for: selectedPane?.sessionID) != nil
-        case .openFork:
-            return selectedPane?.composer.backgroundFork != nil
         case .conversationTree, .quickOpenFile:
             return selectedPane != nil && !showingDirectoryPicker
         case .insertFile, .dictate:
@@ -473,9 +470,6 @@ extension Workspace {
         case .findSession: beginSessionSearch()
         case .forkSession: presentForkSheetForSelectedPane()
         case .showForks: forkTree.toggleForSelection()
-        case .openFork:
-            guard let fork = selectedPane?.composer.backgroundFork else { return NSSound.beep() }
-            fork.open()
         case .quickAddTask: openQuickAddTask()
         case .reviewChanges:
             if let pane = selectedPane, let id = pane.sessionID, inspectInProgress(pane, sessionID: id) { return }
