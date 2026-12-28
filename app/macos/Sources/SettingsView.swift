@@ -459,13 +459,15 @@ private struct SettingsPaneIcon: View {
 }
 
 /// A search hit: the row's title over where it lives.
-private struct SettingsSearchResultRow: View {
+struct SettingsSearchResultRow: View {
     let entry: SettingsSearch.Entry
 
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: 1) {
-                Text(entry.title).lineLimit(1)
+                Text(entry.title)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
                 if entry.anchor != nil {
                     Text(entry.location)
                         .font(.caption)

@@ -21,10 +21,17 @@ struct TranscriptLatestButton: View {
                     MinimalArcSpinner(primary: .pcodeRunning, secondary: .pcodeRunningTrail)
                         .frame(width: 12, height: 12)
                 }
-                Text(density.showsLabels ? "Latest ↓" : "↓").lineLimit(1)
+                if density.showsLabels { Text("Latest").lineLimit(1) }
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
             }
+            .fontWeight(.semibold)
             .fixedSize()
-            .contentShape(Rectangle())
+            .padding(.horizontal, density.showsLabels ? 7 : 3)
+            .frame(minHeight: 20)
+            .background(Color.accentColor.opacity(0.19), in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help(isLive ? "Follow the live transcript" : "Jump to bottom")

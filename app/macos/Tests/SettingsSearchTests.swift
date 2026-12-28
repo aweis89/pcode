@@ -69,6 +69,31 @@ struct SettingsSearchTests {
 
     // MARK: Ranking
 
+    @Test func titleStartsAndWholeWordsBeatLaterPrefixesAndKeywords() throws {
+        for query in ["fol", "fold", "Fold settings"] {
+            let hits = ids(query)
+            #expect(hits.first == "transcript.foldFinishedWork")
+            let fade = try #require(hits.firstIndex(of: "transcript.foldSummaryFade"))
+            let keyword = try #require(hits.firstIndex(of: "transcript.groupTools"))
+            #expect(fade < keyword)
+        }
+        let rows = [Search.Entry(.transcript, "partial", "Call folds"),
+                    Search.Entry(.transcript, "whole", "Call fold")]
+        #expect(Search.results(for: "fold", in: rows).first?.id == "whole")
+        let servers = [Search.Entry.forPane(.browser), try entry("profiles.mcp")]
+        #expect(Search.results(for: "ser", in: servers).first?.id == "profiles.mcp")
+    }
+
+    @Test func searchTitlesWrapAtSidebarWidth() {
+        func height(_ title: String) -> CGFloat {
+            let row = SettingsSearchResultRow(entry: Search.Entry(.transcript, "row", title, in: "Layout"))
+            return NSHostingView(rootView: row.frame(width: 170)).fittingSize.height
+        }
+        let title = "Cross-fade the summary as a call folds in"
+        #expect(height(title) > height("Fold"))
+        #expect(height(String(repeating: title, count: 3)) == height(String(repeating: title, count: 6)))
+    }
+
     @Test func sandboxFindsBothSandboxes() {
         let hits = ids("sandbox")
         #expect(Array(hits.prefix(2)) == ["general.sandbox", "agents.guiSandbox.access"])

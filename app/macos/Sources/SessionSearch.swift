@@ -418,6 +418,18 @@ final class SessionSearchModel: ObservableObject {
         expandedIDs = []
         pendingSelectionID = nil
         cancelPreview()
+        failed = false
+        scheduleSearch()
+    }
+
+    func retry() {
+        guard failed else { return }
+        failed = false
+        focus()
+        scheduleSearch()
+    }
+
+    private func scheduleSearch() {
         debounce?.cancel()
         guard trimmedQuery.count >= Self.minContentQuery else {
             hits = []
@@ -440,6 +452,8 @@ final class SessionSearchModel: ObservableObject {
         }
         let query = trimmedQuery
         guard query.count >= Self.minContentQuery else { return }
+        failed = false
+        searching = true
         nextID += 1
         inFlight = (nextID, query, scope)
         var request: [String: Any] = ["id": nextID, "query": query, "scope": scope == .project ? "project" : "all"]
@@ -462,8 +476,9 @@ final class SessionSearchModel: ObservableObject {
         timeout?.cancel()
         let current = asked.query == trimmedQuery && asked.scope == scope
         if current {
-            failed = reply.error != nil
-            if reply.error == nil {
+            if reply.error != nil {
+                conversationSearchFailed()
+            } else {
                 hits = reply.sessions ?? []
                 pending = reply.pending ?? 0
             }
@@ -487,9 +502,21 @@ final class SessionSearchModel: ObservableObject {
         guard inFlight != nil else { return }
         inFlight = nil
         timeout?.cancel()
-        stale = false
+        if stale {
+            stale = false
+            search()
+        } else {
+            conversationSearchFailed()
+        }
+    }
+
+    func conversationSearchFailed() {
+        // Don't keep snippets from the previous query when only titles can be searched.
+        cancelPreview()
+        hits = []
+        pending = 0
         searching = false
-        failed = true
+        failed = trimmedQuery.count >= Self.minContentQuery
     }
 
     struct Rows {
@@ -517,6 +544,14 @@ final class SessionSearchModel: ObservableObject {
             static func sessionID(ofMatch id: String) -> String? {
                 guard let mark = id.firstIndex(of: "#") else { return nil }
                 return String(id[..<mark])
+            }
+
+            var resultDate: Date? {
+                switch self {
+                case .session(let row): return row.updatedDate
+                case .match(_, let turn): return TimeFormat.parseISO8601(turn.time)
+                case .more: return nil
+                }
             }
 
             /// The session this row opens, and the turn it opens at.
@@ -722,6 +757,24 @@ struct SessionSearchPanel: View {
             .controlSize(.small)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
+            if search.failed {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Conversation search unavailable").fontWeight(.medium)
+                        Text("You can still search session titles.").foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Retry") { search.retry() }
+                        .controlSize(.small)
+                        .help("Search conversations again with this query and scope")
+                }
+                .font(.callout)
+                .padding(8)
+                .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, 12)
+            }
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -775,6 +828,11 @@ struct SessionSearchPanel: View {
         // A new search has no preview yet, even while the previous hits are still listed.
         .onChange(of: search.query) { dismissSearchPreview() }
         .onChange(of: search.scope) { dismissSearchPreview() }
+        .onChange(of: search.failed) { _, failed in
+            guard failed else { return }
+            workspace.peek.cancelHoverOpen()
+            if workspace.peek.target?.searchMatch != nil { dismissSearchPreview() }
+        }
         .onChange(of: search.focusRequest) { _ in fieldFocused = true }
         .onChange(of: fieldFocused) { search.fieldFocused = $0 }
     }
@@ -799,9 +857,6 @@ struct SessionSearchPanel: View {
                     .foregroundStyle(.secondary)
                     .help("Clear")
             }
-            Button("Done") { workspace.endSessionSearch() }
-                .buttonStyle(.borderless)
-                .help("Close search; reopening it returns to this query (Esc clears, then closes)")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -829,21 +884,28 @@ struct SessionSearchPanel: View {
 
     /// Progress and the keys, below the list so neither moves the results as they arrive.
     private func footer(hasResults: Bool) -> some View {
-        let progress: String? = if search.failed {
-            "Conversation search is unavailable."
-        } else if search.pending > 0 {
+        let progress: String? = if search.pending > 0 {
             "Indexing \(search.pending) more session\(search.pending == 1 ? "" : "s")…"
         } else if search.searching {
             "Searching conversations…"
         } else {
             nil
         }
-        return HStack(spacing: 10) {
-            if let progress { Text(progress) }
+        return HStack(spacing: 8) {
+            if let progress { Text(progress).layoutPriority(1) }
             Spacer(minLength: 0)
             if hasResults {
-                Text(workspace.searchPeekFitsBeside ? "↑↓ Preview" : "⌥↩ Preview")
-                Text("↩ Open")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        if workspace.searchPeekFitsBeside { Text("↑↓ Navigate") }
+                        Text("⌥↩ Preview")
+                        Text("⌘↩ Open Alongside")
+                        Text("↩ Open")
+                    }
+                    Text("⌥↩ Preview   ⌘↩ Alongside   ↩ Open")
+                    Text("⌥↩   ⌘↩   ↩")
+                }
+                .help("⌥Return to preview, ⌘Return to open alongside, Return to open")
             }
         }
         .font(.caption)
@@ -860,15 +922,13 @@ struct SessionSearchPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             if let heading = line.heading { header(heading.title, count: heading.count) }
             if let row = line.caption {
-                target(SessionSearchModel.Rows.Target.match(row, row.turns[0]), index: index) {
+                target(.match(row, row.turns[0]), index: index, selected: false, date: row.updatedDate) {
                     SessionSearchTitle(row: row, terms: terms, folder: folder(of: row))
-                        .modifier(SessionSearchRowFill(isSelected: false, isPeeked: false))
                 }
                 .padding(.top, line.heading == nil ? 8 : 0)
             }
-            target(line.target, index: index) {
+            target(line.target, index: index, selected: selected, date: line.target.resultDate) {
                 content(line.target, terms: terms, selected: selected)
-                    .modifier(SessionSearchRowFill(isSelected: selected, isPeeked: isPeeked(line.target)))
             }
             .accessibilityAddTraits(selected ? [.isSelected] : [])
         }
@@ -893,19 +953,38 @@ struct SessionSearchPanel: View {
 
     /// One clickable row; pointing at a session or a match previews it, as the sidebar does.
     private func target<Content: View>(
-        _ target: SessionSearchModel.Rows.Target, index: Int, @ViewBuilder content: () -> Content
+        _ target: SessionSearchModel.Rows.Target, index: Int, selected: Bool, date: Date?,
+        @ViewBuilder content: () -> Content
     ) -> some View {
         OpenOnPressButton {
             search.selection = index
             Self.open(target, workspace: workspace, search: search)
-        } label: { content() }
-            .focusable(false)
-            .onContinuousHover { phase in
-                switch phase {
-                case .active: hover(target, inside: true)
-                case .ended: hover(target, inside: false)
-                }
+        } label: {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, target.destination == nil ? 0 : 54)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+        }
+        .focusable(false)
+        .modifier(SessionSearchRowFill(
+            isSelected: selected, isPeeked: isPeeked(target), date: date,
+            actionable: target.destination != nil,
+            preview: {
+                search.selection = index
+                search.cancelPreview()
+                Self.peek(target, workspace: workspace, search: search)
+            },
+            alongside: {
+                search.selection = index
+                Self.open(target, workspace: workspace, search: search, alongside: true)
+            }))
+        .onContinuousHover { phase in
+            switch phase {
+            case .active: hover(target, inside: true)
+            case .ended: hover(target, inside: false)
             }
+        }
     }
 
     private func hover(_ target: SessionSearchModel.Rows.Target, inside: Bool) {
@@ -950,12 +1029,13 @@ struct SessionSearchPanel: View {
     }
 
     private static func open(
-        _ target: SessionSearchModel.Rows.Target, workspace: Workspace, search: SessionSearchModel
+        _ target: SessionSearchModel.Rows.Target, workspace: Workspace, search: SessionSearchModel,
+        alongside: Bool = false
     ) {
         switch target {
         case .session, .match:
             guard let (row, turn) = target.destination else { return }
-            workspace.openSearchResult(sessionID: row.id, match: search.match(for: turn))
+            workspace.openSearchResult(sessionID: row.id, match: search.match(for: turn), alongside: alongside)
         case .more(let row, _):
             search.showAllMatches(ofSession: row.id)
         }
@@ -1007,8 +1087,8 @@ struct SessionSearchPanel: View {
                   all.indices.contains(search.selection) else { break }
             let target = all[search.selection]
             search.schedulePreview { peek(target, workspace: workspace, search: search) }
-        case .open:
-            if let selected { open(selected, workspace: workspace, search: search) }
+        case .open, .alongside:
+            if let selected { open(selected, workspace: workspace, search: search, alongside: action == .alongside) }
         case .peek:
             search.cancelPreview()
             if !peek(selected, workspace: workspace, search: search) { NSSound.beep() }
@@ -1021,14 +1101,44 @@ struct SessionSearchPanel: View {
 private struct SessionSearchRowFill: ViewModifier {
     let isSelected: Bool
     let isPeeked: Bool
+    let date: Date?
+    let actionable: Bool
+    let preview: () -> Void
+    let alongside: () -> Void
     @State private var hovering = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 6)
         content
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // Keep the action buttons outside the press-to-open button, including for VoiceOver.
+            .overlay(alignment: .trailing) {
+                if actionable {
+                    // Reserve the same space for age and actions so snippets never rewrap on hover.
+                    ZStack(alignment: .trailing) {
+                        if hovering || isSelected {
+                            HStack(spacing: 2) {
+                                Button(action: preview) {
+                                    Image(systemName: "eye").frame(width: 23, height: 22).contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Preview")
+                                .help("Preview without opening (⌥Return)")
+                                Button(action: alongside) {
+                                    Image(systemName: "rectangle.split.2x1")
+                                        .frame(width: 23, height: 22).contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Open Alongside")
+                                .help("Open alongside the current session (⌘Return)")
+                            }
+                            .buttonStyle(.borderless)
+                            .focusable(false)
+                        } else if let age = TimeFormat.relative(date) {
+                            Text(age).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 48, height: 22, alignment: .trailing)
+                    .padding(.trailing, 8)
+                }
+            }
             .background(
                 shape.fill(isSelected
                     ? Color.accentColor.opacity(0.22) : (hovering || isPeeked ? Color.primary.opacity(0.06) : Color.clear)))
@@ -1051,9 +1161,6 @@ private struct SessionSearchTitle: View {
                     .fontWeight(.medium)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
-                if let age = TimeFormat.relative(row.updatedDate) {
-                    Text(age).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                }
             }
             HStack(spacing: 4) {
                 Image(systemName: "folder").imageScale(.small)
@@ -1100,9 +1207,6 @@ private struct SessionSearchSnippet: View {
                 .lineLimit(2)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let age = TimeFormat.relative(TimeFormat.parseISO8601(turn.time)) {
-                Text(age).font(.caption).monospacedDigit().foregroundStyle(.tertiary)
-            }
         }
         .help("Open at this turn")
     }
@@ -1120,6 +1224,7 @@ enum SessionSearchKey: Equatable {
     case move(Int)
     /// Return opens the selected result.
     case open
+    case alongside
     /// ⌥Return Peeks the selected session without opening it.
     case peek
 
@@ -1134,6 +1239,7 @@ enum SessionSearchKey: Equatable {
         case 126 where flags.isEmpty, 35 where flags == .control: return .move(-1)
         case 36 where flags.isEmpty, 76 where flags.isEmpty: return .open
         case 36 where flags == .option, 76 where flags == .option: return .peek
+        case 36 where flags == .command, 76 where flags == .command: return .alongside
         default: return .pass
         }
     }

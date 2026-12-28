@@ -863,9 +863,10 @@ struct SessionRow<Actions: View>: View {
                 // A leading accent tick makes the selection findable at a glance
                 // without the saturated fill the calm palette avoids.
                 if isSelected {
+                    pill.fill(Color.accentColor.opacity(0.10))
                     Capsule()
                         .fill(Color.accentColor)
-                        .frame(width: isNested ? 2 : 3, height: isNested ? 10 : 14)
+                        .frame(width: isNested ? 2 : 3, height: isNested ? 14 : 22)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, 1.5)
                         .accessibilityHidden(true)

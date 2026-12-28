@@ -90,7 +90,17 @@ enum SettingsSearch {
     /// Lower is better; nil is no match. The palette's substring scoring (no fuzzy matches, so
     /// stray letters never list a setting), over `searchTerms`.
     static func score(_ entry: Entry, terms: [String]) -> Int? {
-        CommandPalette.score(searchTerms(terms), title: entry.title, details: entry.details, fuzzy: false)
+        let terms = searchTerms(terms)
+        guard let score = CommandPalette.score(terms, title: entry.title, details: entry.details, fuzzy: false)
+        else { return nil }
+        // The palette ties all word prefixes. Prefer whole words and the start of the title:
+        // “fold” and “fol” should find “Fold finished work” before “… a call folds in”.
+        // Reserve 1 for later prefixes, ahead of mid-word substrings and metadata.
+        guard score == 0 else { return score + 1 }
+        guard !terms.isEmpty else { return 0 }
+        let title = PickMatch.casefold(entry.title)
+        let words = title.split { !$0.isLetter && !$0.isNumber }
+        return terms.allSatisfy { title.hasPrefix($0) || words.contains(Substring($0)) } ? 0 : 1
     }
 
     /// Matches for `query`, best first; ties keep index (sidebar) order. Empty for an empty query.

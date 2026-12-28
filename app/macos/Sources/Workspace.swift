@@ -2142,15 +2142,22 @@ final class Workspace: ObservableObject {
         // A session from another Space can't join this one's split; opening it goes there.
         guard selectedPane != nil, project.map(includesProject) != false else { return openPeekTarget(target) }
         navigator.supersede()
-        if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID) }
+        if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID, keepingFocus: true) }
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
         if let sessionID = target.sessionID { pendingSplit.insert(sessionID) }
+        let add: @MainActor (SessionPane) -> Void = { [weak self] pane in
+            guard let self else { return }
+            self.addSessionColumn(pane)
+            if let match = target.searchMatch, self.sessionSplit.contains(pane.id) {
+                self.revealSearchMatch(match, in: pane, alongside: true)
+            }
+        }
         if let paneID = target.paneID, let pane = panes.first(where: { $0.id == paneID }) {
-            addSessionColumn(pane)
+            add(pane)
         } else {
-            openForPeek(target, forSplit: true) { [weak self] pane in
-                MainActor.assumeIsolated { self?.addSessionColumn(pane) }
+            openForPeek(target, forSplit: true) { pane in
+                MainActor.assumeIsolated { add(pane) }
             }
         }
     }
@@ -3909,7 +3916,7 @@ final class Workspace: ObservableObject {
     /// Close session search. It remembers its query and selected row (`openedID` when a
     /// result was clicked open), so reopening it returns to the same match.
     @MainActor
-    func endSessionSearch(openedID: String? = nil) {
+    func endSessionSearch(openedID: String? = nil, keepingFocus: Bool = false) {
         guard sessionSearch.isActive else { return }
         // A matching result will promote the Peek in `select`; Done, a browser
         // result or a different session must not leave a preview behind.
@@ -3917,8 +3924,9 @@ final class Workspace: ObservableObject {
         let shown = sessionSearch.rows(sessions: resources.sessionHistory.allHistory).targets
         let origin = sessionSearch.end(targetIDs: shown.map(\.id), openedID: openedID)
         sidebar.scheduleHideIfPointerOutside()
-        // The opened result or an editor the user moved into owns focus now.
-        guard openedID == nil, spaceLayout.focused == origin?.surface,
+        // Opening alongside keeps the original pane selected. Restore its responder
+        // just as for Done, without losing the opened result in search history.
+        guard openedID == nil || keepingFocus, spaceLayout.focused == origin?.surface,
               sessionSearch.fieldFocused || !focusIsTextInput else { return }
         if let previous = origin?.responder, let window, previous.window === window,
            !previous.isHiddenOrHasHiddenAncestor, (previous as? NSTextView)?.isFieldEditor != true,
@@ -4002,9 +4010,16 @@ final class Workspace: ObservableObject {
 
     /// Open a search result, at `match` when given, and close the search.
     @MainActor
-    func openSearchResult(sessionID: String, match: SearchMatch?) {
+    func openSearchResult(sessionID: String, match: SearchMatch?, alongside: Bool = false) {
         let reveal: @MainActor (SessionInfo) -> Void = { [weak self] info in
             guard let source = self else { return }
+            // A result in another Space or window opens there instead of splitting this one.
+            if alongside, source.selectedPane != nil, source.includesProject(info.normalizedProjectPath),
+               source.panes.first(where: { $0.sessionID == info.id }).flatMap({ source.otherOwner(of: $0) }) == nil {
+                var result = source.peekTarget(for: info)
+                result.searchMatch = match
+                return source.openAlongside(result)
+            }
             source.endSessionSearch(openedID: info.id)
             let target = source.destination(for: info.id, project: info.normalizedProjectPath)
             target.presentSearchResult(info, match: match)
@@ -4023,7 +4038,12 @@ final class Workspace: ObservableObject {
             self.leaveNavigationLocation()
         }
         guard let pane = self.open(info), let match else { return }
-        // By now `select` has activated Sessions, but SwiftUI may still be reporting
+        revealSearchMatch(match, in: pane, alongside: false)
+    }
+
+    @MainActor
+    private func revealSearchMatch(_ match: SearchMatch, in pane: SessionPane, alongside: Bool) {
+        // Sessions is active, but SwiftUI may still be reporting
         // the *previous* space's bounds.
         var width = self.proposedSessionsWidth(in: self.spaceLayout)
         if self.conductor.isDockedVisible,
@@ -4035,8 +4055,9 @@ final class Workspace: ObservableObject {
         // After the selection settles, so a pane already loaded scrolls now.
         let generation = self.navigator.generation
         DispatchQueue.main.async { [weak self, weak pane] in
-            guard let self, self.navigator.generation == generation, self.selectedPane === pane else { return }
-            pane?.revealMatch(match)
+            guard let self, let pane, self.navigator.generation == generation,
+                  alongside ? self.sessionSplit.contains(pane.id) : self.selectedPane === pane else { return }
+            pane.revealMatch(match)
         }
     }
 

@@ -144,6 +144,25 @@ struct SessionSearchTests {
         #expect(String(text.characters) == "Sidebar and SIDEBAR search")
     }
 
+    @Test @MainActor func retryKeepsTitleResultsAndRestartsTheSameSearch() throws {
+        let model = Model()
+        model.begin(projectPath: "/repo", spaceID: UUID(), projects: nil, explicitProject: true)
+        defer { model.end() }
+        model.query = "sidebar"
+        model.conversationSearchFailed()
+        #expect(model.failed && !model.searching)
+        let sessions = [try Self.info("abc", name: "Sidebar search")]
+        #expect(model.rows(sessions: sessions).titles.map(\.id) == ["abc"])
+        let focus = model.focusRequest
+        model.retry()
+        #expect(!model.failed && model.searching)
+        #expect(model.focusRequest > focus)
+        #expect(model.query == "sidebar" && model.scope == .project)
+        model.conversationSearchFailed()
+        model.query = ""
+        #expect(!model.failed && !model.searching)
+    }
+
     @Test func repliesDecode() throws {
         let line = """
             {"id": 3, "pending": 2, "sessions": [{"session_id": "s1", "title": "T", "workspace": "/w",
@@ -344,6 +363,9 @@ struct SessionSearchTests {
         #expect(action(35, .control) == .move(-1))
         #expect(action(36) == .open)
         #expect(action(76, none) == .open)
+        #expect(action(36, .command) == .alongside)
+        #expect(action(76, .command, peek: true) == .alongside)
+        #expect(action(36, [.command, .shift]) == .pass)
         // ⌥Return is the keyboard's ⌥-hover: Peek without opening.
         #expect(action(36, .option) == .peek)
         #expect(action(76, .option) == .peek)
