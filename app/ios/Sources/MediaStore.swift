@@ -145,10 +145,10 @@ final class MediaStore {
                 data: nil, width: drawn.width, height: drawn.height, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { throw CannotDraw() }
-        // On paper, as most are drawn for a white page. Quick Look puts its own colour behind.
-        let isLight = drawn.inkLightness.map { $0 > 0.75 } == true
+        // On paper, as most are drawn for a white page. Judging by its ink goes wrong: pale boxes
+        // with dark arrows count as light.
         let frame = CGRect(x: 0, y: 0, width: drawn.width, height: drawn.height)
-        context.setFillColor(gray: isLight ? 0.12 : 1, alpha: 1)
+        context.setFillColor(gray: 1, alpha: 1)
         context.fill(frame)
         context.draw(drawn, in: frame)
         guard let picture = context.makeImage(),

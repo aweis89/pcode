@@ -1,7 +1,7 @@
 # iPhone app
 
-Status (2026-12-27): it lists every session in the Status view's groups, follows one
-live, changes its model and effort, sends it messages with pictures and files, shows what it changed and whether that is merged, stops it and starts new ones, on any computer it was told
+Status (2026-12-28): it lists every session in the Status view's groups, follows one
+live, changes its model and effort, sends it messages with pictures and files, shows the files its answers name, shows what it changed and whether that is merged, stops it and starts new ones, on any computer it was told
 about, in the simulator or on an iPhone.
 
 ```

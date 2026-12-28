@@ -266,6 +266,32 @@ struct MediaReferenceTests {
         #expect(try contents(try await settled(file)) == "y")
     }
 
+    /// Kept as a picture on white, or its dark lines would be lost behind pale boxes.
+    @Test func aDrawingBecomesAPictureOnPaper() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        SVGRenderer.shared.secondsAllowed = 90
+        defer { SVGRenderer.shared.secondsAllowed = 5 }
+        let svg = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="12" height="20" fill="#ddf3ee"/>
+            <path d="M12 10H40" stroke="#444"/></svg>
+            """.utf8)
+        store.fetch = { _, _ in .data(svg, total: svg.count) }
+        let drawing = MediaFile(path: "/tmp/flow.svg", stamp: "1", width: 40, height: 20)
+        store.load(drawing)
+        for _ in 0..<9000 where store.state(of: drawing) == .loading(0) { try await Task.sleep(for: .milliseconds(10)) }
+        guard case .ready(let place) = store.state(of: drawing) else { return #expect(Bool(false), "\(store.state(of: drawing))") }
+        #expect(place.lastPathComponent == "flow.svg.png")
+        let made = try #require(Thumbnail.decode(place, maxPixels: 400)).image
+        #expect(made.width == 400 && made.height == 200)
+        // Above the line, where nothing is drawn.
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try #require(CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(try #require(made.cropping(to: CGRect(x: 300, y: 20, width: 1, height: 1))), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        #expect(pixel[0] > 250 && pixel[1] > 250 && pixel[2] > 250)
+    }
+
     @Test func theOldestFilesMakeRoom() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = MediaCache(folder: folder, limit: 250)
