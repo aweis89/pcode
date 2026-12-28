@@ -84,14 +84,14 @@ struct SettingsSearchTests {
         #expect(Search.results(for: "ser", in: servers).first?.id == "profiles.mcp")
     }
 
-    @Test func searchTitlesGrowToTwoLinesAtSidebarWidth() {
+    @Test func searchTitlesWrapAtSidebarWidth() {
         func height(_ title: String) -> CGFloat {
             let row = SettingsSearchResultRow(entry: Search.Entry(.transcript, "row", title, in: "Layout"))
             return NSHostingView(rootView: row.frame(width: 170)).fittingSize.height
         }
         let title = "Cross-fade the summary as a call folds in"
         #expect(height(title) > height("Fold"))
-        #expect(height(title) == height(String(repeating: title, count: 3)))
+        #expect(height(String(repeating: title, count: 3)) == height(String(repeating: title, count: 6)))
     }
 
     @Test func sandboxFindsBothSandboxes() {

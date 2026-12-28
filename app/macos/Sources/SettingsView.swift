@@ -466,7 +466,7 @@ struct SettingsSearchResultRow: View {
         Label {
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.title)
-                    .lineLimit(2)
+                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 if entry.anchor != nil {
                     Text(entry.location)
