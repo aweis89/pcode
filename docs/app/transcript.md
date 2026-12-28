@@ -153,7 +153,15 @@ Diagrams are drawn in the answer too, in your theme's colors: flows, states, dec
 
 Charts, diagrams and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
 
-The iPhone app draws charts, diagrams and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share. Comparisons show as their text there, because the pictures are on your Mac.
+The iPhone app draws charts, diagrams and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share.
+
+Pictures, videos, sounds, PDFs, comparisons and web pages in an answer show on the iPhone as well, fetched from your Mac as you read:
+
+- Pictures load as you scroll to them. Large ones, and everything else, wait for a tap and say how big they are first.
+- Tap a picture, video, sound or PDF to open it, zoom in or share it. From a comparison you can swipe between its pictures.
+- Tap a web page to use it. It has the same limits as on your Mac.
+
+Only files an answer in that session shows can be fetched, up to 100 MB each, and your Mac has to be awake and connected. What you have already opened stays on the phone for a while. An older pcode on your Mac shows them as text instead, so update it if you see only captions.
 
 ### Web pages
 

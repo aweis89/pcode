@@ -85,8 +85,25 @@ relay that needs more than the bearer token also needs a change to the link and 
 - **Charts are drawn by the Mac app's code.** `app/shared/Figures` is compiled into both
   apps (each project includes the folder), so the format and the look can't drift;
   platform parts (hover or tap, menus, sheets) stay in each app. `tests/data/chart_cases.json`
-  holds the format's cases, for both apps and the terminal's parser. A `compare` block stays
-  code: its pictures are files on the Mac, which the phone cannot read.
+  holds the format's cases, for both apps and the terminal's parser.
+- **Files an answer shows are fetched from the Mac** (`mobile_files.py`, `MediaStore.swift`). A
+  finished answer's row lists them (`media`) with their sizes, so a picture has its place before
+  it loads and nothing below it moves. While the answer streams, each has a placeholder. The
+  phone asks only for what a row lists, since an older pcode never answers.
+- **Only files the open session's answers show can be fetched,** by the path as written, and only
+  of the kinds an answer shows, judged by the real name behind any link. The Mac decides from its
+  own copy of the conversation. The token can already do more, so this is a second line.
+- **One piece is on its way at a time,** whatever the file, so a video holds up neither the
+  pictures nor a ping. Pictures up to 5 MB load once they are on screen; anything else on a tap.
+  The Mac sends up to 100 MB. The phone keeps them in Caches, by computer, path and `stamp`, up
+  to 500 MB. Leaving the session stops what is coming; a lost connection only pauses it.
+- **Quick Look opens everything but pages.** iOS can't show an SVG, so one is kept as a picture
+  `SVGRenderer` made. A `compare` block shows its sides under their headers and opens them
+  together; `view:` is ignored, except that `stacked` keeps portrait pictures from going side by side.
+- **A page has the Mac's rules,** `WebPageRules.swift`, compiled into both apps. Its own dialogs
+  (`alert`, `confirm`) don't show on the phone.
+- **Both sides must find the same files in an answer.** `tests/data/media_cases.json` and
+  `compare_cases.json` hold the cases, for `mobile_files.py` and `MarkdownBlock`.
 - **Drawings are written once and coloured by each app.** An `svg` block names its colours by
   role (`{{text}}`, `{{accent}}`; the list is `ThemedDrawing.colorNames`), and the app fills in
   its own for light or dark. `SVGRenderer` draws them, and the Mac's `.svg` files, with WebKit:
