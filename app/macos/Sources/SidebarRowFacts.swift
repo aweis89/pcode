@@ -11,7 +11,7 @@ struct SidebarRowFacts {
     var attention: [String: SessionAttention] = [:]
     var unseenIDs: Set<String> = []
     var reviewItems: [String: ReviewItem] = [:]
-    var trackedWork: [String: [TrackedWorkItem]] = [:]
+    var trackedWork = TrackedWorkIndex()
     var activityTracker = SidebarActivityTracker()
     var doneMarks: [String: DoneMark] = [:]
     var doneAfterDays = SessionDone.defaultQuietDays
@@ -235,8 +235,9 @@ struct SidebarRowFacts {
 
     /// Only clear replies whose change is verified, never a draft or a live request.
     func canMarkCompletedRead(_ row: SidebarRow) -> Bool {
-        guard let id = row.sessionID, reviewItems[id]?.snapshot.isDeliveredChange == true,
-              trackedWork[id]?.contains(where: { $0.status != .done }) != true,
+        guard let id = row.sessionID, let item = reviewItems[id], item.snapshot.isDeliveredChange,
+              trackedWork.loadedProjects.contains(item.project),
+              trackedWork.bySession[id]?.contains(where: { $0.status != .done }) != true,
               isUnread(row), !starredIDs.contains(id), activity(for: row) == .idle,
               runningCommands(for: row) == 0 else { return false }
         if case .pane(let pane) = row, pane.hasDraft { return false }

@@ -652,8 +652,27 @@ final class ComposerTextView: NSTextView {
     /// The longest form of `text` that fits `width`, else its shortest.
     static func fittedPlaceholder(_ text: String, width: CGFloat, font: NSFont) -> String {
         let forms = placeholderForms(text)
-        return forms.first { ($0 as NSString).size(withAttributes: [.font: font]).width <= width }
+        return forms.first { styledPlaceholder($0, font: font).size().width <= width }
             ?? forms.last ?? text
+    }
+
+    /// Where a placeholder names a shortcut ("⌃s").
+    static func shortcutRanges(in text: String) -> [Range<String.Index>] {
+        text.ranges(of: #/[⌃⌥⇧⌘]\S+/#)
+    }
+
+    /// A shortcut's font within a placeholder in `font`: small, and the system's, since a
+    /// reading font without the modifier symbols borrows oversized ones.
+    static func shortcutFont(in font: NSFont) -> NSFont {
+        .systemFont(ofSize: font.pointSize * 0.8)
+    }
+
+    static func styledPlaceholder(_ text: String, font: NSFont) -> NSMutableAttributedString {
+        let styled = NSMutableAttributedString(string: text, attributes: [.font: font])
+        for range in shortcutRanges(in: text) {
+            styled.addAttribute(.font, value: shortcutFont(in: font), range: NSRange(range, in: text))
+        }
+        return styled
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -668,9 +687,12 @@ final class ComposerTextView: NSTextView {
         guard width > 0 else { return }
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        (Self.fittedPlaceholder(placeholder, width: width, font: font) as NSString).draw(
-            in: NSRect(origin: origin, size: NSSize(width: width, height: bounds.height)),
-            withAttributes: [.font: font, .foregroundColor: placeholderColor, .paragraphStyle: style])
+        let shown = Self.styledPlaceholder(
+            Self.fittedPlaceholder(placeholder, width: width, font: font), font: font)
+        shown.addAttributes(
+            [.foregroundColor: placeholderColor, .paragraphStyle: style],
+            range: NSRange(location: 0, length: shown.length))
+        shown.draw(in: NSRect(origin: origin, size: NSSize(width: width, height: bounds.height)))
     }
 }
 
