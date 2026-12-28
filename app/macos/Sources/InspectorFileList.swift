@@ -110,6 +110,8 @@ enum InspectorFiles {
         return diffGutterAllowance + CGFloat(columns) * charAdvance
     }
 
+    static let wrapIcon = "text.line.first.and.arrowtriangle.forward"
+
     /// The diff toolbar's wrap toggle tooltip, naming its key so it can be found and used
     /// without the mouse.
     static func wrapHelp(isOn: Bool) -> String {

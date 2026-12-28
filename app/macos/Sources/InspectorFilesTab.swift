@@ -423,7 +423,7 @@ struct InspectorFilesTabView: View {
             if isSourceWithFile, showsSourceWrap, filesStore.activeBuffer?.hasOversizedLine != true,
                width >= (filesStore.activeBuffer?.isMarkdown == true ? 380 : 310) {
                 InspectorIconButton(
-                    systemImage: "arrow.turn.down.left",
+                    systemImage: InspectorFiles.wrapIcon,
                     label: "Wrap long lines",
                     isOn: filesStore.wrapSourceLines,
                     help: filesStore.wrapSourceLines ? "Stop wrapping lines" : "Wrap lines"
@@ -434,7 +434,7 @@ struct InspectorFilesTabView: View {
 
             if viewerMode == .diff && !showsSessionStart {
                 InspectorIconButton(
-                    systemImage: "arrow.turn.down.left",
+                    systemImage: InspectorFiles.wrapIcon,
                     label: "Wrap long lines",
                     isOn: state.wrapDiffLines,
                     help: InspectorFiles.wrapHelp(isOn: state.wrapDiffLines)

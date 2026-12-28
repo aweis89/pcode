@@ -11,10 +11,10 @@ end: y=993 h=2642 c=2642 slack=0 paused unread turn=t3/t3 | m3-b1@-5+46 m3-b2@49
 returns: y=1438 h=2642 c=2642 slack=0 up unread turn=t5/t3 | n-b0@12+46 n-b1@70+46 n-b2@128+46 n-b3@186+46 n-b4@244+46 n-b5@302+46 n-b6@360+46 n-b7@418+46 | pill- y1438 pill+
 next: y=2222 h=2695 c=2695 slack=0 pinned gliding link turn=t5/t5 | n-b13@-18+46 n-b14@40+46 n-b15@98+46 n-b16@156+46 n-b17@214+46 n-b18@272+46 n-b19@330+46 stream-turn-3-prompt@404+41 | pill- c2695 glide+ h2695 y2222 turn:t5
 leaves: y=2222 h=2695 c=2695 slack=0 paused unread turn=t5/t5 | n-b13@-18+46 n-b14@40+46 n-b15@98+46 n-b16@156+46 n-b17@214+46 n-b18@272+46 n-b19@330+46 stream-turn-3-prompt@404+41 | glide- pill+
-runs: y=2222 h=3499 c=3499 slack=0 paused unread turn=t5/t5 | n-b13@-18+46 n-b14@40+46 n-b15@98+46 n-b16@156+46 n-b17@214+46 n-b18@272+46 n-b19@330+46 stream-turn-3-prompt@404+41 | c2864 h2864 c3033 h3033 c3202 h3202 c3371 h3371 c3403 h3403 c3435 h3435 c3467 h3467 c3499 h3499
-returns: y=2222 h=3499 c=3499 slack=0 dwell unread turn=t5/t5 | n-b13@-18+46 n-b14@40+46 n-b15@98+46 n-b16@156+46 n-b17@214+46 n-b18@272+46 n-b19@330+46 stream-turn-3-prompt@404+41 | 
-ends while dwelling: y=2222 h=3519 c=3519 slack=0 dwell unread turn=t5/t5 | n-b13@-18+46 n-b14@40+46 n-b15@98+46 n-b16@156+46 n-b17@214+46 n-b18@272+46 n-b19@330+46 stream-turn-3-prompt@404+41 | c3519 h3519
-dwell over: y=3647 h=4067 c=4067 slack=0 pinned turn=t6/t5 | c5@-123+161 c6@46+161 c7@215+161 | pill- y3099 c4067 h4067 y3647
-leaves: y=3647 h=4067 c=4067 slack=0 paused turn=t6/t5 | c5@-123+161 c6@46+161 c7@215+161 | 
-window grows: y=3447 h=4067 c=4067 slack=0 paused turn=t6/t6 | c4@-92+161 c5@77+161 c6@246+161 c7@415+161 | turn:t6 y3547 y3447
-returns: y=3547 h=4067 c=4067 slack=0 pinned turn=t6/t6 | c5@-23+161 c6@146+161 c7@315+161 | y3547
+runs: y=2222 h=3406 c=3406 slack=0 paused unread turn=t5/t5 | n-b13@-18+46 n-b14@40+46 n-b15@98+46 n-b16@156+46 n-b17@214+46 n-b18@272+46 n-b19@330+46 stream-turn-3-prompt@404+41 | c2818 h2818 c2941 h2941 c3064 h3064 c3187 h3187 c3310 h3310 c3342 h3342 c3374 h3374 c3406 h3406
+returns: y=2222 h=3406 c=3406 slack=0 dwell unread turn=t5/t5 | n-b13@-18+46 n-b14@40+46 n-b15@98+46 n-b16@156+46 n-b17@214+46 n-b18@272+46 n-b19@330+46 stream-turn-3-prompt@404+41 | 
+ends while dwelling: y=2222 h=3426 c=3426 slack=0 dwell unread turn=t5/t5 | n-b13@-18+46 n-b14@40+46 n-b15@98+46 n-b16@156+46 n-b17@214+46 n-b18@272+46 n-b19@330+46 stream-turn-3-prompt@404+41 | c3426 h3426
+dwell over: y=3279 h=3699 c=3699 slack=0 pinned turn=t6/t5 | c4@-108+115 c5@15+115 c6@138+115 c7@261+115 | pill- y3006 c3699 h3699 y3279
+leaves: y=3279 h=3699 c=3699 slack=0 paused turn=t6/t5 | c4@-108+115 c5@15+115 c6@138+115 c7@261+115 | 
+window grows: y=3079 h=3699 c=3699 slack=0 paused turn=t6/t6 | c3@-31+115 c4@92+115 c5@215+115 c6@338+115 c7@461+115 | turn:t6 y3179 y3079
+returns: y=3179 h=3699 c=3699 slack=0 pinned turn=t6/t6 | c4@-8+115 c5@115+115 c6@238+115 c7@361+115 | y3179
