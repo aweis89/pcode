@@ -670,6 +670,8 @@ enum FloatingPlacement {
     enum Edge: Equatable {
         case above
         case below
+        /// To the right with the tops level, as a submenu, or below when there is no room there.
+        case trailing
 
         var opposite: Edge { self == .above ? .below : .above }
     }
@@ -689,6 +691,14 @@ enum FloatingPlacement {
         size: CGSize, anchor: CGRect, preferred: Edge, alignment: Alignment,
         gap: CGFloat = FloatingCard.gap, bounds: CGRect
     ) -> Result {
+        if preferred == .trailing {
+            let x = anchor.maxX + gap
+            guard x + size.width <= bounds.maxX else {
+                return place(size: size, anchor: anchor, preferred: .below, alignment: alignment, gap: gap, bounds: bounds)
+            }
+            let y = max(min(anchor.maxY, bounds.maxY) - size.height, bounds.minY)
+            return Result(frame: CGRect(origin: CGPoint(x: x, y: y), size: size), edge: .trailing)
+        }
         let roomAbove = bounds.maxY - anchor.maxY - gap
         let roomBelow = anchor.minY - gap - bounds.minY
         func room(_ edge: Edge) -> CGFloat { edge == .above ? roomAbove : roomBelow }
@@ -718,6 +728,10 @@ enum FloatingPlacement {
     /// The unit point of a card of `size` at `frame` nearest `anchor`, which the
     /// enter animation grows from.
     static func growthAnchor(frame: CGRect, anchor: CGRect, edge: Edge) -> UnitPoint {
+        if edge == .trailing {
+            let y = min(max(anchor.midY, frame.minY), frame.maxY)
+            return UnitPoint(x: 0, y: frame.height > 0 ? (frame.maxY - y) / frame.height : 0.5)
+        }
         let x = frame.width > 0 ? (min(max(anchor.midX, frame.minX), frame.maxX) - frame.minX) / frame.width : 0.5
         // SwiftUI's unit points are y-down: a card above its anchor grows from its bottom.
         return UnitPoint(x: x, y: edge == .above ? 1 : 0)
@@ -730,6 +744,8 @@ enum FloatingPlacement {
 struct FloatingCardOptions: Equatable {
     var edge: FloatingPlacement.Edge = .above
     var alignment: FloatingPlacement.Alignment = .leading
+    /// The width of other controls right after this one, which the card opens past.
+    var clearance: CGFloat = 0
     /// Opened by the pointer resting on its control: it leaves the keyboard where it is and
     /// closes once the pointer has left both. A click on the control pins it open.
     var hover = false
@@ -750,13 +766,14 @@ extension View {
         isPresented: Binding<Bool>,
         edge: FloatingPlacement.Edge = .above,
         alignment: FloatingPlacement.Alignment = .leading,
+        clearance: CGFloat = 0,
         hover: Bool = false,
         onPin: (() -> Void)? = nil,
         @ViewBuilder card: @escaping () -> Card
     ) -> some View {
         modifier(FloatingCardModifier(
             isPresented: isPresented,
-            options: FloatingCardOptions(edge: edge, alignment: alignment, hover: hover),
+            options: FloatingCardOptions(edge: edge, alignment: alignment, clearance: clearance, hover: hover),
             onPin: onPin,
             card: card))
     }
@@ -1183,10 +1200,17 @@ final class FloatingCardController: ObservableObject {
         return CGSize(width: max(0, raw.width - margin), height: max(0, raw.height - margin))
     }
 
+    /// The control and what the card has to clear, on screen.
+    private func placementRect(_ anchor: NSView, in window: NSWindow) -> CGRect {
+        var rect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        rect.size.width += options.clearance
+        return rect
+    }
+
     private func reposition(deferModelUpdates: Bool = false) {
         guard let panel, let anchor, let window = anchor.window,
               cardSize.width > 0, cardSize.height > 0 else { return }
-        let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let anchorRect = placementRect(anchor, in: window)
         let screen = window.screen ?? NSScreen.main
         let bounds = (screen?.visibleFrame ?? window.frame)
             .insetBy(dx: FloatingCard.screenMargin, dy: FloatingCard.screenMargin)
@@ -1302,7 +1326,7 @@ final class FloatingCardController: ObservableObject {
     /// Closes a hover card the pointer left. Not private so tests can move the pointer.
     func pointerCheck(at point: NSPoint, now: Date) {
         guard isOpen, options.hover, let panel, let anchor, let window = anchor.window else { return }
-        let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let anchorRect = placementRect(anchor, in: window)
         let card = panel.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)
         // Grown by the gap between them, so there is no dead strip to cross.
         if [anchorRect, card].contains(where: {

@@ -7,7 +7,8 @@ import SwiftUI
 /// The bottom footer takes up to half the sidebar automatically (or `footerCustomHeight`
 /// when dragged by the user), never growing past its own content. Any middle tray (Running)
 /// floats directly on top of the bottom footer, leaving open space beneath the top list when
-/// both fit and sharing the remaining room when they overflow.
+/// both fit. When they overflow it takes as many whole rows as its share of the room holds, and
+/// the list gets the rest (`RunningTray`).
 struct SidebarFooterLayout: Layout {
     var footerMaxFraction: CGFloat = 0.5
     var footerCustomHeight: CGFloat? = nil
@@ -61,13 +62,13 @@ struct SidebarFooterLayout: Layout {
     static func resolveHeights(
         totalHeight: CGFloat,
         listIdeal: CGFloat,
-        middleIdeal: CGFloat,
+        runningRows: Int?,
         footerIdeal: CGFloat,
         footerMaxFraction: CGFloat = 0.5,
         footerCustomHeight: CGFloat? = nil
     ) -> Heights {
         guard totalHeight > 0 else { return Heights(list: 0, middle: 0, footer: 0) }
-        let hasMiddle = middleIdeal > 0
+        let hasMiddle = runningRows != nil
         let footerHeight: CGFloat
         if let custom = footerCustomHeight, footerIdeal > minimumResizableFooterHeight {
             let maxFooter = maxResizableFooterHeight(
@@ -85,9 +86,10 @@ struct SidebarFooterLayout: Layout {
         }
         let clampedFooter = min(max(0, footerHeight), totalHeight)
         let remaining = totalHeight - clampedFooter
-        guard hasMiddle else {
+        guard let runningRows else {
             return Heights(list: remaining, middle: 0, footer: clampedFooter)
         }
+        let middleIdeal = RunningTray.idealHeight(runningRows)
         let middleHalf = remaining / 2
         let middleFloor = min(middleIdeal, compactMiddleBarMaxHeight, remaining)
         let middleHeight: CGFloat
@@ -96,7 +98,7 @@ struct SidebarFooterLayout: Layout {
         } else {
             middleHeight = middleIdeal
         }
-        let clampedMiddle = min(max(0, middleHeight), remaining)
+        let clampedMiddle = min(max(0, RunningTray.idealHeight(runningRows, in: middleHeight)), remaining)
         return Heights(list: remaining - clampedMiddle, middle: clampedMiddle, footer: clampedFooter)
     }
 
@@ -113,13 +115,13 @@ struct SidebarFooterLayout: Layout {
         let list = subviews[0]
         let middle = subviews.count == 3 ? subviews[1] : nil
         let footer = subviews[subviews.count - 1]
-        let middleIdeal = middle?.sizeThatFits(unbounded).height ?? 0
+        let runningRows = middle.map { $0[RunningTray.RowCount.self] }
         let footerIdeal = footer.sizeThatFits(unbounded).height
-        let listIdeal = middleIdeal > 0 ? list.sizeThatFits(unbounded).height : 0
+        let listIdeal = middle != nil ? list.sizeThatFits(unbounded).height : 0
         let heights = Self.resolveHeights(
             totalHeight: bounds.height,
             listIdeal: listIdeal,
-            middleIdeal: middleIdeal,
+            runningRows: runningRows,
             footerIdeal: footerIdeal,
             footerMaxFraction: footerMaxFraction,
             footerCustomHeight: footerCustomHeight
@@ -292,57 +294,6 @@ struct SidebarSectionEdge<Icon: View, Controls: View>: View {
         }
         .frame(height: collapsed ? 28 : 22)
         .onHover { hovering = $0 }
-    }
-}
-
-/// The Running section of To Do and Status, anchored to the bottom right above Done or Read.
-struct RunningFooter<Content: View>: View {
-    let count: Int
-    /// The selected row's key when it lives inside Running, else `nil`.
-    let selectedRowKey: String?
-    /// The selected row this last unfolded for. The open session leaves Running for each
-    /// question it asks, and coming back must not undo the user folding the section. Kept by
-    /// the sidebar, since this view goes away with the last running session.
-    @Binding var revealedRowKey: String?
-    let workspace: Workspace
-    /// False when the section below draws its own top edge.
-    let showsOverflowLine: Bool
-    @ViewBuilder var content: () -> Content
-    @AppStorage("PCodeSidebarRunningCollapsed") private var collapsed = false
-
-    private func unfoldForSelection() {
-        guard let selectedRowKey, selectedRowKey != revealedRowKey else { return }
-        revealedRowKey = selectedRowKey
-        collapsed = false
-    }
-
-    private func revealSelected(in proxy: ScrollViewProxy) {
-        guard selectedRowKey != nil else { return }
-        DispatchQueue.main.async {
-            proxy.scrollTo(SidebarScrollTarget.selectedRowID)
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            SidebarSectionEdge(kind: .running, count: count, collapsed: $collapsed) {
-                RunningDot()
-            } controls: {
-                RunningControls(workspace: workspace)
-            }
-            if !collapsed {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) { content() }
-                        .sidebarOverflowLine(enabled: showsOverflowLine)
-                        .onAppear { revealSelected(in: proxy) }
-                        .onChange(of: selectedRowKey) { _, key in
-                            if key != nil { revealSelected(in: proxy) }
-                        }
-                }
-            }
-        }
-        .onAppear { unfoldForSelection() }
-        .onChange(of: selectedRowKey) { _, _ in unfoldForSelection() }
     }
 }
 
