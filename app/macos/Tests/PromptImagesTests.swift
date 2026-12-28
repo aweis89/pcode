@@ -178,6 +178,22 @@ import Testing
         // Where no picture is shown, one alone still needs a name.
         #expect(PromptImages.displayText("\(one) can we?") == "can we?")
         #expect(PromptImages.displayText(one) == "Image")
+        #expect(PromptImages.displayText("\(one) can we?", namesAllImages: true) == "Image can we?")
+    }
+
+    @Test func aPathInAQuotedMessageIsNotAPictureSent() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let one = try png("one.png")
+        PromptImages.noteSent(one)
+        func drawn(_ typed: String) -> String {
+            let text = NSMutableAttributedString(
+                string: "From the reply\nSaved to \(one)", attributes: [.pcodeBlockquoteDepth: 1])
+            text.append(NSAttributedString(string: "\n\n" + typed))
+            PromptImages.label(text, of: typed, color: .red, picturesShown: true)
+            return text.string
+        }
+        #expect(drawn(one) == "From the reply\nSaved to \(one)")
+        #expect(drawn("\(one) can we?") == "From the reply\nSaved to \(one)\n\ncan we?")
     }
 
     @Test func aPictureSentAloneHasNoEmptyLineAboveIt() throws {
@@ -191,6 +207,8 @@ import Testing
         doc.setItems([TranscriptItem(id: "p", payload: .prompt(label: "", text: one, isSide: false))], pinToBottom: true)
         let row = try #require(doc.mountedRow(forItemID: "p") as? PromptRowView)
         #expect(row.textView.isHidden)
+        let spoken = TranscriptAccessibilityRowElement(documentView: doc, itemID: "p", isExpandable: false)
+        #expect(spoken.accessibilityValue() as? String == "1 image")
         #expect(row.imageGrid.frame.minY < 16)
         #expect(abs(doc.layoutEngine.entries[0].height - row.imageGrid.frame.maxY - row.imageGrid.frame.minY) < 2)
         withExtendedLifetime(scroll) {}

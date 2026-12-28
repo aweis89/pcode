@@ -138,7 +138,8 @@ struct PendingPromptText: View {
     }
 
     private func prose(_ text: String) -> some View {
-        Text(PromptImages.displayText(text))
+        // No picture shows here, so say that one is waiting too.
+        Text(PromptImages.displayText(text, namesAllImages: true))
             .font(font)
             .foregroundStyle(foreground.opacity(0.92))
             .lineLimit(3)

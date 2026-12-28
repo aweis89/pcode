@@ -66,7 +66,7 @@ enum PromptImages {
     }
 
     /// What to leave out of `text` when its pictures all stand together before or after the
-    /// words, with the space between. Nil when one is part of a sentence.
+    /// words, with the space between. Nil when one has words on both sides, or punctuation.
     private static func apart(_ references: [Reference], in text: NSString) -> NSRange? {
         guard let first = references.first, let last = references.last else { return nil }
         let space = CharacterSet.whitespacesAndNewlines
@@ -80,11 +80,11 @@ enum PromptImages {
             // "(picture), and" would leave its comma behind.
             guard after.first?.isWhitespace != false else { return nil }
             let gap = after.prefix(while: \.isWhitespace).utf16.count
-            return NSRange(location: 0, length: NSMaxRange(last.range) + gap)
+            return NSRange(location: first.range.location, length: NSMaxRange(last.range) + gap - first.range.location)
         }
         guard after.trimmingCharacters(in: space).isEmpty, before.last?.isWhitespace == true else { return nil }
         let gap = before.reversed().prefix(while: \.isWhitespace).reduce(0) { $0 + String($1).utf16.count }
-        return NSRange(location: first.range.location - gap, length: text.length - first.range.location + gap)
+        return NSRange(location: first.range.location - gap, length: NSMaxRange(last.range) - first.range.location + gap)
     }
 
     private static func trimmed(_ range: NSRange, in text: NSString) -> NSRange {
@@ -134,11 +134,14 @@ enum PromptImages {
     private static func wasSent(_ file: URL) -> Bool { sentPaths.contains(file.path) }
 
     /// `text` with each picture's path and each line reference as its label, where only words can
-    /// be shown. Pictures beside the words are left out, unless there are no words.
-    static func displayText(_ text: String) -> String {
+    /// be shown. Pictures beside the words are left out, unless there are no words or
+    /// `namesAllImages`.
+    static func displayText(_ text: String, namesAllImages: Bool = false) -> String {
         let images = references(in: text, sent: true)
         let whole = text as NSString
-        let apart = apart(images, in: whole).flatMap { $0.length < whole.length ? $0 : nil }
+        let apart = namesAllImages ? nil : apart(images, in: whole).flatMap {
+            whole.replacingCharacters(in: $0, with: "").allSatisfy(\.isWhitespace) ? nil : $0
+        }
         let found = (apart.map { [($0, "")] } ?? images.map { ($0.range, $0.label) })
             + LineReference.mentions(in: text).map { ($0.range, $0.reference.label) }
         guard !found.isEmpty else { return text }
@@ -158,19 +161,31 @@ enum PromptImages {
     static func label(_ text: NSMutableAttributedString, of prompt: String, color: NSColor, picturesShown: Bool) {
         let numbers = Dictionary(references(in: prompt, sent: true).map { ($0.file, $0.label) }) { first, _ in first }
         guard !numbers.isEmpty else { return }
-        let found = references(in: text.string, sent: true).filter { numbers[$0.file] != nil }
-        if picturesShown, let apart = apart(found, in: text.string as NSString) {
-            text.deleteCharacters(in: apart)
-            return
+        // What was typed, apart from the messages it quotes: a path in those is not a picture sent.
+        var typed: [NSRange] = []
+        text.enumerateAttribute(.pcodeBlockquoteDepth, in: NSRange(location: 0, length: text.length)) { depth, range, _ in
+            if depth == nil { typed.append(range) }
         }
-        for reference in found.reversed() {
-            guard let label = numbers[reference.file] else { continue }
-            var attributes = text.attributes(at: reference.range.location, effectiveRange: nil)
-            attributes[.link] = nil
-            attributes[.underlineStyle] = nil
-            attributes[.foregroundColor] = color
-            text.replaceCharacters(
-                in: reference.range, with: NSAttributedString(string: label, attributes: attributes))
+        for run in typed.reversed() {
+            let words = (text.string as NSString).substring(with: run)
+            let found = references(in: words, sent: true).filter { numbers[$0.file] != nil }
+            if picturesShown, let apart = apart(found, in: words as NSString) {
+                let isLast = NSMaxRange(run) == text.length
+                text.deleteCharacters(in: NSRange(location: run.location + apart.location, length: apart.length))
+                while isLast, text.string.last?.isWhitespace == true {
+                    text.deleteCharacters(in: (text.string as NSString).rangeOfComposedCharacterSequence(at: text.length - 1))
+                }
+                continue
+            }
+            for reference in found.reversed() {
+                guard let label = numbers[reference.file] else { continue }
+                let range = NSRange(location: run.location + reference.range.location, length: reference.range.length)
+                var attributes = text.attributes(at: range.location, effectiveRange: nil)
+                attributes[.link] = nil
+                attributes[.underlineStyle] = nil
+                attributes[.foregroundColor] = color
+                text.replaceCharacters(in: range, with: NSAttributedString(string: label, attributes: attributes))
+            }
         }
     }
 
