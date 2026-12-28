@@ -121,9 +121,16 @@ final class SystemURLHandler: NSObject {
             bringForward(workspace)
             let profile = Conductor.profileID(forWorkspace: info.workspace)
                 ?? Conductor.profileID(forWorkspace: info.normalizedProjectPath) ?? Profile.defaultID
-            guard Conductor.loadSessionID(forProfile: profile) == sessionID
-                    || workspace.conductorPane?.sessionID == sessionID else {
+            if workspace.conductorPane?.sessionID == sessionID { return workspace.showConductor() }
+            ProfileStore.shared.reload()
+            guard Conductor.loadSessionID(forProfile: profile) == sessionID,
+                  ProfileStore.shared.profile(id: profile) != nil else {
                 workspace.selectedPane?.composer.showToast("That Conductor conversation is no longer active.")
+                return
+            }
+            // Switching profiles tears down the previous host. Never interrupt a turn for a link.
+            guard !workspace.isConductorRunning else {
+                workspace.selectedPane?.composer.showToast("Conductor is busy. Try this link when it finishes.")
                 return
             }
             workspace.setConductorProfile(profile, recordHistory: true)
