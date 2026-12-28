@@ -70,7 +70,7 @@ struct ComparisonPlan: Equatable {
     /// Between a header and its picture.
     private static let captionGap: CGFloat = 6
     /// Two headers side by side take at least this much, however narrow the pictures are.
-    private static let leastCaptionWidth: CGFloat = 480
+    private static let leastCaptionWidth: CGFloat = 600
 
     init(_ spec: ComparisonSpec, sizes: [CGSize?], width: CGFloat, layout: ComparisonLayout) {
         let gap = ComparisonView.gap
