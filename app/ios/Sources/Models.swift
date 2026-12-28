@@ -59,6 +59,33 @@ struct Row: Decodable, Identifiable, Equatable {
     var seconds: Double?
     /// Steps of a prompt's turn that the Mac left out.
     var omitted: Int?
+    /// The files a finished answer shows. Nil when it shows none, and from a pcode that
+    /// can't send them: only ask for what is listed here.
+    var media: [MediaFile]?
+}
+
+/// A file on the Mac, before the phone has it (`mobile_files.py`).
+struct MediaFile: Decodable, Equatable, Identifiable {
+    /// As the answer writes it.
+    let path: String
+    var bytes: Int?
+    /// Changes with the file.
+    var stamp: String?
+    /// Of a picture, in pixels, when its header says.
+    var width: Int?
+    var height: Int?
+    /// Of a web page.
+    var title: String?
+    /// Why the phone can't have it, and whether that won't change.
+    var missing: String?
+    var refused: Bool?
+
+    var id: String { "\(stamp ?? "")|\(path)" }
+    var kind: MediaKind { MediaKind(URL(fileURLWithPath: path)) }
+    var name: String {
+        let name = (path as NSString).lastPathComponent
+        return name.removingPercentEncoding ?? name
+    }
 }
 
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
@@ -77,7 +104,10 @@ enum ServerMessage: Decodable, Equatable {
     /// The answer to a request; `error` is empty when the session took it. Starting one
     /// also gives its id.
     /// For the end of an upload, `file` is how a message's text names it.
-    case done(tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil)
+    /// For a piece of a file, `piece`; for one that changed since, `media` is what it is now.
+    case done(
+        tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil,
+        piece: Piece? = nil, media: MediaFile? = nil)
     case changes(session: String, Changes)
     case unknown
 
@@ -87,9 +117,15 @@ enum ServerMessage: Decodable, Equatable {
         let cut: Bool
     }
 
+    /// Part of a file that is `total` bytes long.
+    struct Piece: Equatable {
+        let data: Data
+        let total: Int
+    }
+
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
-        case models, efforts, choice, effort, file, patch, cut
+        case models, efforts, choice, effort, file, patch, cut, data, bytes, media
         case uploadLimit = "upload_limit"
     }
 
@@ -136,7 +172,11 @@ enum ServerMessage: Decodable, Equatable {
                 file: try values.decodeIfPresent(String.self, forKey: .file),
                 diff: try values.decodeIfPresent(String.self, forKey: .patch).map {
                     Diff(patch: $0, cut: try values.decodeIfPresent(Bool.self, forKey: .cut) ?? false)
-                })
+                },
+                piece: try values.decodeIfPresent(Data.self, forKey: .data).map {
+                    Piece(data: $0, total: try values.decode(Int.self, forKey: .bytes))
+                },
+                media: try values.decodeIfPresent(MediaFile.self, forKey: .media))
         case "changes":
             self = .changes(
                 session: try values.decode(String.self, forKey: .session), try Changes(from: decoder))

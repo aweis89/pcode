@@ -26,6 +26,7 @@
 /* Begin PBXFileReference section */
 		AC10500000000000000000C3 /* chart_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = chart_cases.json; path = ../../tests/data/chart_cases.json; sourceTree = "<group>"; };
 		AC10500000000000000000E3 /* drawing_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = drawing_cases.json; path = ../../tests/data/drawing_cases.json; sourceTree = "<group>"; };
+		AC10500000000000000001E3 /* media_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = media_cases.json; path = ../../tests/data/media_cases.json; sourceTree = "<group>"; };
 		AC1050000000000000000003 /* PcodeMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PcodeMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC1050000000000000000004 /* PcodeMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PcodeMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC1050000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -36,6 +37,7 @@
 /* Begin PBXBuildFile section */
 		AC10500000000000000000C2 /* chart_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC10500000000000000000C3 /* chart_cases.json */; };
 		AC10500000000000000000E2 /* drawing_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC10500000000000000000E3 /* drawing_cases.json */; };
+		AC10500000000000000001E2 /* media_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC10500000000000000001E3 /* media_cases.json */; };
 		AC1050000000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC1050000000000000000006 /* Assets.xcassets */; };
 		AC10500000000000000000F1 /* MermaidLayout in Frameworks */ = {isa = PBXBuildFile; productRef = AC10500000000000000000F2 /* MermaidLayout */; };
 /* End PBXBuildFile section */
@@ -72,6 +74,7 @@
 				AC1050000000000000000005 /* Info.plist */,
 				AC10500000000000000000C3 /* chart_cases.json */,
 				AC10500000000000000000E3 /* drawing_cases.json */,
+				AC10500000000000000001E3 /* media_cases.json */,
 				AC105000000000000000000A /* Products */,
 			);
 			sourceTree = "<group>";
@@ -202,6 +205,7 @@
 			files = (
 				AC10500000000000000000C2 /* chart_cases.json in Resources */,
 				AC10500000000000000000E2 /* drawing_cases.json in Resources */,
+				AC10500000000000000001E2 /* media_cases.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

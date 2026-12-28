@@ -307,28 +307,7 @@ enum MarkdownImage {
         return files.indices.map { answers[$0] }
     }
 
-    /// How a file is shown, by its extension; reading it can still find it is no such thing.
-    enum Kind {
-        case image, vector, video, audio, pdf
-        /// An HTML file, which `WebPage` draws and runs.
-        case page
-        /// Nothing we draw: named on a card, and opened with Quick Look.
-        case other
-
-        init(_ file: URL) {
-            switch file.pathExtension.lowercased() {
-            case "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tiff", "tif", "bmp": self = .image
-            case "svg": self = .vector
-            case "mp4", "m4v", "mov": self = .video
-            case "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf": self = .audio
-            case "pdf": self = .pdf
-            case "html", "htm": self = .page
-            default: self = .other
-            }
-        }
-
-        var plays: Bool { self == .video || self == .audio }
-    }
+    typealias Kind = MediaKind
 
     private static func extent(_ file: URL) -> Preview.Extent {
         switch Kind(file) {
@@ -435,27 +414,6 @@ enum MarkdownImage {
               let type = CGImageSourceGetType(source) as String?,
               ["com.compuserve.gif", "public.png", "org.webmproject.webp"].contains(type) else { return nil }
         return data
-    }
-
-    /// How light the drawn part of a see-through image is (0 to 1), or nil for one that covers
-    /// its whole frame. Black lines on nothing disappear in a dark transcript.
-    static func inkLightness(_ image: CGImage) -> CGFloat? {
-        guard ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) else { return nil }
-        let side = 48
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        guard let context = CGContext(
-            data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
-        var ink = 0.0, light = 0.0
-        for index in stride(from: 0, to: pixels.count, by: 4) {
-            ink += Double(pixels[index + 3])
-            light += 0.2126 * Double(pixels[index]) + 0.7152 * Double(pixels[index + 1])
-                + 0.0722 * Double(pixels[index + 2])
-        }
-        guard ink > 0, ink < Double(side * side * 255) * 0.9 else { return nil }
-        return light / ink
     }
 
     private static func pixelSize(_ source: CGImageSource) -> CGSize? {

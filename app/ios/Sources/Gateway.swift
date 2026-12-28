@@ -27,6 +27,10 @@ final class Gateway {
         var file: String?
         var patch: String?
         var cut = false
+        var piece: ServerMessage.Piece?
+        var media: MediaFile?
+        /// The connection went before the answer came.
+        var wasDropped = false
     }
 
     /// `VERSION` in `src/pcode/mobile.py`.
@@ -43,6 +47,8 @@ final class Gateway {
     private static let pieceBytes = 192 * 1024
 
     let machines: Machines
+    /// The files the open session's answers show.
+    let media: MediaStore
     private(set) var status = Status.disconnected
     /// Whether this connection has sent its session list, and the open conversation.
     private(set) var isListCurrent = false
@@ -81,14 +87,19 @@ final class Gateway {
     /// Requests the Mac has not answered yet, by tag.
     private var waiting: [String: CheckedContinuation<Reply, Never>] = [:]
 
-    init(machines: Machines = Machines()) {
+    init(machines: Machines = Machines(), media: MediaStore = MediaStore()) {
         self.machines = machines
+        self.media = media
+        media.fetch = { [weak self] file, offset in
+            await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
+        }
     }
 
     /// Connect, and keep reconnecting until `disconnect`.
     func connect(to server: Server) {
         disconnect()
         self.server = server
+        media.machine = server.id.uuidString
         connection = Task { [weak self] in
             var wait = 2.0
             while !Task.isCancelled {
@@ -185,10 +196,14 @@ final class Gateway {
         models = []
         uploadLimit = nil
         transcript = nil
+        media.leave()
     }
 
     func open(_ session: String) {
-        if transcript?.session != session { transcript = Transcript(session: session) }
+        if transcript?.session != session {
+            media.leave()
+            transcript = Transcript(session: session)
+        }
         isTranscriptCurrent = false
         markRead(session)
         send(["type": "open", "session": session])
@@ -224,6 +239,7 @@ final class Gateway {
         // A session opened since must not be closed by the screen going away.
         guard transcript?.session == session else { return }
         transcript = nil
+        media.leave()
         send(["type": "close"])
     }
 
@@ -345,6 +361,22 @@ final class Gateway {
         await request(["type": "diff", "session": session, "file": file])
     }
 
+    /// The next piece of a file an answer shows. While there is no connection it waits for
+    /// one: the Mac only answers for the session it was told is open.
+    private func piece(of file: MediaFile, from offset: Int) async -> MediaStore.Piece {
+        while !Task.isCancelled, let session = transcript?.session {
+            if status == .connected, isTranscriptCurrent {
+                let reply = await request([
+                    "type": "file", "session": session, "path": file.path, "offset": offset, "stamp": file.stamp ?? "",
+                ])
+                if let piece = reply.piece { return .data(piece.data, total: piece.total) }
+                if !reply.wasDropped { return .refused(reply.error ?? "Your Mac did not send this file.", now: reply.media) }
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return .refused(MediaStore.stopped)
+    }
+
     /// Give the Mac `files`: `text` with their names there, or why it doesn't have them.
     private func upload(_ files: [Attachment], with text: String) async -> (String?, problem: String?) {
         guard !files.isEmpty else { return (text, nil) }
@@ -397,8 +429,8 @@ final class Gateway {
         ])
     }
 
-    private func request(_ message: [String: String]) async -> Reply {
-        guard status == .connected else { return Reply(error: "Not connected to your Mac.") }
+    private func request(_ message: [String: Any]) async -> Reply {
+        guard status == .connected else { return Reply(error: "Not connected to your Mac.", wasDropped: true) }
         let tag = UUID().uuidString
         return await withCheckedContinuation { continuation in
             waiting[tag] = continuation
@@ -413,7 +445,7 @@ final class Gateway {
         waiting = [:]
         for continuation in dropped {
             continuation.resume(returning: Reply(
-                error: "The connection dropped. Check whether it arrived before trying again."))
+                error: "The connection dropped. Check whether it arrived before trying again.", wasDropped: true))
         }
     }
 
@@ -526,11 +558,11 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
-                patch: diff?.patch, cut: diff?.cut ?? false))
+                patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true
@@ -543,9 +575,9 @@ final class Gateway {
         return true
     }
 
-    private func send(_ message: [String: String]) {
+    private func send(_ message: [String: Any]) {
         guard status == .connected, let socket,
-              let data = try? JSONEncoder().encode(message) else { return }
+              let data = try? JSONSerialization.data(withJSONObject: message) else { return }
         // A failed send also ends `receive`, which reports it and reconnects.
         socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
     }

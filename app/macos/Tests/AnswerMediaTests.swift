@@ -69,7 +69,7 @@ import Testing
         #expect(MarkdownImage.naturalSize(drawing) == CGSize(width: 300, height: 120))
         let still = try #require(MarkdownImage.thumbnail(drawing))
         // Black lines on nothing need paper in a dark transcript and none in a light one.
-        let ink = MarkdownImage.inkLightness(still)
+        let ink = still.inkLightness
         #expect(MarkdownImageButton.backing(inkLightness: ink, isDark: true) == .white)
         #expect(MarkdownImageButton.backing(inkLightness: ink, isDark: false) == nil)
 
