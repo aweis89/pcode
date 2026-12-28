@@ -42,7 +42,7 @@ Read this before editing: the old look is gone once you build over it.
   current look as the same baseline each time.
 - **A new screen is one picture, a click flow one video.**
 - **Open the final files with `read_file` before you send them.** If one has a
-  blank area, mirrored text or an empty web view, check the running app another
+  blank or black area, or an empty web view, check the running app another
   way (`views`, `layers`, a second `snap`) to learn whether the app or the capture
   is wrong. Never send it unexplained.
 
@@ -117,7 +117,8 @@ launch. `--json` prints the raw reply.
   instead, which keeps focus with the user. Use `activate` when a test needs
   the real first-click path.
 - **Snapshots are composited inside the app.** Window-server effects are
-  missing: blur, vibrancy, backdrop layers and the window's own shadow. For
+  missing: blur, vibrancy, backdrop layers and the window's own shadow. A selected
+  sidebar row comes out solid black for (probably) the same reason. For
   those, the user has to look, or grant Screen Recording to the app you run in
   and use `screencapture -l <window number from dump>`.
 - **`record` samples; it can miss frames.** It captures when a terminal
@@ -162,8 +163,8 @@ launch. `--json` prints the raw reply.
   Rebuild with `--out` to the same path instead of a new one per attempt, and
   delete your test apps once, together, at the end.
 - **Native sheets are their own windows.** `/help`, `/status`, pickers and the
-  model chooser are AppKit sheets: `dump` lists them as window 0 and
-  `snap -w 0` takes them; a plain `snap` shows only the main window.
+  model chooser are AppKit sheets: find its number in `dump` (0 or
+  1) and pass it to `snap -w`; a plain `snap` shows only the main window.
 - **Synthetic ⌘V doesn't paste** (not even text): test image paste with
   `/paste-image`, which takes the same save-and-insert path.
 - **`make app-test` builds what it needs.** It builds the app and the
