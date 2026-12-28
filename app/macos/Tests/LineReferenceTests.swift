@@ -21,6 +21,7 @@ import Testing
     private func session(_ text: String = "") -> ComposerSession {
         let session = ComposerSession(
             directory: folder.path, resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+        _ = session.editor  // Made on first use, as when the pane shows it.
         if !text.isEmpty { session.replaceText(with: text) }
         return session
     }
@@ -70,13 +71,50 @@ import Testing
         #expect(snippet.rows.map(\.isReferenced) == [false, true, true, false])
     }
 
+    @Test func aRemovedLineIsMeantOnlyBesideThePickedOnes() throws {
+        // Lines 1-9 replaced by as many new ones.
+        let lines = (1...9).map { DiffLine(id: "-\($0)", kind: .deleted, oldLineNumber: $0, text: "old \($0)") }
+            + (1...9).map { DiffLine(id: "+\($0)", kind: .added, newLineNumber: $0, text: "new \($0)") }
+        func hunk(_ lines: [DiffLine]) -> FileDiff {
+            FileDiff(path: "gone.py", hunks: [DiffHunk(
+                id: "h", header: "", oldStart: 1, oldCount: 9, newStart: 1, newCount: 9, lines: lines)])
+        }
+        func meant(_ diff: FileDiff) throws -> [String] {
+            try #require(LineSnippet(DiffSelection(path: "gone.py", startLine: 5, endLine: 6), in: diff))
+                .rows.filter(\.isReferenced).map(\.text)
+        }
+        #expect(try meant(hunk(lines)) == ["new 5", "new 6"])
+        #expect(try meant(hunk(Array(lines.prefix(9)))) == ["old 5", "old 6"])
+    }
+
+    @Test func linesOfADeletedFileStillShow() throws {
+        let session = session()
+        defer { session.stop() }
+        let removed = try #require(LineSnippet(around: [.init(number: 2, text: "x", kind: .deleted, isReferenced: true)]))
+        session.addLines(reference("gone.py", 2...2), snippet: removed)
+        #expect(session.draftLines.map(\.snippet) == [removed])
+    }
+
+    @Test func sendingTheSameWordsAgainLeavesTheEarlierMessage() throws {
+        let prompt = "why @a.py:L3 \(UUID().uuidString)"
+        func lines(_ text: String) -> ReferencedLines {
+            ReferencedLines(
+                reference: reference(3...3), snippet: LineSnippet(around: [.init(number: 3, text: text, isReferenced: true)]))
+        }
+        SentLines.note([lines("old")], with: prompt)
+        #expect(SentLines.shown(in: prompt, row: prompt + "1") == [lines("old")])
+        SentLines.note([lines("new")], with: prompt)
+        #expect(SentLines.shown(in: prompt, row: prompt + "2") == [lines("new")])
+        #expect(SentLines.shown(in: prompt, row: prompt + "1") == [lines("old")])
+    }
+
     @Test func addingLinesNamesThemAndShowsTheirCode() throws {
         let session = session("why")
         defer { session.stop() }
         session.addLines(reference(3...4), snippet: nil)
         #expect(session.editor.textView.string == "why @a.py:L3-L4 ")
         #expect(session.draftLines.map(\.reference) == [reference(3...4)])
-        #expect(session.draftLines[0].snippet?.rows.isEmpty == false)
+        #expect(session.draftLines.first?.snippet?.rows.isEmpty == false)
 
         // Picked in a diff, it shows what the diff did.
         let picked = try #require(LineSnippet(around: [.init(number: 3, text: "gone", kind: .deleted, isReferenced: true)]))

@@ -43,6 +43,7 @@ struct LineReference: Codable, Hashable {
         /// The words as written, with their quotes.
         let range: NSRange
         let reference: LineReference
+        var isQuoted: Bool { reference.path.contains(where: \.isWhitespace) }
     }
 
     private static let pattern = try! NSRegularExpression(
@@ -70,9 +71,10 @@ struct LineReference: Codable, Hashable {
     }
 
     /// `text`, a sent `prompt` as it is drawn, with its references as labels that open the file.
+    /// Only those with their code shown below: the label leaves out the folder.
     static func label(_ text: NSMutableAttributedString, of prompt: String, color: NSColor) {
         // The quotes in `prompt` no longer look like quotes in `text`.
-        let named = Set(mentions(in: prompt).map(\.reference))
+        let named = Set(SentLines.shown(in: prompt).map(\.reference))
         guard !named.isEmpty else { return }
         for mention in mentions(in: text.string).reversed() where named.contains(mention.reference) {
             let reference = mention.reference
@@ -136,25 +138,47 @@ struct LineSnippet: Codable, Equatable {
     }
 
     init?(_ referenced: ClosedRange<Int>, of text: String) {
-        var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        // Not `isNewline`: git and editors don't count a form feed as the end of a line.
+        var lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
         if lines.last?.isEmpty == true { lines.removeLast() }
         self.init(around: lines.enumerated().map { index, line in
             Row(number: index + 1, text: String(line), isReferenced: referenced.contains(index + 1))
         })
     }
 
-    /// The lines picked in a diff, the removed ones too.
+    /// The lines picked in a diff, with the removed ones they replaced.
     init?(_ selection: DiffSelection, in diff: FileDiff) {
+        let picked = selection.reference.lines
         let hunks = diff.hunks.map { hunk in
             hunk.lines.filter { $0.kind != .meta }.map { line in
                 Row(
                     number: line.referenceLineNumber, text: line.text,
                     kind: line.kind == .added ? .added : line.kind == .deleted ? .deleted : .plain,
-                    isReferenced: line.referenceLineNumber.map(selection.reference.lines.contains) ?? false)
+                    isReferenced: line.newLineNumber.map(picked.contains) ?? false)
             }
         }
-        // Lines from another hunk are not beside these.
-        self.init(around: hunks.filter { $0.contains(where: \.isReferenced) }.flatMap { $0 })
+        // A removed line has its old number, which may be anywhere in the new file: it is meant
+        // when it touches the lines that are, or when only removed lines have these numbers.
+        let onlyRemoved = !hunks.joined().contains(where: \.isReferenced)
+        func isMeant(_ row: Row, beside other: Row?) -> Bool {
+            row.kind == .deleted && row.number.map(picked.contains) == true
+                && (onlyRemoved || other?.isReferenced == true)
+        }
+        var source: [Row] = []
+        for var rows in hunks {
+            for index in rows.indices where isMeant(rows[index], beside: index > 0 ? rows[index - 1] : nil) {
+                rows[index].isReferenced = true
+            }
+            for index in rows.indices.reversed()
+            where isMeant(rows[index], beside: index + 1 < rows.count ? rows[index + 1] : nil) {
+                rows[index].isReferenced = true
+            }
+            // Lines from another hunk are not beside these.
+            guard rows.contains(where: \.isReferenced) else { continue }
+            if !source.isEmpty { source.append(Row(text: "lines not in the diff", kind: .gap, isReferenced: true)) }
+            source += rows
+        }
+        self.init(around: source)
     }
 
     /// Never waits on a disk that may be asleep or gone.
@@ -214,7 +238,18 @@ enum SentLines {
         UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: key)
     }
 
-    /// The lines `prompt` was sent with from this Mac, in order, each once.
+    /// What each row of a transcript first showed. The same words sent again go with the code
+    /// as it is by then, which must not change the earlier message.
+    private static var rows: [String: (prompt: String, lines: [ReferencedLines])] = [:]
+
+    static func shown(in prompt: String, row: String) -> [ReferencedLines] {
+        if let first = rows[row], first.prompt == prompt { return first.lines }
+        let lines = shown(in: prompt)
+        if !lines.isEmpty { rows[row] = (prompt, lines) }
+        return lines
+    }
+
+    /// The lines `prompt` was last sent with from this Mac, in order, each once.
     static func shown(in prompt: String) -> [ReferencedLines] {
         guard !entries.isEmpty else { return [] }
         let mentions = LineReference.mentions(in: prompt)

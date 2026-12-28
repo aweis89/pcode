@@ -35,10 +35,13 @@ extension ComposerSession {
         }
         textView.onPasteImage = { [weak self] board in self?.pasteImage(from: board) ?? false }
         textView.onImagesChange = { [weak self] images in self?.draftImages = images }
-        textView.referenceDirectory = { [weak self] in self?.referenceDirectory() }
+        textView.canShowLines = { [weak self] in self?.canShowLines($0) ?? false }
         textView.onLinesChange = { [weak self] references in
             guard let self else { return }
-            self.draftLines = references.map(self.readLines)
+            // Those already shown stay as they are: only a new one needs its file read.
+            self.draftLines = references.map { reference in
+                self.draftLines.first { $0.reference == reference } ?? self.readLines(reference)
+            }
         }
         textView.dictationTarget = self
         textView.onDictationKey = { [weak self] event, keyEquivalent in
@@ -257,7 +260,7 @@ extension ComposerSession {
 
     /// Name `reference` at the caret, ready for more words. `snippet` is what a diff showed of it.
     func addLines(_ reference: LineReference, snippet: LineSnippet?) {
-        guard let textView else { return }
+        let textView = editor.textView
         pickedSnippets[reference] = snippet
         let caret = textView.selectedRange()
         let text = textView.string as NSString
@@ -271,6 +274,11 @@ extension ComposerSession {
             draftLines[index] = readLines(reference)
         }
         focus()
+    }
+
+    /// Its file is there, or a diff showed its lines (the file may be deleted).
+    private func canShowLines(_ reference: LineReference) -> Bool {
+        pickedSnippets[reference] != nil || LineSnippet.isReadable(reference.file(in: referenceDirectory()))
     }
 
     func readLines(_ reference: LineReference) -> ReferencedLines {

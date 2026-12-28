@@ -340,7 +340,7 @@ final class ComposerTextView: NSTextView {
     /// The pictures the draft names, each drawn as one pill over its path. Always those of the
     /// text as it is: AppKit moves the caret and lays out text before `didChangeText`.
     var images: [PromptImages.Reference] { parse().images }
-    /// The lines the draft names in files that are there, drawn as pills too.
+    /// The lines the draft names that can be shown, drawn as pills too.
     var lines: [LineReference.Mention] { parse().lines }
 
     private struct Parsed {
@@ -355,20 +355,15 @@ final class ComposerTextView: NSTextView {
 
     private func parse() -> Parsed {
         if let parsed { return parsed }
-        let directory = referenceDirectory()
         let found = Parsed(
             images: PromptImages.references(in: string),
-            lines: directory.map { directory in
-                LineReference.mentions(in: string).filter {
-                    LineSnippet.isReadable($0.reference.file(in: directory))
-                }
-            } ?? [])
+            lines: LineReference.mentions(in: string).filter { canShowLines($0.reference) })
         parsed = found
         return found
     }
 
-    /// Where the paths of line references start from; without it, none is drawn as a pill.
-    var referenceDirectory: () -> String? = { nil }
+    /// Whether a reference has code to show, and so is drawn as a pill.
+    var canShowLines: (LineReference) -> Bool = { _ in false }
     /// As last reported and drawn.
     private var shown = Parsed(images: [], lines: [])
     private var edits: NSObjectProtocol?
@@ -458,7 +453,9 @@ final class ComposerTextView: NSTextView {
             setSelectedRange(NSRange(location: selectedRange().location - 1, length: 0))
         } else if first.isLetter || first.isNumber || first == "/",
                   images.contains(where: { NSMaxRange($0.range) == caret.location })
-                    || !first.isNumber && lines.contains(where: { NSMaxRange($0.range) == caret.location })
+                    || lines.contains(where: {
+                        NSMaxRange($0.range) == caret.location && (!first.isNumber || $0.isQuoted)
+                    })
         {
             super.insertText(" " + words, replacementRange: replacementRange)
         } else {

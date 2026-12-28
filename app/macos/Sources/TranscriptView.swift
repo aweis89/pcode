@@ -933,17 +933,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return ({ [weak self] in self?.rowPeek.cancel(); onInspectCommand(rawCallID, call.command) }, "Show in Activity")
     }
 
-    func diffInspectAction(payload: DiffPayload) -> (() -> Void)? {
-        onInspectDiff.map { handler in
-            { [weak self] in self?.rowPeek.cancel(); handler(payload.callID, payload.path) }
-        }
-    }
-
-    func diffOpenFileAction(payload: DiffPayload) -> (() -> Void)? {
-        guard !payload.path.isEmpty, let onInspectFile else { return nil }
-        return { [weak self] in self?.rowPeek.cancel(); onInspectFile(payload.path, nil, nil) }
-    }
-
     /// The row's hover-only controls as accessibility custom actions, so VoiceOver and
     /// keyboard users reach them without a pointer: inspect, open file, copy.
     func rowAccessibilityActions(at index: Int) -> [NSAccessibilityCustomAction] {
@@ -988,6 +977,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     WorkspacePreview.showChart(chart, theme: theme, from: self)
                 })
             }
+        case .prompt:
+            actions += (mountedViews[item.id] as? PromptRowView)?.lineCards.namedActions.map(action) ?? []
         case .codeBlock where item.figure != nil:
             actions += (mountedViews[item.id] as? FigureRowView)?.comparison?.namedActions.map(action) ?? []
         case .tool(let call, _):
@@ -5257,7 +5248,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 bandColumn: bandColumn,
                 promptText: item.promptSource == "event_group" ? "" : text,
                 images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
-                lines: item.promptSource.isEmpty ? SentLines.shown(in: text) : [],
+                lines: item.promptSource.isEmpty ? SentLines.shown(in: text, row: item.id) : [],
                 rowID: item.id,
                 showsImages: !attributedCache.isMeasuringOffscreen,
                 onOpenLines: openLines,

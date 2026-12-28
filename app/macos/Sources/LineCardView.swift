@@ -20,7 +20,12 @@ final class LineCardView: NSView, TranscriptControl {
     private var highlighting: Task<Void, Never>?
     private var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
     /// Shows the lines in their file.
-    var open: (() -> Void)? { didSet { window?.invalidateCursorRects(for: self) } }
+    var open: (() -> Void)? {
+        didSet {
+            if open == nil { isHovered = false }
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     /// Kept clear at the end of the header, for a button over it.
     var trailingInset: CGFloat = 0
 
@@ -269,6 +274,13 @@ final class LineCardStack: NSView {
     private(set) var cards: [LineCardView] = []
 
     override var isFlipped: Bool { true }
+
+    /// The clicks, for VoiceOver.
+    var namedActions: [(String, () -> Void)] {
+        cards.compactMap { card in
+            card.open.map { ("Show \(card.accessibilityLabel() ?? "lines")", $0) }
+        }
+    }
 
     static func size(_ lines: [ReferencedLines], width: CGFloat) -> CGSize {
         let sizes = lines.map { LineCardView.size($0, width: width) }
