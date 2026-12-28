@@ -5257,8 +5257,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 bandColumn: bandColumn,
                 promptText: item.promptSource == "event_group" ? "" : text,
                 images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
+                lines: item.promptSource.isEmpty ? SentLines.shown(in: text) : [],
                 rowID: item.id,
                 showsImages: !attributedCache.isMeasuringOffscreen,
+                onOpenLines: openLines,
                 onAskAbout: onAskAbout,
                 turnActions: actions,
                 siblingActions: siblings,
@@ -6564,6 +6566,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     baseWeight: baseWeight,
                     inlineCodeFill: codePillFill))
                 PromptImages.label(out, of: trimmedText, color: theme.accent)
+                LineReference.label(out, of: trimmedText, color: theme.accent)
             }
         }
         attributedCache.store(out, for: id)

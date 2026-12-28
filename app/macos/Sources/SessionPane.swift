@@ -708,6 +708,9 @@ final class SessionPane: ObservableObject, Identifiable {
         }
         self.changesStore = inspectorBundle.1
         self.filesStore = inspectorBundle.2
+        composer.referenceDirectory = { [weak filesStore, directory] in
+            MainActor.assumeIsolated { filesStore?.sessionDirectory ?? directory }
+        }
         self.agentsStore = inspectorBundle.3
         self.commandsStore = inspectorBundle.4
         self.treeStore = inspectorBundle.5

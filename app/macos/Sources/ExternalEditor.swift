@@ -626,15 +626,6 @@ enum ComposerInsertion {
     static let bracketedPasteStart = "\u{1b}[200~"
     static let bracketedPasteEnd = "\u{1b}[201~"
 
-    /// Formats a prompt reference (such as `@src/auth.swift:L42-L58`) for inline insertion
-    /// into the composer, optionally adding a leading space and always adding a trailing space
-    /// so the user can keep typing immediately.
-    static func formattedInsertion(reference: String, leadingSpace: Bool = true) -> String {
-        let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        return leadingSpace ? " \(trimmed) " : "\(trimmed) "
-    }
-
     /// Encodes `text` as UTF-8 wrapped in XTerm bracketed-paste sequences (`ESC[200~ ... ESC[201~`)
     /// so raw PTY writes into `prompt_toolkit` insert text safely (including newlines) without
     /// firing Enter/submit. Strips any embedded bracketed-paste control sequences to prevent breakout.

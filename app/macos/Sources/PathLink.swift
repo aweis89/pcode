@@ -19,11 +19,15 @@ enum PathLink {
     /// A rendering-time marker for `text` when it looks like a file path, else `nil`.
     static func markerURL(forPathText text: String) -> URL? {
         guard let candidate = candidate(in: text) else { return nil }
+        return markerURL(path: candidate.path, startLine: candidate.startLine, endLine: candidate.endLine)
+    }
+
+    static func markerURL(path: String, startLine: Int?, endLine: Int?) -> URL? {
         var components = URLComponents()
         components.scheme = scheme
-        components.path = candidate.path
-        if let start = candidate.startLine {
-            components.fragment = candidate.endLine.map { "L\(start)-L\($0)" } ?? "L\(start)"
+        components.path = path
+        if let startLine {
+            components.fragment = endLine.map { "L\(startLine)-L\($0)" } ?? "L\(startLine)"
         }
         return components.url
     }

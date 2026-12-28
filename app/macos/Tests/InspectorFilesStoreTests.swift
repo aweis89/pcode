@@ -220,7 +220,7 @@ struct InspectorFilesStoreTests {
         #expect(store.activeBuffer?.displayPath == "hello.swift")
         #expect(store.activeBuffer?.isDirty == false)
         #expect(store.activeBuffer?.highlightedLineRange == 2...2)
-        #expect(store.activeBuffer?.composerReference() == "@hello.swift:L2 ")
+        #expect(store.activeBuffer?.lineReference?.text == "@hello.swift:L2")
 
         store.updateText("let a = 1\nlet b = 42\n", for: fileURL.standardizedFileURL.path)
         #expect(store.activeBuffer?.isDirty == true)

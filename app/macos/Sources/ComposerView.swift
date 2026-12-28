@@ -404,8 +404,12 @@ struct NativeSessionPaneContent: View {
                             session.focus()
                         }
                     }
-                    if workerID == nil, !hideComposer, !session.draftImages.isEmpty {
-                        ComposerImageStrip(session: session)
+                    if workerID == nil, !hideComposer, !session.draftImages.isEmpty || !session.draftLines.isEmpty {
+                        ComposerAttachmentStrip(session: session, theme: theme) { reference in
+                            pane.openFileInInspector(
+                                path: reference.file(in: session.referenceDirectory()).path,
+                                line: reference.lines.lowerBound, endLine: reference.lines.upperBound)
+                        }
                     }
                     let ownsModel = !hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
                     let parts = ComposerPlacement(

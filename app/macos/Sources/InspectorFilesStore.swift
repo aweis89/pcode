@@ -172,16 +172,9 @@ struct OpenFileBuffer: Identifiable, Equatable {
         selectedLineRange?.lowerBound ?? highlightedLineRange?.lowerBound ?? pendingJumpLine
     }
 
-    /// Formats an `@path:Lstart-Lend` reference for `⌘L` composer injection.
-    func composerReference() -> String {
-        let range = selectedLineRange ?? highlightedLineRange
-        if let range {
-            if range.lowerBound == range.upperBound {
-                return "@\(displayPath):L\(range.lowerBound) "
-            }
-            return "@\(displayPath):L\(range.lowerBound)-L\(range.upperBound) "
-        }
-        return "@\(displayPath) "
+    /// The lines `⌘L` names, or nil to name the whole file.
+    var lineReference: LineReference? {
+        (selectedLineRange ?? highlightedLineRange).map { LineReference(path: displayPath, lines: $0) }
     }
 }
 

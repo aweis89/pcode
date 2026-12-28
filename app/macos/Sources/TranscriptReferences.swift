@@ -80,3 +80,15 @@ extension TranscriptDocumentView {
         }
     }
 }
+
+extension TranscriptDocumentView {
+    /// Shows referenced lines in their file, where the transcript can show one.
+    var openLines: ((LineReference) -> Void)? {
+        onInspectFile.map { [weak self] inspect in
+            { reference in
+                guard let directory = self?.pathLinkBaseDirectories.first else { return }
+                inspect(reference.file(in: directory).path, reference.lines.lowerBound, reference.lines.upperBound)
+            }
+        }
+    }
+}

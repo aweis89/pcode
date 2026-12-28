@@ -35,6 +35,11 @@ extension ComposerSession {
         }
         textView.onPasteImage = { [weak self] board in self?.pasteImage(from: board) ?? false }
         textView.onImagesChange = { [weak self] images in self?.draftImages = images }
+        textView.referenceDirectory = { [weak self] in self?.referenceDirectory() }
+        textView.onLinesChange = { [weak self] references in
+            guard let self else { return }
+            self.draftLines = references.map(self.readLines)
+        }
         textView.dictationTarget = self
         textView.onDictationKey = { [weak self] event, keyEquivalent in
             guard let self, Thread.isMainThread else { return false }
@@ -233,6 +238,50 @@ extension ComposerSession {
     /// Take a picture out of the draft, as its × does.
     func removeDraftImage(_ file: URL) {
         textView?.removeImages(of: file)
+        focus()
+    }
+
+    /// Empty the composer. `undoable` (Ctrl+C) goes through the text system, so ⌘Z
+    /// brings the text back; a send just resets it.
+    func clearDraft(undoable: Bool = false) {
+        editor.clearText(undoable: undoable)
+        if !undoable { pickedSnippets = [:] }
+    }
+
+    /// Put `text` into the draft at the caret (the inspector's "insert into composer").
+    func insert(_ text: String) {
+        let textView = editor.textView
+        textView.insertText(text, replacementRange: textView.selectedRange())
+        focus()
+    }
+
+    /// Name `reference` at the caret, ready for more words. `snippet` is what a diff showed of it.
+    func addLines(_ reference: LineReference, snippet: LineSnippet?) {
+        guard let textView else { return }
+        pickedSnippets[reference] = snippet
+        let caret = textView.selectedRange()
+        let text = textView.string as NSString
+        let before = text.substring(to: caret.location)
+        let after = text.substring(from: NSMaxRange(caret))
+        let space = before.last.map { $0.isWhitespace || "([{".contains($0) } ?? true ? "" : " "
+        let end = after.first?.isWhitespace == true ? "" : " "
+        textView.insertText(space + reference.text + end, replacementRange: caret)
+        // Named already, it is no change to the draft, but its code may differ now.
+        if let index = draftLines.firstIndex(where: { $0.reference == reference }) {
+            draftLines[index] = readLines(reference)
+        }
+        focus()
+    }
+
+    func readLines(_ reference: LineReference) -> ReferencedLines {
+        ReferencedLines(
+            reference: reference,
+            snippet: pickedSnippets[reference] ?? LineSnippet(reference, in: referenceDirectory()))
+    }
+
+    /// Take a line reference out of the draft, as its × does.
+    func removeDraftLines(_ reference: LineReference) {
+        textView?.removeLines(reference)
         focus()
     }
 

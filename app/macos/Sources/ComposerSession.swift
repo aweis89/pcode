@@ -298,6 +298,12 @@ final class ComposerSession: ObservableObject {
     @Published var quotes: [ComposerQuote] = []
     /// The pictures the draft names, shown above the editor.
     @Published var draftImages: [PromptImages.Reference] = []
+    /// The lines the draft names and their code, shown above it. Each once.
+    @Published var draftLines: [ReferencedLines] = []
+    /// What a diff showed of the lines picked in it, for as long as this draft lasts.
+    var pickedSnippets: [LineReference: LineSnippet] = [:]
+    /// Where the paths in a line reference start from.
+    var referenceDirectory: () -> String = { "" }
     /// The sent prompt being changed in the editor, if any (`PromptEdit.swift`).
     @Published var promptEdit: PromptEdit?
     /// The user has sent something from this composer: a prompt, a `!command`, or a
@@ -545,6 +551,7 @@ final class ComposerSession: ObservableObject {
         self.directory = directory
         self.projectPath = projectPath
         self.isConductor = isConductor
+        self.referenceDirectory = { directory }
         self.conductorProfileID = conductorProfileID
         self.comparisonID = comparisonID
         self.loadDiskTeams = loadDiskTeams ?? { ModelTeamInfo.loadTeamsFromDiskIfPresent() }
@@ -2399,6 +2406,8 @@ final class ComposerSession: ObservableObject {
         let message = carriesQuotes ? ComposerQuote.prompt(text, about: quotes) : text
         // Before it shows in the transcript, which asks which pictures came with it.
         PromptImages.noteSent(text)
+        // Read again: the file may have changed since the lines were picked.
+        SentLines.note(draftLines.map { readLines($0.reference) }, with: message)
         let edit = promptEdit
         let sent = edit.map { submitEdit(message, $0, interrupt: interrupt) } ?? submit(message, interrupt: interrupt)
         isSubmitting = false
@@ -2413,19 +2422,6 @@ final class ComposerSession: ObservableObject {
     /// Show or hide the plan's drawer (Cmd+Shift+K or meter click).
     func togglePlan() {
         if !state.plan.isEmpty { planToggleToken &+= 1 }
-    }
-
-    /// Empty the composer. `undoable` (Ctrl+C) goes through the text system, so ⌘Z
-    /// brings the text back; a send just resets it.
-    func clearDraft(undoable: Bool = false) {
-        editor.clearText(undoable: undoable)
-    }
-
-    /// Put `text` into the draft at the caret (the inspector's "insert into composer").
-    func insert(_ text: String) {
-        let textView = editor.textView
-        textView.insertText(text, replacementRange: textView.selectedRange())
-        focus()
     }
 }
 

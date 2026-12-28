@@ -453,7 +453,12 @@ struct SourceViewer: View {
     @MainActor
     static func referenceActiveFile(in store: InspectorFilesStore, actions: InspectorActions) {
         guard let buffer = store.activeBuffer else { return }
-        actions.insertIntoComposer(buffer.composerReference())
+        if let lines = buffer.lineReference {
+            // Unsaved edits are what the user sees, though not yet what is in the file.
+            actions.referenceLines(lines, buffer.isDirty ? LineSnippet(lines.lines, of: buffer.text) : nil)
+        } else {
+            actions.insertIntoComposer("@\(buffer.displayPath) ")
+        }
     }
 
     /// `⌘O`: the open file in the external editor, at the caret's line. Markdown with
