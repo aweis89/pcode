@@ -97,14 +97,11 @@ enum SessionAssets {
         return result
     }
 
-    /// Filter candidates to readable files on disk (inline drawings are always available).
+    /// Filter candidates to readable local files on disk (inline drawings are always available).
     static func filterReadable(_ candidates: [SessionAsset]) -> [SessionAsset] {
-        let fm = FileManager.default
-        return candidates.filter { asset in
+        candidates.filter { asset in
             if asset.drawing != nil { return true }
-            let url = asset.file
-            return url.isFileURL && (url.host ?? "").isEmpty && url.path.hasPrefix("/")
-                && fm.isReadableFile(atPath: url.path)
+            return MarkdownImage.isLocalFile(asset.file)
         }
     }
 }
@@ -158,6 +155,10 @@ final class SessionAssetsState {
     var hasChecked = false
     var refreshWork: DispatchWorkItem?
     var generation = 0
+
+    deinit {
+        refreshWork?.cancel()
+    }
 }
 
 extension TranscriptDocumentView {
@@ -165,7 +166,12 @@ extension TranscriptDocumentView {
         get { sessionAssetsState.onChange }
         set {
             sessionAssetsState.onChange = newValue
-            if newValue != nil { refreshSessionAssets() }
+            if newValue != nil {
+                scheduleSessionAssetsRefresh(immediate: false)
+            } else {
+                sessionAssetsState.refreshWork?.cancel()
+                sessionAssetsState.refreshWork = nil
+            }
         }
     }
 

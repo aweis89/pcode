@@ -199,6 +199,8 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         case .comparison(let spec):
             drop(chart: true, clips: true, drawing: true, pending: true)
             usesOverlayPill = false
+            let available = ComparisonLayout.available(for: spec.sides.count)
+            let resolved = available.contains(layout) ? layout : (spec.isPair ? .slider : .slideshow)
             let view = comparison?.spec == spec ? comparison! : ComparisonView(spec)
             if view !== comparison {
                 drop(comparison: true)
@@ -209,15 +211,15 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             view.choose = choose
             view.sizes = sizes
             view.isDark = theme.isDark
-            view.largeLayout = isChosen ? layout : (spec.layout.flatMap {
-                ComparisonLayout.available(for: spec.sides.count).contains($0) ? $0 : nil
-            } ?? layout)
-            if view.arrangement != layout { view.show(layout) }
+            view.largeLayout = isChosen ? resolved : (spec.layout.flatMap {
+                available.contains($0) ? $0 : nil
+            } ?? resolved)
+            if view.arrangement != resolved { view.show(resolved) }
             view.frame = CGRect(
                 origin: CGPoint(x: 0, y: Self.top(sizes, canExpand: showExpand)),
-                size: ComparisonView.fitted(sizes, width: width, layout: layout))
+                size: ComparisonView.fitted(sizes, width: width, layout: resolved))
             placeComparisonControls(
-                spec: spec, layout: layout, sizes: sizes, theme: theme, width: width,
+                spec: spec, layout: resolved, sizes: sizes, theme: theme, width: width,
                 showExpand: showExpand, choose: choose)
         }
         updateExpandButtonAlpha()
@@ -648,8 +650,10 @@ final class ComparisonView: NSView, TranscriptControl {
         addSubview(prevButton)
         addSubview(nextButton)
         addSubview(filmstrip)
-        filmstrip.setItems(spec.sides.map { SlideshowItem(file: $0.file, label: $0.label) }, selected: 0)
-        filmstrip.onSelect = { [weak self] index in self?.selectSlide(index) }
+        if !spec.isPair {
+            filmstrip.setItems(spec.sides.map { SlideshowItem(file: $0.file, label: $0.label) }, selected: 0)
+            filmstrip.onSelect = { [weak self] index in self?.selectSlide(index) }
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Compare \(spec.title)")
@@ -867,9 +871,7 @@ final class ComparisonView: NSView, TranscriptControl {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            ComparisonCanvas.load(allCanvases, maxPixels: 2400) { [weak self] pictures in
-                self?.filmstrip.setPictures(pictures)
-            }
+            ComparisonCanvas.load(allCanvases, maxPixels: 2400)
         }
     }
 

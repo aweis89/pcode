@@ -837,4 +837,47 @@ import Testing
         #expect(readable.map(\.title) == ["Current", "Option A", "c.png", "Flow"])
         #expect(readable.last?.drawing != nil)
     }
+
+    @Test func multiFileGalleryHandlesArrowsHomeEndAndAutoPlayCleanly() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let a = try picture(CGSize(width: 400, height: 300), in: folder, named: "a.png")
+        let b = try picture(CGSize(width: 400, height: 300), in: folder, named: "b.png")
+        let c = try picture(CGSize(width: 400, height: 300), in: folder, named: "c.png")
+
+        let viewer = MediaViewer(
+            files: [a, b, c], index: 0, player: nil, ask: nil,
+            titles: ["First", "Second", "Third"], rowIDs: ["r1", "r2", "r3"])
+        viewer.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        viewer.layoutSubtreeIfNeeded()
+        defer { viewer.close() }
+
+        #expect(viewer.shown.file == a)
+        // Left arrow wraps backward to the last slide (never swallowed by comparison case).
+        #expect(viewer.handles(try arrow(123)))
+        #expect(viewer.shown.file == c)
+        // Right arrow advances back to first slide.
+        #expect(viewer.handles(try arrow(124)))
+        #expect(viewer.shown.file == a)
+        // End jumps to last, Home jumps to first.
+        #expect(viewer.handles(try arrow(119)))
+        #expect(viewer.shown.file == c)
+        #expect(viewer.handles(try arrow(115)))
+        #expect(viewer.shown.file == a)
+
+        // Auto-play stays active across programmatic slide steps and stops on close.
+        viewer.toggleAutoPlay()
+        #expect(viewer.isAutoPlaying)
+        viewer.jump(to: 1)
+        #expect(viewer.shown.file == b && viewer.isAutoPlaying)
+        viewer.close()
+        #expect(!viewer.isAutoPlaying)
+
+        // Home/End in a 2-image comparison leaves ComparisonStage intact.
+        let (stage, pairViewer, _) = try largeView(.sideBySide)
+        defer { pairViewer.close() }
+        #expect(!pairViewer.handles(try arrow(119)))
+        #expect(!pairViewer.handles(try arrow(115)))
+        #expect(pairViewer.shown.view === stage)
+    }
 }

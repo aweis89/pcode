@@ -178,9 +178,6 @@ final class MediaViewer: NSView {
             }
             addSubview(strip)
             filmstrip = strip
-            comparison.onPicturesLoaded = { [weak strip] pictures in
-                strip?.setPictures(pictures)
-            }
         }
         let refreshChrome: () -> Void = { [weak self, weak comparison] in
             guard let self, let comparison else { return }
@@ -223,12 +220,21 @@ final class MediaViewer: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit {
+        slideshowTimer?.invalidate()
+        keyMonitor.map(NSEvent.removeMonitor)
+    }
+
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
     /// Stop whatever is playing or loaded.
     func close() {
         stopAutoPlay()
+        teardownStage()
+    }
+
+    private func teardownStage() {
         reading?.cancel()
         endArea()
         picture = nil
@@ -248,10 +254,11 @@ final class MediaViewer: NSView {
 
     // MARK: Showing a file
 
+    private var pendingFade = false
+
     private func load(animated: Bool = false) {
-        let wasPlaying = isAutoPlaying
-        close()
-        if wasPlaying { resumeAutoPlayTimer() }
+        teardownStage()
+        pendingFade = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let customTitle = titles.indices.contains(index) ? titles[index] : nil
         let displayTitle = (customTitle?.isEmpty == false) ? customTitle! : file.lastPathComponent
         title.stringValue = displayTitle
@@ -265,13 +272,6 @@ final class MediaViewer: NSView {
         MediaPlayer.pauseOthers(than: borrowed)
         naturalSize = nil
         showDetail(nil)
-        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let fade = CATransition()
-            fade.type = .fade
-            fade.duration = 0.18
-            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            layer?.add(fade, forKey: "slideFade")
-        }
         let kind = MarkdownImage.Kind(file)
         switch kind {
         case .image, .vector:
@@ -328,7 +328,7 @@ final class MediaViewer: NSView {
         stage?.removeFromSuperview()
         stage = view
         nextKeyView = view
-        view.nextKeyView = comparison == nil ? askButton : layoutControl
+        view.nextKeyView = layoutControl
         view.wantsLayer = true
         view.layer?.cornerRadius = 8
         view.layer?.masksToBounds = true
@@ -349,7 +349,7 @@ final class MediaViewer: NSView {
         made.player = player
         addSubview(made, positioned: .below, relativeTo: header)
         bar = made
-        let ring = [stage].compactMap { $0 } + made.controls + [askButton]
+        let ring = [stage].compactMap { $0 } + made.controls + [layoutControl]
         for (view, following) in zip(ring, ring.dropFirst()) { view.nextKeyView = following }
     }
 
@@ -374,6 +374,14 @@ final class MediaViewer: NSView {
             guard let size = read.size, let picture = read.picture else { return viewer.showQuickLook() }
             viewer.naturalSize = size
             let backing = MarkdownImageButton.backing(inkLightness: read.ink, isDark: true)
+            if viewer.pendingFade {
+                viewer.pendingFade = false
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.18
+                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                zoom.layer?.add(fade, forKey: "slideFade")
+            }
             zoom.show(picture, size: size, frames: read.frames, backing: backing)
             viewer.picture = (picture, backing)
             // Words in a moving picture would not stay where they were read.
@@ -561,6 +569,7 @@ final class MediaViewer: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { stopAutoPlay() }
         keyMonitor.map(NSEvent.removeMonitor)
         keyMonitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === window, handles(event) else { return event }
@@ -578,7 +587,7 @@ final class MediaViewer: NSView {
         case 53 where area != nil: endArea()
         case 53: onDismiss()
         // With the keyboard on the control, they choose a view.
-        case 123, 124 where comparison != nil:
+        case 123 where comparison != nil, 124 where comparison != nil:
             if window?.firstResponder === layoutControl { return false }
             stopAutoPlay()
             if comparison?.spec.isPair == true {
@@ -594,14 +603,24 @@ final class MediaViewer: NSView {
             stopAutoPlay()
             step(1)
         case 115 where !(stage is AVPlayerView): // Home
-            stopAutoPlay()
-            if let comparison, !comparison.spec.isPair { comparison.selectSlide(0) } else { jump(to: 0) }
-        case 119 where !(stage is AVPlayerView): // End
-            stopAutoPlay()
             if let comparison, !comparison.spec.isPair {
+                stopAutoPlay()
+                comparison.selectSlide(0)
+            } else if comparison == nil, clips == nil, files.count > 1 {
+                stopAutoPlay()
+                jump(to: 0)
+            } else {
+                return false
+            }
+        case 119 where !(stage is AVPlayerView): // End
+            if let comparison, !comparison.spec.isPair {
+                stopAutoPlay()
                 comparison.selectSlide(comparison.spec.sides.count - 1)
-            } else if !files.isEmpty {
+            } else if comparison == nil, clips == nil, files.count > 1 {
+                stopAutoPlay()
                 jump(to: files.count - 1)
+            } else {
+                return false
             }
         default:
             if !(stage is AVPlayerView), let ch = event.charactersIgnoringModifiers, ch.count == 1,
@@ -687,6 +706,7 @@ final class MediaViewer: NSView {
 
     @discardableResult private func beginArea() -> AreaSelector? {
         guard ask != nil, let stage, trimmingFrom == nil, picture != nil || stage is AVPlayerView else { return nil }
+        stopAutoPlay()
         // The box is on one frame.
         player?.pause()
         let selector = AreaSelector()
@@ -768,6 +788,7 @@ final class MediaViewer: NSView {
         view.controlsStyle = .inline
         view.player = player
         guard view.canBeginTrimming else { return view.player = nil }
+        stopAutoPlay()
         endArea()
         player.pause()
         // Its own small picture would show around the handles.

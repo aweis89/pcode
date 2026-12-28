@@ -155,7 +155,7 @@ final class SlideshowFilmstripView: NSView, TranscriptControl {
     private(set) var selectedIndex: Int = 0
     var onSelect: (Int) -> Void = { _ in }
 
-    private let scrollView = NSScrollView()
+    private let scrollView = HorizontalFilmstripScrollView()
     private let documentView = FlippedStripContainer()
     private(set) var tiles: [FilmstripTileView] = []
     private var loadGeneration = 0
@@ -164,6 +164,7 @@ final class SlideshowFilmstripView: NSView, TranscriptControl {
         self.style = style
         super.init(frame: .zero)
         wantsLayer = true
+        scrollView.forwardsVerticalScroll = (style != .overlay)
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasHorizontalScroller = false
@@ -177,6 +178,8 @@ final class SlideshowFilmstripView: NSView, TranscriptControl {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var isFlipped: Bool { true }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
 
     /// Ideal width for the dock when showing `count` items (used to size the overlay capsule).
     func idealWidth(maxWidth: CGFloat) -> CGFloat {
@@ -234,6 +237,7 @@ final class SlideshowFilmstripView: NSView, TranscriptControl {
     }
 
     private func applyStyle() {
+        scrollView.forwardsVerticalScroll = (style != .overlay)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         switch style {
@@ -311,14 +315,18 @@ final class SlideshowFilmstripView: NSView, TranscriptControl {
         let gen = loadGeneration
         let snapshot = items
         for (index, item) in snapshot.enumerated() {
-            let key = item.file.path as NSString
-            if let cached = Self.thumbCache.object(forKey: key) {
-                tiles[index].setThumbnail(cached.image)
-                continue
-            }
             Self.thumbQueue.async { [weak self] in
-                guard let image = Self.makeThumbnail(for: item) else { return }
-                Self.thumbCache.setObject(CachedThumb(image), forKey: key)
+                let key = Self.cacheKey(for: item.file)
+                let image: CGImage?
+                if let cached = Self.thumbCache.object(forKey: key) {
+                    image = cached.image
+                } else if let made = Self.makeThumbnail(for: item) {
+                    Self.thumbCache.setObject(CachedThumb(made), forKey: key)
+                    image = made
+                } else {
+                    image = nil
+                }
+                guard let image else { return }
                 DispatchQueue.main.async {
                     guard let self, self.loadGeneration == gen, self.tiles.indices.contains(index) else { return }
                     self.tiles[index].setThumbnail(image)
@@ -327,24 +335,42 @@ final class SlideshowFilmstripView: NSView, TranscriptControl {
         }
     }
 
+    private static func cacheKey(for file: URL) -> NSString {
+        let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let mtime = values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
+        let size = values?.fileSize ?? 0
+        return "\(file.path)|\(mtime)|\(size)" as NSString
+    }
+
     private static func makeThumbnail(for item: SlideshowItem) -> CGImage? {
         switch item.kind {
-        case .image, .vector:
+        case .image, .vector, .video, .pdf:
             return MarkdownImage.thumbnail(item.file, maxPixels: 240)
-        case .video:
-            return MarkdownImage.frame(of: item.file, at: .zero, maxPixels: 240)
-        case .pdf:
-            guard let doc = MarkdownImage.document(item.file), let page = doc.page(at: 0) else { return nil }
-            let img = page.thumbnail(of: CGSize(width: 240, height: 240), for: .cropBox)
-            return img.cgImage(forProposedRect: nil, context: nil, hints: nil)
         case .audio, .other:
             return nil
         }
     }
 }
 
+private final class HorizontalFilmstripScrollView: NSScrollView {
+    var forwardsVerticalScroll = false
+
+    override func scrollWheel(with event: NSEvent) {
+        if forwardsVerticalScroll {
+            let canScrollHorizontally = (documentView?.bounds.width ?? 0) > contentView.bounds.width + 1
+            if !canScrollHorizontally || abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
+                nextResponder?.scrollWheel(with: event)
+                return
+            }
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
 private final class FlippedStripContainer: NSView {
     override var isFlipped: Bool { true }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
 }
 
 /// One clickable thumbnail tile inside `SlideshowFilmstripView`.
@@ -353,6 +379,7 @@ final class FilmstripTileView: NSView, TranscriptControl {
     var style: SlideshowFilmstripView.Style { didSet { updateChrome() } }
     var isSelected = false { didSet { if isSelected != oldValue { updateChrome() } } }
     private var isHovered = false { didSet { if isHovered != oldValue { updateChrome() } } }
+    private var isPressed = false
     private let onSelect: () -> Void
 
     private let imageLayer = CALayer()
@@ -444,10 +471,13 @@ final class FilmstripTileView: NSView, TranscriptControl {
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) != nil ? self : nil }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true }
-    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseExited(with event: NSEvent) { isHovered = false; isPressed = false }
 
+    override func mouseDown(with event: NSEvent) { isPressed = true }
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onSelect() }
+        let shouldFire = isPressed && bounds.contains(convert(event.locationInWindow, from: nil))
+        isPressed = false
+        if shouldFire { onSelect() }
     }
 
     override func accessibilityPerformPress() -> Bool {

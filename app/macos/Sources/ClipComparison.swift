@@ -137,7 +137,7 @@ final class ClipComparisonView: NSView, TranscriptControl {
 
     let spec: ComparisonSpec
     var ask: ((ComposerQuote) -> Void)?
-    var sizes: [CGSize?] = [nil, nil] { didSet { names.sizes = sizes } }
+    var sizes: [CGSize?] { didSet { names.sizes = sizes } }
 
     let bar = MediaPlayerBar()
     private let picture = CALayer()
@@ -160,6 +160,7 @@ final class ClipComparisonView: NSView, TranscriptControl {
 
     init(_ spec: ComparisonSpec) {
         self.spec = spec
+        sizes = Array(repeating: nil, count: spec.sides.count)
         names = ClipNames(spec)
         super.init(frame: .zero)
         wantsLayer = true
@@ -316,9 +317,10 @@ final class ClipComparisonView: NSView, TranscriptControl {
 /// What each clip is called, over its corner. Clicks go to the picture under it.
 final class ClipNames: NSView {
     let labels: [NSTextField]
-    var sizes: [CGSize?] = [nil, nil] { didSet { if sizes != oldValue { needsLayout = true } } }
+    var sizes: [CGSize?] { didSet { if sizes != oldValue { needsLayout = true } } }
 
     init(_ spec: ComparisonSpec) {
+        sizes = Array(repeating: nil, count: spec.sides.count)
         labels = spec.sides.map { ComparisonView.pill($0.label) }
         super.init(frame: .zero)
         labels.forEach(addSubview)

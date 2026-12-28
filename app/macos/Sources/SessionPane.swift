@@ -54,21 +54,41 @@ final class SessionPane: ObservableObject, Identifiable {
     /// All readable media assets and attachments in this session's transcript.
     @Published private(set) var sessionAssets: [SessionAsset] = []
 
-    /// Open all of this session's assets in the full-window slideshow viewer.
+    /// Open all of this session's assets in the full-window slideshow viewer,
+    /// or close the overlay if it is already open.
     @MainActor
     func openSessionAssets(at index: Int = 0) {
         guard let scrollView = transcriptScrollView else { return }
+        if WorkspacePreview.dismissActive(in: scrollView.window) { return }
         let document = scrollView.transcriptDocumentView
-        let resolved = sessionAssets.compactMap { $0.resolved(theme: document.theme) }
-        guard !resolved.isEmpty else { return }
-        _ = WorkspacePreview.showAssets(
-            resolved,
-            at: index,
-            ask: document.onAskAbout,
-            reveal: { [weak document] rowID in
-                document?.revealRow(id: rowID)
-            },
-            from: scrollView)
+        let assets = sessionAssets
+        let theme = document.theme
+        guard !assets.isEmpty else { return }
+        let hasDrawings = assets.contains { $0.drawing != nil }
+        let present: ([SessionAsset]) -> Void = { [weak scrollView, weak document] resolved in
+            guard let scrollView, let document, !resolved.isEmpty else { return }
+            _ = WorkspacePreview.showAssets(
+                resolved,
+                at: index,
+                ask: document.onAskAbout,
+                reveal: { [weak document] rowID in
+                    document?.revealRow(id: rowID)
+                },
+                from: scrollView)
+        }
+        if !hasDrawings {
+            present(assets)
+            return
+        }
+        let colors = ThemedDrawing.colors(theme)
+        SessionAssets.checkQueue.async {
+            let resolved = assets.compactMap { asset -> SessionAsset? in
+                guard let drawing = asset.drawing else { return asset }
+                guard let exported = DrawingView.exportFile(for: drawing, colors: colors) else { return nil }
+                return SessionAsset(file: exported, title: asset.title, rowID: asset.rowID, drawing: drawing)
+            }
+            DispatchQueue.main.async { present(resolved) }
+        }
     }
     /// The transcript this pane has on screen.
     var shownTranscript: TranscriptScrollView? { transcriptScrollView }

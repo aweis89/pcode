@@ -272,6 +272,7 @@ final class WorkspacePreview: NSView {
     }
 
     private static func show(_ viewer: MediaViewer, in root: NSView) {
+        _ = dismissActive(in: root.window)
         let overlay = WorkspacePreview(frame: .zero)
         viewer.onDismiss = { [weak overlay] in overlay?.dismiss() }
         overlay.closeContent = { [weak viewer] in viewer?.close() }
