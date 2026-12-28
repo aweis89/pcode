@@ -14,8 +14,9 @@ import UniformTypeIdentifiers
 /// transforms and flipped geometry are applied on the way down, part way
 /// through an animation of them that is running. Effects the window server adds
 /// (blurs, vibrancy, backdrops, the window's own shadow), mask shapes other than
-/// rounded rects, and animations of a layer's content (colors, a shape's path)
-/// are not in the picture.
+/// rounded rects, and animations of a layer's own content (colors, a shape's
+/// path, the mask over it) are not in the picture. While its size is animated that
+/// content is stretched, corners and borders too, and missing if the size ends at zero.
 enum DebugSnapshot {
     typealias Reply = DebugCommands.Reply
     typealias Failure = DebugCommands.Failure
@@ -196,9 +197,10 @@ enum DebugSnapshot {
                     ctx.addPath(moved)
                     ctx.clip(using: shape.fillRule == .evenOdd ? .evenOdd : .winding)
                 }
-            } else if case let mask = shown(mask), !mask.frame.isEmpty {
-                let radius = mask.cornerRadius
-                ctx.addPath(CGPath(roundedRect: mask.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            } else if case let now = shown(mask), !mask.frame.isEmpty || !now.frame.isEmpty {
+                // An animated mask can be empty for now, which hides everything.
+                let radius = now.cornerRadius
+                ctx.addPath(CGPath(roundedRect: now.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
                 ctx.clip()
             }
         }

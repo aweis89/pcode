@@ -234,6 +234,11 @@ import Testing
         #expect(pixels(45, 30)[0] == 0 && pixels(55, 30)[0] == 255)
     }
 
+    @Test func aMaskThatIsEmptyForNowHidesEverything() throws {
+        let pixels = try halfway("bounds.size.width", from: -100, to: 100, masking: true)
+        #expect(pixels(50, 30)[0] == 0 && pixels(90, 30)[0] == 0)
+    }
+
     @Test func aTranslucentLayerFadesOnce() throws {
         let layer = CALayer()
         layer.frame = Self.full
