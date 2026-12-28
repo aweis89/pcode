@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -71,19 +70,15 @@ def _local() -> str:
 def _phones(running: bool) -> list[dict]:
     """The phones that may connect, in the order they were added."""
     seen = seen_phones()
-    known = [asdict(phone) for phone in mobile_access.phones()]
-    if mobile_access.old_token():
-        # Any number of them, which nothing tells apart.
-        known.insert(0, {"id": mobile_access.OLD_PHONES, "name": "", "added": 0.0})
     return [
         {
-            "id": phone["id"],
-            "name": phone["name"],
-            "added": phone["added"],
-            "last_seen": seen["last_seen"].get(phone["id"], 0.0),
-            "connected": running and seen["connected"].get(phone["id"], 0) > 0,
+            "id": phone.id,
+            "name": phone.name,
+            "added": phone.added,
+            "last_seen": seen["last_seen"].get(phone.id, 0.0),
+            "connected": running and seen["connected"].get(phone.id, 0) > 0,
         }
-        for phone in known
+        for phone in mobile_access.phones()
     ]
 
 
@@ -98,9 +93,6 @@ def _state(running: bool) -> dict:
         "running": running,
         "network": mobile_network.current().name,
         "reach": mobile_network.Reach().as_dict(),
-        # For a Pcode.app from before phones were listed.
-        "phones": sum(phone["connected"] for phone in phones),
-        "phone_last_seen": max((phone["last_seen"] for phone in phones), default=0.0),
         "devices": phones,
         "codes": codes,
         "error": error,

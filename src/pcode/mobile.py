@@ -14,9 +14,7 @@ It listens on loopback and every connection first proves which phone it is, with
 that phone's own (`pcode.mobile_access`).
 Messages are one JSON object per frame. From the server:
 
-    {"type": "hello", "version": 2, "upload_limit": int}   # bytes in one attached file;
-                                                        # "key": this Mac's, when the app
-                                                        # used the old shared token
+    {"type": "hello", "version": 2, "upload_limit": int}   # bytes in one attached file
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
@@ -53,8 +51,6 @@ From the app:
     {"type": "upload", "file": id, "tag": str, "data": base64}    # its pieces in order;
                                                         # "name" on the last one saves it
     {"type": "diff", "session": id, "tag": str, "file": id}       # one of its `changes`
-    {"type": "enroll", "tag": str, "key": base64, "name": str}    # its own key, in place of
-                                                        # the shared token from now on
     {"type": "file", "session": id, "tag": str, "path": str, "offset": int, "stamp": str}
                                                         # a piece of one of its `media`
 
@@ -84,7 +80,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import functools
 import json
 import logging
 import platform
@@ -112,7 +107,7 @@ from pcode.host_protocol import (
 from pcode.host_protocol import _alive as alive
 from pcode.mobile_changes import SessionChanges, follow
 from pcode.mobile_files import AnswerFiles, describe
-from pcode.mobile_network import CHALLENGE, OLD_CHALLENGE, REFUSAL
+from pcode.mobile_network import CHALLENGE, REFUSAL
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
@@ -183,16 +178,13 @@ class _Phones:
     @contextlib.contextmanager
     def connected(self, socket, phone: str) -> Iterator[None]:
         self._handlers[socket] = asyncio.current_task()
-        self.identify(socket, phone)
+        self._connections[socket] = phone
+        self.note()
         try:
             yield
         finally:
             del self._handlers[socket]
             self.note(left=self._connections.pop(socket))
-
-    def identify(self, socket, phone: str) -> None:
-        self._connections[socket] = phone
-        self.note()
 
     def note(self, left: str = "") -> None:
         if not self._noted:
@@ -219,9 +211,6 @@ class _Phones:
                 noted = time.monotonic()
                 self.note()
             try:
-                if self._noted:
-                    last_used = seen_phones()["last_seen"].get(mobile_access.OLD_PHONES, 0.0)
-                    mobile_access.retire_old_token(last_used)
                 allowed = mobile_access.allowed()
             except OSError, ValueError:
                 continue
@@ -544,10 +533,8 @@ class _Keeper:
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
-    def __init__(self, socket, keeper: _Keeper, index: SessionIndex, on_enroll=None) -> None:
+    def __init__(self, socket, keeper: _Keeper, index: SessionIndex) -> None:
         self.socket = socket
-        # For one that came in with the shared token, until it handed in a key of its own.
-        self._on_enroll: Callable[[str], None] | None = on_enroll
         self._index = index
         self._keeper = keeper
         self._following: asyncio.Task | None = None
@@ -581,8 +568,7 @@ class _Connection:
         return asyncio.create_task(supervised())
 
     async def run(self) -> None:
-        key = {"key": mobile_access.public_key()} if self._on_enroll else {}
-        await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, **key)
+        await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES)
         try:
             projects = await asyncio.to_thread(list_projects)
         except Exception:
@@ -611,8 +597,6 @@ class _Connection:
                     self._spawn(self._send_diff(message))
                 elif message.get("type") == "file":
                     self._spawn(self._send_file(message))
-                elif message.get("type") == "enroll" and self._on_enroll:
-                    await self._enroll(message)
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") in ("send", "stop", "tune"):
@@ -634,18 +618,6 @@ class _Connection:
             logger.exception("Could not list the models")
             return  # Sessions keep the one they have.
         await self.send(type="models", models=models, efforts=EFFORTS)
-
-    async def _enroll(self, message: dict) -> None:
-        error = ""
-        try:
-            key, name = str(message.get("key", "")), str(message.get("name", ""))
-            phone = await asyncio.to_thread(mobile_access.enroll, key, name)
-            self._on_enroll(phone.id)
-            self._on_enroll = None
-        except OSError, ValueError:
-            logger.exception("Could not take the phone's key")
-            error = "Your Mac could not save this phone's key."
-        await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
     async def _receive_file(self, message: dict) -> None:
         file, error = "", ""
@@ -989,16 +961,10 @@ class _Connection:
 
 def _screen(connection, request):
     """Refuse what can't be a phone before there is a connection."""
-    if given := request.headers.get_all("Authorization"):  # An app with the shared token.
-        if len(given) == 1 and mobile_access.is_old_token(given[0]):
-            return None
-        answer = REFUSAL
-    elif request.headers.get("Upgrade", "").lower() == "websocket":
+    if request.headers.get("Upgrade", "").lower() == "websocket":
         return None  # It says who it is in its first message.
     elif challenge := request.headers.get(CHALLENGE):
         answer = f"{REFUSAL} {mobile_access.sign_check(challenge)}"
-    elif (challenge := request.headers.get(OLD_CHALLENGE)) and mobile_access.old_token():
-        answer = f"{REFUSAL} {mobile_access.old_proof(challenge)}"
     else:
         answer = REFUSAL
     return connection.respond(HTTPStatus.UNAUTHORIZED, f"{answer}\n")
@@ -1027,14 +993,9 @@ async def listen(port: int = DEFAULT_PORT, keeper: _Keeper | None = None, *, not
 
     async def handle(socket) -> None:
         with contextlib.suppress(ConnectionClosed):
-            if "Authorization" in socket.request.headers:
-                identity = mobile_access.OLD_PHONES
-                on_enroll = functools.partial(phones.identify, socket)
-            else:
-                identity, on_enroll = await identify(socket), None
-            if identity:
+            if identity := await identify(socket):
                 with phones.connected(socket, identity):
-                    await _Connection(socket, keeper, index, on_enroll).run()
+                    await _Connection(socket, keeper, index).run()
 
     # `origins=[None]` refuses web pages: a browser always says where it is from.
     options = {"process_request": _screen, "origins": [None], "ping_timeout": PONG_SECONDS}

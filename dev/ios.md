@@ -68,12 +68,6 @@ Phone and Mac each have an Ed25519 key and sign a fresh nonce from the other. Th
 phones' public keys and unused codes in `mobile-access.json`, its own key in `mobile-key`. It
 is all in the first messages of the socket, not in HTTP headers, so a relay can pass it on.
 
-**The token phones shared before** (`mobile-token`) still lets in an app from then. Updated, the
-app hands in its key over that connection (`enroll`). Another phone may not be updated yet, so
-the token stays until nobody used it for two weeks, or someone removes it in Settings. All of this can go once no such app
-is left: `old_*`, `enroll` and `OLD_CHALLENGE` in Python, `Access.token` in Swift, and
-the older proof in `mobile_network.answers`.
-
 **To replace Tailscale** (with a relay, say), write a class with `name`, `check` and
 `connect` in `src/pcode/mobile_network.py` and return it from `current`. The tab, the
 code and the iPhone app only see its name, its address and what it says is wrong. A
@@ -104,7 +98,7 @@ relay also needs encryption between phone and Mac, which the keys above can vouc
   phone asks only for what a row lists, since an older pcode never answers.
 - **Only files the open session's answers show can be fetched,** by the path as written, and only
   of the kinds an answer shows, judged by the real name behind any link. The Mac decides from its
-  own copy of the conversation. The token can already do more, so this is a second line.
+  own copy of the conversation. A connected phone can already do more, so this is a second line.
 - **One piece is on its way at a time,** whatever the file, so a video holds up neither the
   pictures nor a ping. Pictures up to 5 MB load once they are on screen; anything else on a tap.
   The Mac sends up to 100 MB. The phone keeps them in Caches, by computer, path and `stamp`, up

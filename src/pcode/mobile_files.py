@@ -5,7 +5,7 @@ finished answer says what its files are (`media`), and the phone asks for them i
 
 A phone only gets what an answer of the session it has open shows (`AnswerFiles`), and
 only files of the kinds an answer can show, judged by their real name once links are
-followed. Its token can already do more than that, by sending a message; this keeps a
+followed. It can already do more than that, by sending a message; this keeps a
 mistake here from turning into a way to read any file.
 """
 

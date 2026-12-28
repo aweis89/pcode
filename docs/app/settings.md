@@ -135,7 +135,7 @@ macOS asks separately before the phone service may read your **Desktop**, **Docu
 
 Click **Show QR Code**, then tap **Scan the Code** in the iPhone app or point your iPhone's camera at it. There is nothing to type. Each code connects one phone, works for 10 minutes and disappears once it was used, so click again for the next phone.
 
-Every phone gets a key of its own, and **Phones** lists them with when each was last connected. Whoever has a connected phone can run commands on your Mac, so if you lose one, click **Remove…** beside it: it is cut off at once, and your other phones stay connected. **Reset Access** disconnects all of them. A phone you connected before phones had their own keys keeps working, and switches to one by itself once you update its app.
+Every phone gets a key of its own, and **Phones** lists them with when each was last connected. Whoever has a connected phone can run commands on your Mac, so if you lose one, click **Remove…** beside it: it is cut off at once, and your other phones stay connected. **Reset Access** disconnects all of them.
 
 In the iPhone app, the mark beside your computer's name says whether you can control it right now: a green dot means it is connected and what you see is up to date. If it stops answering, the app says so within about half a minute, grays out what it last received and keeps trying. Tap the name to see all your computers, when each was last seen, and to **Ping** one or switch to it. The app can't wake a sleeping Mac, so turn on [**Keep Mac awake**](sessions.md) on one you want to reach from elsewhere.
 

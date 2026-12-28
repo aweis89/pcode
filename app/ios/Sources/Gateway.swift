@@ -97,10 +97,10 @@ final class Gateway {
     ) {
         self.machines = machines
         self.media = media
+        self.phoneKey = phoneKey
         media.fetch = { [weak self] file, offset in
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
         }
-        self.phoneKey = phoneKey
     }
 
     /// Connect, and keep reconnecting until `disconnect`.
@@ -471,18 +471,12 @@ final class Gateway {
         guard let server else { return false }
         // While retrying, keep saying what went wrong.
         if case .failed = status {} else { status = .connecting }
-        var request = URLRequest(url: server.url)
-        var handshake: Handshake?
-        switch server.access {
-        case .token(let token): request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        case .key(let computer, let code):
-            guard let key = phoneKey() else {
-                status = .failed(.unreachable("This phone's key can't be read. Unlock it and try again."))
-                return true
-            }
-            handshake = Handshake(key: key, computer: computer, code: code)
+        guard let key = phoneKey() else {
+            status = .failed(.unreachable("This phone's key can't be read. Unlock it and try again."))
+            return true
         }
-        let socket = URLSession.shared.webSocketTask(with: request)
+        var handshake: Handshake? = Handshake(key: key, access: server.access)
+        let socket = URLSession.shared.webSocketTask(with: server.url)
         // A long conversation arrives as one message; the default limit is 1 MB.
         socket.maximumMessageSize = 64 * 1024 * 1024
         self.socket = socket
@@ -513,9 +507,7 @@ final class Gateway {
                     case .answer(let answer): Self.send(answer, over: socket)
                     case .proven:
                         handshake = nil
-                        if case .key(let computer, _?) = server.access {
-                            change(.key(computer: computer, code: nil), of: server)
-                        }
+                        if server.access.code != nil { forgetCode(of: server) }
                     case .failed, nil:
                         status = .failed(.refused)
                         dropped()
@@ -540,20 +532,12 @@ final class Gateway {
         }
     }
 
-    private func change(_ access: Access, of server: Server) {
+    /// It works once, and from now on this phone's key is enough.
+    private func forgetCode(of server: Server) {
         guard var changed = self.server, changed.id == server.id else { return }
-        changed.access = access
+        changed.access.code = nil
         // Not used unless it is saved: the next launch would come with the one before.
         if onAccess(changed) { self.server = changed }
-    }
-
-    /// Hand in this phone's own key, in place of the token all phones shared. If the answer
-    /// is lost, the token still works and the next connection does it again.
-    private func enroll(with computer: String) async {
-        guard let server, case .token = server.access, PhoneKey.publicKey(computer) != nil,
-              let key = phoneKey() else { return }
-        let reply = await request(["type": "enroll", "key": key.publicKey, "name": UIDevice.current.name])
-        if reply.error == nil { change(.key(computer: computer, code: nil), of: server) }
     }
 
     private func giveUp(on socket: URLSessionWebSocketTask) {
@@ -587,14 +571,13 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let key):
+        case .hello(let version, let uploadLimit):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
             }
             status = .connected
             self.uploadLimit = uploadLimit
-            if let key { Task { await enroll(with: key) } }
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.
@@ -673,23 +656,20 @@ private struct Handshake {
     }
 
     let key: PhoneKey
-    let computer: String
-    let code: String?
+    let access: Access
     private var expected: Data?
 
-    init(key: PhoneKey, computer: String, code: String?) {
-        (self.key, self.computer, self.code) = (key, computer, code)
-    }
+    init(key: PhoneKey, access: Access) { (self.key, self.access) = (key, access) }
 
     @MainActor mutating func step(_ message: ServerMessage) -> Step {
         switch message {
         case .challenge(let nonce) where expected == nil:
             guard let answer = key.answer(
-                to: nonce, of: computer, code: code, name: UIDevice.current.name) else { return .failed }
+                to: nonce, of: access.computer, code: access.code, name: UIDevice.current.name) else { return .failed }
             expected = answer.expected
             return .answer(answer.message)
         case .welcome(let signature):
-            guard let expected, PhoneKey.isSigned(expected, signature, by: computer) else { return .failed }
+            guard let expected, PhoneKey.isSigned(expected, signature, by: access.computer) else { return .failed }
             return .proven
         default:
             return .failed

@@ -139,30 +139,23 @@ final class Machines {
         parts.scheme = server.url.scheme == "wss" ? "https" : "http"
         guard let url = parts.url else { return (.failed(NoAnswer.other), 0) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        request.setValue(challenge, forHTTPHeaderField: header(server.access))
+        request.setValue(challenge, forHTTPHeaderField: "X-Pcode-Identity")
         do {
             let (data, _) = try await URLSession.shared.data(for: request)
             let answer = String(decoding: data.prefix(200), as: UTF8.self)
-            return (read(answer, to: challenge, access: server.access), milliseconds(since: start))
+            return (read(answer, to: challenge, computer: server.access.computer), milliseconds(since: start))
         } catch {
             return (.failed(NoAnswer.reason(for: error)), 0)
         }
     }
 
-    nonisolated static func read(_ answer: String, to challenge: String, access: Access) -> Check {
-        let refusal = "Wrong or missing token."
+    nonisolated static func read(_ answer: String, to challenge: String, computer: String) -> Check {
+        // `REFUSAL` in `src/pcode/mobile_network.py`.
+        let refusal = "This phone isn't connected to pcode here."
         guard answer.hasPrefix(refusal) else { return .failed(NoAnswer.notPcode) }
         let given = answer.dropFirst(refusal.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        let isRight = switch access {
-        case .token(let token): given == PhoneKey.proof(of: token, for: Data("pcode mobile \(challenge)".utf8))
-        case .key(let computer, _):
-            PhoneKey.isSigned(Data("pcode mobile check\n\(challenge)".utf8), given, by: computer)
-        }
-        return isRight ? .answered : .refused
-    }
-
-    private nonisolated static func header(_ access: Access) -> String {
-        if case .token = access { "X-Pcode-Challenge" } else { "X-Pcode-Identity" }
+        let check = Data("pcode mobile check\n\(challenge)".utf8)
+        return PhoneKey.isSigned(check, given, by: computer) ? .answered : .refused
     }
 
     nonisolated static func milliseconds(since start: ContinuousClock.Instant) -> Int {

@@ -15,7 +15,7 @@ struct PhoneAccessTests {
             #expect(arguments == ["mobile", "status"])
             return Self.output("""
                 Welcome!
-                {"enabled": true, "running": true, "network": "Tailscale", "error": "", "reach": \
+                {"enabled": true, "running": true, "network": "Tailscale", "error": "", "devices": [], "codes": [], "reach": \
                 {"ready": false, "url": "", "detail": "Tailscale is off.", "fix_title": "Open Tailscale", \
                 "fix_target": "/Applications/Tailscale.app"}}
                 """)
@@ -29,17 +29,17 @@ struct PhoneAccessTests {
     @Test func aFailureIsShownAndNoCodeIsLeftUp() async {
         let store = PhoneAccessStore { arguments in
             arguments.last == "link"
-                ? Self.output(#"{"link": "pcode://connect?token=t", "error": ""}"#)
+                ? Self.output(#"{"link": "pcode://connect?key=k", "error": ""}"#)
                 : Self.output("", status: 1)
         }
         await store.showCode()
-        #expect(store.link == "pcode://connect?token=t")
+        #expect(store.link == "pcode://connect?key=k")
         await store.reset()
         #expect(store.link == nil && store.failure != nil)
     }
 
     @Test func theCodeReadsBackAsTheLink() throws {
-        let link = "pcode://connect?name=Mac&url=ws%3A%2F%2Fa.example.ts.net%3A8790&token="
+        let link = "pcode://connect?name=Mac&url=ws%3A%2F%2Fa.example.ts.net%3A8790&key="
             + String(repeating: "x", count: 43)
         let image = try #require(PhoneSettingsPane.code(for: link))
         let large = NSImage(size: NSSize(width: 440, height: 440), flipped: false) { rect in
@@ -55,23 +55,10 @@ struct PhoneAccessTests {
         #expect((found.first as? CIQRCodeFeature)?.messageString == link)
     }
 
-    @Test func saysWhetherAPhoneIsConnectedAndElseWhenOneWas() throws {
-        func detail(_ json: String) throws -> String {
-            try JSONDecoder().decode(PhoneAccess.self, from: Data("""
-                {"enabled": true, "running": true, "network": "N", "error": "", "reach": \
-                {"ready": true, "detail": "", "fix_title": "", "fix_target": ""}\(json)}
-                """.utf8)).phonesDetail(now: Date(timeIntervalSince1970: 10_000))
-        }
-        #expect(try detail(#", "phones": 1, "phone_last_seen": 9990"#) == "1 connected now")
-        #expect(try detail(#", "phones": 0, "phone_last_seen": 9990"#) == "Last seen just now")
-        #expect(try detail(#", "phones": 0, "phone_last_seen": 2800"#) == "Last seen 2 hours ago")
-        #expect(try detail(#", "phones": 0, "phone_last_seen": 0"#) == "None has connected yet")
-    }
-
     @Test func lookingAgainKeepsWhatAnActionSaidWentWrong() async {
         func state(_ detail: String, ready: Bool = false, error: String = "") -> CLIOutput {
             Self.output("""
-                {"enabled": true, "running": true, "network": "N", "error": "\(error)", "phones": 0, "reach": \
+                {"enabled": true, "running": true, "network": "N", "error": "\(error)", "devices": [], "codes": [], "reach": \
                 {"ready": \(ready), "detail": "\(detail)", "fix_title": "", "fix_target": ""}}
                 """)
         }
@@ -98,7 +85,7 @@ struct PhoneAccessTests {
 
     private nonisolated static func state(codes: [String], devices: String = "") -> CLIOutput {
         output("""
-            {"enabled": true, "running": true, "network": "N", "error": "", "phones": 0, "reach": \
+            {"enabled": true, "running": true, "network": "N", "error": "", "reach": \
             {"ready": true, "detail": "", "fix_title": "", "fix_target": ""}, \
             "codes": \(codes), "devices": [\(devices)]}
             """)
@@ -145,7 +132,7 @@ struct PhoneAccessTests {
         let store = PhoneAccessStore { arguments in
             ran.withLock { $0.append(arguments) }
             return Self.state(codes: [], devices: """
-                {"id": "old", "name": "", "added": 0, "last_seen": 0, "connected": false}, \
+                {"id": "c3", "name": "iPad", "added": 5000, "last_seen": 0, "connected": false}, \
                 {"id": "a1", "name": "iPhone", "added": 5000, "last_seen": 2800, "connected": false}, \
                 {"id": "b2", "name": "iPhone 2", "added": 5000, "last_seen": 9000, "connected": true}
                 """)
@@ -153,7 +140,7 @@ struct PhoneAccessTests {
         await store.refresh()
         let devices = try #require(store.access?.devices)
         let now = Date(timeIntervalSince1970: 10_000)
-        #expect(devices.map(\.title) == ["Phones connected before this update", "iPhone", "iPhone 2"])
+        #expect(devices.map(\.name) == ["iPad", "iPhone", "iPhone 2"])
         #expect(devices[0].detail(now: now).hasPrefix("Not connected yet"))
         #expect(devices[1].detail(now: now).hasPrefix("Last seen 2 hours ago · Added "))
         #expect(devices[2].detail(now: now).hasPrefix("Connected now · Added "))

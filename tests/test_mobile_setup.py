@@ -101,21 +101,6 @@ def test_only_pcode_mobile_counts_as_an_answer(monkeypatch, tmp_path):
     assert not mobile_network.answers(f"ws://127.0.0.1:{ports[0]}")
 
 
-def test_the_service_from_before_an_update_counts_as_an_answer_too(monkeypatch):
-    mobile_access.state_dir().mkdir(parents=True)
-    mobile_access.old_token_path().write_text("secret")
-    # It doesn't know the new question, and answers the old one.
-    monkeypatch.setattr(mobile, "CHALLENGE", "X-Unknown")
-
-    async def ask():
-        async with mobile.listen(0) as server:
-            return await asyncio.to_thread(mobile_network.answers, address(server))
-
-    assert asyncio.run(ask())
-    mobile_access.old_token_path().unlink()
-    assert not asyncio.run(ask())
-
-
 def test_on_hands_it_to_launchd_and_off_takes_it_back(home, monkeypatch):
     calls, up = [], []
 
@@ -202,11 +187,10 @@ def test_status_lists_each_phone_and_when_it_was_last_connected(monkeypatch):
             await until([("iPhone", False), ("iPhone 2", False)])
             async with second.connected(address(server)):
                 await until([("iPhone", False), ("iPhone 2", True)])
-                before = mobile_setup._state(True)
-                assert before["phones"] == 1
+                before = mobile_setup._state(True)["devices"][1]["last_seen"]
                 # Noted again while it stays.
                 async with asyncio.timeout(10):
-                    while mobile_setup._state(True)["phone_last_seen"] <= before["phone_last_seen"]:
+                    while mobile_setup._state(True)["devices"][1]["last_seen"] <= before:
                         await asyncio.sleep(0.01)
                 # A count left by a server that was killed.
                 assert listed(running=False) == [("iPhone", False), ("iPhone 2", False)]

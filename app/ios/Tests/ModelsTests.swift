@@ -214,9 +214,9 @@ struct ModelsTests {
     }
 
     @Test func aServerNeedsAWebSocketAddressAndAToken() {
-        #expect(Server(address: " ws://127.0.0.1:8790 ", access: .token("t"))?.url.port == 8790)
-        #expect(Server(address: "http://127.0.0.1", access: .token("t")) == nil)
-        #expect(Server(name: " ", address: "ws://a.example.ts.net:8790", access: .token("t"))?.name
+        #expect(Server(address: " ws://127.0.0.1:8790 ", access: Access(computer: "t"))?.url.port == 8790)
+        #expect(Server(address: "http://127.0.0.1", access: Access(computer: "t")) == nil)
+        #expect(Server(name: " ", address: "ws://a.example.ts.net:8790", access: Access(computer: "t"))?.name
             == "a.example.ts.net")
     }
 
@@ -290,7 +290,7 @@ struct ModelsTests {
             state == .unreachable(NoAnswer.notPcode) || state == .unreachable(NoAnswer.silent)
         }
         let gateway = Gateway(machines: Machines(defaults: defaults))
-        let gone = try #require(Server(address: "ws://127.0.0.1:9", access: .token("t")))
+        let gone = try #require(Server(address: "ws://127.0.0.1:9", access: Access(computer: "t")))
         gateway.connect(to: gone)
         #expect(gateway.state(of: gone) == .connecting)
         while gateway.status == .connecting || gateway.status == .disconnected {
@@ -301,7 +301,7 @@ struct ModelsTests {
         #expect(isUnreachable(gateway.state(of: gone)))
         gateway.disconnect()
         // One it is not connected to is only ever checked.
-        let other = try #require(Server(address: "ws://127.0.0.1:9", access: .token("t")))
+        let other = try #require(Server(address: "ws://127.0.0.1:9", access: Access(computer: "t")))
         await gateway.ping(other)
         #expect(isUnreachable(gateway.state(of: other)))
         #expect(gateway.machines.lastSeen.isEmpty)
@@ -323,16 +323,16 @@ struct ModelsTests {
         func open() -> ServerStore { ServerStore(defaults: defaults, keychain: Keychain(service: suite)) }
 
         let store = open()
-        let home = try #require(Server(name: "Home", address: "ws://home", access: .token("h")))
-        let work = try #require(Server(name: "Work", address: "ws://work", access: .token("w")))
+        let home = try #require(Server(name: "Home", address: "ws://home", access: Access(computer: "h")))
+        let work = try #require(Server(name: "Work", address: "ws://work", access: Access(computer: "w")))
         #expect(store.selected == nil)
         #expect(store.add(home) && store.add(work))
         #expect(store.selected == work)
         store.select(home.id)
         #expect(open().servers == [home, work] && open().selected == home)
 
-        // The same address again is the same computer, with a new token.
-        let renewed = try #require(Server(name: "Home", address: "ws://home", access: .token("new")))
+        // The same address again is the same computer, with a new key.
+        let renewed = try #require(Server(name: "Home", address: "ws://home", access: Access(computer: "new")))
         #expect(store.add(renewed))
         #expect(open().servers == [renewed, work] && open().selected == renewed)
 

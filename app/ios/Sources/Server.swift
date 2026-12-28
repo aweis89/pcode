@@ -34,7 +34,7 @@ extension Server {
         guard PhoneKey.publicKey(value("key")) != nil, !value("code").isEmpty else { return nil }
         self.init(
             name: value("name"), address: value("url"),
-            access: .key(computer: value("key"), code: value("code")))
+            access: Access(computer: value("key"), code: value("code")))
     }
 }
 
@@ -60,19 +60,22 @@ final class ServerStore {
     /// Computers whose access the keychain would not give now, kept for the next launch.
     private var unreadable: [Saved] = []
     private let defaults: UserDefaults
-    private let tokens: Keychain
+    private let keychain: Keychain
 
     init(defaults: UserDefaults = .standard, keychain: Keychain = Keychain()) {
         self.defaults = defaults
-        tokens = keychain
+        self.keychain = keychain
         if let data = defaults.data(forKey: Self.serversKey),
            let saved = try? JSONDecoder().decode([Saved].self, from: data) {
             for item in saved {
-                switch tokens.read(item.id.uuidString) {
+                switch keychain.read(item.id.uuidString) {
                 case .found(let saved):
                     if let access = Access(saved: saved), let server = Server(
                         id: item.id, name: item.name, address: item.address, access: access) {
                         servers.append(server)
+                    } else {
+                        // It lets nobody in, so it has to be added again.
+                        keychain.delete(item.id.uuidString)
                     }
                 case .missing: break
                 case .unreadable: unreadable.append(item)
@@ -106,9 +109,9 @@ final class ServerStore {
     /// Save `server` and switch to it, in place of one with the same address. False when
     /// the keychain refused it.
     func add(_ server: Server) -> Bool {
-        guard tokens.write(server.access.saved, for: server.id.uuidString) else { return false }
+        guard keychain.write(server.access.saved, for: server.id.uuidString) else { return false }
         if let index = servers.firstIndex(where: { $0.url == server.url }) {
-            tokens.delete(servers[index].id.uuidString)
+            keychain.delete(servers[index].id.uuidString)
             servers[index] = server
         } else {
             servers.append(server)
@@ -121,7 +124,7 @@ final class ServerStore {
     /// Remember what lets this phone in from now on, for a computer that is still here.
     func update(_ server: Server) -> Bool {
         guard let index = servers.firstIndex(where: { $0.id == server.id }),
-              tokens.write(server.access.saved, for: server.id.uuidString) else { return false }
+              keychain.write(server.access.saved, for: server.id.uuidString) else { return false }
         servers[index] = server
         if selected?.id == server.id { selected = server }
         return true
@@ -134,7 +137,7 @@ final class ServerStore {
     }
 
     func remove(_ server: Server) {
-        tokens.delete(server.id.uuidString)
+        keychain.delete(server.id.uuidString)
         servers.removeAll { $0.id == server.id }
         if selected?.id == server.id { selected = servers.first }
         save()
@@ -155,14 +158,14 @@ struct Keychain {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
     }
 
-    enum Token {
+    enum Value {
         case found(String)
         case missing
         /// It is there, but not now: the phone is locked, say.
         case unreadable
     }
 
-    func read(_ account: String) -> Token {
+    func read(_ account: String) -> Value {
         var query = item(account)
         query[kSecReturnData] = true
         var result: CFTypeRef?
@@ -174,8 +177,8 @@ struct Keychain {
         }
     }
 
-    func write(_ token: String, for account: String) -> Bool {
-        let data = Data(token.utf8)
+    func write(_ value: String, for account: String) -> Bool {
+        let data = Data(value.utf8)
         // In place, so a failure doesn't lose the one before.
         let changed = SecItemUpdate(item(account) as CFDictionary, [kSecValueData: data] as CFDictionary)
         guard changed == errSecItemNotFound else { return changed == errSecSuccess }

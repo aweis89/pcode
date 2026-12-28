@@ -18,10 +18,6 @@ it is the same through a relay:
 Both sign who they are, the public keys of both and both nonces, so an answer is of no use
 to another computer or another time. That says who is there. It doesn't hide what follows:
 the network does (Tailscale's encryption).
-
-An app from before this sends the one token all phones shared (`old_token`), and no new one is
-ever made. Once updated it hands in its key over that connection (`enroll`). Another phone may
-not be updated yet, so the token goes only once nobody used it for `OLD_TOKEN_SECONDS`.
 """
 
 from __future__ import annotations
@@ -50,10 +46,6 @@ HANDSHAKE_SECONDS = 15.0
 # Codes that work at once: Settings may show one while `make ios-device` uses another.
 MAX_CODES = 5
 MAX_NAME = 40
-# How long after a phone got its key, and after the last use, the shared token still works.
-OLD_TOKEN_SECONDS = 14 * 86400.0
-# What stands for the phones that use the shared token.
-OLD_PHONES = "old"
 
 
 def state_dir() -> Path:
@@ -68,8 +60,6 @@ class Phone:
     # Its public key, in base64.
     key: str
     added: float
-    # It had the shared token before.
-    enrolled: bool = False
 
 
 @dataclass(frozen=True)
@@ -209,53 +199,31 @@ def new_code() -> Code:
 
 def remove(identity: str) -> None:
     with _locked():
-        if identity == OLD_PHONES:
-            old_token_path().unlink(missing_ok=True)
-            return
         known, waiting = _read()
-        if any(phone.id == identity and phone.enrolled for phone in known):
-            # It had the token, and would get back in with it.
-            old_token_path().unlink(missing_ok=True)
         _write([phone for phone in known if phone.id != identity], waiting)
 
 
 def remove_all() -> None:
     """No phone, and no code shown before, gets in again."""
     with _locked():
-        old_token_path().unlink(missing_ok=True)
         _write([], [])
 
 
 def allowed() -> set[str]:
     """The IDs of the phones that may be connected."""
-    return {phone.id for phone in phones()} | ({OLD_PHONES} if old_token() else set())
+    return {phone.id for phone in phones()}
 
 
-def _add(known: list[Phone], key: str, name: str, *, enrolled: bool = False) -> Phone:
+def _add(known: list[Phone], key: str, name: str) -> Phone:
     # iOS says only "iPhone" to an app, so a second one is told apart by a number.
     base = " ".join("".join(c for c in name if c.isprintable()).split())[:MAX_NAME] or "iPhone"
     taken, unique, number = {phone.name for phone in known}, base, 1
     while unique in taken:
         number += 1
         unique = f"{base} {number}"
-    phone = Phone(secrets.token_hex(8), unique, key, time.time(), enrolled)
+    phone = Phone(secrets.token_hex(8), unique, key, time.time())
     known.append(phone)
     return phone
-
-
-def enroll(key: str, name: str) -> Phone:
-    """Take the key of a phone that is connected with the shared token."""
-    if len(base64.b64decode(key, validate=True)) != 32:
-        raise ValueError("That is not a key.")
-    with _locked():
-        if not old_token():  # Removed, while the connection was still up.
-            raise ValueError("The shared token no longer works.")
-        known, waiting = _read()
-        found = next((phone for phone in known if phone.key == key), None)
-        if found is None:
-            found = _add(known, key, name, enrolled=True)
-            _write(known, waiting)
-    return found
 
 
 # MARK: Getting in
@@ -311,38 +279,3 @@ async def shake_hands(socket) -> Phone | None:
     signature = _encoded(_mac_key().sign(statement))
     await socket.send(json.dumps({"type": "welcome", "signature": signature}))
     return phone
-
-
-# MARK: The token phones shared
-
-
-def old_token_path() -> Path:
-    return state_dir() / "mobile-token"
-
-
-def old_token() -> str:
-    """ "" when there is none (any more)."""
-    try:
-        return old_token_path().read_text().strip()
-    except FileNotFoundError:
-        return ""
-
-
-def retire_old_token(last_used: float) -> None:
-    """Delete it once the phones that had it have keys, as far as anyone can tell."""
-    if not old_token():
-        return
-    enrolled = [phone.added for phone in phones() if phone.enrolled]
-    if enrolled and time.time() - max(*enrolled, last_used) > OLD_TOKEN_SECONDS:
-        remove(OLD_PHONES)
-
-
-def is_old_token(authorization: str) -> bool:
-    token = old_token()
-    return bool(token) and hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode())
-
-
-def old_proof(challenge: str) -> str:
-    """What an app with the shared token expects of the Mac that has it too."""
-    message = f"pcode mobile {challenge}".encode()
-    return hmac.new(old_token().encode(), message, hashlib.sha256).hexdigest()

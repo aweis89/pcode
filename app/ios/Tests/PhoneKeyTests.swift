@@ -42,7 +42,7 @@ struct PhoneKeyTests {
         let key = try #require(mac.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
         let link = "pcode://connect?name=Aaron%27s%20Mac%2B&url=ws%3A%2F%2Fa.example.ts.net%3A8790"
         let server = try #require(URL(string: "\(link)&key=\(key)&code=a-_b").flatMap(Server.init(link:)))
-        #expect(server.name == "Aaron's Mac+" && server.access == .key(computer: mac, code: "a-_b"))
+        #expect(server.name == "Aaron's Mac+" && server.access == Access(computer: mac, code: "a-_b"))
         #expect(server.url.absoluteString == "ws://a.example.ts.net:8790")
         for bad in [
             "\(link)&token=t", "\(link)&key=\(key)", "\(link)&key=AAAA&code=c",
@@ -57,22 +57,29 @@ struct PhoneKeyTests {
     @Test func onlyTheComputerItKnowsIsAvailable() throws {
         let mac = try Self.key(1).publicKey.rawRepresentation.base64EncodedString()
         let other = try Self.key(2).publicKey.rawRepresentation.base64EncodedString()
-        let answer = "Wrong or missing token. \(Self.checkSigned)\n"
-        #expect(Machines.read(answer, to: "abc", access: .key(computer: mac, code: nil)) == .answered)
-        #expect(Machines.read(answer, to: "abc", access: .key(computer: other, code: nil)) == .refused)
-        #expect(Machines.read("<html>", to: "abc", access: .token("secret")) == .failed(NoAnswer.notPcode))
-        // One connected before phones had keys.
-        let proof = "523892e247254cf47848b5be211c0df1944fb4fbfec87c46524a723ba144cbd2"
-        let old = "Wrong or missing token. \(proof)\n"
-        #expect(Machines.read(old, to: "abc", access: .token("secret")) == .answered)
-        #expect(Machines.read(old, to: "abc", access: .token("old")) == .refused)
+        let answer = "This phone isn't connected to pcode here. \(Self.checkSigned)\n"
+        #expect(Machines.read(answer, to: "abc", computer: mac) == .answered)
+        #expect(Machines.read(answer, to: "abc", computer: other) == .refused)
+        #expect(Machines.read("<html>", to: "abc", computer: mac) == .failed(NoAnswer.notPcode))
     }
 
-    @Test func whatLetsItInIsSavedAndATokenFromBeforeIsRead() {
-        for access in [Access.token("a-_b"), .key(computer: "k", code: "c"), .key(computer: "k", code: nil)] {
+    @Test func whatLetsItInIsSaved() {
+        for access in [Access(computer: "k", code: "c"), Access(computer: "k")] {
             #expect(Access(saved: access.saved) == access)
         }
         #expect(Access(saved: "") == nil && Access(saved: "{") == nil)
+    }
+
+    /// The token phones once shared lets nobody in, so its computer is added again.
+    @MainActor @Test func aComputerSavedWithATokenIsForgotten() throws {
+        let suite = "test-\(UUID().uuidString)", keychain = Keychain(service: suite)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = try #require(Server(address: "ws://home", access: Access(computer: "k")))
+        #expect(ServerStore(defaults: defaults, keychain: keychain).add(server))
+        #expect(keychain.write("a-_b", for: server.id.uuidString))
+        #expect(ServerStore(defaults: defaults, keychain: keychain).servers.isEmpty)
+        guard case .missing = keychain.read(server.id.uuidString) else { return #expect(Bool(false), "still there") }
     }
 
     @Test func thePhoneKeepsItsKey() throws {

@@ -2,36 +2,24 @@ import CryptoKit
 import Foundation
 
 /// What lets this phone in on a computer.
-enum Access: Equatable {
-    /// The token all phones shared, from before each had a key. Swapped for one on the
-    /// first connection to a pcode that takes keys.
-    case token(String)
-    /// The computer's public key, and the code that lets this phone in the first time.
-    case key(computer: String, code: String?)
+struct Access: Codable, Equatable {
+    /// The computer's public key.
+    let computer: String
+    /// Lets this phone in the first time.
+    var code: String?
 
-    private struct Paired: Codable {
-        let computer: String
-        let code: String?
+    init(computer: String, code: String? = nil) {
+        (self.computer, self.code) = (computer, code)
     }
 
-    /// As the keychain has it. A token was saved bare, and never begins like JSON.
+    /// As the keychain has it. Nil for anything else, such as the token phones once shared.
     init?(saved: String) {
-        if saved.hasPrefix("{") {
-            guard let paired = try? JSONDecoder().decode(Paired.self, from: Data(saved.utf8)) else { return nil }
-            self = .key(computer: paired.computer, code: paired.code)
-        } else {
-            guard !saved.isEmpty else { return nil }
-            self = .token(saved)
-        }
+        guard let access = try? JSONDecoder().decode(Self.self, from: Data(saved.utf8)) else { return nil }
+        self = access
     }
 
     var saved: String {
-        switch self {
-        case .token(let token): return token
-        case .key(let computer, let code):
-            let data = try? JSONEncoder().encode(Paired(computer: computer, code: code))
-            return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
-        }
+        (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 }
 

@@ -69,13 +69,13 @@ struct HandshakeTests {
         let mac = try FakeMac(), key = PhoneKey()
         defer { mac.stop() }
         let address = try await mac.start()
-        var server = try #require(Server(address: address, access: .key(computer: mac.publicKey, code: "c")))
+        var server = try #require(Server(address: address, access: Access(computer: mac.publicKey, code: "c")))
         let gateway = Gateway(phoneKey: { key })
         gateway.onAccess = { server = $0; return true }
         gateway.connect(to: server)
         try await until { gateway.status == .connected }
         #expect(gateway.status == .connected)
-        #expect(server.access == .key(computer: mac.publicKey, code: nil))
+        #expect(server.access == Access(computer: mac.publicKey))
         gateway.connect(to: server)
         try await until { mac.answers.count == 2 && gateway.status == .connected }
         #expect(gateway.status == .connected)
@@ -88,7 +88,7 @@ struct HandshakeTests {
         let mac = try FakeMac()
         defer { mac.stop() }
         mac.signer = .init()
-        let access = Access.key(computer: mac.publicKey, code: nil)
+        let access = Access(computer: mac.publicKey)
         let server = try #require(Server(address: try await mac.start(), access: access))
         let gateway = Gateway(phoneKey: { PhoneKey() })
         gateway.connect(to: server)

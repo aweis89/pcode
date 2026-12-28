@@ -97,8 +97,8 @@ enum ServerMessage: Decodable, Equatable {
     case welcome(signature: String)
     case refused
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
-    /// takes none. `key` is the computer's, for a phone that used the shared token.
-    case hello(version: Int, uploadLimit: Int? = nil, key: String? = nil)
+    /// takes none.
+    case hello(version: Int, uploadLimit: Int? = nil)
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
@@ -131,7 +131,7 @@ enum ServerMessage: Decodable, Equatable {
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
-        case models, efforts, choice, effort, file, patch, cut, data, bytes, media, nonce, signature, key
+        case models, efforts, choice, effort, file, patch, cut, data, bytes, media, nonce, signature
         case uploadLimit = "upload_limit"
     }
 
@@ -147,8 +147,7 @@ enum ServerMessage: Decodable, Equatable {
         case "hello":
             self = .hello(
                 version: try values.decode(Int.self, forKey: .version),
-                uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit),
-                key: try values.decodeIfPresent(String.self, forKey: .key))
+                uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit))
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
         case "projects":

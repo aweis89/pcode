@@ -19,8 +19,7 @@ struct PhoneAccess: Decodable, Equatable {
         }
     }
 
-    /// A phone that may connect. Without a name it stands for all that use the token phones
-    /// shared before each had a key.
+    /// A phone that may connect.
     struct Device: Decodable, Equatable, Identifiable {
         let id: String
         let name: String
@@ -33,11 +32,8 @@ struct PhoneAccess: Decodable, Equatable {
             case lastSeen = "last_seen"
         }
 
-        var title: String { name.isEmpty ? "Phones connected before this update" : name }
-
         func detail(now: Date = .now) -> String {
             let seen = connected ? "Connected now" : PhoneAccess.seen(lastSeen, now: now)
-            guard added > 0 else { return "\(seen). They share a key until their app is updated." }
             let day = Date(timeIntervalSince1970: added).formatted(date: .abbreviated, time: .omitted)
             return "\(seen) · Added \(day)"
         }
@@ -47,25 +43,13 @@ struct PhoneAccess: Decodable, Equatable {
     var running = false
     var network = ""
     var reach = Reach()
-    /// How many phones are connected now, and when one last was (0 for never). Nil from a
-    /// pcode that doesn't say.
-    var phones: Int?
-    var phoneLastSeen: Double?
-    /// The phones that may connect, and the IDs of codes nobody has used yet. Nil from a pcode
-    /// whose phones share a token.
-    var devices: [Device]?
-    var codes: [String]?
+    /// The phones that may connect, and the IDs of codes nobody has used yet.
+    var devices: [Device] = []
+    var codes: [String] = []
     var error = ""
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, running, network, reach, phones, devices, codes, error
-        case phoneLastSeen = "phone_last_seen"
-    }
-
-    func phonesDetail(now: Date = .now) -> String {
-        if let phones, phones > 0 { return phones == 1 ? "1 connected now" : "\(phones) connected now" }
-        guard let phoneLastSeen, phoneLastSeen > 0 else { return "None has connected yet" }
-        return Self.seen(phoneLastSeen, now: now)
+        case enabled, running, network, reach, devices, codes, error
     }
 
     static func seen(_ time: Double, now: Date) -> String {
@@ -128,7 +112,7 @@ final class PhoneAccessStore: ObservableObject {
     /// expire is replaced, so what is on screen always works.
     private func renewCode(now: Date = .now) async {
         guard link != nil, let code, let waiting = access?.codes else { return }
-        let isNew = access?.devices?.contains { !known.contains($0.id) } ?? false
+        let isNew = access?.devices.contains { !known.contains($0.id) } ?? false
         if !waiting.contains(code.id), isNew || now < code.expires {
             hideCode()
             // Else it was a phone that is known, or the code was reset.
@@ -157,7 +141,7 @@ final class PhoneAccessStore: ObservableObject {
 
     func showCode() async {
         struct Reply: Decodable { let link, code, error: String?; let expires: Double? }
-        if link == nil { known = Set(access?.devices?.map(\.id) ?? []) }
+        if link == nil { known = Set(access?.devices.map(\.id) ?? []) }
         wantsCode = true
         didConnect = false
         guard let output = await perform("link"), wantsCode else { return }
@@ -232,10 +216,6 @@ struct PhoneSettingsPane: View {
                     check("Running on this Mac", isDone: access.running,
                           detail: access.running ? "Starts again when you log in." : "It isn't answering.")
                     check(access.network, isDone: access.reach.ready, detail: access.reach.detail)
-                    // Listed one by one below, by a pcode that knows them apart.
-                    if access.running, access.devices == nil, let phones = access.phones {
-                        phonesRow(phones, title: "Phones", detail: access.phonesDetail())
-                    }
                 }
                 if let failure = store.failure {
                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
@@ -246,7 +226,7 @@ struct PhoneSettingsPane: View {
                     .settingsFooter()
             }
             if access.reach.ready { codeSection }
-            if let devices = access.devices, !devices.isEmpty { devicesSection(devices) }
+            if !access.devices.isEmpty { devicesSection(access.devices) }
             if access.enabled { resetSection }
         }
         .formStyle(.grouped)
@@ -310,11 +290,11 @@ struct PhoneSettingsPane: View {
         Section {
             ForEach(devices) { device in
                 HStack {
-                    phonesRow(device.connected ? 1 : 0, title: device.title, detail: device.detail())
+                    deviceRow(device)
                     Spacer()
                     Button("Remove…") { removing = device }
                         .disabled(store.isBusy)
-                        .accessibilityLabel("Remove \(device.title)")
+                        .accessibilityLabel("Remove \(device.name)")
                 }
             }
         } header: {
@@ -323,7 +303,7 @@ struct PhoneSettingsPane: View {
             Text("Each phone has a key of its own. Removing one leaves the others connected.").settingsFooter()
         }
         .confirmationDialog(
-            "Remove \(removing?.title ?? "")?",
+            "Remove \(removing?.name ?? "")?",
             isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } },
             presenting: removing
         ) { device in
@@ -347,14 +327,14 @@ struct PhoneSettingsPane: View {
         }
     }
 
-    private func phonesRow(_ phones: Int, title: String, detail: String) -> some View {
+    private func deviceRow(_ device: PhoneAccess.Device) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: phones > 0 ? "circle.fill" : "circle")
-                .foregroundStyle(phones > 0 ? .green : .secondary)
+            Image(systemName: device.connected ? "circle.fill" : "circle")
+                .foregroundStyle(device.connected ? .green : .secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.callout).foregroundStyle(.secondary)
+                Text(device.name)
+                Text(device.detail()).font(.callout).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
