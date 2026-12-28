@@ -154,6 +154,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var onAskAbout: ((ComposerQuote) -> Void)?
     /// Offers that beside a selection made with the mouse, while there is one.
     var askButton: SelectionAskButton?
+    /// The mouse went down where letting go may quote a question.
+    var pressMayAsk = false
+    /// The text whose question the pointer is on.
+    weak var questionHover: TextKit2BlockView?
+    /// A click on a question, until it is known not to start a double click.
+    var questionClick: Task<Void, Never>?
     let find = TranscriptFind()
     var accessibilityRowProxies: [String: TranscriptAccessibilityRowElement] = [:]
     /// Called on plain click or non-navigation typing to hand keyboard focus back to the composer.
@@ -683,6 +689,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     override func mouseMoved(with event: NSEvent) {
+        var question: AnswerQuestion?
+        defer { hoverQuestion(question) }
         // Resting on a scrollable peek keeps it (and its row's hover) open.
         if isPointerOverRowPeek(event.locationInWindow) {
             updateRowPeekHover(at: convert(event.locationInWindow, from: nil))
@@ -703,6 +711,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             return
         }
         if linkURL(at: point) != nil {
+            NSCursor.pointingHand.set()
+        } else if let found = answerQuestion(at: point) {
+            question = found
             NSCursor.pointingHand.set()
         } else if let idx = layoutEngine.itemIndex(atY: point.y),
                   items.indices.contains(idx),
@@ -744,11 +755,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     func clearRowHover() {
+        hoverQuestion(nil)
         setHoveredItemID(nil)
     }
 
     override func mouseExited(with event: NSEvent) {
-        setHoveredItemID(nil)
+        clearRowHover()
         rowPeek.hoverChanged(to: nil)
         NSCursor.arrow.set()
     }
@@ -857,6 +869,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                         actions.append(action("\(verb) \(name) in answer") { [weak button] in button?.onToggleExpanded?() })
                     }
                     actions.append(action("Copy path for \(name)", copy(button.file.path)))
+                }
+            }
+            if let index = indexOfItem(id: item.id) {
+                for question in answerQuestions(at: index) {
+                    let text = question.textView.textContentStorage.attributedString?
+                        .attributedSubstring(from: question.range).string ?? ""
+                    actions.append(action("Add “\(text)” to message") { [weak self] in self?.ask(about: question) })
                 }
             }
         case .table(let table):

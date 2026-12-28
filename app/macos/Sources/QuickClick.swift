@@ -185,8 +185,8 @@ extension TranscriptDocumentView {
         return rect
     }
 
-    /// Everything in view that a click acts on, top to bottom: rows that open and close, links
-    /// and references, pictures and other buttons.
+    /// Everything in view that a click acts on, top to bottom: rows that open and close, links,
+    /// references and questions, pictures and other buttons.
     func clickTargets() -> [QuickClickTarget] {
         let view = unobstructedRect
         return layoutEngine.visibleRange(in: view).filter(items.indices.contains).flatMap { index -> [QuickClickTarget] in
@@ -200,7 +200,8 @@ extension TranscriptDocumentView {
                     self?.toggleExpansionForAccessibility(id: item.id)
                 }]
             }
-            return linkTargets(at: index, in: view) + buttonTargets(in: item.id, view: view)
+            return linkTargets(at: index, in: view) + questionTargets(at: index, in: view)
+                + buttonTargets(in: item.id, view: view)
         }
     }
 
@@ -218,6 +219,17 @@ extension TranscriptDocumentView {
                 title: (text.string as NSString).substring(with: range)) { [weak self] in self?.openLink(url) })
         }
         return found
+    }
+
+    private func questionTargets(at index: Int, in view: CGRect) -> [QuickClickTarget] {
+        answerQuestions(at: index).compactMap { question in
+            guard let line = characterRects(forItemAt: index, localRange: question.range).first,
+                  view.contains(CGPoint(x: line.midX, y: line.midY)),
+                  let text = question.textView.textContentStorage.attributedString else { return nil }
+            return QuickClickTarget(
+                key: "\(question.itemID)?\(question.range.location)", frame: convert(line, to: nil),
+                title: text.attributedSubstring(from: question.range).string) { [weak self] in self?.ask(about: question) }
+        }
     }
 
     private func buttonTargets(in id: String, view: CGRect) -> [QuickClickTarget] {
