@@ -151,6 +151,12 @@ import Testing
         #expect(abs(stage.frame.width / stage.frame.height - whole.width / whole.height) < 0.02)
         #expect(viewer.focusTarget === stage)
         #expect(ComparisonView.quote(made, at: CMTime(value: 1, timescale: 4))?.text.hasSuffix("Both at 0:00.25") == true)
+        var isDismissed = false
+        viewer.onDismiss = { isDismissed = true }
+        #expect(viewer.handles(try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))))
+        #expect(isDismissed)
         viewer.close()
         #expect(player.rate == 0 && asked == nil)
     }
