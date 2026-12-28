@@ -56,6 +56,7 @@ struct DraftProjectControls: View {
                 .help(choiceLabel + (checkout.isEmpty ? "" : "\nLast reported branch: \(checkout)"))
             } else if !checkout.isEmpty {
                 Label(checkout, systemImage: "arrow.triangle.branch")
+                    .padding(.horizontal, 8)
                     .help(workspace.info(for: pane)?.workspace ?? pane.directory)
             }
         }

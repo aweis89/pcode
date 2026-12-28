@@ -239,8 +239,13 @@ struct CompareModelsControl: View {
     private var models: [String] { ModelComparison.models(lead: lead, added: session.comparedModels) }
 
     var body: some View {
+        // Before the model is known there is nothing for a plus to follow.
+        if !lead.isEmpty { control }
+    }
+
+    private var control: some View {
         let added = canCompare ? models.count - 1 : 0
-        Button { openPicker() } label: {
+        return Button { openPicker() } label: {
             HStack(spacing: 1) {
                 Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
                 if added > 0 { Text("\(added)").font(.system(size: 12, weight: .semibold)) }
