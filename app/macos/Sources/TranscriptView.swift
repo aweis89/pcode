@@ -877,7 +877,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 let target = eventTarget(of: item)
                 actions.append(action(card.action) { open(card.source, target) })
             }
-            actions += (mountedViews[item.id] as? PromptRowView)?.lineCards.namedActions.map(action) ?? []
+            if let promptRow = mountedViews[item.id] as? PromptRowView {
+                actions += promptRow.quoteStack.namedActions.map(action)
+                actions += promptRow.lineCards.namedActions.map(action)
+            }
         case .codeBlock where item.figure != nil:
             actions += (mountedViews[item.id] as? FigureRowView)?.namedActions.map(action) ?? []
         case .codeBlock(_, _, _, let showHeader, _, _):
@@ -5208,6 +5211,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             var event = shownEventCard(item)
             if folding.isEventToggled(item.id) { event?.expanded.toggle() }
             let sideTint = isSide || item.fromSide
+            let splitQuotes = (event == nil && !TranscriptItem.usesMarkdown(forSource: item.promptSource))
+                ? QuotedPrompt.split(of: text)?.quotes ?? []
+                : []
             let attr = cachedPromptAttributedString(
                 for: item.id,
                 label: label,
@@ -5226,10 +5232,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 selectedRange: localSel,
                 bandColumn: bandColumn,
                 promptText: item.promptSource == "event_group" || event?.isReportLine == true ? "" : text,
+                promptLabel: splitQuotes.isEmpty ? "" : label,
+                quotes: splitQuotes,
+                expandedQuotes: folding.expandedQuotes(for: item.id),
+                typography: typography,
                 images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
                 lines: item.promptSource.isEmpty ? SentLines.shown(in: text, row: item.id) : [],
                 rowID: item.id,
                 showsImages: !attributedCache.isMeasuringOffscreen,
+                onToggleQuote: splitQuotes.isEmpty ? nil : { [weak self] quoteIndex in
+                    self?.togglePromptQuote(itemID: item.id, quoteIndex: quoteIndex)
+                },
                 onOpenLines: openLines,
                 onAskAbout: onAskAbout,
                 turnActions: actions,
@@ -6478,81 +6491,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             theme: theme)
         attributedCache.store(built, for: id)
         return built
-    }
-
-    private func cachedPromptAttributedString(
-        for id: String,
-        label: String,
-        text: String,
-        isSide: Bool,
-        promptSource: String = ""
-    ) -> NSAttributedString {
-        if let cached = attributedCache.value(for: id) {
-            return cached
-        }
-        // The event header already owns the source label and worker ID.
-        let event = promptSource.isEmpty ? nil : TranscriptEventCard(source: promptSource, text: text)
-        let label = event == nil ? label : ""
-        let usesMarkdown = TranscriptItem.usesMarkdown(forSource: promptSource)
-        let labelStyle = NSMutableParagraphStyle()
-        let labelLineHeight = typography.lineHeight(scale: 0.82)
-        labelStyle.minimumLineHeight = labelLineHeight
-        labelStyle.maximumLineHeight = labelLineHeight
-        labelStyle.paragraphSpacing = usesMarkdown ? 4 : 2
-
-        var trimmedText = text
-        if promptSource.hasPrefix("worker"), let split = text.firstIndex(of: "\n") {
-            trimmedText = String(text[text.index(after: split)...])
-        }
-        while trimmedText.last?.isNewline == true {
-            trimmedText.removeLast()
-        }
-
-        let out = NSMutableAttributedString()
-        let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: typography.proseNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight),
-            .foregroundColor: isSide ? theme.palette.color(.sideThread) : theme.accent,
-            .paragraphStyle: labelStyle,
-        ]
-        // Main prompts carry no label: the card and accent bar already say
-        // whose turn it is. A `/btw` inline or agent-authored handoff keeps one
-        // to set it apart; the /btw drawer's own prompts drop it.
-        if trimmedText.isEmpty {
-            out.append(NSAttributedString(string: label, attributes: labelAttrs))
-        } else {
-            if !label.isEmpty {
-                out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
-            }
-            let baseWeight = promptStyle.bodyWeight(base: typography.weight)
-            // Slightly stronger slate pill fill on tinted prompt bubbles/bands so inline code stays crisp.
-            let codePillFill: NSColor = promptStyle == .bar
-                ? theme.inlineCodeFill
-                : (theme.isDark
-                    ? NSColor(srgbRed: 0.50, green: 0.62, blue: 0.86, alpha: 0.18)
-                    : NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 0.10))
-            if usesMarkdown {
-                out.append(TranscriptMarkdown.attributedString(
-                    forPromptMarkdown: trimmedText,
-                    typography: typography,
-                    theme: theme,
-                    baseWeight: baseWeight,
-                    inlineCodeFill: codePillFill))
-            } else {
-                let body = NSMutableAttributedString(attributedString: TranscriptMarkdown.attributedString(
-                    forHumanPrompt: trimmedText,
-                    typography: typography,
-                    theme: theme,
-                    baseWeight: baseWeight,
-                    inlineCodeFill: codePillFill))
-                // The pictures show below only for a prompt with no source of its own.
-                PromptImages.label(body, of: trimmedText, color: theme.accent, picturesShown: promptSource.isEmpty)
-                LineReference.label(body, of: trimmedText, color: theme.accent)
-                if body.length == 0, !label.isEmpty { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
-                out.append(body)
-            }
-        }
-        attributedCache.store(out, for: id)
-        return out
     }
 
     private func cachedToolAttributedString(

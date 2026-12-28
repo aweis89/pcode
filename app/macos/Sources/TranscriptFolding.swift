@@ -24,6 +24,8 @@ final class TranscriptFolding {
     private var expandedNoteIDs: Set<String> = []
     /// Event cards the reader switched from how they start.
     private(set) var toggledEventIDs: Set<String> = []
+    /// Quote indices the reader expanded in each prompt row.
+    private var expandedPromptQuotes: [String: Set<Int>] = [:]
     /// Diffs the reader opened or closed, as opposed to live edits that opened themselves.
     private var readerToggledDiffIDs: Set<String> = []
     /// Counts up for a group each time a card visibly folds into it.
@@ -50,6 +52,7 @@ final class TranscriptFolding {
         collapsedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
         toggledEventIDs.removeAll()
+        expandedPromptQuotes.removeAll()
         absorbPulses.removeAll(keepingCapacity: false)
         listedSectionIDs.removeAll(keepingCapacity: false)
         tailHeldCommandIDs.removeAll(keepingCapacity: false)
@@ -84,6 +87,21 @@ final class TranscriptFolding {
 
     func toggleEvent(_ id: String) {
         if !toggledEventIDs.insert(id).inserted { toggledEventIDs.remove(id) }
+    }
+
+    func expandedQuotes(for id: String) -> Set<Int> { expandedPromptQuotes[id] ?? [] }
+
+    @discardableResult
+    func togglePromptQuote(_ quoteIndex: Int, in id: String) -> Bool {
+        var set = expandedPromptQuotes[id] ?? []
+        let nowExpanded = set.insert(quoteIndex).inserted
+        if !nowExpanded { set.remove(quoteIndex) }
+        if set.isEmpty {
+            expandedPromptQuotes.removeValue(forKey: id)
+        } else {
+            expandedPromptQuotes[id] = set
+        }
+        return nowExpanded
     }
 
     func readerToggledDiff(_ id: String) { readerToggledDiffIDs.insert(id) }

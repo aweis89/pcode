@@ -93,9 +93,24 @@ struct TranscriptHeightEstimator {
             if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) {
                 return card.isReportLine ? ToolRowHeader.height : 32
             }
-            let newlineLines = Self.utf8LineCount(of: text, cap: 28)
-            let wrappedLines = text.utf8.count / 68 + 1
-            let lines = max(1, min(28, max(newlineLines, wrappedLines)))
+            let lines: Int
+            if item.eventCard == nil, !TranscriptItem.usesMarkdown(forSource: item.promptSource),
+               let split = QuotedPrompt.split(of: text)
+            {
+                let typedLines = split.text.isEmpty ? 0 : max(
+                    1, min(28, max(Self.utf8LineCount(of: split.text, cap: 28), split.text.utf8.count / 68 + 1)))
+                let quoteLines = split.quotes.reduce(0) { sum, quote in
+                    let body = max(1, max(Self.utf8LineCount(of: quote.text, cap: QuotedPrompt.maxCollapsedLines + 2),
+                                          quote.text.utf8.count / 68 + 1))
+                    let clamped = body > QuotedPrompt.maxCollapsedLines ? QuotedPrompt.maxCollapsedLines + 1 : body
+                    return sum + 1 + clamped
+                }
+                lines = max(1, min(28, typedLines + quoteLines))
+            } else {
+                let newlineLines = Self.utf8LineCount(of: text, cap: 28)
+                let wrappedLines = text.utf8.count / 68 + 1
+                lines = max(1, min(28, max(newlineLines, wrappedLines)))
+            }
             let siblingExtra: CGFloat = (!isSide && item.turnID.flatMap({ siblingInfoByTurnID[$0] }) != nil)
                 ? (PromptRowView.siblingBarGap + PromptRowView.siblingBarHeight)
                 : 0
