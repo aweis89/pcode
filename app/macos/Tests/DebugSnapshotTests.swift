@@ -22,7 +22,7 @@ import Testing
         }
     }
 
-    /// Styles its layer instead of drawing, so its inherited `draw(_:)` must never show.
+    /// Styles its layer instead of drawing, as most AppKit controls do.
     private final class LayerStyledView: DrawnView {
         override var wantsUpdateLayer: Bool { true }
         override func updateLayer() { layer?.backgroundColor = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1) }
@@ -103,7 +103,7 @@ import Testing
     }
 
     @Test(arguments: [true, false])
-    func aViewThatOnlyStylesItsLayerIsNotDrawn(masked: Bool) throws {
+    func aViewThatOnlyStylesItsLayerKeepsItsLookAndMask(masked: Bool) throws {
         let view = LayerStyledView(frame: Self.full, flips: true)
         view.wantsLayer = true
         if masked {
@@ -117,6 +117,15 @@ import Testing
             #expect(pixels(20, y) == [0, 0, 255])
             #expect(pixels(80, y) == (masked ? [0, 0, 0] : [0, 0, 255]))
         }
+    }
+
+    @Test func aMaskThatHidesEverythingHidesAStyledLayer() throws {
+        let view = LayerStyledView(frame: Self.full, flips: true)
+        view.wantsLayer = true
+        let mask = CALayer()
+        mask.frame = Self.full
+        view.layer?.mask = mask
+        #expect(try snapshot([view])(50, 30) == [0, 0, 0])
     }
 
     /// The text of a field is in a subview: drawing the field too doubled it, upside down.

@@ -126,7 +126,6 @@ enum DebugSnapshot {
                 terminals += 1
             }
         } else if let plain = undrawnCopy(of: layer) {
-            if let mask = layer.mask { clip(ctx, to: mask, flipped: flipped) }
             plain.render(in: ctx)
         } else {
             let sublayers = layer.sublayers ?? []
@@ -143,7 +142,44 @@ enum DebugSnapshot {
                                cornerHeight: layer.cornerRadius, transform: nil))
             ctx.clip()
         }
-        if let mask = layer.mask { clip(ctx, to: mask, flipped: flipped) }
+        if let mask = layer.mask {
+            if let image = maskImage(mask, flipped: flipped) {
+                // The image's first row is the mask's visual top; in y-down space
+                // that edge is the rect's minY, so flip around the clip.
+                let frame = mask.frame
+                if flipped {
+                    ctx.translateBy(x: 0, y: frame.minY + frame.maxY)
+                    ctx.scaleBy(x: 1, y: -1)
+                }
+                ctx.clip(to: frame, mask: image)
+                if flipped {
+                    ctx.scaleBy(x: 1, y: -1)
+                    ctx.translateBy(x: 0, y: -(frame.minY + frame.maxY))
+                }
+            } else if let shape = mask as? CAShapeLayer, let path = shape.path, shape.fillColor != nil {
+                // SwiftUI clips hosted NSViews with a zero-bounds CAShapeLayer whose path
+                // holds the clip rect; maskImage sees 0x0 and mask.frame is empty.
+                var transform = CGAffineTransform(translationX: shape.position.x, y: shape.position.y)
+                if !CATransform3DIsIdentity(shape.transform), CATransform3DIsAffine(shape.transform) {
+                    transform = CATransform3DGetAffineTransform(shape.transform).concatenating(transform)
+                }
+                transform = transform.translatedBy(
+                    x: -shape.anchorPoint.x * shape.bounds.width - shape.bounds.minX,
+                    y: -shape.anchorPoint.y * shape.bounds.height - shape.bounds.minY)
+                if shape.isGeometryFlipped {
+                    transform = transform.translatedBy(x: 0, y: shape.bounds.minY + shape.bounds.maxY)
+                        .scaledBy(x: 1, y: -1)
+                }
+                if let moved = path.copy(using: &transform) {
+                    ctx.addPath(moved)
+                    ctx.clip(using: shape.fillRule == .evenOdd ? .evenOdd : .winding)
+                }
+            } else if !mask.frame.isEmpty {
+                let radius = mask.cornerRadius
+                ctx.addPath(CGPath(roundedRect: mask.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                ctx.clip()
+            }
+        }
         if !CATransform3DIsIdentity(layer.sublayerTransform),
            CATransform3DIsAffine(layer.sublayerTransform) {
             ctx.translateBy(x: bounds.midX, y: bounds.midY)
@@ -168,11 +204,12 @@ enum DebugSnapshot {
     private static let viewLayerClass: AnyClass = type(of: NSView().makeBackingLayer())
 
     /// A plain layer that looks like `layer` does on screen, if its view only
-    /// updates its layer and gave it no contents. `render(in:)` would call that
-    /// view's `draw(_:)`, which AppKit never does: a text field, whose text is in
-    /// a subview, would get a second copy of it.
+    /// updates its layer and gave it no contents. `render(in:)` can run such a
+    /// view's `draw(_:)`, which the screen never shows: a text field, whose text
+    /// is in a subview, would get a second copy of it. A masked layer is left to
+    /// `render(in:)`, which applies the mask.
     private static func undrawnCopy(of layer: CALayer) -> CALayer? {
-        guard layer.contents == nil, type(of: layer) == viewLayerClass,
+        guard layer.contents == nil, layer.mask == nil, type(of: layer) == viewLayerClass,
               let view = layer.delegate as? NSView, view.wantsUpdateLayer else { return nil }
         let copy = CALayer()
         copy.bounds = layer.bounds
@@ -191,46 +228,6 @@ enum DebugSnapshot {
         copy.shadowRadius = layer.shadowRadius
         copy.shadowPath = layer.shadowPath
         return copy
-    }
-
-    /// Clips `ctx`, at a layer's bounds origin, to that layer's `mask`.
-    private static func clip(_ ctx: CGContext, to mask: CALayer, flipped: Bool) {
-        if let image = maskImage(mask, flipped: flipped) {
-            // The image's first row is the mask's visual top; in y-down space
-            // that edge is the rect's minY, so flip around the clip.
-            let frame = mask.frame
-            if flipped {
-                ctx.translateBy(x: 0, y: frame.minY + frame.maxY)
-                ctx.scaleBy(x: 1, y: -1)
-            }
-            ctx.clip(to: frame, mask: image)
-            if flipped {
-                ctx.scaleBy(x: 1, y: -1)
-                ctx.translateBy(x: 0, y: -(frame.minY + frame.maxY))
-            }
-        } else if let shape = mask as? CAShapeLayer, let path = shape.path, shape.fillColor != nil {
-            // SwiftUI clips hosted NSViews with a zero-bounds CAShapeLayer whose path
-            // holds the clip rect; maskImage sees 0x0 and mask.frame is empty.
-            var transform = CGAffineTransform(translationX: shape.position.x, y: shape.position.y)
-            if !CATransform3DIsIdentity(shape.transform), CATransform3DIsAffine(shape.transform) {
-                transform = CATransform3DGetAffineTransform(shape.transform).concatenating(transform)
-            }
-            transform = transform.translatedBy(
-                x: -shape.anchorPoint.x * shape.bounds.width - shape.bounds.minX,
-                y: -shape.anchorPoint.y * shape.bounds.height - shape.bounds.minY)
-            if shape.isGeometryFlipped {
-                transform = transform.translatedBy(x: 0, y: shape.bounds.minY + shape.bounds.maxY)
-                    .scaledBy(x: 1, y: -1)
-            }
-            if let moved = path.copy(using: &transform) {
-                ctx.addPath(moved)
-                ctx.clip(using: shape.fillRule == .evenOdd ? .evenOdd : .winding)
-            }
-        } else if !mask.frame.isEmpty {
-            let radius = mask.cornerRadius
-            ctx.addPath(CGPath(roundedRect: mask.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
-            ctx.clip()
-        }
     }
 
     /// `mask` drawn as a grayscale clip mask (its alpha as gray, first row at the
