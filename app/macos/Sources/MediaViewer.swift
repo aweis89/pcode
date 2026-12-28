@@ -947,10 +947,17 @@ final class ComparisonStage: NSView {
 
     override func layout() {
         super.layout()
-        let count = CGFloat(zooms.count)
-        let width = max(1, (bounds.width - Self.gap * (count - 1)) / count)
-        for (index, zoom) in zooms.enumerated() {
-            zoom.frame = CGRect(x: CGFloat(index) * (width + Self.gap), y: 0, width: width, height: bounds.height)
+        if arrangement == .stacked, zooms.count == 2 {
+            let height = max(1, (bounds.height - Self.gap) / 2)
+            for (index, zoom) in zooms.enumerated() {
+                zoom.frame = CGRect(x: 0, y: CGFloat(index) * (height + Self.gap), width: bounds.width, height: height)
+            }
+        } else {
+            let count = CGFloat(zooms.count)
+            let width = max(1, (bounds.width - Self.gap * (count - 1)) / count)
+            for (index, zoom) in zooms.enumerated() {
+                zoom.frame = CGRect(x: CGFloat(index) * (width + Self.gap), y: 0, width: width, height: bounds.height)
+            }
         }
         placeLabels()
     }

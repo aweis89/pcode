@@ -72,6 +72,8 @@ enum ComparisonLayout: String, CaseIterable {
     /// In one frame, with a line to drag between them.
     case slider
     case sideBySide = "side-by-side"
+    /// One above the other, each at full width.
+    case stacked
 
     /// As written in the block; nil for a name that isn't one.
     init?(written text: String) {
@@ -80,8 +82,9 @@ enum ComparisonLayout: String, CaseIterable {
 }
 
 /// Two pictures of the same thing: `Before: /path/a.png` and `After: /path/b.png`, with
-/// `view: side-by-side` or `view: slider` above them when the writer knows which shows it best.
-/// Or two clips, which are always side by side: a line moving over moving pictures is hard to read.
+/// `view: side-by-side`, `view: stacked`, or `view: slider` above them when the writer knows which
+/// shows it best. Or two clips, which are always side by side: a line moving over moving pictures
+/// is hard to read.
 struct ComparisonSpec: Equatable {
     struct Side: Equatable {
         let label: String

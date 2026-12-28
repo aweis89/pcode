@@ -142,6 +142,7 @@ import Testing
         #expect(try #require(comparison(sides)).layout == nil)
         #expect(comparison("view: side-by-side\n" + sides)?.layout == .sideBySide)
         #expect(comparison("View: Side by Side\n" + sides)?.layout == .sideBySide)
+        #expect(comparison("view: stacked\n" + sides)?.layout == .stacked)
         #expect(comparison(sides + "\nview: slider")?.layout == .slider)
         // An unknown view still shows the pictures.
         let unknown = try #require(comparison("view: hologram\n" + sides))
@@ -223,7 +224,7 @@ import Testing
         #expect(control.convert(control.bounds, to: doc) == place)
         let after = doc.layoutEngine.entries.map(\.height)
         #expect(after[0] < before[0] && after[1] == before[1])
-        #expect(doc.rowAccessibilityActions(at: 0).map(\.name) == ["Open large view", "Show Slider"])
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name) == ["Open large view", "Show Slider", "Show Stacked"])
     }
 
     @Test func pickingTheViewAlreadyShownKeepsFollowing() throws {
@@ -389,6 +390,7 @@ import Testing
         let scroll = TranscriptScrollView(
             typography: .shared, theme: .make(background: .black, foreground: .white))
         scroll.frame = CGRect(x: 0, y: 0, width: 2280, height: 1200)
+        scroll.scrollerStyle = .overlay
         scroll.layoutSubtreeIfNeeded()
         let doc = scroll.transcriptDocumentView
         doc.updateAppearance(
@@ -472,5 +474,101 @@ import Testing
         let imgButton = try #require(imgRow.imageButtons.first)
         #expect(imgButton.columnWidth == column.wideWidth - ProseRowView.textInsetX * 2)
         #expect(imgButton.preview.canExpand(fitting: imgButton.columnWidth))
+    }
+
+    @Test func wideStripsDefaultToStackedAndStackInLargeView() throws {
+        let sides = "Before: /a.png\nAfter: /b.png"
+        let plain = try #require(comparison(sides))
+        let beside = try #require(comparison("view: side-by-side\n" + sides))
+        let slider = try #require(comparison("view: slider\n" + sides))
+        let stacked = try #require(comparison("view: stacked\n" + sides))
+        let banner: [CGSize?] = [CGSize(width: 1580, height: 320), CGSize(width: 1580, height: 320)]
+        let smallBadge: [CGSize?] = [CGSize(width: 200, height: 60), CGSize(width: 200, height: 60)]
+        let regular: [CGSize?] = [CGSize(width: 1200, height: 800), CGSize(width: 1200, height: 800)]
+
+        #expect(ComparisonView.isWideStrip(banner))
+        #expect(!ComparisonView.isWideStrip(regular))
+        #expect(ComparisonView.layout(for: plain, sizes: banner, width: 448, chosen: nil) == .stacked)
+        #expect(ComparisonView.layout(for: plain, sizes: banner, width: 700, chosen: nil) == .stacked)
+        // Explicit writer choices stay honored; narrow side-by-side falls back to stacked for strips.
+        #expect(ComparisonView.layout(for: slider, sizes: banner, width: 448, chosen: nil) == .slider)
+        #expect(ComparisonView.layout(for: stacked, sizes: regular, width: 700, chosen: nil) == .stacked)
+        #expect(ComparisonView.layout(for: beside, sizes: banner, width: 400, chosen: nil) == .stacked)
+        // Tiny strips that fit side by side without shrinking still sit side by side.
+        #expect(ComparisonView.layout(for: plain, sizes: smallBadge, width: 700, chosen: nil) == .sideBySide)
+
+        // Fitted size keeps stacked panes within width and maxHeight.
+        let fitted = ComparisonView.fitted(banner, width: 448, layout: .stacked)
+        #expect(fitted.width <= 448 + 1)
+        #expect(fitted.height <= ComparisonView.maxHeight + 1)
+        let stackedView = ComparisonView(plain)
+        stackedView.sizes = banner
+        stackedView.show(.stacked)
+        stackedView.frame = CGRect(origin: .zero, size: fitted)
+        stackedView.layoutSubtreeIfNeeded()
+        #expect(stackedView.canvas.frame.width == fitted.width)
+        #expect(stackedView.canvas.frame.maxY + ComparisonView.gap <= fitted.height)
+
+        // Large view stacks its two paired ZoomViews vertically.
+        let (stage, viewer, picked) = try largeView(.stacked)
+        defer { withExtendedLifetime(viewer) {} }
+        try #require(stage.zooms.count == 2)
+        #expect(stage.zooms[0].frame.minX == stage.zooms[1].frame.minX)
+        #expect(stage.zooms[0].frame.maxY < stage.zooms[1].frame.minY)
+        stage.pick(.slider)
+        #expect(stage.arrangement == .slider && picked() == [.slider])
+        stage.pick(.stacked)
+        #expect(stage.arrangement == .stacked && picked() == [.slider, .stacked])
+    }
+
+    @Test func answerFigureRendersInlineInPeekAndDetectsMissingFiles() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let bannerA = try picture(CGSize(width: 1580, height: 320), in: folder, named: "running.png")
+        let bannerB = try picture(CGSize(width: 1580, height: 320), in: folder, named: "finished.png")
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let previews = MarkdownImage.Previews()
+
+        // Missing comparison files are detected for Peek's quiet fallback.
+        let missingSpec = try #require(comparison("Old: /gone/a.png\nNew: /gone/b.png"))
+        #expect(AnswerFigure.isUnavailable(missingSpec, rowID: "missing", imagePreviews: previews))
+
+        // Existing comparison renders inline and defaults wide strips to stacked.
+        let bannerCode = "Running: \(bannerA.path)\nFinished: \(bannerB.path)"
+        let bannerFigure = try #require(figure("compare", bannerCode))
+        guard case .comparison(let bannerSpec) = bannerFigure else { return #expect(Bool(false)) }
+        #expect(!AnswerFigure.isUnavailable(bannerSpec, rowID: "banner", imagePreviews: previews))
+
+        let host = AnswerFigureHostView(frame: CGRect(x: 0, y: 0, width: 448, height: 240))
+        var chosen: ComparisonLayout?
+        func push() {
+            host.update(
+                figure: bannerFigure, sourceLength: bannerCode.count, rowID: "banner",
+                imagePreviews: previews, theme: theme, chosenLayout: chosen
+            ) { layout in
+                _ = previews.choose(layout, row: "banner")
+                chosen = layout
+                push()
+            }
+        }
+        push()
+        host.layoutSubtreeIfNeeded()
+        #expect(host.figureRow.comparison?.arrangement == .stacked)
+        let control = try #require(host.figureRow.layoutControl)
+        #expect(control.segmentCount == ComparisonLayout.allCases.count)
+        control.selectedSegment = 0
+        control.sendAction(control.action, to: control.target)
+        #expect(chosen == .slider)
+        #expect(host.figureRow.comparison?.arrangement == .slider)
+
+        // Chart figures also render inline through the same host view.
+        let chartFigure = try #require(figure("chart", chart))
+        let chartHost = AnswerFigureHostView(frame: CGRect(x: 0, y: 0, width: 448, height: ChartFigure.height))
+        chartHost.update(
+            figure: chartFigure, sourceLength: chart.count, rowID: "chart",
+            imagePreviews: previews, theme: theme, chosenLayout: nil, onChoose: { _ in })
+        chartHost.layoutSubtreeIfNeeded()
+        #expect(chartHost.figureRow.comparison == nil && chartHost.figureRow.clips == nil)
+        #expect(chartHost.figureRow.frame.height == ChartFigure.height)
     }
 }

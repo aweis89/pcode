@@ -290,6 +290,7 @@ extension ComparisonLayout {
         switch self {
         case .slider: "Slider"
         case .sideBySide: "Side by Side"
+        case .stacked: "Stacked"
         }
     }
 
@@ -297,6 +298,7 @@ extension ComparisonLayout {
         switch self {
         case .slider: "arrow.left.and.right"
         case .sideBySide: "rectangle.split.2x1"
+        case .stacked: "rectangle.split.1x2"
         }
     }
 }
@@ -332,12 +334,30 @@ final class ComparisonView: NSView, TranscriptControl {
         let whole = whole(sizes)
         let scale = scale(whole, width: width, layout: layout)
         let pane = CGSize(width: max(1, (whole.width * scale).rounded()), height: max(1, (whole.height * scale).rounded()))
-        return layout == .slider ? pane : CGSize(width: pane.width * 2 + gap, height: pane.height)
+        switch layout {
+        case .slider: return pane
+        case .sideBySide: return CGSize(width: pane.width * 2 + gap, height: pane.height)
+        case .stacked: return CGSize(width: pane.width, height: pane.height * 2 + gap)
+        }
     }
 
     private static func scale(_ whole: CGSize, width: CGFloat, layout: ComparisonLayout) -> CGFloat {
-        let room = layout == .slider ? width : max(2, width - gap) / 2
-        return min(1, room / whole.width, maxHeight / whole.height)
+        switch layout {
+        case .slider:
+            return min(1, width / whole.width, maxHeight / whole.height)
+        case .sideBySide:
+            let room = max(2, width - gap) / 2
+            return min(1, room / whole.width, maxHeight / whole.height)
+        case .stacked:
+            let paneHeight = max(2, maxHeight - gap) / 2
+            return min(1, width / whole.width, paneHeight / whole.height)
+        }
+    }
+
+    /// Wide, short strips (banners, toolbars) read better stacked than split down the middle.
+    static func isWideStrip(_ sizes: [CGSize?]) -> Bool {
+        let whole = whole(sizes)
+        return whole.height > 0 && whole.width / whole.height >= 3
     }
 
     static func whole(_ sizes: [CGSize?]) -> CGSize {
@@ -350,7 +370,7 @@ final class ComparisonView: NSView, TranscriptControl {
     static func canChoose(_ sizes: [CGSize?]) -> Bool { sizes.count == 2 && !sizes.contains(nil) }
 
     /// The reader's choice, else the writer's unless that would be too small to read, else
-    /// next to each other when that costs hardly any size.
+    /// next to each other when that costs hardly any size, else stacked for wide strips.
     static func layout(
         for spec: ComparisonSpec, sizes: [CGSize?], width: CGFloat, chosen: ComparisonLayout?
     ) -> ComparisonLayout {
@@ -359,10 +379,12 @@ final class ComparisonView: NSView, TranscriptControl {
         let whole = whole(sizes)
         let beside = scale(whole, width: width, layout: .sideBySide)
         let isNearlyAsBig = beside >= scale(whole, width: width, layout: .slider) * 0.85
+        let fallback: ComparisonLayout = isWideStrip(sizes) ? .stacked : .slider
         switch spec.layout {
         case .slider: return .slider
-        case .sideBySide: return isNearlyAsBig || whole.width * beside >= leastPaneWidth ? .sideBySide : .slider
-        case nil: return isNearlyAsBig ? .sideBySide : .slider
+        case .stacked: return .stacked
+        case .sideBySide: return isNearlyAsBig || whole.width * beside >= leastPaneWidth ? .sideBySide : fallback
+        case nil: return isNearlyAsBig ? .sideBySide : fallback
         }
     }
 
@@ -431,7 +453,8 @@ final class ComparisonView: NSView, TranscriptControl {
     private static func place(_ label: NSTextField, width: CGFloat, x: CGFloat, in bounds: CGRect) {
         let height = label.intrinsicContentSize.height
         label.isHidden = width < 24
-        label.frame = CGRect(x: x, y: bounds.maxY - height - 8, width: max(0, width), height: height)
+        let y = max(bounds.minY + 4, bounds.maxY - height - 8)
+        label.frame = CGRect(x: x, y: y, width: max(0, width), height: height)
     }
 
     override var isFlipped: Bool { true }
@@ -450,6 +473,11 @@ final class ComparisonView: NSView, TranscriptControl {
             let width = max(0, bounds.width - Self.gap) / 2
             canvas.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
             second.frame = CGRect(x: width + Self.gap, y: 0, width: width, height: bounds.height)
+            Self.place(labels, in: canvases.map(\.frame))
+        case .stacked:
+            let height = max(0, bounds.height - Self.gap) / 2
+            canvas.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+            second.frame = CGRect(x: 0, y: height + Self.gap, width: bounds.width, height: height)
             Self.place(labels, in: canvases.map(\.frame))
         }
     }
@@ -634,5 +662,204 @@ final class ComparisonCanvas: NSView {
         line.isHidden = split <= 0 || split >= 1
         grip.isHidden = line.isHidden
         CATransaction.commit()
+    }
+}
+
+// MARK: - SwiftUI reader wrapper (Peek & ResultMarkdown)
+
+/// A `chart` or `compare` figure embedded in a SwiftUI answer reader such as Peek.
+struct AnswerFigure: View {
+    let figure: TranscriptFigure
+    let sourceLength: Int
+    let rowID: String
+    let imagePreviews: MarkdownImage.Previews
+    let theme: TranscriptTheme
+
+    /// Updated when the reader switches comparison layouts so SwiftUI re-measures height.
+    @State private var chosenLayout: ComparisonLayout?
+
+    var body: some View {
+        if case .comparison(let spec) = figure,
+           Self.isUnavailable(spec, rowID: rowID, imagePreviews: imagePreviews)
+        {
+            UnavailableComparisonRow(spec: spec, isDark: theme.isDark)
+        } else {
+            AnswerFigureRepresentable(
+                figure: figure,
+                sourceLength: sourceLength,
+                rowID: rowID,
+                imagePreviews: imagePreviews,
+                theme: theme,
+                chosenLayout: chosenLayout
+            ) { layout in
+                if imagePreviews.choose(layout, row: rowID) || chosenLayout != layout {
+                    chosenLayout = layout
+                }
+            }
+        }
+    }
+
+    /// True when both sides of a comparison are missing or unreadable on disk.
+    static func isUnavailable(
+        _ spec: ComparisonSpec, rowID: String, imagePreviews: MarkdownImage.Previews
+    ) -> Bool {
+        let previews = imagePreviews(spec.files, row: rowID)
+        return !previews.isEmpty && previews.allSatisfy { $0.extent == .unavailable }
+    }
+}
+
+private struct UnavailableComparisonRow: View {
+    let spec: ComparisonSpec
+    let isDark: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: spec.hasClips ? "film" : "photo.on.rectangle")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+            Text("\(spec.before.label) / \(spec.after.label) — \(spec.hasClips ? "videos" : "images") unavailable")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.05 : 0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(isDark ? 0.08 : 0.08), lineWidth: 1)
+        )
+        .help("\(spec.before.path)\n\(spec.after.path)")
+    }
+}
+
+private struct AnswerFigureRepresentable: NSViewRepresentable {
+    let figure: TranscriptFigure
+    let sourceLength: Int
+    let rowID: String
+    let imagePreviews: MarkdownImage.Previews
+    let theme: TranscriptTheme
+    let chosenLayout: ComparisonLayout?
+    let onChoose: (ComparisonLayout) -> Void
+
+    func makeNSView(context: Context) -> AnswerFigureHostView {
+        AnswerFigureHostView()
+    }
+
+    func updateNSView(_ view: AnswerFigureHostView, context: Context) {
+        view.update(
+            figure: figure,
+            sourceLength: sourceLength,
+            rowID: rowID,
+            imagePreviews: imagePreviews,
+            theme: theme,
+            chosenLayout: chosenLayout,
+            onChoose: onChoose
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AnswerFigureHostView, context: Context) -> CGSize? {
+        let width = proposal.width.flatMap { $0.isFinite && $0 > 1 ? $0 : nil } ?? 480
+        let sizes = imagePreviews.sizes(in: figure, row: rowID)
+        let layout = imagePreviews.layout(of: figure, row: rowID, width: width, isDrawn: false)
+        let height = FigureRowView.height(of: figure, sizes: sizes, width: width, layout: layout)
+        return CGSize(width: width, height: max(1, ceil(height)))
+    }
+}
+
+/// Hosts a `FigureRowView` inside SwiftUI and re-configures it whenever AppKit assigns a new width.
+final class AnswerFigureHostView: NSView {
+    private struct Config {
+        let figure: TranscriptFigure
+        let sourceLength: Int
+        let rowID: String
+        let imagePreviews: MarkdownImage.Previews
+        let theme: TranscriptTheme
+        let chosenLayout: ComparisonLayout?
+        let onChoose: (ComparisonLayout) -> Void
+    }
+
+    private struct AppliedKey: Equatable {
+        let figure: TranscriptFigure
+        let rowID: String
+        let width: CGFloat
+        let theme: TranscriptTheme
+        let layout: ComparisonLayout
+        let isChosen: Bool
+    }
+
+    let figureRow = FigureRowView()
+    private var config: Config?
+    private var lastApplied: AppliedKey?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(figureRow)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(
+        figure: TranscriptFigure,
+        sourceLength: Int,
+        rowID: String,
+        imagePreviews: MarkdownImage.Previews,
+        theme: TranscriptTheme,
+        chosenLayout: ComparisonLayout?,
+        onChoose: @escaping (ComparisonLayout) -> Void
+    ) {
+        config = Config(
+            figure: figure,
+            sourceLength: sourceLength,
+            rowID: rowID,
+            imagePreviews: imagePreviews,
+            theme: theme,
+            chosenLayout: chosenLayout,
+            onChoose: onChoose
+        )
+        applyIfSized()
+    }
+
+    override func layout() {
+        super.layout()
+        figureRow.frame = bounds
+        applyIfSized()
+    }
+
+    private func applyIfSized() {
+        guard bounds.width > 1, let config else { return }
+        let sizes = config.imagePreviews.sizes(in: config.figure, row: config.rowID)
+        let layout = config.imagePreviews.layout(
+            of: config.figure, row: config.rowID, width: bounds.width, isDrawn: true)
+        let key = AppliedKey(
+            figure: config.figure,
+            rowID: config.rowID,
+            width: bounds.width,
+            theme: config.theme,
+            layout: layout,
+            isChosen: config.chosenLayout != nil
+        )
+        guard key != lastApplied else { return }
+        lastApplied = key
+        _ = figureRow.configure(
+            figure: config.figure,
+            sourceLength: config.sourceLength,
+            sizes: sizes,
+            width: bounds.width,
+            theme: config.theme,
+            draws: true,
+            ask: nil,
+            layout: layout,
+            isChosen: config.chosenLayout != nil,
+            controlOriginX: 0,
+            choose: config.onChoose
+        )
     }
 }
