@@ -44,6 +44,21 @@ struct PathLinkTests {
         #expect(target == ExternalEditor.InspectorFileLinkTarget(path: "/repo/src/my_file.py", startLine: 10, endLine: 12))
     }
 
+    @Test func aLinkToABarePathOpensItsFile() throws {
+        func link(_ destination: String) -> String? {
+            PathLink.markerURL(forLinkTo: destination).flatMap {
+                PathLink.resolve($0, baseDirectories: ["/repo"], isViewableFile: { _ in true })
+            }?.absoluteString
+        }
+        #expect(link("/tmp/report.html") == "file:///tmp/report.html")
+        #expect(link("docs/a.md#L4") == "file:///repo/docs/a.md#L4")
+        #expect(link("/tmp/my%20report.html") == "file:///tmp/my%20report.html")
+        #expect(link("/tmp/my report.html") == "file:///tmp/my%20report.html")
+        for other in ["#section", "mailto:a@example.com", "//example.com/a.html", "javascript:alert(1)", "https://example.com/a"] {
+            #expect(link(other) == nil, "\(other)")
+        }
+    }
+
     @Test func resolutionNeedsAnExistingFile() throws {
         let relative = try #require(PathLink.markerURL(forPathText: "a/b.py"))
         #expect(PathLink.resolve(relative, baseDirectories: [], isViewableFile: { _ in true }) == nil)

@@ -22,6 +22,15 @@ enum PathLink {
         return markerURL(path: candidate.path, startLine: candidate.startLine, endLine: candidate.endLine)
     }
 
+    /// A marker for a link written with a bare path. Being in a link says it is a path, so unlike
+    /// one in the text it may have spaces.
+    static func markerURL(forLinkTo destination: String) -> URL? {
+        guard let path = destination.removingPercentEncoding, !path.contains("\0") else { return nil }
+        if let marker = markerURL(forPathText: path) { return marker }
+        guard path.hasPrefix("/") || path.hasPrefix("~/"), !path.hasPrefix("//") else { return nil }
+        return markerURL(path: path, startLine: nil, endLine: nil)
+    }
+
     static func markerURL(path: String, startLine: Int?, endLine: Int?) -> URL? {
         var components = URLComponents()
         components.scheme = scheme

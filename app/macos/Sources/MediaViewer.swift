@@ -14,6 +14,8 @@ final class MediaViewer: NSView {
     private var borrowed: MediaPlayer?
     private let ask: ((ComposerQuote) -> Void)?
     private let onReveal: ((String) -> Void)?
+    /// Opens a page's HTML where the conversation opens files.
+    private let showSource: ((URL) -> Void)?
     /// Set by whoever put it on screen.
     var onDismiss: () -> Void = {}
 
@@ -29,6 +31,13 @@ final class MediaViewer: NSView {
     private lazy var askButton = MediaIconButton("text.bubble", "Add to Message") { [weak self] in self?.askAbout() }
     private(set) lazy var areaButton = MediaIconButton("rectangle.dashed", "Add part of this to message (drag a box)") { [weak self] in
         self?.toggleArea()
+    }
+    private lazy var sourceButton = MediaIconButton("chevron.left.forwardslash.chevron.right", "View Source") { [weak self] in
+        self?.viewSource()
+    }
+    private lazy var browserButton = MediaIconButton("safari", "Open in Browser") { [weak self] in
+        guard let self else { return }
+        WebPage.openInBrowser(file)
     }
     private lazy var trimButton = MediaIconButton("scissors", "Trim and save a copy") { [weak self] in self?.trim() }
     private lazy var moreButton = MediaIconButton("ellipsis", "More") { [weak self] in self?.showMenu() }
@@ -67,6 +76,7 @@ final class MediaViewer: NSView {
         titles: [String?] = [],
         rowIDs: [String?] = [],
         onReveal: ((String) -> Void)? = nil,
+        showSource: ((URL) -> Void)? = nil,
         comparison: ComparisonStage? = nil,
         clips: (spec: ComparisonSpec, sizes: [CGSize?], player: MediaPlayer)? = nil
     ) {
@@ -77,6 +87,7 @@ final class MediaViewer: NSView {
         borrowed = player
         self.ask = ask
         self.onReveal = onReveal
+        self.showSource = showSource
         super.init(frame: .zero)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.textColor = .white
@@ -92,7 +103,9 @@ final class MediaViewer: NSView {
         layoutControl.isHidden = true
         playSlideshowButton.isHidden = true
         revealButton.isHidden = true
-        for view in [title, detail, gap, layoutControl, playSlideshowButton, revealButton, askButton, areaButton, trimButton, moreButton, closeButton] {
+        sourceButton.isHidden = true
+        browserButton.isHidden = true
+        for view in [title, detail, gap, layoutControl, playSlideshowButton, revealButton, askButton, areaButton, trimButton, sourceButton, browserButton, moreButton, closeButton] {
             header.addArrangedSubview(view)
         }
         askButton.isHidden = ask == nil
@@ -100,7 +113,7 @@ final class MediaViewer: NSView {
         previous.isHidden = files.count < 2
         next.isHidden = files.count < 2
         // Tab goes round the buttons here, and VoiceOver stays off the covered conversation.
-        let ring = [self, layoutControl, playSlideshowButton, revealButton, askButton, areaButton, trimButton, moreButton, closeButton, previous, next]
+        let ring = [self, layoutControl, playSlideshowButton, revealButton, askButton, areaButton, trimButton, sourceButton, browserButton, moreButton, closeButton, previous, next]
         for (view, following) in zip(ring, ring.dropFirst() + [self]) { view.nextKeyView = following }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -267,6 +280,7 @@ final class MediaViewer: NSView {
         bar = nil
         (stage as? AVPlayerView)?.player = nil
         (stage as? QLPreviewView)?.close()
+        (stage as? WebPageView)?.close()
         stage?.removeFromSuperview()
         stage = nil
     }
@@ -292,6 +306,8 @@ final class MediaViewer: NSView {
         naturalSize = nil
         showDetail(nil)
         let kind = MarkdownImage.Kind(file)
+        sourceButton.isHidden = kind != .page
+        browserButton.isHidden = kind != .page
         switch kind {
         case .image, .vector:
             let zoom = ZoomView()
@@ -320,6 +336,20 @@ final class MediaViewer: NSView {
                 guard let document else { return viewer.showQuickLook() }
                 view.document = document
                 viewer.showDetail(MarkdownImage.detail(document))
+            }
+        case .page:
+            // Read before it shows: a web view starts white, which would flash over the scrim.
+            let holder = NSView()
+            show(holder)
+            read { MarkdownImage.pageData($0) } then: { viewer, page in
+                guard let page else { return viewer.showQuickLook() }
+                let view = WebPageView(page)
+                view.onStop = { [weak viewer, weak view] in
+                    guard let viewer, viewer.stage === view else { return }
+                    viewer.showDetail("This page stopped working")
+                }
+                viewer.show(view)
+                viewer.showDetail(MarkdownImage.detail(viewer.file))
             }
         case .other:
             showQuickLook()
@@ -373,7 +403,12 @@ final class MediaViewer: NSView {
     }
 
     /// A player steps frames with the arrow keys and pauses with Space.
-    var focusTarget: NSView { stage is AVPlayerView || stage is PDFView ? stage ?? self : self }
+    /// A page has fields to type in, but takes the arrows too, so among other files it waits for
+    /// a click.
+    var focusTarget: NSView {
+        let takesKeys = stage is AVPlayerView || stage is PDFView || (stage is WebPageView && files.count == 1)
+        return takesKeys ? stage ?? self : self
+    }
 
     private func showQuickLook() {
         guard let view = QLPreviewView(frame: .zero, style: .normal) else { return }
@@ -484,6 +519,7 @@ final class MediaViewer: NSView {
                     comparison.step(1)
                 } else if self.comparison == nil && self.clips == nil && self.files.count > 1 {
                     if let player = self.player, player.rate != 0 { return }
+                    if (self.stage as? WebPageView)?.isFocused == true { return }
                     self.step(1)
                 } else {
                     self.stopAutoPlay()
@@ -568,6 +604,7 @@ final class MediaViewer: NSView {
         case is AVPlayerView:
             guard let naturalSize else { return area }
             size = MarkdownImage.enlarged(naturalSize, in: area.size)
+        case is WebPageView: size = CGSize(width: min(1400, area.width), height: area.height)
         default: size = CGSize(width: min(1000, area.width), height: area.height)
         }
         return CGRect(
@@ -635,6 +672,8 @@ final class MediaViewer: NSView {
 
     /// The keys that work whatever has the keyboard: a document or a player would keep them.
     func handles(_ event: NSEvent) -> Bool {
+        // What is typed into a page is the page's, except the way out.
+        if (stage as? WebPageView)?.isFocused == true, event.keyCode != 53 { return false }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if modifiers.subtracting(.shift).isEmpty, zoom(event.charactersIgnoringModifiers) { return true }
         guard modifiers.isEmpty else { return false }
@@ -827,6 +866,13 @@ final class MediaViewer: NSView {
         // First, because closing gives the keyboard back to where it was.
         onDismiss()
         ask?(quote)
+    }
+
+    func viewSource() {
+        let file = file
+        onDismiss()
+        if let showSource { return showSource(file) }
+        if !ExternalEditor.open(fileURL: file) { NSSound.beep() }
     }
 
     private func showMenu() {

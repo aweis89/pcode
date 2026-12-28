@@ -2020,7 +2020,8 @@ private struct ProseAttributedRenderer: MarkupWalker {
         {
             activeLinkURL = url
         } else {
-            activeLinkURL = nil
+            // `[report](/path/report.html)`: a file, checked like a path in the text.
+            activeLinkURL = link.destination.flatMap { PathLink.markerURL(forLinkTo: $0) }
         }
         descendInto(link)
         linkDepth -= 1

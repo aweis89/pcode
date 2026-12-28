@@ -363,6 +363,20 @@ struct InspectorFilesTabView: View {
                 markdownModeToggleButton(iconOnly: tight)
             }
 
+            if viewerMode == .source, let buffer = filesStore.activeBuffer,
+               WebPage.isPage(URL(fileURLWithPath: buffer.path)) {
+                InspectorIconButton(
+                    systemImage: "globe",
+                    label: "Show as page",
+                    help: buffer.isDirty ? "Show the saved file as a page" : "Show as a page"
+                ) {
+                    // Its View Source comes back to this editor.
+                    if !WebPage.show(URL(fileURLWithPath: buffer.path), from: WebPage.frontView, source: {}) {
+                        NSSound.beep()
+                    }
+                }
+            }
+
             if viewerMode == .source, let buffer = filesStore.activeBuffer, buffer.canEdit, buffer.isDirty {
                 Button {
                     _ = filesStore.saveFile(path: buffer.path)

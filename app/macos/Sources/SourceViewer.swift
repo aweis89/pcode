@@ -801,21 +801,23 @@ struct MarkdownReaderView: View {
         return stripped.allSatisfy { $0 == first }
     }
 
+    private func openFile(_ url: URL) {
+        if let onOpenFileLink,
+           let target = ExternalEditor.inspectorFileTarget(for: url),
+           ExternalEditor.canOpenInInspectorFiles(atPath: target.path)
+        {
+            onOpenFileLink(target.path, target.startLine, target.endLine)
+        } else if !ExternalEditor.open(fileURL: url) {
+            NSSound.beep()
+        }
+    }
+
     private func handleLinkURL(_ url: URL) {
         guard TranscriptMarkdown.isAllowedLinkURL(url) else { return }
-        if url.scheme?.lowercased() == "file" {
-            if let onOpenFileLink,
-               let target = ExternalEditor.inspectorFileTarget(for: url),
-               ExternalEditor.canOpenInInspectorFiles(atPath: target.path)
-            {
-                onOpenFileLink(target.path, target.startLine, target.endLine)
-                return
-            }
-            if !ExternalEditor.open(fileURL: url) {
-                NSSound.beep()
-            }
-            return
+        if let page = WebPage.linked(by: url) {
+            return WebPage.follow(page, from: WebPage.frontView) { openFile(url) }
         }
+        if url.scheme?.lowercased() == "file" { return openFile(url) }
         if SystemURLHandler.isSessionLink(url) {
             SystemURLHandler.shared.open(url)
             return onOpenedSession()

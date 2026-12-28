@@ -100,6 +100,7 @@ Ask the agent to show you a mockup, a chart, a recording or a clip it cut, and i
 | Video | MP4, M4V, MOV | A still with its controls underneath; click to play it there |
 | Sound | MP3, M4A, AAC, WAV, AIFF, FLAC, CAF | A card; click to play it there |
 | Documents | PDF | The first page, with the page count |
+| Web pages | HTML | A picture of the page; click it to use the page itself |
 | Anything else | WebM, spreadsheets and so on | A card that opens in Quick Look |
 
 Files have to be on this Mac. Pictures on the web stay links.
@@ -153,6 +154,16 @@ Diagrams are drawn in the answer too, in your theme's colors: flows, states, dec
 Charts, diagrams and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
 
 The iPhone app draws charts, diagrams and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share. Comparisons show as their text there, because the pictures are on your Mac.
+
+### Web pages
+
+Ask for something you can use, such as a report you can filter or a clickable prototype, and the agent can make a web page for it. The answer shows how the page looks; click it and the working page opens in the large view.
+
+- A page can load libraries, styles and fonts from jsDelivr, unpkg, cdnjs, Tailwind and Google Fonts. It can't reach any other site, servers on your Mac or your other files, and it keeps nothing once closed. A link in it asks before opening in your browser.
+- **Open in Browser**, at the top of the large view, opens it without those limits. Use it for a page that has to download a file or load data.
+- **View Source** shows its HTML in the side panel. From there, the globe button goes back to the page.
+
+A link to an HTML file opens the page too. If git tracks the file it is part of your project, so its link opens the source instead, as does a link to a line of any file.
 
 ### Working on a video with the agent
 

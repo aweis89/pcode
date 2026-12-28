@@ -435,17 +435,27 @@ enum NativeCommands {
             guard let id, let url = URL(string: id) else { return }
             // `file://` links (with a line, `#L12` or `:12`) open as transcript links do:
             // text in the inspector's editor, anything else with the system handler.
-            if url.isFileURL,
-               let target = ExternalEditor.inspectorFileTarget(for: url),
-               ExternalEditor.canOpenInInspectorFiles(atPath: target.path)
-            {
-                return context.perform(
-                    .inspectFile(path: target.path, startLine: target.startLine, endLine: target.endLine))
+            // A page made to be looked at shows as one.
+            let open = {
+                if url.isFileURL,
+                   let target = ExternalEditor.inspectorFileTarget(for: url),
+                   ExternalEditor.canOpenInInspectorFiles(atPath: target.path)
+                {
+                    return context.perform(
+                        .inspectFile(path: target.path, startLine: target.startLine, endLine: target.endLine))
+                }
+                let opened = url.isFileURL
+                    ? ExternalEditor.open(fileURL: url)
+                    : context.openLink(url)
+                if !opened { context.toast("Could not open \(id).") }
             }
-            let opened = url.isFileURL
-                ? ExternalEditor.open(fileURL: url)
-                : context.openLink(url)
-            if !opened { context.toast("Could not open \(id).") }
+            if let page = WebPage.linked(by: url) {
+                MainActor.assumeIsolated {
+                    WebPage.follow(page, from: WebPage.frontView, source: open)
+                }
+            } else {
+                open()
+            }
         }
         context.present(.picker(title: "Links", picker))
     }

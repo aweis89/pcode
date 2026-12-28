@@ -310,6 +310,8 @@ enum MarkdownImage {
     /// How a file is shown, by its extension; reading it can still find it is no such thing.
     enum Kind {
         case image, vector, video, audio, pdf
+        /// An HTML file, which `WebPage` draws and runs.
+        case page
         /// Nothing we draw: named on a card, and opened with Quick Look.
         case other
 
@@ -320,6 +322,7 @@ enum MarkdownImage {
             case "mp4", "m4v", "mov": self = .video
             case "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf": self = .audio
             case "pdf": self = .pdf
+            case "html", "htm": self = .page
             default: self = .other
             }
         }
@@ -329,7 +332,7 @@ enum MarkdownImage {
 
     private static func extent(_ file: URL) -> Preview.Extent {
         switch Kind(file) {
-        case .image, .vector, .video, .pdf: return naturalSize(file).map { .size($0) } ?? .unavailable
+        case .image, .vector, .video, .pdf, .page: return naturalSize(file).map { .size($0) } ?? .unavailable
         case .audio: return player(file)?.tracks(withMediaType: .audio).isEmpty == false ? .card : .unavailable
         case .other: return isLocalFile(file) ? .card : .unavailable
         }
@@ -341,6 +344,7 @@ enum MarkdownImage {
         case .vector: return vectorData(file).flatMap(vector)?.size
         case .video: return videoSize(file)
         case .pdf: return document(file)?.page(at: 0).flatMap(pageSize)
+        case .page: return isPageFile(file) ? WebPage.size : nil
         case .audio, .other: return nil
         }
     }
@@ -365,8 +369,8 @@ enum MarkdownImage {
         return nil
     }
 
-    /// Decode a bounded still: the image, a video's first frame, a PDF's first page. Call it
-    /// off the UI thread.
+    /// Decode a bounded still: the image, a video's first frame, a PDF's first page, a web
+    /// page once it has drawn itself. Call it off the UI thread.
     static func thumbnail(_ file: URL, maxPixels: Int = 1600) -> CGImage? {
         switch Kind(file) {
         case .image:
@@ -402,6 +406,7 @@ enum MarkdownImage {
                     page.draw(with: .cropBox, to: context)
                 }
             }
+        case .page: return WebPage.picture(of: file)
         case .audio, .other: return nil
         }
     }
@@ -484,6 +489,12 @@ enum MarkdownImage {
         guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
         return image
     }
+
+    private static let maxPageBytes = 64 * 1024 * 1024
+
+    static func isPageFile(_ file: URL) -> Bool { isLocalFile(file, maxBytes: maxPageBytes) }
+
+    static func pageData(_ file: URL) -> Data? { data(file, limit: .max, maxBytes: maxPageBytes) }
 
     static func document(_ file: URL) -> PDFDocument? {
         guard isLocalFile(file, maxBytes: 256 * 1024 * 1024), let document = PDFDocument(url: file),
@@ -581,6 +592,7 @@ enum MarkdownImage {
         case .video, .audio: return player(file).map { timestamp($0.duration.seconds) }
         case .pdf:
             return document(file).map(detail)
+        case .page: return "Web page"
         case .other:
             guard let (handle, size) = open(file, maxBytes: .max) else { return nil }
             try? handle.close()

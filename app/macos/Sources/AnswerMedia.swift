@@ -9,6 +9,8 @@ import SwiftUI
 /// different answer.
 final class MarkdownImageButton: NSButton, NSDraggingSource {
     private static let decoder = DispatchQueue(label: "pcode.markdown-images", qos: .userInitiated)
+    /// A page takes seconds to draw, and must not hold up the pictures around it.
+    private static let pageDecoder = DispatchQueue(label: "pcode.markdown-pages", qos: .userInitiated)
 
     private(set) var preview: MarkdownImage.Preview
     let kind: MarkdownImage.Kind
@@ -34,16 +36,20 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private var placeholder: NSView?
 
     var player: MediaPlayer? { playerView?.player as? MediaPlayer }
-    private var isCard: Bool { preview.extent == .card }
+    /// A page that couldn't be drawn may still work when opened.
+    private var hasNoPicture = false
+    private var isCard: Bool { preview.extent == .card || hasNoPicture }
     /// Whether there is something to look at, not just a path to copy.
-    var isShowing: Bool { image != nil || isCard }
+    var isShowing: Bool { image != nil || isCard || isWaitingPage }
+    /// A page can be opened before its picture is there.
+    private var isWaitingPage: Bool { kind == .page && image == nil && preview.extent != .unavailable }
 
     /// What a click does, for VoiceOver and tooltips.
     var clickName: String {
         let verb = switch kind {
         case .video, .audio: player.map { $0.rate == 0 } ?? true ? "Play" : "Pause"
         case .image, .vector: "Enlarge"
-        case .pdf, .other: "Open"
+        case .pdf, .page, .other: "Open"
         }
         return "\(verb) \(file.lastPathComponent)"
     }
@@ -80,7 +86,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
             bar = made
             (cell as? StillCell)?.below = preview.barHeight
         }
-        isEnabled = false
+        isEnabled = kind == .page
+        if kind == .page { applyBacking() }
         decode(maxPixels: preview.isExpanded ? 4096 : 1600)
     }
 
@@ -92,12 +99,12 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         self.preview = preview
         controls?.showExpanded(preview.isExpanded)
         // The first decode is enough for the size in the text, not for a page at full height.
-        if grew, image != nil { decode(maxPixels: 4096) }
+        if grew, image != nil, kind != .page { decode(maxPixels: 4096) }
     }
 
     private func decode(maxPixels: Int) {
         let mayMove = kind == .image && image == nil
-        Self.decoder.async { [weak self, file, isCard] in
+        (kind == .page ? Self.pageDecoder : Self.decoder).async { [weak self, file, isCard] in
             guard self != nil else { return }
             let still = isCard ? nil : MarkdownImage.thumbnail(file, maxPixels: maxPixels)
             let detail = MarkdownImage.detail(file)
@@ -111,6 +118,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     private func show(_ still: CGImage?, detail: String?, frames: Data?, inkLightness: CGFloat?) {
         isEnabled = true
+        if kind == .page, still == nil, image == nil { hasNoPicture = true }
         guard still != nil || isCard else {
             // A bigger copy that failed leaves the first one showing.
             if image == nil { showUnavailable() }
@@ -179,7 +187,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private func showCard(_ detail: String?) {
         guard card == nil else { return }
         let symbol = NSImageView()
-        symbol.image = NSImage(systemSymbolName: kind == .audio ? "play.circle.fill" : "doc", accessibilityDescription: nil)
+        symbol.image = NSImage(systemSymbolName: kind == .audio ? "play.circle.fill" : kind == .page ? "globe" : "doc", accessibilityDescription: nil)
         symbol.symbolConfiguration = .init(pointSize: kind == .audio ? 24 : 18, weight: .regular)
         symbol.contentTintColor = .secondaryLabelColor
         let name = NSTextField(labelWithString: file.lastPathComponent)
@@ -202,7 +210,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
 
     /// Put paper behind a see-through drawing whose lines would vanish into the transcript.
     private func applyBacking() {
-        let color: NSColor? = if isCard || bar != nil {
+        let color: NSColor? = if isCard || bar != nil || isWaitingPage {
             .quaternarySystemFill
         } else {
             Self.backing(inkLightness: inkLightness, isDark: isDark)
@@ -370,7 +378,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         // Handed over, not shared: this row may scroll away while the large view plays.
         return WorkspacePreview.showMedia(
             index == nil ? [file] : files, at: index ?? 0, player: detachPlayer(),
-            ask: transcript?.onAskAbout, from: self)
+            ask: transcript?.onAskAbout, source: transcript?.sourceOpener, from: self)
     }
 
     func askAbout() {
@@ -762,6 +770,9 @@ final class BlockMenuItem: NSMenuItem {
         menu.addItem(BlockMenuItem("Copy") { copy(file) })
         if let time, MarkdownImage.Kind(file) == .video {
             menu.addItem(BlockMenuItem("Copy This Frame") { copyFrame(of: file, at: time) })
+        }
+        if WebPage.isPage(file) {
+            menu.addItem(BlockMenuItem("Open in Browser") { WebPage.openInBrowser(file) })
         }
         menu.addItem(BlockMenuItem("Copy Path") {
             NSPasteboard.general.clearContents()

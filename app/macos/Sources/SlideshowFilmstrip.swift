@@ -346,6 +346,8 @@ final class SlideshowFilmstripView: NSView, TranscriptControl {
         switch item.kind {
         case .image, .vector, .video, .pdf:
             return MarkdownImage.thumbnail(item.file, maxPixels: 240)
+        case .page:
+            return WebPage.keptPicture(of: item.file)
         case .audio, .other:
             return nil
         }

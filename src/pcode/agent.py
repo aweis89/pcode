@@ -155,6 +155,11 @@ _FORMAT_INSTRUCTIONS = (
     "Keep scratch files out of the repo. "
     "Show each image, PDF, video or sound you make with `![what it shows](</absolute/path>)` "
     "on its own line. "
+    # The hosts are `WebPage.libraryHosts`. A page that asks for a decision leaves the reader to
+    # carry the answer back by hand.
+    "Show an HTML page the same way, for what needs interaction and no block above can do: one "
+    "self-contained file, with libraries only from jsDelivr, unpkg, cdnjs, Tailwind's CDN or "
+    "Google Fonts and no other network access. Ask for decisions with `ask_user`, not a page. "
     "Use tables for lookups, and a `> [!WARNING]` callout only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
