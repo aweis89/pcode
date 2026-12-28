@@ -418,6 +418,18 @@ final class SessionSearchModel: ObservableObject {
         expandedIDs = []
         pendingSelectionID = nil
         cancelPreview()
+        failed = false
+        scheduleSearch()
+    }
+
+    func retry() {
+        guard failed else { return }
+        failed = false
+        focus()
+        scheduleSearch()
+    }
+
+    private func scheduleSearch() {
         debounce?.cancel()
         guard trimmedQuery.count >= Self.minContentQuery else {
             hits = []
@@ -440,6 +452,8 @@ final class SessionSearchModel: ObservableObject {
         }
         let query = trimmedQuery
         guard query.count >= Self.minContentQuery else { return }
+        failed = false
+        searching = true
         nextID += 1
         inFlight = (nextID, query, scope)
         var request: [String: Any] = ["id": nextID, "query": query, "scope": scope == .project ? "project" : "all"]
@@ -462,8 +476,9 @@ final class SessionSearchModel: ObservableObject {
         timeout?.cancel()
         let current = asked.query == trimmedQuery && asked.scope == scope
         if current {
-            failed = reply.error != nil
-            if reply.error == nil {
+            if reply.error != nil {
+                conversationSearchFailed()
+            } else {
                 hits = reply.sessions ?? []
                 pending = reply.pending ?? 0
             }
@@ -487,9 +502,20 @@ final class SessionSearchModel: ObservableObject {
         guard inFlight != nil else { return }
         inFlight = nil
         timeout?.cancel()
-        stale = false
+        if stale {
+            stale = false
+            search()
+        } else {
+            conversationSearchFailed()
+        }
+    }
+
+    func conversationSearchFailed() {
+        // Don't keep snippets from the previous query when only titles can be searched.
+        hits = []
+        pending = 0
         searching = false
-        failed = true
+        failed = trimmedQuery.count >= Self.minContentQuery
     }
 
     struct Rows {
@@ -722,6 +748,24 @@ struct SessionSearchPanel: View {
             .controlSize(.small)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
+            if search.failed {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Conversation search unavailable").fontWeight(.medium)
+                        Text("You can still search session titles.").foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Retry") { search.retry() }
+                        .controlSize(.small)
+                        .help("Search conversations again with this query and scope")
+                }
+                .font(.callout)
+                .padding(8)
+                .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, 12)
+            }
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -829,9 +873,7 @@ struct SessionSearchPanel: View {
 
     /// Progress and the keys, below the list so neither moves the results as they arrive.
     private func footer(hasResults: Bool) -> some View {
-        let progress: String? = if search.failed {
-            "Conversation search is unavailable."
-        } else if search.pending > 0 {
+        let progress: String? = if search.pending > 0 {
             "Indexing \(search.pending) more session\(search.pending == 1 ? "" : "s")…"
         } else if search.searching {
             "Searching conversations…"

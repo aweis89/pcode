@@ -144,6 +144,25 @@ struct SessionSearchTests {
         #expect(String(text.characters) == "Sidebar and SIDEBAR search")
     }
 
+    @Test @MainActor func retryKeepsTitleResultsAndRestartsTheSameSearch() throws {
+        let model = Model()
+        model.begin(projectPath: "/repo", spaceID: UUID(), projects: nil, explicitProject: true)
+        defer { model.end() }
+        model.query = "sidebar"
+        model.conversationSearchFailed()
+        #expect(model.failed && !model.searching)
+        let sessions = [try Self.info("abc", name: "Sidebar search")]
+        #expect(model.rows(sessions: sessions).titles.map(\.id) == ["abc"])
+        let focus = model.focusRequest
+        model.retry()
+        #expect(!model.failed && model.searching)
+        #expect(model.focusRequest > focus)
+        #expect(model.query == "sidebar" && model.scope == .project)
+        model.conversationSearchFailed()
+        model.query = ""
+        #expect(!model.failed && !model.searching)
+    }
+
     @Test func repliesDecode() throws {
         let line = """
             {"id": 3, "pending": 2, "sessions": [{"session_id": "s1", "title": "T", "workspace": "/w",
