@@ -2,15 +2,18 @@
 
 Pcode.app and the iPhone app draw the same block; `ThemedDrawing.swift` in `app/shared/Figures`
 holds the full rules. An SVG that names no colours is source to read, and stays a code block.
+One written in layout tags is read by `drawing_tags.py`.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from xml.etree import ElementTree
 
 from rich import box
 from rich.panel import Panel
 from rich.text import Text
+
+from pcode import drawing_tags
 
 COLOR_NAMES = {
     "text", "muted", "line", "card", "accent", "info", "success", "warning", "danger",
@@ -22,6 +25,8 @@ MAX_BYTES = 200_000
 class Drawing:
     title: str
     words: list[str]
+    links: list[str] = field(default_factory=list)
+    """What leads where, one to a line."""
 
 
 def _name(element: ElementTree.Element) -> str:
@@ -78,6 +83,9 @@ def _size(root: ElementTree.Element) -> list[float]:
 def parse(text: str) -> Drawing | None:
     if len(text.encode()) > MAX_BYTES:
         return None
+    if drawing_tags.is_used(text):
+        tags = drawing_tags.read(text)
+        return tags and Drawing(tags.title, tags.words, tags.links)
     svg = _without_comments(text)
     if svg is None or "<!DOCTYPE" in svg or "<!ENTITY" in svg:
         return None
@@ -101,6 +109,8 @@ def parse(text: str) -> Drawing | None:
 
 def render(drawing: Drawing) -> Panel:
     words = Text(" · ").join(Text(word) for word in drawing.words)
+    for link in drawing.links:
+        words.append(f"\n{link}")
     return Panel(
         words if drawing.words else Text("No words in this drawing", style="dim"),
         title=Text(drawing.title or "Drawing", style="bold"),

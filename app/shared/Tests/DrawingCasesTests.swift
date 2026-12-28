@@ -14,7 +14,8 @@ struct DrawingCasesTests {
         struct Expected: Decodable, Sendable {
             let title: String?
             let words: [String]
-            let width, height: CGFloat
+            /// Not given for layout tags, whose size depends on the font.
+            let width, height: CGFloat?
         }
 
         let name, code: String
@@ -40,7 +41,7 @@ struct DrawingCasesTests {
         #expect((drawing == nil) == (block.drawing == nil))
         guard let drawing, let expected = block.drawing else { return }
         #expect(drawing.title == expected.title && drawing.words == expected.words.joined(separator: ". "))
-        #expect(drawing.size == CGSize(width: expected.width, height: expected.height))
+        if let width = expected.width, let height = expected.height { #expect(drawing.size == CGSize(width: width, height: height)) }
         #expect(!drawing.filled(Self.colors).contains("{{"))
         #expect(drawing.filled(Self.colors, isBacked: true).contains("fill=\"#ff0000\"/>"))
     }

@@ -1,7 +1,8 @@
 import Foundation
 
 /// An `svg` block that names its colours (`{{text}}`, `{{accent}}`) and leaves them to the app.
-/// One that names none is SVG source someone wants to read, so it stays code.
+/// One that names none is SVG source someone wants to read, so it stays code. One written in
+/// `LayoutTags` is laid out first, and is then the same.
 ///
 /// `drawing_block.py` reads the same blocks in the terminal.
 struct ThemedDrawing: Equatable, Sendable {
@@ -22,7 +23,18 @@ struct ThemedDrawing: Equatable, Sendable {
     var size: CGSize { box.size }
 
     init?(_ source: String) {
-        guard source.utf8.count <= Self.maxBytes, source.contains("{{") else { return nil }
+        guard source.utf8.count <= Self.maxBytes else { return nil }
+        guard LayoutTags.isUsed(in: source) else {
+            self.init(svg: source, writtenAs: source)
+            return
+        }
+        // Half of it could pass for an SVG, without the boxes.
+        guard let tags = LayoutTags(source), let svg = tags.svg() else { return nil }
+        self.init(svg: svg, writtenAs: source, title: tags.title, words: tags.words)
+    }
+
+    private init?(svg source: String, writtenAs written: String, title: String? = nil, words: [String]? = nil) {
+        guard source.contains("{{") else { return nil }
         // "--" in a comment is an error in XML, and an easy one to make: `<!-- a --> b -->`.
         guard var svg = Self.withoutComments(source), !svg.contains("<!DOCTYPE"), !svg.contains("<!ENTITY"),
               // Left in, a brace that names nothing would reach WebKit.
@@ -40,11 +52,11 @@ struct ThemedDrawing: Equatable, Sendable {
         if reader.namespace == nil, let root = svg.range(of: "<svg") {
             svg.insert(contentsOf: " xmlns=\"\(Reader.svgNamespace)\"", at: root.upperBound)
         }
-        self.source = source
+        self.source = written
         self.svg = svg
         self.box = box
-        title = reader.title
-        words = reader.words.joined(separator: ". ")
+        self.title = title ?? reader.title
+        self.words = (words ?? reader.words).joined(separator: ". ")
     }
 
     /// The drawing in these colours. `isBacked` puts its card's colour behind it, for when it
