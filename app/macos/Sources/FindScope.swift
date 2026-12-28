@@ -20,7 +20,7 @@ enum FindScope: String, CaseIterable {
         guard self == .conversation else { return true }
         switch item.kind {
         case .prompt, .prose, .codeBlock, .figure, .table: return true
-        case .tool, .toolGroup, .diff, .thinking, .note, .status, .continuation, .fork, .answerActions, .narration: return false
+        case .tool, .toolGroup, .diff, .thinking, .note, .status, .continuation, .answerActions, .narration: return false
         }
     }
 }

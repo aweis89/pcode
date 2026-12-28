@@ -216,12 +216,6 @@ final class ComposerSession: ObservableObject {
     /// The host this pane talks to, once spawned or found.
     @Published private(set) var hostID: String?
     @Published private(set) var toast: String?
-    /// A button in the toast, for one that says something happened elsewhere.
-    struct ToastAction {
-        let title: String
-        let perform: () -> Void
-    }
-    private(set) var toastAction: ToastAction?
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: ComposerDraftMode = .normal
@@ -2178,24 +2172,13 @@ final class ComposerSession: ObservableObject {
     }
 
     /// A brief confirmation above the composer. Left alone, it stays as long as it takes to read.
-    func showToast(_ text: String, seconds: TimeInterval? = nil, action: ToastAction? = nil) {
-        // One with a button stays long enough to reach it.
-        let seconds = seconds ?? (action == nil ? Self.readingTime(text) : 10)
+    func showToast(_ text: String, seconds: TimeInterval? = nil) {
+        let seconds = seconds ?? Self.readingTime(text)
         toastWork?.cancel()
-        toastAction = action
         toast = text
         let work = DispatchWorkItem { [weak self] in self?.toast = nil }
         toastWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
-    }
-
-    /// Do what the toast's button offers, and take the toast away.
-    func performToastAction() {
-        guard let action = toastAction else { return }
-        toastWork?.cancel()
-        toast = nil
-        toastAction = nil
-        action.perform()
     }
 
     static func readingTime(_ text: String) -> TimeInterval { min(max(3, Double(text.count) / 15), 8) }

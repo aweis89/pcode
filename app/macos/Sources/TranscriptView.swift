@@ -5365,16 +5365,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel)
 
-        case (let view as ContinuationRowView, .fork(let mark)):
-            let attr = cachedForkAttributedString(for: item.id, mark: mark)
-            let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
-            return view.configure(
-                attributedText: attr,
-                width: width,
-                typography: typography,
-                theme: theme,
-                selectedRange: localSel)
-
         case (let view as NarrationRowView, .narration(let note)):
             let attr = cachedNarrationAttributedString(for: item.id, payload: note)
             let localSel = note.isExpanded ? nil : selection?.localRange(forItem: index, utf16Length: attr.length)
@@ -5666,7 +5656,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         case .thinking: return ThinkingCardView()
         case .note: return NoteRowView()
         case .status: return StatusRowView()
-        case .continuation, .fork: return ContinuationRowView(kind: kind)
+        case .continuation: return ContinuationRowView()
         case .answerActions: return AnswerActionsRowView()
         case .narration: return NarrationRowView()
         }
@@ -6261,8 +6251,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             return cachedStatusAttributedString(for: item.id, status: status).string
         case .continuation(let kind):
             return kind.label
-        case .fork(let mark):
-            return mark.label
         case .answerActions:
             return ""
         case .narration(let note):
@@ -6579,15 +6567,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             for: kind,
             typography: typography,
             theme: theme)
-        attributedCache.store(built, for: id)
-        return built
-    }
-
-    private func cachedForkAttributedString(for id: String, mark: ForkOrigin) -> NSAttributedString {
-        if let cached = attributedCache.value(for: id) {
-            return cached
-        }
-        let built = ContinuationRowView.attributedText(for: mark, typography: typography, theme: theme)
         attributedCache.store(built, for: id)
         return built
     }

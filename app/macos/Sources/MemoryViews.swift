@@ -90,13 +90,13 @@ struct MemoryRequestsView: View {
                     center.setPresented(false, by: workspace)
                     DispatchQueue.main.async { workspace.reviewMemoryRequests(forProfile: profileID) }
                 } label: {
-                    Label("Review with Agent", systemImage: Conductor.systemImage)
+                    Label("Review with Conductor", systemImage: Conductor.systemImage)
                 }
                 .controlSize(.small)
                 .disabled(workspace.isConductorRunning)
                 .help(workspace.isConductorRunning
-                    ? "The agent is busy with another turn"
-                    : "Analyze pending requests, clear stale ones, and summarize the rest")
+                    ? "Conductor is busy with another turn"
+                    : "Ask Conductor to analyze pending requests, clear stale ones, and summarize the rest")
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         section("From this session", here)

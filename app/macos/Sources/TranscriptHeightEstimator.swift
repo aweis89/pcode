@@ -86,7 +86,7 @@ struct TranscriptHeightEstimator {
                 of: text, charsPerLine: charsPerLine(scale: NoteRowView.fontScale), cap: 40)
             return 2 + CGFloat(lines) * typography.lineHeight(scale: NoteRowView.fontScale)
         case .status: return 24
-        case .continuation, .fork: return ContinuationRowView.estimatedHeight
+        case .continuation: return ContinuationRowView.estimatedHeight
         case .answerActions: return AnswerActionsRowView.rowHeight
         case .narration(let note): return NarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):

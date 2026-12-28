@@ -153,7 +153,7 @@ extension ToolGrouper.Projection {
     static func staysOutOfFolds(_ item: TranscriptItem) -> Bool {
         switch item.payload {
         case .prompt: return !Narration.isRoutineEvent(item)
-        case .note(_, .warning), .note(_, .error), .note(_, .resolvedError), .status, .continuation, .fork: return true
+        case .note(_, .warning), .note(_, .error), .note(_, .resolvedError), .status, .continuation: return true
         default: return false
         }
     }

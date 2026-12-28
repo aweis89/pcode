@@ -93,12 +93,8 @@ final class ForkTreePresenter {
         if let pane, workspace.hasSessionPlace(pane.id) { return holdPeek(hovering) }
         guard let target = pane.map(workspace.peekTarget(for:))
             ?? workspace.resources.sessionHistory.historyByID[id].map(workspace.peekTarget(for:)) else { return holdPeek(hovering) }
-        guard let window = workspace.window, let content = window.contentView, let card = controller.cardFrame else {
-            return workspace.peek.rowHoverChanged(target, hovering: hovering, in: .besidePeek)
-        }
-        var frame = content.convert(window.convertFromScreen(card), from: nil)
-        if !content.isFlipped { frame.origin.y = content.bounds.maxY - frame.maxY }
-        workspace.peek.rowHoverChanged(target, hovering: hovering, in: .card(frame))
+        let place = controller.cardFrame.map(workspace.peekPlace(besideCard:)) ?? .besidePeek
+        workspace.peek.rowHoverChanged(target, hovering: hovering, in: place)
     }
 
     /// The pointer is on a part of the tree beside Peek that has nothing else to show.
