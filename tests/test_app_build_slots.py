@@ -168,9 +168,9 @@ class TestBuildScript:
             (root / file).write_text("same\n")
         return root
 
-    def build(self, root: Path, env: dict, **extra: str) -> subprocess.CompletedProcess:
+    def build(self, root: Path, env: dict, *args: str, **extra: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [root / "app/scripts/build.sh", "--test"],
+            [root / "app/scripts/build.sh", *(args or ("--test",))],
             env=env | extra,
             capture_output=True,
             text=True,
@@ -187,6 +187,18 @@ class TestBuildScript:
             assert "['test']" in done.stdout
             assert (tmp_path / "log").exists() == builds_here, done.stderr
             assert done.returncode == (status if not builds_here else 0)
+            (tmp_path / "log").unlink(missing_ok=True)
+
+        # Strips -only-testing:PcodeTests/ remotely; falls back locally on --clean or other args.
+        (root / "app/macos/Tests").mkdir(parents=True, exist_ok=True)
+        (root / "app/macos/Tests/ATests.swift").write_text("struct ATests {}\n")
+        remote.write_text("import sys; print(sys.argv[1:]); sys.exit(0)")
+        done = self.build(root, env, "--test", "--", "-only-testing:PcodeTests/ATests")
+        assert "['test', 'ATests']" in done.stdout and not (tmp_path / "log").exists()
+        done = self.build(root, env, "--no-install", "--debug")
+        assert "['build', 'debug']" in done.stdout and not (tmp_path / "log").exists()
+        done = self.build(root, env, "--clean", "--test")
+        assert (tmp_path / "log").exists() and done.returncode == 0
 
     def test_switching_checkouts_touches_only_what_differs(self, tmp_path, env):
         one, two = self.checkout(tmp_path, "one"), self.checkout(tmp_path, "two")

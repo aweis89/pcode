@@ -72,7 +72,13 @@ def job(conclusion, **steps):
 def test_only_the_build_itself_can_fail():
     assert remote_mac.verdict(job("success", Test="success")) == 0
     assert remote_mac.verdict(job("failure", Test="failure")) == 1
-    for broken in (job("failure", Checkout="failure"), job("cancelled"), job("failure")):
+    assert remote_mac.verdict(job("failure", Build="failure")) == 1
+    for broken in (
+        job("failure", Checkout="failure"),
+        job("failure", Build="success", Pack="failure"),
+        job("cancelled"),
+        job("failure"),
+    ):
         with pytest.raises(remote_mac.Unavailable):
             remote_mac.verdict(broken)
 
@@ -177,3 +183,65 @@ def test_a_mac_got_by_asking_again_runs_the_build(github, capsys):
     assert remote_mac.on_github("build-debug", "", 60) == 0
     assert capsys.readouterr().out == "built\n"
     assert cancelled(ran) == ["1"] and deletes_branch(ran[-1])
+
+
+def test_immediately_cancelled_run_is_retried_within_wait(github):
+    ran, statuses = github
+    statuses[1] = {"status": "completed", "conclusion": "cancelled"}
+    statuses[2] = {"status": "completed", "conclusion": "success"}
+    assert remote_mac.on_github("test", "", 60) == 0
+    assert cancelled(ran) == [] and deletes_branch(ran[-1])
+
+
+def test_logs_retry_and_fallback_keep_finished_verdict(github, monkeypatch, capsys):
+    _, statuses = github
+    statuses[1] = {
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [{"name": "Test", "conclusion": "failure"}],
+    }
+    orig_run = remote_mac.run
+    log_calls = 0
+
+    def flaky_logs(*command, **kw):
+        nonlocal log_calls
+        if "/logs" in command[2]:
+            log_calls += 1
+            if log_calls < 3:
+                raise remote_mac.Unavailable("404 not archived yet")
+        return orig_run(*command, **kw)
+
+    monkeypatch.setattr(remote_mac, "run", flaky_logs)
+    assert remote_mac.on_github("test", "", 60) == 1
+    assert log_calls == 3 and capsys.readouterr().out == "built\n"
+
+
+def test_fetch_replaces_existing_custom_bundle_without_clobbering_neighbor(tmp_path, monkeypatch):
+    neighbor = tmp_path / "Pcode.app"
+    neighbor.mkdir()
+    (neighbor / "keep").write_text("mine")
+    dest = tmp_path / "Other.app"
+    dest.mkdir()
+    (dest / "stale").write_text("old")
+
+    def fake_run(*command, **_):
+        if command[:3] == ("gh", "run", "download"):
+            (Path(command[command.index("-D") + 1]) / "Pcode.zip").write_text("zip")
+        elif command[0] == "ditto":
+            out = Path(command[-1]) / "Pcode.app"
+            out.mkdir()
+            (out / "fresh").write_text("new")
+        return ""
+
+    monkeypatch.setattr(remote_mac, "run", fake_run)
+    remote = remote_mac.Remote("build-debug", "")
+    remote.done = "42"
+    remote.fetch(dest)
+    assert (neighbor / "keep").read_text() == "mine"
+    assert (dest / "fresh").read_text() == "new" and not (dest / "stale").exists()
+
+
+def test_invalid_build_config_shows_usage():
+    with pytest.raises(SystemExit) as error:
+        remote_mac.main(["build", "typo"])
+    assert "remote_mac.py" in str(error.value)

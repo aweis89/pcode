@@ -25,6 +25,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -75,7 +76,7 @@ def run(
     if done.returncode:
         said = (done.stderr or done.stdout).strip().splitlines()
         raise Unavailable(f"{command[0]} {command[1]}: {said[-1] if said else 'failed'}")
-    return done.stdout.strip()
+    return done.stdout.rstrip("\r\n")
 
 
 def api(path: str, *arguments: str) -> str:
@@ -173,9 +174,14 @@ class Remote:
         self.asked.add(self.run_id)
 
     def cancel(self) -> None:
-        if self.run_id:
-            run("gh", "run", "cancel", self.run_id)
-            self.run_id = ""
+        if not self.run_id:
+            return
+        run_id, self.run_id = self.run_id, ""
+        try:
+            run("gh", "run", "cancel", run_id)
+        except Unavailable as error:
+            if "Cannot cancel a workflow run that is completed" not in str(error):
+                raise
 
     def job(self) -> dict:
         """The one job this run doesn't skip."""
@@ -186,14 +192,30 @@ class Remote:
         deadline = time.monotonic() + seconds
         while True:
             self.ask()
-            next_try = time.monotonic() + TRY_SECONDS
-            while time.monotonic() < next_try:
-                if self.job()["status"] not in ("queued", "waiting", "pending"):
+            next_try = min(deadline, time.monotonic() + TRY_SECONDS)
+            while True:
+                job = self.job()
+                if job["status"] not in ("queued", "waiting", "pending"):
+                    if job["status"] == "completed" and job.get("conclusion") == "cancelled":
+                        self.run_id = ""
+                        break
                     return
-                time.sleep(5)
-            if time.monotonic() > deadline:
+                remaining = next_try - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(5.0, remaining))
+            if time.monotonic() >= deadline:
                 raise Unavailable(f"no Mac was free within {seconds:.0f}s")
             self.cancel()
+
+    def read_logs(self, job_id: int) -> str | None:
+        for attempt in range(6):
+            try:
+                return api(f"actions/jobs/{job_id}/logs", "--allow-escape-sequences")
+            except Unavailable:
+                if attempt < 5:
+                    time.sleep(2)
+        return None
 
     def finish(self) -> int:
         deadline = time.monotonic() + RUN_SECONDS
@@ -210,8 +232,11 @@ class Remote:
             if job["status"] == "completed":
                 self.done, self.run_id = self.run_id, ""
                 status = verdict(job)
-                log = api(f"actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
-                print(excerpt(log), flush=True)
+                log = self.read_logs(job["id"])
+                if log is not None:
+                    print(excerpt(log), flush=True)
+                else:
+                    say("job finished, but its log could not be downloaded")
                 return status
             steps = [s["name"] for s in job.get("steps", ()) if s["status"] == "in_progress"]
             if steps and steps[0] != doing:
@@ -224,22 +249,34 @@ class Remote:
         """Put the app that was built at `app`."""
         with tempfile.TemporaryDirectory() as folder:
             run("gh", "run", "download", self.done, "-n", "app", "-D", folder, seconds=600)
-            app.parent.mkdir(parents=True, exist_ok=True)
+            extracted = Path(folder) / "extracted"
+            extracted.mkdir()
             # A zip of the bundle alone: its links and permissions have to survive.
-            run("ditto", "-x", "-k", f"{folder}/Pcode.zip", str(app.parent), seconds=300)
-            if app.name != "Pcode.app":
-                (app.parent / "Pcode.app").rename(app)
+            run("ditto", "-x", "-k", f"{folder}/Pcode.zip", str(extracted), seconds=300)
+            app.parent.mkdir(parents=True, exist_ok=True)
+            if app.is_symlink() or app.is_file():
+                app.unlink()
+            elif app.exists():
+                shutil.rmtree(app)
+            shutil.move(str(extracted / "Pcode.app"), str(app))
 
     def close(self) -> None:
         def drop_branch() -> None:
             if self.pushed:
                 run("git", "push", "--quiet", "origin", f":refs/heads/{self.branch}")
 
-        for clean in (self.cancel, drop_branch):
-            try:
-                clean()
-            except Unavailable as error:
-                say(f"not cleaned up: {error}")
+        # Defer a second signal while cancelling and deleting the public branch.
+        sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in sigs}
+        try:
+            for clean in (self.cancel, drop_branch):
+                try:
+                    clean()
+                except Unavailable as error:
+                    say(f"not cleaned up: {error}")
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 def on_github(target: str, only: str, wait: float, app: Path | None = None) -> int:
@@ -248,8 +285,12 @@ def on_github(target: str, only: str, wait: float, app: Path | None = None) -> i
         remote.push()
         say(f"trying up to {wait:.0f}s for a Mac")
         remote.get_mac(wait)
-        url = run("gh", "run", "view", remote.run_id, "--json", "url", "--jq", ".url")
-        say(f"running {target} {only}".rstrip() + f": {url}")
+        try:
+            url = run("gh", "run", "view", remote.run_id, "--json", "url", "--jq", ".url")
+        except Unavailable:
+            url = ""
+        label = f"running {target} {only}".rstrip()
+        say(f"{label}: {url}" if url else label)
         status = remote.finish()
         if status == 0 and app is not None:
             remote.fetch(app)
@@ -266,7 +307,11 @@ def main(arguments: list[str]) -> int:
     app = None
     if arguments[:1] == ["test"]:
         target, only = "test", " ".join(arguments[1:])
-    elif arguments[:1] == ["build"] and len(arguments) in (2, 3):
+    elif (
+        arguments[:1] == ["build"]
+        and len(arguments) in (2, 3)
+        and arguments[1] in ("debug", "release")
+    ):
         app = Path(arguments[2]) if len(arguments) == 3 else None
         kind = "build" if app is not None else "check"
         target, only = f"{kind}-{arguments[1]}", ""

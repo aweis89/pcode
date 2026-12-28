@@ -10,9 +10,9 @@ name: app-tests
 on:
   push:
     branches: [master]
-    paths: ["app/**", "tests/data/**", ".github/workflows/app-tests.yml"]
+    paths: ["app/**", "tests/data/**", "scripts/swift_boundaries.py", ".github/workflows/app-tests.yml"]
   pull_request:
-    paths: ["app/**", "tests/data/**", ".github/workflows/app-tests.yml"]
+    paths: ["app/**", "tests/data/**", "scripts/swift_boundaries.py", ".github/workflows/app-tests.yml"]
   workflow_dispatch:
     inputs:
       target:
@@ -37,7 +37,9 @@ concurrency:
 env:
   # What pcode is developed with. The image's default is older. Selected with
   # xcode-select: DEVELOPER_DIR alone breaks /usr/bin/git, which the tests run.
+  XCODE_VERSION: "27.3"
   XCODE: /Applications/Xcode_27.3.app
+  ZIG: "0.17.1"
 
 jobs:
   app:
@@ -50,7 +52,7 @@ jobs:
       # Its version is part of GhosttyKit's key, so always, not only to build it.
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: ${{ env.ZIG }}
           use-cache: false
       # Caches are only read here and saved at the end, on master: one saved by another
       # branch would serve that branch alone and push master's out.
@@ -58,7 +60,7 @@ jobs:
         id: kit
         with:
           path: tmp/ghosttykit
-          key: ghosttykit-${{ hashFiles('app/ghostty.lock', 'app/ghostty/patches/*.patch', 'app/scripts/ghosttykit.sh') }}
+          key: ghosttykit-${{ runner.arch }}-${{ env.ZIG }}-${{ hashFiles('app/ghostty.lock', 'app/ghostty/patches/*.patch', 'app/scripts/ghosttykit.sh') }}
       - name: Get what building GhosttyKit needs
         if: steps.kit.outputs.cache-hit != 'true'
         run: |
@@ -69,7 +71,7 @@ jobs:
         id: packages
         with:
           path: ~/Library/Caches/pcode/swift-packages
-          key: swift-packages-v2-${{ hashFiles('app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          key: swift-packages-v3-${{ hashFiles('app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: Name today's warm build
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
@@ -78,9 +80,9 @@ jobs:
       - uses: actions/cache/restore@v5
         id: cas
         with:
-          path: ~/Library/Caches/pcode/cas
-          key: app-cas-27.3-${{ steps.day.outputs.day }}
-          restore-keys: app-cas-27.3-
+          path: ~/Library/Caches/pcode/build-slots/1/derived/CompilationCache.noindex
+          key: app-cas-${{ env.XCODE_VERSION }}-${{ steps.day.outputs.day }}
+          restore-keys: app-cas-${{ env.XCODE_VERSION }}-
       - name: Build
         if: startsWith(inputs.target, 'build-') || startsWith(inputs.target, 'check-')
         env:
@@ -103,35 +105,46 @@ jobs:
           compression-level: 0
           retention-days: 1
       - name: Test
+        id: test
         if: inputs.target == '' || inputs.target == 'test'
         env:
           ONLY: ${{ inputs.only }}
           PCODE_COMPILATION_CACHE: "1"
         run: sh -fc 'for suite in $ONLY; do set -- "$@" "-only-testing:PcodeTests/$suite"; done; exec app/scripts/build.sh --test -- "$@"' --
-      # So that Release installs start warm too. Only when this run saves a CAS cache.
+      # So that Release installs start warm too. Only after setup and Test actually ran.
       - name: Warm the Release build
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.cas.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.cas.outputs.cache-hit != 'true' && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
         env:
           PCODE_COMPILATION_CACHE: "1"
         run: app/scripts/build.sh --no-install --release
-      # Failing tests leave as good a warm build as passing ones.
+      # Verify each cache was actually produced before saving so a failed step can never
+      # save an empty or half-resolved directory under an exact key.
+      - name: Prepare caches to save
+        id: caches
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+        run: |
+          kit=false; packages=false; cas=false
+          ls -d tmp/ghosttykit/*/GhosttyKit.xcframework >/dev/null 2>&1 && kit=true
+          if ls ~/Library/Caches/pcode/swift-packages/*/.resolved >/dev/null 2>&1; then
+            rm -rf ~/Library/Caches/pcode/swift-packages/*/repositories
+            packages=true
+          fi
+          [ -d ~/Library/Caches/pcode/build-slots/1/derived/CompilationCache.noindex ] && cas=true
+          printf 'kit=%s\npackages=%s\ncas=%s\n' "$kit" "$packages" "$cas" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@v5
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.kit.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.kit.outputs.cache-hit != 'true' && steps.caches.outputs.kit == 'true' }}
         with:
           path: tmp/ghosttykit
           key: ${{ steps.kit.outputs.cache-primary-key }}
-      - name: Drop unused SwiftPM bare mirrors before caching
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' }}
-        run: rm -rf ~/Library/Caches/pcode/swift-packages/*/repositories
       - uses: actions/cache/save@v5
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' && steps.caches.outputs.packages == 'true' }}
         with:
           path: ~/Library/Caches/pcode/swift-packages
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - uses: actions/cache/save@v5
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.cas.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.cas.outputs.cache-hit != 'true' && steps.caches.outputs.cas == 'true' }}
         with:
-          path: ~/Library/Caches/pcode/cas
+          path: ~/Library/Caches/pcode/build-slots/1/derived/CompilationCache.noindex
           key: ${{ steps.cas.outputs.cache-primary-key }}
 
   ios:

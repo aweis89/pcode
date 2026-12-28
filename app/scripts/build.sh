@@ -269,7 +269,7 @@ note_revision() {
 # on_github: 0 once a Mac of GitHub's did it, 75 when it is for this one to do.
 on_github() {
     # What only this machine has: another Ghostty, its screen, a build to start over.
-    if [ -n "${GHOSTTY_SRC:-}${ZIG_FLAGS:-}${PCODE_TESTS_VISIBLE:-}" ] ||
+    if [ -n "${GHOSTTY_SRC:-}${GHOSTTY_URL:-}${GHOSTTY_VERSION:-}${ZIG_FLAGS:-}${PCODE_TESTS_VISIBLE:-}" ] ||
         [ "$clean" = 1 ] || [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ]; then
         return 75
     fi

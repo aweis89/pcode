@@ -84,9 +84,10 @@ run_xcodebuild() {
 # every test file (dev/dependencies.md).
 xcode_settings="COMPILER_INDEX_STORE_ENABLE=NO"
 # On fresh CI VMs DerivedData has new inodes so llbuild always starts cold;
-# opt into Xcode's content-addressed cache there instead.
+# opt into Xcode's content-addressed cache there instead (stored in
+# DerivedData/CompilationCache.noindex, capped at 2 GB).
 if [ "${PCODE_COMPILATION_CACHE:-0}" = 1 ]; then
-    xcode_settings="$xcode_settings COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_PATH=$cache_root/cas"
+    xcode_settings="$xcode_settings COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=2048"
 fi
 
 # Checkouts with the same package pins share one SwiftPM checkout directory.
@@ -110,7 +111,7 @@ fi
 mkdir -p "$packages"
 touch "$packages"
 find "$packages_root" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} +
-if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] || [ ! -f "$packages/workspace-state.json" ]; then
+if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] || [ ! -f "$packages/.resolved" ]; then
     pkglock="$packages.lock"
     while ! mkdir "$pkglock" 2>/dev/null; do
         holder=$(cat "$pkglock/pid" 2>/dev/null || true)
@@ -123,12 +124,13 @@ if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] || [ ! -f "$packages/workspace-state.js
         fi
     done
     echo $$ > "$pkglock/pid"
-    if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] || [ ! -f "$packages/workspace-state.json" ]; then
+    if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] || [ ! -f "$packages/.resolved" ]; then
         # shellcheck disable=SC2086
         in_slot run_throttled env -u CC -u CXX -u SDKROOT DISABLE_SWIFTLINT=1 \
             xcodebuild -resolvePackageDependencies -quiet $pins_flag \
             -project app/macos/Pcode.xcodeproj -scheme Pcode \
             -clonedSourcePackagesDirPath "$packages" || { rm -rf "$pkglock"; exit 1; }
+        touch "$packages/.resolved"
     fi
     rm -rf "$pkglock"
 fi

@@ -134,25 +134,6 @@ enum HostProcess {
             defer { raw.deallocate() }
             var size = cap
             if sysctl(&mib, 3, raw.baseAddress, &size, nil, 0) == 0 {
-                guard size > MemoryLayout<Int32>.size else { return [] }
-                let argc = Int(raw.loadUnaligned(as: Int32.self))
-                let bytes = raw.bindMemory(to: UInt8.self)
-                var index = MemoryLayout<Int32>.size
-                // The exec path, then the padding after it.
-                while index < size, bytes[index] != 0 { index += 1 }
-                while index < size, bytes[index] == 0 { index += 1 }
-                var argv: [String] = []
-                var lastArgTerminated = true
-                while argv.count < argc, index < size {
-                    let start = index
-                    while index < size, bytes[index] != 0 { index += 1 }
-                    if index >= size {
-                        lastArgTerminated = false
-                        break
-                    }
-                    argv.append(String(decoding: bytes[start..<index], as: UTF8.self))
-                    index += 1
-                }
                 // On macOS/XNU, `sysctl(KERN_PROCARGS2)` returns 0 with `size == cap` and
                 // silently truncates from the start of the stack (returning only the tail of
                 // argv+envp) instead of failing with `ENOMEM`. Retry at `maxBytes` whenever
@@ -161,9 +142,22 @@ enum HostProcess {
                     cap = maxBytes
                     continue
                 }
-                if !lastArgTerminated, argv.count < argc, index == size {
-                    // Best-effort if even `maxBytes` ended mid-argument.
-                    return argv
+                guard size > MemoryLayout<Int32>.size else { return [] }
+                let argc = Int(raw.loadUnaligned(as: Int32.self))
+                let bytes = raw.bindMemory(to: UInt8.self)
+                var index = MemoryLayout<Int32>.size
+                // The exec path, then the padding after it.
+                while index < size, bytes[index] != 0 { index += 1 }
+                while index < size, bytes[index] == 0 { index += 1 }
+                var argv: [String] = []
+                while argv.count < argc, index < size {
+                    let start = index
+                    while index < size, bytes[index] != 0 { index += 1 }
+                    if index >= size {
+                        break
+                    }
+                    argv.append(String(decoding: bytes[start..<index], as: UTF8.self))
+                    index += 1
                 }
                 return argv
             }
