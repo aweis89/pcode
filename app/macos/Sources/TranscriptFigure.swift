@@ -146,11 +146,12 @@ struct ComparisonSpec: Equatable {
         let label = line[..<colon].trimmingCharacters(in: .whitespaces)
         guard !label.isEmpty, label.count <= 40 else { return nil }
         let rest = line[line.index(after: colon)...]
-        if let bar = rest.firstIndex(of: "|"), let path = path(rest[..<bar]) {
+        // A bar may also be in the file's own name.
+        for bar in rest.indices where rest[bar] == "|" {
+            guard let path = path(rest[..<bar]) else { continue }
             let description = rest[rest.index(after: bar)...].trimmingCharacters(in: .whitespaces)
             return Side(label: label, path: path, description: description.isEmpty ? nil : description)
         }
-        // The bar may be in the file's own name.
         return path(rest).map { Side(label: label, path: $0) }
     }
 

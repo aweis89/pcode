@@ -149,6 +149,12 @@ final class MediaViewer: NSView {
         comparison.onArrange = { [weak self, weak comparison] in
             guard let self, let comparison else { return }
             layoutControl.show(comparison.arrangement) { [weak comparison] in comparison?.pick($0) }
+            needsLayout = true
+        }
+        comparison.onSplit = { [weak self, weak comparison] in
+            // Flipped to one picture, only its header is about what is on screen.
+            guard let self, let split = comparison?.shownSplit else { return }
+            for (caption, isShown) in zip(captions, [split > 0, split < 1]) { caption.isHidden = !isShown }
         }
         comparison.onArrange()
         show(comparison)
@@ -385,6 +391,18 @@ final class MediaViewer: NSView {
     /// Each header over its half, which the pictures then start below.
     private func placeCaptions(over area: inout CGRect) {
         guard let captioned else { return }
+        if comparison?.arrangement == .stacked {
+            // In the order of the pictures below.
+            var y = area.minY
+            for (caption, side) in zip(captions, [captioned.before, captioned.after]) {
+                let height = ComparisonCaption.height(side, width: area.width)
+                caption.frame = CGRect(x: area.minX, y: y, width: area.width, height: height)
+                y += height + 6
+            }
+            area.size.height = max(1, area.maxY - y - 4)
+            area.origin.y = y + 4
+            return
+        }
         // Clips keep to the middle, and their headers with them.
         let across = clips == nil ? area.width : min(area.width, max(480, stageFrame(in: area).width))
         let gap: CGFloat = 24, width = max(1, (across - gap) / 2)
@@ -904,6 +922,9 @@ final class ComparisonStage: NSView {
     private(set) var zooms: [ZoomView] = []
     private(set) var labels: [NSTextField]
     var onArrange: () -> Void = {}
+    var onSplit: () -> Void = {}
+    /// Where the line is, or the middle when both pictures show whole.
+    var shownSplit: CGFloat { arrangement == .slider ? canvases[0].split : 0.5 }
     private let choose: (ComparisonLayout) -> Void
     /// The slider, then one for each picture on its own.
     private let canvases: [ComparisonCanvas]
@@ -927,7 +948,10 @@ final class ComparisonStage: NSView {
         labels = [spec.before.label, spec.after.label].map(ComparisonView.pill)
         super.init(frame: .zero)
         labels.forEach(addSubview)
-        canvases[0].onSplit = { [weak self] in self?.placeLabels() }
+        canvases[0].onSplit = { [weak self] in
+            self?.placeLabels()
+            self?.onSplit()
+        }
         ComparisonCanvas.load(canvases, maxPixels: 8192)
         arrange(layout)
     }
@@ -970,6 +994,7 @@ final class ComparisonStage: NSView {
             zooms[0].show(place)
         }
         onArrange()
+        onSplit()
     }
 
     override func layout() {

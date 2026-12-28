@@ -122,7 +122,7 @@ final class DrawingView: NSView, FigureContent {
     /// What the row offers VoiceOver.
     var namedActions: [(String, () -> Void)] { [("Open large view", { [weak self] in self?.openLarge() })] }
 
-    override func menu(for event: NSEvent) -> NSMenu? { figureMenu() }
+    override func menu(for event: NSEvent) -> NSMenu? { rowMenu }
 
     func figureMenu() -> NSMenu? {
         guard let drawing else { return nil }

@@ -178,6 +178,11 @@ final class ClipComparisonView: NSView, FigureContent {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Compare \(spec.before.spoken) and \(spec.after.spoken)")
+        // Pressing it plays, and outside a transcript no row speaks for it.
+        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Open large view") { [weak self] in
+            self?.openLarge()
+            return self != nil
+        }])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -294,7 +299,7 @@ final class ClipComparisonView: NSView, FigureContent {
         ]
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? { figureMenu() }
+    override func menu(for event: NSEvent) -> NSMenu? { rowMenu }
 
     func figureMenu() -> NSMenu? {
         let menu = NSMenu()

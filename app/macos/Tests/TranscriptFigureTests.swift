@@ -162,6 +162,8 @@ import Testing
         #expect(made.after.path == "/b c.png" && made.after.description == "A | B")
         let plain = try #require(comparison("Before: /a.png |\nAfter: /b|c.png"))
         #expect(!plain.isDescribed && plain.after.path == "/b|c.png")
+        let barred = try #require(comparison("Before: /a|b.png | One\nAfter: /b.png"))
+        #expect(barred.before.path == "/a|b.png" && barred.before.description == "One")
         #expect(made.isDescribed && comparison("Before: /a.png\nAfter: /b.png | x")?.isDescribed == true)
     }
 
@@ -205,6 +207,7 @@ import Testing
             #expect(row.controls.frame.maxX <= 692 && row.controls.expandButton?.isHidden == false)
             #expect(!row.captions.contains { $0.frame.intersects(row.controls.frame) })
             #expect(row.captions.count == (language == "compare" ? 2 : 0))
+            #expect(row.figureMenu()?.items.prefix(2).map(\.title) == ["Open Large View", BlockActionButton.expandWidthTitle])
             row.setHovered(false)
             #expect(row.controls.isHidden)
         }
@@ -219,6 +222,16 @@ import Testing
         viewer.layoutSubtreeIfNeeded()
         #expect(viewer.captions.count == 2)
         #expect(viewer.captions.allSatisfy { $0.frame.maxY < stage.frame.minY && $0.frame.minY >= 44 })
+        // One above the other when the pictures are.
+        stage.pick(.stacked)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.captions[0].frame.maxY < viewer.captions[1].frame.minY)
+        #expect(viewer.captions[1].frame.maxY < stage.frame.minY)
+        // Flipped to one picture, only its own shows.
+        stage.flip(toFirst: false)
+        #expect(viewer.captions.map(\.isHidden) == [true, false])
+        stage.pick(.sideBySide)
+        #expect(viewer.captions.map(\.isHidden) == [false, false])
     }
 
     @Test func theReaderThenTheWriterThenTheShapePicksTheView() throws {

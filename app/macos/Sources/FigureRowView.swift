@@ -11,6 +11,11 @@ protocol FigureContent: TranscriptControl {
     func figureMenu() -> NSMenu?
 }
 
+extension FigureContent {
+    /// Its menu with what only its row can do.
+    var rowMenu: NSMenu? { (superview as? FigureRowView)?.figureMenu() ?? figureMenu() }
+}
+
 /// A drawn `chart`, `compare` or `svg` block.
 final class FigureRowView: NSView, TranscriptRowHosting {
     let itemKind: TranscriptItem.Kind = .figure
@@ -50,13 +55,22 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         controls.add(.large) { [weak self] in self?.content?.openLarge() }
         controls.add(.more) { [weak self] in
             guard let self else { return }
-            content?.figureMenu()?.popUp(positioning: nil, at: CGPoint(x: 0, y: controls.bounds.maxY + 4), in: controls)
+            figureMenu()?.popUp(positioning: nil, at: CGPoint(x: 0, y: controls.bounds.maxY + 4), in: controls)
         }
         controls.isHidden = true
         addSubview(controls)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func figureMenu() -> NSMenu? {
+        guard let menu = content?.figureMenu() else { return nil }
+        if onToggleWidth != nil {
+            let title = isWidthExpanded ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle
+            menu.insertItem(BlockMenuItem(title) { [weak self] in self?.onToggleWidth?() }, at: 1)
+        }
+        return menu
+    }
 
     private var content: FigureContent? { chart ?? comparison ?? clips ?? drawing }
 
@@ -317,7 +331,7 @@ private final class ChartHost: NSView, FigureContent {
         if let spec, let theme { WorkspacePreview.showChart(spec, theme: theme, from: self) }
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? { figureMenu() }
+    override func menu(for event: NSEvent) -> NSMenu? { rowMenu }
 
     func figureMenu() -> NSMenu? {
         guard let spec, let theme else { return nil }
@@ -426,6 +440,7 @@ final class ComparisonView: NSView, FigureContent {
     private var canvases: [ComparisonCanvas] { [canvas, second] }
     private let labels: [NSTextField]
     private var pressed: NSPoint?
+    private var movesDivider = false
     /// Where the reader left the divider.
     private var split: CGFloat = 0.5
 
@@ -591,12 +606,16 @@ final class ComparisonView: NSView, FigureContent {
         if window != nil { ComparisonCanvas.load(canvases, maxPixels: 2400) }
     }
 
-    override func mouseDown(with event: NSEvent) { pressed = event.locationInWindow }
+    override func mouseDown(with event: NSEvent) {
+        pressed = event.locationInWindow
+        // Not from a header, or from beside a narrow picture.
+        movesDivider = arrangement == .slider && canvas.frame.contains(convert(event.locationInWindow, from: nil))
+    }
 
     override func mouseDragged(with event: NSEvent) {
         if let pressed, abs(event.locationInWindow.x - pressed.x) < 3 { return }
         pressed = nil
-        guard arrangement == .slider else { return }
+        guard movesDivider else { return }
         split = min(max(convert(event.locationInWindow, from: nil).x / max(1, canvas.frame.width), 0), 1)
         canvas.split = split
         needsLayout = true
@@ -622,7 +641,7 @@ final class ComparisonView: NSView, FigureContent {
             + others.map { layout in ("Show \(layout.title)", { [weak self] in self?.choose(layout) }) }
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? { figureMenu() }
+    override func menu(for event: NSEvent) -> NSMenu? { rowMenu }
 
     func figureMenu() -> NSMenu? {
         let menu = NSMenu()
