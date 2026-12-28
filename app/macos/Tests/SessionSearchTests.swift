@@ -363,6 +363,9 @@ struct SessionSearchTests {
         #expect(action(35, .control) == .move(-1))
         #expect(action(36) == .open)
         #expect(action(76, none) == .open)
+        #expect(action(36, .command) == .alongside)
+        #expect(action(76, .command, peek: true) == .alongside)
+        #expect(action(36, [.command, .shift]) == .pass)
         // ⌥Return is the keyboard's ⌥-hover: Peek without opening.
         #expect(action(36, .option) == .peek)
         #expect(action(76, .option) == .peek)

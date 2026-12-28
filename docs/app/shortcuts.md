@@ -168,6 +168,8 @@ first use of the gesture.
 | `⌥`-hover | Open a **Peek** card on a sidebar row immediately (`Esc` closes it) |
 | `↑` / `↓` in session search | Move through the results and **Peek** at each match beside the list |
 | `⌥Return` in session search | **Peek** at the selected result, also in a window too narrow to show it beside the list (`Esc` closes it) |
+| `Return` in session search | Open the selected session at the matching turn |
+| `⌘Return` in session search | Open the result **alongside** your current session. A result from another Space or window opens there instead. |
 | `⌃⌘U` / `⌃⇧⌘U` | Jump to the next / previous unread session |
 | `⌥⌘U` | Toggle unread on the current session |
 
