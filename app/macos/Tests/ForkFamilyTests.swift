@@ -135,11 +135,7 @@ struct PeekClearingTests {
         for area in [Self.area, CGRect(x: 0, y: 33, width: 600, height: 860)] {
             for x in stride(from: CGFloat(0), through: 1100, by: 50) {
                 let tree = CGRect(x: x, y: 31, width: 340, height: 160)
-                let insets = PeekClearing(tree, in: area).insets
-                let peek = CGRect(
-                    x: area.minX + insets.leading, y: area.minY + insets.top,
-                    width: area.width - insets.leading - insets.trailing,
-                    height: area.height - insets.top - insets.bottom)
+                let peek = PeekClearing(tree, in: area).card(in: area)
                 #expect(!peek.intersects(tree))
                 #expect(peek.width >= PeekOverlay.minimumCardWidth)
             }
@@ -159,7 +155,7 @@ struct PeekClearingTests {
             let target = PeekTarget(
                 sessionID: "a", title: "A", subtitle: nil, directory: "/tmp", turnsHint: nil, updatedDate: nil,
                 isOpen: false, paneID: nil, info: nil)
-            peek.rowHoverChanged(target, hovering: true, in: CGRect(x: 620, y: 31, width: 340, height: 160))
+            peek.rowHoverChanged(target, hovering: true, in: .card(CGRect(x: 620, y: 31, width: 340, height: 160)))
             while !scheduled.isEmpty, peek.target == nil { scheduled.removeFirst().perform() }
             #expect(peek.target == target)
             #expect(peek.clearing?.side == .right)
@@ -173,13 +169,36 @@ struct PeekClearingTests {
         }
     }
 
+    @Test func peekLeavesASplitInspectorClearWhereItCan() {
+        let tree = CGRect(x: 260, y: 31, width: 340, height: 160)
+        let clear = PeekClearing(tree, in: Self.area, trailingReserve: 360)
+        #expect(clear.side == .right)
+        #expect(clear.card(in: Self.area).maxX <= Self.area.maxX - 360)
+        let short = CGRect(x: 0, y: 33, width: 600, height: 420)
+        #expect(PeekClearing(CGRect(x: 50, y: 31, width: 340, height: 380), in: short).card(in: short).height >= 240)
+    }
+
+    /// With the tree open, a sidebar row the pointer crosses doesn't open Peek beneath it.
+    @MainActor @Test func rowsUnderTheTreeDoNotOpenPeek() {
+        let peek = PeekController()
+        var scheduled = 0
+        peek.scheduleAfter = { _, _ in scheduled += 1 }
+        peek.isUnderCard = true
+        let target = PeekTarget(
+            sessionID: "a", title: "A", subtitle: nil, directory: "/tmp", turnsHint: nil, updatedDate: nil,
+            isOpen: false, paneID: nil, info: nil)
+        peek.rowHoverChanged(target, hovering: true)
+        #expect(scheduled == 0)
+        peek.isUnderCard = false
+        peek.rowHoverChanged(target, hovering: true)
+        #expect(scheduled > 0)
+        peek.dismiss()
+    }
+
     /// The card stays open while the pointer heads for it, whichever side it is on.
     @Test func headingForPeekIsRightwardWhereverItIs() {
-        let right = PeekClearing(CGRect(x: 620, y: 31, width: 340, height: 160), in: Self.area)
-        let left = PeekClearing(CGRect(x: 900, y: 31, width: 340, height: 160), in: Self.area)
-        let below = PeekClearing(CGRect(x: 100, y: 31, width: 340, height: 160), in: CGRect(x: 0, y: 33, width: 600, height: 800))
-        #expect(right.towardPeek(dx: 9, dy: 1).dx == 9)
-        #expect(left.towardPeek(dx: -9, dy: 1).dx == 9)
-        #expect(below.towardPeek(dx: 1, dy: -9).dx == 9)
+        #expect(PeekClearing.Side.right.towardPeek(dx: 9, dy: 1).dx == 9)
+        #expect(PeekClearing.Side.left.towardPeek(dx: -9, dy: 1).dx == 9)
+        #expect(PeekClearing.Side.below.towardPeek(dx: 1, dy: -9).dx == 9)
     }
 }

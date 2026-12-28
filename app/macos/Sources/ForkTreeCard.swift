@@ -64,6 +64,7 @@ final class ForkTreePresenter {
               let window = view?.window ?? workspace.window, let content = window.contentView else { return }
         workspace.peek.clearHoverAndUnpinned()
         self.family = family
+        workspace.peek.isUnderCard = true
         let anchor = FloatingAnchorView(frame: {
             if let view { return content.convert(view.bounds, from: view) }
             let point = atPointer ? content.convert(window.mouseLocationOutsideOfEventStream, from: nil)
@@ -93,17 +94,17 @@ final class ForkTreePresenter {
         guard let target = pane.map(workspace.peekTarget(for:))
             ?? workspace.resources.sessionHistory.historyByID[id].map(workspace.peekTarget(for:)) else { return holdPeek(hovering) }
         guard let window = workspace.window, let content = window.contentView, let card = controller.cardFrame else {
-            return workspace.peek.rowHoverChanged(target, hovering: hovering)
+            return workspace.peek.rowHoverChanged(target, hovering: hovering, in: .besidePeek)
         }
         var frame = content.convert(window.convertFromScreen(card), from: nil)
         if !content.isFlipped { frame.origin.y = content.bounds.maxY - frame.maxY }
-        workspace.peek.rowHoverChanged(target, hovering: hovering, in: frame)
+        workspace.peek.rowHoverChanged(target, hovering: hovering, in: .card(frame))
     }
 
     /// The pointer is on a part of the tree beside Peek that has nothing else to show.
     func holdPeek(_ hovering: Bool) {
         guard !isOpen, let target = workspace.peek.target else { return }
-        workspace.peek.rowHoverChanged(target, hovering: hovering)
+        workspace.peek.rowHoverChanged(target, hovering: hovering, in: .besidePeek)
     }
 
     private func dismissed() {
@@ -118,6 +119,7 @@ final class ForkTreePresenter {
         anchor = nil
         guard family != nil else { return }
         family = nil
+        workspace.peek.isUnderCard = false
         workspace.peek.rowsClosed()
         // Closed because the user went to another window or app.
         if workspace.window?.isKeyWindow != true { workspace.windowStoppedViewing() }
@@ -273,7 +275,15 @@ struct ForkTreeCard: View {
             if peeked != nil {
                 list.onHover { inside in
                     pointerInside = inside
+                    workspace.peek.hoveringTree = inside
                     if hovered == nil { workspace.forkTree.holdPeek(inside) }
+                }
+                .onDisappear {
+                    // Taken away under the pointer: nothing will say that it left.
+                    guard pointerInside else { return }
+                    pointerInside = false
+                    workspace.peek.hoveringTree = false
+                    if hovered == nil { workspace.forkTree.holdPeek(false) } else { hover(nil) }
                 }
             } else {
                 list.cardMenuKeyboard(
@@ -317,7 +327,8 @@ struct ForkTreeCard: View {
 
     private func open(_ member: ForkFamily.Member) {
         guard member.canOpen else { return }
-        workspace.peek.dismiss(restoreFocus: false)
+        // Beside the drawer a click grows Peek into the conversation, as on a sidebar row.
+        if peeked == nil { workspace.peek.dismiss(restoreFocus: false) }
         let row = workspace.panes.first { $0.sessionID == member.id }.map(SidebarRow.pane)
             ?? resources.sessionHistory.historyByID[member.id].map(SidebarRow.recent)
         if NSEvent.modifierFlags.contains(.command), let row {
@@ -441,14 +452,13 @@ struct ForkMarkButton: View {
 struct ForkTreeBesidePeek: View {
     let workspace: Workspace
     let sessionID: String?
+    let placement: PeekPlacement
     @Environment(\.pcodePalette) private var palette
 
-    static func fits(_ placement: PeekPlacement) -> Bool {
-        placement.roomAfterDrawer >= PeekClearing.gap + ForkTreeCard.width + PeekPlacement.drawerInset
-    }
-
     var body: some View {
-        if let sessionID, let family = ForkFamilies(workspace.rowFacts).family(of: sessionID) {
+        if let drawer = placement.drawerWidth,
+           placement.roomAfterDrawer >= PeekClearing.gap + ForkTreeCard.width + PeekPlacement.drawerInset,
+           let sessionID, let family = ForkFamilies(workspace.rowFacts).family(of: sessionID) {
             ForkTreeCard(
                 workspace: workspace, resources: workspace.resources, paneTitles: workspace.paneTitles,
                 sessionID: sessionID, peeked: sessionID)
@@ -456,7 +466,8 @@ struct ForkTreeBesidePeek: View {
                 .id(family.members.first?.id)
                 .pcodeCardSurface(.appOrDefault(in: palette))
                 .fixedSize()
-                .offset(x: ForkTreeCard.width + PeekClearing.gap)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .offset(x: PeekPlacement.drawerInset + drawer + PeekClearing.gap, y: PeekPlacement.drawerInset)
         }
     }
 }

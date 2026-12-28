@@ -85,38 +85,6 @@ extension View {
     }
 }
 
-/// Publishes only `peek.target` changes so sidebar rows can outline the peeked item
-/// without invalidating `Workspace` or re-rendering on Peek load-state updates.
-final class PeekTargetMirror: ObservableObject {
-    @Published private(set) var target: PeekTarget?
-    private var subscription: AnyCancellable?
-
-    static let inactive = PeekTargetMirror()
-    private init() {}
-
-    init(peek: PeekController) {
-        self.target = peek.target
-        self.subscription = peek.$target
-            .removeDuplicates { $0 == $1 && $0?.searchMatch == $1?.searchMatch }
-            .dropFirst()
-            .sink { [weak self] target in
-                self?.target = target
-            }
-    }
-
-    /// True when Peek is previewing this session's row (never the selected row, which has its own fill).
-    func isPeeked(paneID: UUID?, sessionID: String?, selectedPaneID: UUID?) -> Bool {
-        if let paneID, paneID == selectedPaneID { return false }
-        return target?.matches(paneID: paneID, sessionID: sessionID) == true
-    }
-
-    /// True when Peek is previewing this backlog task.
-    func isPeeked(taskID: String, projectPath: String) -> Bool {
-        guard let taskTarget = target?.taskTarget else { return false }
-        return taskTarget.task.id == taskID && taskTarget.projectPath == projectPath
-    }
-}
-
 /// Inline summary of a sub-agent's nested tool/diff calls, attached during projection so
 /// the sub-agent stays a single fixed-height row instead of mounting a separate nested pill.
 struct DelegateNestedSummary: Equatable {
@@ -926,6 +894,12 @@ final class PeekController: ObservableObject {
     private(set) var clearing: PeekClearing?
     /// The same for the row last hovered, whose card has the keyboard in place of the window.
     private var hoverClearing: PeekClearing?
+    /// Where Peek is from the row last hovered.
+    private var peekSide = PeekClearing.Side.right
+    /// A floating card with rows of its own is open, so rows under it don't open Peek.
+    var isUnderCard = false
+    /// The pointer is on the tree beside Peek: scrolling that isn't scrolling the sidebar.
+    var hoveringTree = false
 
     struct ClosedPreview {
         let journal: SettledJournal
@@ -1118,7 +1092,7 @@ final class PeekController: ObservableObject {
             guard let self else { return event }
             if let window = self.windowProvider?(), event.window !== window { return event }
             if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
-                self.scrollGestureBeganOnOverlay = self.hoveringOverlay
+                self.scrollGestureBeganOnOverlay = self.hoveringOverlay || self.hoveringTree
             }
             if !event.momentumPhase.isEmpty && self.scrollGestureBeganOnOverlay { return event }
             // A finger resting on the trackpad sends empty events; only movement counts.
@@ -1133,7 +1107,7 @@ final class PeekController: ObservableObject {
     /// rather than swapping it for every row that passes under the pointer.
     func noteScroll() {
         // Scrolling the Peek card's own transcript is reading it, not leaving it.
-        guard !hoveringOverlay else { return }
+        guard !hoveringOverlay, !hoveringTree else { return }
         if !isScrolling {
             isScrolling = true
             cancelPendingOpen()
@@ -1247,9 +1221,12 @@ final class PeekController: ObservableObject {
         }
     }
 
-    /// `card` is the floating card the row is in, in the window's coordinates.
-    func rowHoverChanged(_ rowTarget: PeekTarget, hovering: Bool, in card: CGRect? = nil) {
-        if hovering { hoverClearing = card.map { PeekClearing($0, in: area) } }
+    func rowHoverChanged(_ rowTarget: PeekTarget, hovering: Bool, in place: PeekRowPlace = .sidebar) {
+        if hovering {
+            if isUnderCard, !place.isCard { return }
+            hoverClearing = place.clearing(in: area, trailingReserve: placement.trailingReserve)
+            peekSide = place == .besidePeek ? .left : hoverClearing?.side ?? .right
+        }
         let current = now()
         if target != nil && !pinned {
             _ = recordPointerSample(at: current)
@@ -1464,6 +1441,7 @@ final class PeekController: ObservableObject {
         pinned = false
         hoveredRow = nil
         hoveringOverlay = false
+        hoveringTree = false
         targetClosedByScroll = nil
         recentSwitches.removeAll()
         pointerTrail.removeAll()
@@ -1484,6 +1462,7 @@ final class PeekController: ObservableObject {
         pinned = false
         hoveredRow = nil
         hoveringOverlay = false
+        hoveringTree = false
         targetClosedByScroll = nil
         recentSwitches.removeAll()
         pointerTrail.removeAll()
@@ -1565,7 +1544,7 @@ final class PeekController: ObservableObject {
     /// The floating card with the hovered row closed. Peek stays if the user has gone on to it.
     func rowsClosed() {
         hoverClearing = nil
-        if !hoveringOverlay { clearHoverAndUnpinned() }
+        if !hoveringOverlay, !isPointerOnCard { clearHoverAndUnpinned() }
     }
 
     func clearHoverAndUnpinned() {
@@ -1737,7 +1716,7 @@ final class PeekController: ObservableObject {
     /// Between two samples, turned so that Peek is to the right wherever it is.
     private func travel(from start: CGPoint, to end: CGPoint) -> CGVector {
         let (dx, dy) = (end.x - start.x, end.y - start.y)
-        return clearing?.towardPeek(dx: dx, dy: dy) ?? CGVector(dx: dx, dy: dy)
+        return peekSide.towardPeek(dx: dx, dy: dy)
     }
 
     /// True when recent pointer motion is heading rightward toward Peek within the aim cone.
@@ -1914,11 +1893,24 @@ final class PeekController: ObservableObject {
                     return
                 }
             }
+            // The floating tree has the keyboard, and then Peek may not hear of the pointer.
+            if self.isPointerOnCard {
+                self.scheduleClose(allowAimExtension: false)
+                return
+            }
             // An Inspector beside the drawer can be in use by now; leave its focus alone.
             self.dismiss(restoreFocus: self.placement.drawerWidth == nil)
         }
         closeWork = work
         scheduleAfter(delay, work)
+    }
+
+    /// For the card beside a floating tree, by where the pointer is.
+    private var isPointerOnCard: Bool {
+        guard target != nil, let clearing, let window = windowProvider?(), let content = window.contentView else { return false }
+        var point = window.convertPoint(fromScreen: pointerLocation())
+        point.y = content.bounds.height - point.y
+        return clearing.card(in: area).contains(point)
     }
 
     private func show(_ newTarget: PeekTarget, pinned: Bool) {
@@ -2172,10 +2164,16 @@ struct PeekOverlay: View {
                     transcriptPeekView(target: target)
                         .transition(cardTransition)
                 }
+                // Outside those, which are different views to SwiftUI: one tree throughout.
+                ForkTreeBesidePeek(workspace: workspace, sessionID: target.sessionID, placement: placement)
+                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { peek.area = $0 }
+        // Beside the conversation this is only as wide as the drawer.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            if !placement.isBeside { peek.area = $0 }
+        }
         .allowsHitTesting(isOpen)
         .animation(animation, value: isOpen)
     }
@@ -2251,11 +2249,6 @@ struct PeekOverlay: View {
                 }
             }
             .onHover { peek.overlayHoverChanged($0) }
-            .overlay(alignment: .topTrailing) {
-                if drawer, ForkTreeBesidePeek.fits(placement) {
-                    ForkTreeBesidePeek(workspace: workspace, sessionID: peek.target?.sessionID)
-                }
-            }
             .padding(placement.insets(clearing: peek.clearing, side: sideInset))
             .frame(maxWidth: .infinity, alignment: drawer ? .leading : peek.clearing?.alignment ?? .center)
     }
