@@ -313,8 +313,9 @@ final class WorkspacePreview: NSView {
         from source: NSView
     ) {
         guard let root = source.window?.contentView?.superview,
-              let player = player ?? MediaPlayer(comparing: spec.files) else { return }
-        show(MediaViewer(clips: spec, sizes: sizes, player: player, ask: ask), in: root)
+              let shown = player ?? MediaPlayer(comparing: spec.files) else { return }
+        show(MediaViewer(clips: spec, sizes: sizes, player: shown, ask: ask), in: root)
+        if player == nil { shown.play() }
     }
 
     private static func present(

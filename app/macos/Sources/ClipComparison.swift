@@ -80,7 +80,8 @@ struct ClipPair {
         guard !placed.isEmpty else { return nil }
         let instruction = AVMutableVideoCompositionInstruction()
         instruction.timeRange = CMTimeRange(start: .zero, duration: both.duration)
-        instruction.backgroundColor = NSColor(white: 0.35, alpha: 1).cgColor
+        // In RGB: a gray in its own color space comes out black.
+        instruction.backgroundColor = NSColor(srgbRed: 0.35, green: 0.35, blue: 0.35, alpha: 1).cgColor
         instruction.layerInstructions = placed
         let layout = AVMutableVideoComposition()
         layout.renderSize = CGSize(width: (whole.width * scale).rounded(), height: (whole.height * scale).rounded())
@@ -138,6 +139,7 @@ final class ClipComparisonView: NSView, TranscriptControl {
     private let picture = CALayer()
     private let playMark = NSImageView()
     private let names: ClipNames
+    private let problem = NSTextField(labelWithString: "These videos can’t be played")
     private var playerView: AnswerPlayerView?
     private var hasLoaded = false
     private var isPressed = false
@@ -166,7 +168,10 @@ final class ClipComparisonView: NSView, TranscriptControl {
             .applying(.init(paletteColors: [.white, .black.withAlphaComponent(0.55)]))
         bar.isExact = true
         bar.onPlay = { [weak self] in self?.play() }
-        for view in [playMark, names, bar] { addSubview(view) }
+        problem.textColor = .secondaryLabelColor
+        problem.alignment = .center
+        problem.isHidden = true
+        for view in [problem, playMark, names, bar] { addSubview(view) }
         toolTip = "Click to play both"
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
@@ -182,7 +187,7 @@ final class ClipComparisonView: NSView, TranscriptControl {
     /// The play mark only sits on the picture.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit === playMark ? self : hit
+        return hit === playMark || hit === problem ? self : hit
     }
 
     override func layout() {
@@ -197,6 +202,7 @@ final class ClipComparisonView: NSView, TranscriptControl {
         playMark.isHidden = playerView != nil || !hasPicture
         bar.frame = CGRect(x: 0, y: place.maxY, width: bounds.width, height: MediaPlayerBar.height)
         names.frame = place
+        problem.frame = CGRect(x: 0, y: place.midY - 9, width: place.width, height: 18)
     }
 
     private var hasPicture: Bool { picture.contents != nil }
@@ -206,19 +212,23 @@ final class ClipComparisonView: NSView, TranscriptControl {
         guard window != nil, !hasLoaded else { return }
         hasLoaded = true
         Self.reader.async { [weak self, files = spec.files] in
-            guard self != nil, let pair = ClipPair(files) else { return }
-            let still = pair.still(maxPixels: 2400)
-            let length = MarkdownImage.timestamp(pair.asset.duration.seconds, exact: true)
+            guard self != nil else { return }
+            let pair = ClipPair(files), still = pair?.still(maxPixels: 2400)
+            let length = pair.map { MarkdownImage.timestamp($0.asset.duration.seconds, exact: true) }
             DispatchQueue.main.async { self?.show(still, length: length) }
         }
     }
 
-    private func show(_ still: CGImage?, length: String) {
+    /// Without a `length` there is nothing to play, until the row is next on screen.
+    private func show(_ still: CGImage?, length: String?) {
+        hasLoaded = length != nil
+        problem.isHidden = hasLoaded
+        bar.isHidden = !hasLoaded
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         picture.contents = still
         CATransaction.commit()
-        bar.length = length
+        bar.length = length ?? ""
         needsLayout = true
     }
 
@@ -240,6 +250,9 @@ final class ClipComparisonView: NSView, TranscriptControl {
         // Under the names, which stay on the picture.
         addSubview(view, positioned: .below, relativeTo: playMark)
         playerView = view
+        // They may only have turned up since the row looked for them.
+        problem.isHidden = true
+        bar.isHidden = false
         toolTip = nil
         needsLayout = true
         player.play()

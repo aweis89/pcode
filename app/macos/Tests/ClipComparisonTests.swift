@@ -85,8 +85,9 @@ import Testing
         // The short one, over since 0.4, still shows its last picture.
         #expect(try isLight(at: 0.95) == [true, false])
         #expect(pair.still(maxPixels: 400) != nil)
-        // One that is gone leaves the other to play.
-        #expect(ClipPair([short, folder.appendingPathComponent("gone.mp4")]) != nil)
+        // One that is gone leaves the other to play, beside plain gray.
+        let half = try #require(ClipPair([short, folder.appendingPathComponent("gone.mp4")]))
+        #expect(abs(try halves(half, at: 0)[1] - 0.35) < 0.05)
         #expect(ClipPair([folder.appendingPathComponent("gone.mp4")]) == nil)
     }
 
@@ -121,7 +122,13 @@ import Testing
         for _ in 0..<200 where player.currentTime().seconds >= 0.3 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(player.currentTime().seconds < 0.3 && player.rate == 1)
 
+        // Backward, it stops at the start.
+        player.rate = -1
+        for _ in 0..<200 where player.rate != 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(player.rate == 0 && player.currentTime().seconds < 0.1)
+
         // Off screen it stops, and goes back to its still.
+        player.play()
         row.removeFromSuperview()
         #expect(player.rate == 0 && clips.player == nil && clips.bar.player == nil)
     }

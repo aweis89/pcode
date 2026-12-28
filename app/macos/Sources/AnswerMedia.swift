@@ -489,7 +489,11 @@ final class MediaPlayer: AVPlayer {
         ending = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.move(to: .zero) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Played backward, the start is an end too: going back to it would never stop.
+                self.rate < 0 ? self.pause() : self.move(to: .zero)
+            }
         }
     }
 
