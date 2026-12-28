@@ -36,7 +36,7 @@ import Testing
         #expect(doc.layoutEngine.entries[1].yOffset == top)
         #expect(doc.accessibilityMetadata(for: item).label == "Relay. Mac to phone")
         #expect(TranscriptMark.marks(in: doc.items).map(\.text) == ["Relay"])
-        #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains("Enlarge drawing"))
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains("Open large view"))
     }
 
     @Test func everyColourNameIsFilledInForLightAndDark() {

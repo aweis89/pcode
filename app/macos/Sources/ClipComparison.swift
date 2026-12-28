@@ -128,7 +128,7 @@ struct ClipPair {
 }
 
 /// Two clips in an answer: a still until the reader plays them, with their controls underneath.
-final class ClipComparisonView: NSView, TranscriptControl {
+final class ClipComparisonView: NSView, FigureContent {
     private static let reader = DispatchQueue(label: "pcode.clip-comparisons", qos: .userInitiated)
 
     let spec: ComparisonSpec
@@ -168,15 +168,16 @@ final class ClipComparisonView: NSView, TranscriptControl {
             .applying(.init(paletteColors: [.white, .black.withAlphaComponent(0.55)]))
         bar.isExact = true
         bar.onPlay = { [weak self] in self?.play() }
-        bar.onEnlarge = { [weak self] in self?.openLarge() }
         problem.textColor = .secondaryLabelColor
         problem.alignment = .center
         problem.isHidden = true
+        // Its header has the names otherwise.
+        names.isHidden = spec.isDescribed
         for view in [problem, playMark, names, bar] { addSubview(view) }
         toolTip = "Click to play both"
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("Compare \(spec.before.label) and \(spec.after.label)")
+        setAccessibilityLabel("Compare \(spec.before.spoken) and \(spec.after.spoken)")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -269,7 +270,7 @@ final class ClipComparisonView: NSView, TranscriptControl {
         return player
     }
 
-    private func openLarge() {
+    func openLarge() {
         // Handed over, not shared: this row may scroll away while the large view plays.
         WorkspacePreview.showClips(spec, sizes: sizes, player: detachPlayer(), ask: ask, from: self)
     }
@@ -293,7 +294,9 @@ final class ClipComparisonView: NSView, TranscriptControl {
         ]
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
+    override func menu(for event: NSEvent) -> NSMenu? { figureMenu() }
+
+    func figureMenu() -> NSMenu? {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(BlockMenuItem("Open Large View") { [weak self] in self?.openLarge() })

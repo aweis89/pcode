@@ -121,8 +121,19 @@ final class MediaViewer: NSView {
         showBar(for: player, isExact: true)
     }
 
+    /// What each side shows, over the two, when the answer says.
+    private(set) var captions: [ComparisonCaption] = []
+    private var captioned: ComparisonSpec?
+
     private func name(_ spec: ComparisonSpec) {
         title.stringValue = "\(spec.before.label) and \(spec.after.label)"
+        if spec.isDescribed {
+            captioned = spec
+            captions = [spec.before, spec.after].map {
+                ComparisonCaption($0, foreground: .white, secondary: .white.withAlphaComponent(0.65), alignment: .center)
+            }
+            captions.forEach(addSubview)
+        }
         setAccessibilityLabel(title.stringValue)
         for view in [trimButton, areaButton, moreButton, previous, next] { view.isHidden = true }
     }
@@ -327,8 +338,9 @@ final class MediaViewer: NSView {
         super.layout()
         header.frame = CGRect(x: 16, y: 8, width: max(0, bounds.width - 32), height: 28)
         let side: CGFloat = files.count > 1 ? 48 : 20
-        let area = CGRect(
+        var area = CGRect(
             x: side, y: 44, width: max(1, bounds.width - side * 2), height: max(1, bounds.height - 64))
+        placeCaptions(over: &area)
         previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
         next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
         let stageFrame = stageFrame(in: area)
@@ -368,6 +380,21 @@ final class MediaViewer: NSView {
         return CGRect(
             x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded(),
             width: size.width, height: size.height)
+    }
+
+    /// Each header over its half, which the pictures then start below.
+    private func placeCaptions(over area: inout CGRect) {
+        guard let captioned else { return }
+        // Clips keep to the middle, and their headers with them.
+        let across = clips == nil ? area.width : min(area.width, max(480, stageFrame(in: area).width))
+        let gap: CGFloat = 24, width = max(1, (across - gap) / 2)
+        let height = [captioned.before, captioned.after].map { ComparisonCaption.height($0, width: width) }.max() ?? 0
+        for (index, caption) in captions.enumerated() {
+            caption.frame = CGRect(
+                x: area.midX - across / 2 + CGFloat(index) * (width + gap), y: area.minY, width: width, height: height)
+        }
+        area.size.height = max(1, area.height - height - 10)
+        area.origin.y += height + 10
     }
 
     override func mouseDown(with event: NSEvent) {

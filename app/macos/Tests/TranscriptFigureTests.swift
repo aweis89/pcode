@@ -156,6 +156,71 @@ import Testing
         #expect(comparison("View: /a.png\nAfter: /b.png")?.before.label == "View")
     }
 
+    @Test func aSideCanSayWhatItShows() throws {
+        let made = try #require(comparison("Before: /a.png | $25 off, not 25%\nAfter: </b c.png> |  A | B "))
+        #expect(made.before.path == "/a.png" && made.before.description == "$25 off, not 25%")
+        #expect(made.after.path == "/b c.png" && made.after.description == "A | B")
+        let plain = try #require(comparison("Before: /a.png |\nAfter: /b|c.png"))
+        #expect(!plain.isDescribed && plain.after.path == "/b|c.png")
+        #expect(made.isDescribed && comparison("Before: /a.png\nAfter: /b.png | x")?.isDescribed == true)
+    }
+
+    @Test func headersSitOverTheirPicturesInEveryView() throws {
+        let long = String(repeating: "words to wrap ", count: 20)
+        let made = try #require(comparison("Before: /a.png | Short\nAfter: /b.png | \(long)"))
+        let plain = try #require(comparison("Before: /a.png\nAfter: /b.png"))
+        for size in [CGSize(width: 1200, height: 800), CGSize(width: 40, height: 40), CGSize(width: 300, height: 1600)] {
+            for layout in ComparisonLayout.allCases {
+                for width in [CGFloat(300), 700, 1400] {
+                    let sizes: [CGSize?] = [size, size]
+                    let plan = ComparisonPlan(made, sizes: sizes, width: width, layout: layout)
+                    let bare = ComparisonPlan(plain, sizes: sizes, width: width, layout: layout)
+                    #expect(bare.captions.isEmpty && bare.size == ComparisonView.fitted(sizes, width: width, layout: layout))
+                    // A header takes nothing from the pictures, and covers none of them.
+                    #expect(plan.captions.count == 2 && plan.panes.map(\.size) == bare.panes.map(\.size))
+                    #expect(!plan.captions.contains { header in plan.panes.contains { $0.intersects(header) } })
+                    #expect(!plan.captions[0].intersects(plan.captions[1]) && plan.size.width <= width + 1)
+                    // The view works its own frames out again from the size it was given.
+                    #expect(ComparisonPlan(made, sizes: sizes, width: plan.size.width, layout: layout) == plan)
+                }
+            }
+        }
+    }
+
+    @Test func everyFigureHasTheSameButtons() throws {
+        let sides = "Before: /gone/a.png | One\nAfter: /gone/b.png | Two"
+        let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 300\"><rect width=\"9\" height=\"9\" fill=\"{{accent}}\"/></svg>"
+        let size = CGSize(width: 1200, height: 800)
+        for (language, code) in [("chart", chart), ("compare", sides), ("svg", drawing)] {
+            let made = try #require(figure(language, code))
+            let row = FigureRowView(frame: CGRect(x: 0, y: 0, width: 700, height: 600))
+            let height = row.configure(
+                figure: made, sourceLength: 1, sizes: [size, size], width: 700,
+                theme: .make(background: .black, foreground: .white), draws: true, ask: nil,
+                canExpandWidth: true, onToggleWidth: {})
+            #expect(height == FigureRowView.height(of: made, sizes: [size, size], width: 700))
+            #expect(row.controls.isHidden)
+            row.setHovered(true)
+            #expect(!row.controls.isHidden && row.controls.frame.width == MediaControls.width)
+            #expect(row.controls.frame.maxX <= 692 && row.controls.expandButton?.isHidden == false)
+            #expect(!row.captions.contains { $0.frame.intersects(row.controls.frame) })
+            #expect(row.captions.count == (language == "compare" ? 2 : 0))
+            row.setHovered(false)
+            #expect(row.controls.isHidden)
+        }
+    }
+
+    @Test func theLargeViewKeepsTheHeadersOffThePictures() throws {
+        let spec = try #require(comparison("Before: /gone/a.png | One\nAfter: /gone/b.png | Two"))
+        let size = CGSize(width: 1200, height: 800)
+        let stage = ComparisonStage(spec, sizes: [size, size], layout: .sideBySide) { _ in }
+        let viewer = MediaViewer(comparison: stage, ask: nil)
+        viewer.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.captions.count == 2)
+        #expect(viewer.captions.allSatisfy { $0.frame.maxY < stage.frame.minY && $0.frame.minY >= 44 })
+    }
+
     @Test func theReaderThenTheWriterThenTheShapePicksTheView() throws {
         let sides = "Before: /a.png\nAfter: /b.png"
         let plain = try #require(comparison(sides))
@@ -424,37 +489,34 @@ import Testing
 
         // Chart offers its inline Expand button and breaks out centered to chartWidth on click.
         let chartRow = try #require(doc.mountedRow(forItemID: "chart") as? FigureRowView)
-        #expect(!chartRow.expandButton.isHidden)
-        chartRow.expandButton.performClick(nil)
+        #expect(chartRow.controls.expandButton?.isHidden == false)
+        chartRow.controls.expandButton?.performClick(nil)
         let chartCol = currentColumn()
         let chartSpan = doc.rowSpan(at: 0)
         #expect(chartSpan.width == chartCol.chartWidth)
         #expect(chartSpan.x == chartCol.centeredMinX(forWidth: chartSpan.width))
-        chartRow.expandButton.performClick(nil)
+        chartRow.controls.expandButton?.performClick(nil)
         #expect(doc.rowSpan(at: 0).width == currentColumn().proseWidth)
 
         // Wide side-by-side comparison expands symmetrically beyond prose up to figureWidth on click,
-        // while keeping its layout & expand controls anchored at the prose column's left edge.
+        // while keeping its layout control anchored at the prose column's left edge.
         let row = try #require(doc.mountedRow(forItemID: "wide-cmp") as? FigureRowView)
         let control = try #require(row.layoutControl)
-        #expect(!row.expandButton.isHidden)
+        #expect(row.controls.expandButton?.isHidden == false)
         let beforePlace = control.convert(control.bounds, to: doc)
-        let beforeExpandPlace = row.expandButton.convert(row.expandButton.bounds, to: doc)
         #expect(abs(beforePlace.minX - currentColumn().originX) < 1)
-        row.expandButton.performClick(nil)
+        row.controls.expandButton?.performClick(nil)
         let cmpCol = currentColumn()
         let wideSpan = doc.rowSpan(at: 1)
         #expect(wideSpan.width > cmpCol.wideWidth)
         #expect(wideSpan.width <= cmpCol.figureWidth)
         #expect(wideSpan.x == cmpCol.centeredMinX(forWidth: wideSpan.width))
         let afterPlace = control.convert(control.bounds, to: doc)
-        let afterExpandPlace = row.expandButton.convert(row.expandButton.bounds, to: doc)
         #expect(abs(afterPlace.minX - cmpCol.originX) < 1)
-        #expect(abs((afterExpandPlace.minX - afterPlace.minX) - (beforeExpandPlace.minX - beforePlace.minX)) < 1)
 
         // Small comparison does not offer Expand and stays on the prose column.
         let smallRow = try #require(doc.mountedRow(forItemID: "small-cmp") as? FigureRowView)
-        #expect(smallRow.expandButton.isHidden)
+        #expect(smallRow.controls.expandButton?.isHidden == true)
         #expect(doc.rowSpan(at: 2).width == currentColumn().proseWidth)
 
         // Expanding a wide standalone image in place widens it centered up to wideWidth.
@@ -491,7 +553,7 @@ import Testing
         #expect(indentedSpan.x == column.originX + expectedIndent)
         #expect(indentedSpan.width == column.proseWidth - expectedIndent)
         let indentedRow = try #require(doc.mountedRow(forItemID: "indented-chart") as? FigureRowView)
-        #expect(indentedRow.expandButton.isHidden)
+        #expect(indentedRow.controls.expandButton?.isHidden == true)
 
         let imgRow = try #require(doc.mountedRow(forItemID: "expandable-img") as? ProseRowView)
         let imgButton = try #require(imgRow.imageButtons.first)
@@ -524,15 +586,15 @@ import Testing
         // to side-by-side and widens past prose.
         let row = try #require(doc.mountedRow(forItemID: "cmp") as? FigureRowView)
         #expect(row.comparison?.arrangement == .slider)
-        #expect(!row.expandButton.isHidden)
-        row.expandButton.performClick(nil)
+        #expect(row.controls.expandButton?.isHidden == false)
+        row.controls.expandButton?.performClick(nil)
         let expandedCol = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
         #expect(doc.isWidthExpanded(item))
         #expect(row.comparison?.arrangement == .sideBySide)
         #expect(doc.rowSpan(at: 0).width > expandedCol.proseWidth)
 
         // Switching explicitly back to Slider (which fits within prose width) clears the
-        // width-expanded state instead of leaving a no-op "Fit to column" button.
+        // width-expanded state instead of leaving a no-op "Shrink in answer" button.
         doc.showComparison(as: .slider, inRow: "cmp")
         #expect(!doc.isWidthExpanded(item))
         #expect(row.comparison?.arrangement == .slider)

@@ -95,7 +95,8 @@ enum ComparisonLayout: String, CaseIterable {
     }
 }
 
-/// Two pictures of the same thing: `Before: /path/a.png` and `After: /path/b.png`, with
+/// Two pictures of the same thing: `Before: /path/a.png` and `After: /path/b.png`, each with
+/// `| what to notice` after its path when the writer says what the reader is looking at, and
 /// `view: side-by-side`, `view: stacked`, or `view: slider` above them when the writer knows which
 /// shows it best. Or two clips, which are always side by side: a line moving over moving pictures
 /// is hard to read.
@@ -103,6 +104,8 @@ struct ComparisonSpec: Equatable {
     struct Side: Equatable {
         let label: String
         let path: String
+        /// What this picture shows, for a header over it.
+        var description: String?
         var file: URL {
             URL(fileURLWithPath: path.hasPrefix("~/") ? NSHomeDirectory() + path.dropFirst() : path, isDirectory: false)
         }
@@ -130,6 +133,9 @@ struct ComparisonSpec: Equatable {
         layout = views.first.flatMap { ComparisonLayout(written: String($0.dropFirst("view:".count))) }
     }
 
+    /// Whether either side says what it shows. Then both get a header, so the pictures line up.
+    var isDescribed: Bool { before.description != nil || after.description != nil }
+
     /// Whether the two are clips, not pictures.
     var hasClips: Bool { Self.isClip(before) }
 
@@ -138,10 +144,22 @@ struct ComparisonSpec: Equatable {
     static func side(_ line: String) -> Side? {
         guard let colon = line.firstIndex(of: ":") else { return nil }
         let label = line[..<colon].trimmingCharacters(in: .whitespaces)
-        let path = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces.union(.init(charactersIn: "<>\"")))
-        guard !label.isEmpty, label.count <= 40, path.hasPrefix("/") || path.hasPrefix("~/"), !path.contains("\0"),
+        guard !label.isEmpty, label.count <= 40 else { return nil }
+        let rest = line[line.index(after: colon)...]
+        if let bar = rest.firstIndex(of: "|"), let path = path(rest[..<bar]) {
+            let description = rest[rest.index(after: bar)...].trimmingCharacters(in: .whitespaces)
+            return Side(label: label, path: path, description: description.isEmpty ? nil : description)
+        }
+        // The bar may be in the file's own name.
+        return path(rest).map { Side(label: label, path: $0) }
+    }
+
+    /// The file `text` names, if it is one a comparison can show.
+    private static func path(_ text: Substring) -> String? {
+        let path = text.trimmingCharacters(in: .whitespaces.union(.init(charactersIn: "<>\"")))
+        guard path.hasPrefix("/") || path.hasPrefix("~/"), !path.contains("\0"),
               [.image, .vector, .video].contains(MarkdownImage.Kind(URL(fileURLWithPath: path))) else { return nil }
-        return Side(label: label, path: path)
+        return path
     }
 
     var files: [URL] { [before.file, after.file] }

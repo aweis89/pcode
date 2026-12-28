@@ -8,7 +8,7 @@ extension TranscriptDocumentView {
     static let maxChartWidth: CGFloat = 1080
     /// Maximum width of an expanded comparison figure when the window has room to spare.
     static let maxFigureWidth: CGFloat = 1360
-    /// Minimum horizontal gain required before offering an inline Expand width control.
+    /// Minimum horizontal gain required before offering an inline Expand control.
     static let minWidthExpandGain: CGFloat = 24
     /// A code card's width beyond its text: insets on both sides plus the line slack.
     static let wideCardChrome: CGFloat = CodeBlockView.textInsetX * 2 + CodeBlockView.lineSlack
@@ -209,7 +209,7 @@ extension TranscriptDocumentView {
         guard imagePreviews.choose(layout, row: id), let index = indexOfItem(id: id) else { return }
         // If switching back to a layout that already fits inside `proseWidth` (e.g. a
         // height-capped slider), clear the width-expanded flag so the row doesn't show a
-        // no-op "Fit to column" button.
+        // no-op "Shrink in answer" button.
         let item = items[index]
         if isWidthExpanded(item) {
             let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)

@@ -113,7 +113,6 @@ import Testing
         #expect(clips.bar.frame.maxY == clips.bounds.height && clips.bounds.height == height)
         #expect(row.namedActions.map(\.0) == ["Play", "Open large view"])
 
-        #expect(!clips.bar.enlargeButton.isHidden && MediaPlayerBar().onEnlarge == nil)
         clips.bar.playButton.performClick(nil)
         let player = try #require(clips.player)
         #expect(player.actionAtItemEnd == .none)
@@ -134,21 +133,21 @@ import Testing
         row.removeFromSuperview()
         #expect(player.rate == 0 && clips.player == nil && clips.bar.player == nil)
 
-        // With width expansion enabled on a clip comparison, the overlay pill stays hidden while
-        // unhovered and unexpanded (so it cannot steal clicks) yet remains exposed to VoiceOver,
-        // and becomes visible once expanded.
+        // The buttons stay hidden until the pointer is on the row, so they can't take a click
+        // meant for the clip, yet VoiceOver always has them.
         let wideRow = FigureRowView(frame: CGRect(x: 0, y: 0, width: 700, height: 400))
         _ = wideRow.configure(
             figure: .comparison(made), sourceLength: 10, sizes: [size, size], width: 700,
             theme: .make(background: .black, foreground: .white), draws: true, ask: nil,
             canExpandWidth: true, isWidthExpanded: false, onToggleWidth: {})
-        #expect(wideRow.expandButton.isHidden)
+        #expect(wideRow.controls.isHidden && wideRow.controls.expandButton?.isHidden == false)
+        wideRow.setHovered(true)
+        #expect(!wideRow.controls.isHidden)
         #expect(wideRow.namedActions.map(\.0).contains(BlockActionButton.expandWidthTitle))
         _ = wideRow.configure(
             figure: .comparison(made), sourceLength: 10, sizes: [size, size], width: 900,
             theme: .make(background: .black, foreground: .white), draws: true, ask: nil,
             canExpandWidth: true, isWidthExpanded: true, onToggleWidth: {})
-        #expect(!wideRow.expandButton.isHidden)
         #expect(wideRow.namedActions.map(\.0).contains(BlockActionButton.collapseWidthTitle))
     }
 

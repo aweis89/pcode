@@ -106,7 +106,7 @@ Ask the agent to show you a mockup, a chart, a recording or a clip it cut, and i
 
 Files have to be on this Mac. Pictures on the web stay links.
 
-Point at one for its buttons:
+Point at one for its buttons. Charts, drawings and [comparisons](#before-and-after) have the same ones in the same corner:
 
 - **Expand in answer** grows it to the width of the text, and again to shrink it.
 - **Open large view** shows it over the dimmed conversation. Clicking a picture or a document does the same. Pinch, double-click or press `+` and `-` to zoom, `0` to fit it again, and `←` and `→` for the answer's other files (in a clip they step through its frames). `Esc`, or a click outside it, closes the view.
@@ -123,7 +123,7 @@ Text in a picture can be selected and copied. With some selected, in a picture o
 
 ### Before and after
 
-When a change is something you can see, ask for a comparison. It comes in one of two views:
+When a change is something you can see, ask for a comparison. A header over each picture says what to notice in it, such as **Discount takes $25 off** over the old one. It comes in one of two views:
 
 - **Side by Side** shows both pictures whole, so a changed price or a new layout stands out at a glance.
 - **Slider** puts both in one frame. Drag across it to move the line between them, which suits wide screenshots and small shifts.
@@ -138,7 +138,7 @@ When what changed is how something moves, ask for videos instead. Two clips play
 - Click the gauge to slow both down to a quarter or a tenth of the speed.
 - Click the picture to pause, then use `←` and `→` to step through the frames.
 
-They play without sound. The last button in the controls opens the large view. Right-click and choose **Add** to send both clips, with the moment you paused at, along with your next message.
+They play without sound. **Open large view** is with the buttons over the picture. Right-click and choose **Add** to send both clips, with the moment you paused at, along with your next message.
 
 ### Charts
 

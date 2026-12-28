@@ -25,7 +25,7 @@ extension ThemedDrawing {
 }
 
 /// Shows an `svg` block in the transcript's colours and gives it a menu.
-final class DrawingView: NSView, TranscriptControl {
+final class DrawingView: NSView, FigureContent {
     var ask: ((ComposerQuote) -> Void)?
     private var drawing: ThemedDrawing?
     private var colors: [String: String] = [:]
@@ -120,9 +120,11 @@ final class DrawingView: NSView, TranscriptControl {
     }
 
     /// What the row offers VoiceOver.
-    var namedActions: [(String, () -> Void)] { [("Enlarge drawing", { [weak self] in self?.openLarge() })] }
+    var namedActions: [(String, () -> Void)] { [("Open large view", { [weak self] in self?.openLarge() })] }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
+    override func menu(for event: NSEvent) -> NSMenu? { figureMenu() }
+
+    func figureMenu() -> NSMenu? {
         guard let drawing else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false

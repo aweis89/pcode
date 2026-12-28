@@ -369,7 +369,11 @@ extension TranscriptDocumentView {
             }
             if case .pending? = item.figure { return (.image, "Drawing", "Being drawn", false) }
             let layout = (mountedViews[item.id] as? FigureRowView)?.comparison?.arrangement.title
-            return (.image, "Figure", ["Before and after", layout].compactMap { $0 }.joined(separator: ", "), false)
+            var name = "Before and after"
+            if case .comparison(let spec)? = item.figure, spec.isDescribed {
+                name = "\(spec.before.spoken). \(spec.after.spoken)"
+            }
+            return (.image, "Figure", [name, layout].compactMap { $0 }.joined(separator: ", "), false)
         case .codeBlock(let lang, _, _, _, _, _):
             let name = (lang?.isEmpty == false) ? "\(lang!) code block" : "Code block"
             return (.group, "Code block", name, false)

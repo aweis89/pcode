@@ -126,7 +126,9 @@ _FORMAT_INSTRUCTIONS = (
     # any words, and models that only saw Before and After put them on two states of a new build.
     "Changing how existing UI looks (not wording) needs screenshots (a headless browser "
     "will do) before your first edit and after, cropped alike, shown in a `compare` "
-    "fence, one per line: `Before: /abs/a.png`, `After: /abs/b.png`. Name "
+    "fence, one per line: `Before: /abs/a.png | what to notice`, `After: /abs/b.png | what "
+    "changed`. That text is the picture's header: a few words that make the point to someone "
+    "who reads nothing else. Name "
     "states or options instead (`Off:`, `On:`). If motion changed, compare MP4s cut to "
     "start together. Show a new screen as one image, a user flow as one MP4. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
