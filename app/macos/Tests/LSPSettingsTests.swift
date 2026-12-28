@@ -286,6 +286,33 @@ struct LSPSettingsTests {
         #expect(checkCaptures.value == 2)
     }
 
+    /// Its pipe breaks and its output ends at about the same time, in either order, and the
+    /// request sent meanwhile must fail only once: failing it twice crashes the app.
+    @Test func serversThatDieAtOnceFailTheirRequestOnce() async throws {
+        let dir = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let scripts = ["exit 0", "exec <&-; exec >&-; sleep 0.05", "exec >&-; sleep 0.02", "read line; exit 1"]
+        let servers = try scripts.enumerated().map { try Self.writeExecutable("server-\($0)", in: dir, script: $1) }
+        let started = Date()
+        let failures = await withTaskGroup(of: Bool.self) { group in
+            for index in 0..<80 {
+                group.addTask {
+                    let client = LSPClient(
+                        key: LSPServerKey(serverID: "dying-\(index)", root: dir.path),
+                        launch: LSPLaunch(
+                            executablePath: servers[index % servers.count], arguments: [],
+                            environment: ["PATH": "/usr/bin:/bin"], workingDirectory: dir.path),
+                        onExit: { _, _ in })
+                    do { _ = try await client.start(); return false } catch { return true }
+                }
+            }
+            return await group.reduce(into: 0) { $0 += $1 ? 1 : 0 }
+        }
+        #expect(failures == 80)
+        // Each fails when its server goes, not when the request times out.
+        #expect(Date().timeIntervalSince(started) < 50)
+    }
+
     // MARK: - Helpers
 
     @MainActor
