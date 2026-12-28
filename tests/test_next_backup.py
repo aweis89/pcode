@@ -41,6 +41,7 @@ def spend(**used) -> None:
 def windows(monkeypatch):
     sizes = {BIG: 1_000_000, SMALL: 20_000}
     monkeypatch.setattr(next_backup_module, "_windows", sizes)
+    monkeypatch.setattr(next_backup_module, "_unknown", {})
     return sizes
 
 
@@ -179,6 +180,7 @@ def test_an_idle_session_compacts_once_and_keeps_what_is_sent_meanwhile(fails):
     async def run():
         stage = Stage()
         controller, runtime = stage.controller, stage.model
+        controller.open_queue()
         runtime.history, runtime.auto_compact, runtime.auto_compact_limit = history(), True, None
         runtime.agent = SimpleNamespace(model=None)
         found = NextBackup(SMALL, 20_000, Budget("claude", left=5, window="weekly"))
@@ -195,7 +197,7 @@ def test_an_idle_session_compacts_once_and_keeps_what_is_sent_meanwhile(fails):
             return CompactionResult([], 50_000, 9_000, True)
 
         runtime.next_backup, runtime.compact = find, compact
-        tried = await compact_idle(controller)
+        await compact_idle(controller)
         await asyncio.sleep(0)
         assert asked == [found]
         await compact_idle(controller)  # Busy with it already.
@@ -206,7 +208,92 @@ def test_an_idle_session_compacts_once_and_keeps_what_is_sent_meanwhile(fails):
         await asyncio.sleep(0)
         assert [str(p) for p in controller.activity.queued_prompts] == ["next"]
         controller.clear_queue()
-        await compact_idle(controller, tried)  # The same history isn't tried twice.
+        await compact_idle(controller)  # The same history isn't tried twice.
         assert asked == [found]
 
     asyncio.run(run())
+
+
+def test_what_cannot_fit_the_backup_is_not_summarized_again_and_again():
+    backup = NextBackup(SMALL, 20_000, Budget("claude", left=5))
+    runtime = SimpleNamespace(conversation_id="one", auto_compact_limit=None)
+    assert backup.outgrown(runtime, 50_000)
+    backup.compacted(runtime, 30_000)
+    assert not backup.outgrown(runtime, 32_000)
+    assert backup.outgrown(runtime, 34_000)
+    runtime.conversation_id = "another"
+    assert backup.outgrown(runtime, 30_000)
+
+
+def test_the_models_own_plan_decides_after_a_switch():
+    """The last turn's model is still the turn context's, until another turn starts."""
+    spend(claude=95, openai_codex=10)
+    runtime = session([])
+    old = runtime.agent.model
+    assert asyncio.run(runtime.next_backup()).model == SMALL
+    runtime.context.model = old.models[0]
+    runtime.agent = Agent(FunctionModel(function=lambda m, i: None))
+    runtime.agent.model._pcode_model_spec = SMALL
+    assert asyncio.run(runtime.next_backup()) is None
+
+
+def test_a_request_on_a_later_member_of_the_chain_looks_past_it():
+    spend(claude=95)
+    chain = session([]).agent.model
+    assert asyncio.run(next_backup(chain, "", chain.models[0])).model == SMALL
+    assert asyncio.run(next_backup(chain, "", chain.models[1])) is None
+
+
+def test_a_backup_nobody_can_use_is_not_built_for_every_request(monkeypatch):
+    spend(claude=95)
+    built = []
+
+    def refuse(spec, side=False):
+        built.append(spec)
+        raise ValueError("not signed in")
+
+    monkeypatch.setattr("pcode.agent.resolve_candidate_model", refuse)
+    gone = "openai-codex:gone"
+    monkeypatch.setattr("pcode.profiles.active_profile_fallback_models", lambda: [gone, SMALL])
+    for _ in range(3):
+        found = asyncio.run(next_backup(FunctionModel(function=lambda m, i: None), BIG))
+        assert found.model == SMALL
+    assert built == [gone]
+
+
+@pytest.mark.parametrize("held", ["branch", "command"])
+def test_an_idle_session_is_left_alone_while_its_history_may_move(held):
+    from test_message_queue import Stage
+
+    from pcode.queue_holds import HoldKind
+
+    controller = Stage().controller
+    controller.open_queue()
+    assert controller.at_rest()
+    with controller.holds.take(HoldKind(held)):
+        assert not controller.at_rest()
+    assert controller.at_rest()
+
+
+def test_a_chain_now_on_an_agent_with_its_own_context_is_left_alone():
+    from test_message_queue import Stage
+
+    from pcode.antigravity import AcpModel
+
+    stage = Stage()
+    stage.controller.open_queue()
+    runtime = stage.model
+    chain = FailoverModel.from_models(
+        "chain:x",
+        [
+            ("antigravity:gemini-4-neon", AcpModel("gemini-4-neon")),
+            (SMALL, FunctionModel(function=lambda m, i: None)),
+        ],
+    )
+    runtime.history, runtime.auto_compact, runtime.agent = (
+        history(),
+        True,
+        SimpleNamespace(model=chain),
+    )
+    runtime.next_backup = lambda: pytest.fail("looked for a backup")
+    asyncio.run(compact_idle(stage.controller))

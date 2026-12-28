@@ -2570,7 +2570,7 @@ class SessionController:
             or self.activity.busy
             or self.activity.queued_prompts
             or self.working()
-            or self._move_hold is not None
+            or self.holds.held()
             or self.session_model.adopting
         )
 

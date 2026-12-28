@@ -697,6 +697,14 @@ class FailoverModel(FallbackModel):
         self.candidate_settings: dict[int, dict | None] = dict(candidate_settings or {})
         self.active_index: int = min(self.prebound_models) if self.prebound_models else 0
 
+    def index_of(self, model: object) -> int | None:
+        """Which candidate `model` is, wrapped or not."""
+        inner = _unwrap_inner_model(model)
+        for index, _spec, candidate in self._candidate_entries():
+            if candidate is not None and _unwrap_inner_model(candidate) is inner:
+                return index
+        return None
+
     @property
     def active_model(self) -> Model:
         """The currently active inner model (for metadata, cache settings, and image checks)."""

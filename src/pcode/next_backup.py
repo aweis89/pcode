@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 
 from pcode.auto_model import Budget, watch_budget
@@ -23,6 +24,7 @@ from pcode.fallback_chains import (
     FailoverCandidate,
     expand_profile_fallbacks,
     find_failover_model,
+    unwrap_failover,
 )
 
 logger = logging.getLogger(__name__)
@@ -46,6 +48,23 @@ class NextBackup:
         """The size to compact at so the history fits the backup; `limit` is the user's cap."""
         return compaction_trigger(self.window, 0, limit)
 
+    def outgrown(self, runtime, tokens: int) -> bool:
+        """Whether `runtime`'s conversation, now of `tokens`, is to be compacted for this backup.
+
+        After a try that left it too big, only once it is a tenth bigger: what
+        doesn't fit would otherwise be summarized again and again.
+        """
+        tried, size = getattr(runtime, "backup_tried", (None, 0))
+        floor = int(size * 1.1) if tried == self._key(runtime) else 0
+        return tokens >= max(self.threshold(runtime.auto_compact_limit), floor)
+
+    def compacted(self, runtime, tokens: int) -> None:
+        """Remember that a try at fitting this backup left the conversation at `tokens`."""
+        runtime.backup_tried = (self._key(runtime), tokens)
+
+    def _key(self, runtime) -> tuple:
+        return getattr(runtime, "conversation_id", None), self.model
+
     @property
     def notice(self) -> str:
         return (
@@ -56,19 +75,27 @@ class NextBackup:
 
 # Windows already looked up, by spec: some providers only tell over the network.
 _windows: dict[str, int] = {}
+# When to look again for a window that nobody could tell, and whether the model
+# itself couldn't be used.
+_unknown: dict[str, tuple[float, bool]] = {}
+RETRY_SECONDS = 120
 
 
-async def next_backup(model, spec: str) -> NextBackup | None:
-    """The backup `model` (named `spec`) gives way to soon, or None while its plan has room."""
+async def next_backup(model, spec: str, answering=None) -> NextBackup | None:
+    """The backup that soon takes over from `spec`, or None while its plan has room.
+
+    `model` is the session's, a fallback chain perhaps, and `answering` the one of
+    its models (or a profile backup) that a request goes to.
+    """
     try:
-        return await _next_backup(model, spec)
+        return await _next_backup(model, spec, answering)
     except Exception:  # noqa: BLE001 - looking ahead must not fail the turn at hand.
         logger.warning("Could not look for a backup model to fit", exc_info=True)
         return None
 
 
-async def _next_backup(model, spec: str) -> NextBackup | None:
-    current, backups = await asyncio.to_thread(_upcoming, model, spec)
+async def _next_backup(model, spec: str, answering) -> NextBackup | None:
+    current, backups = await asyncio.to_thread(_upcoming, model, spec, answering)
     if not backups:
         return None
     budget = await asyncio.to_thread(watch_budget, current)
@@ -88,86 +115,106 @@ async def _next_backup(model, spec: str) -> NextBackup | None:
     return None
 
 
-def _upcoming(model, spec: str) -> tuple[str, list[FailoverCandidate]]:
+def _upcoming(model, spec: str, answering) -> tuple[str, list[FailoverCandidate]]:
     """The spec answering now, and what would take over from it, in order."""
     from pcode.models import resolve_latest
     from pcode.profiles import active_profile_fallback_models
 
-    known, rest = [spec], []
+    known, rest = [], []
     if (failover := find_failover_model(model)) is not None:
         known = [candidate.spec for candidate in failover.candidates]
-        spec = known[failover.active_index]
-        rest = list(failover.candidates[failover.active_index + 1 :])
-    rest += expand_profile_fallbacks(active_profile_fallback_models(), exclude_specs=known)
-    return resolve_latest(spec), rest
+        index = failover.active_index if answering is None else failover.index_of(answering)
+        if index is not None:
+            spec = known[index]
+            rest = list(failover.candidates[index + 1 :])
+    backups = expand_profile_fallbacks(active_profile_fallback_models(), exclude_specs=known)
+    # On a profile backup already, only those after it are left.
+    at = next((i for i, backup in enumerate(backups) if backup.spec == spec), -1)
+    return resolve_latest(spec), rest + backups[at + 1 :]
 
 
 async def _window(spec: str) -> int | None:
-    """`spec`'s context window. Raises when the model can't be used here."""
+    """`spec`'s context window, None if nobody says. Raises if the model can't be used here."""
     if (known := _windows.get(spec)) is not None:
         return known
+    again, unusable = _unknown.get(spec, (0.0, False))
+    if time.monotonic() < again:
+        if unusable:
+            raise LookupError(f"{spec} could not be used a moment ago")
+        return None
+    try:
+        window = await _look_up(spec)
+    except Exception:
+        _unknown[spec] = (time.monotonic() + RETRY_SECONDS, True)
+        raise
+    if window is None:
+        _unknown[spec] = (time.monotonic() + RETRY_SECONDS, False)
+    else:
+        _windows[spec] = window
+    return window
+
+
+async def _look_up(spec: str) -> int | None:
     from pcode.agent import resolve_candidate_model
     from pcode.model_metadata import context_window, refresh_context
     from pcode.models import resolve_latest
 
     # The model itself, not its name: Codex reports windows only to a signed-in client.
-    model = resolve_candidate_model(resolve_latest(spec), side=True)
+    # Off the event loop, as its provider's SDK may be imported for it.
+    model = await asyncio.to_thread(resolve_candidate_model, resolve_latest(spec), side=True)
     try:
         await refresh_context(model)
-        window = context_window(model)
+        return context_window(model)
     finally:
         if callable(retire := getattr(model, "retire", None)):
             retire()
-    if window is not None:
-        _windows[spec] = window
-    return window
 
 
 async def watch_quota(controller) -> None:
     """Keep an idle session's conversation small enough for the backup it is about to need."""
-    tried = None
     while True:
         await asyncio.sleep(CHECK_SECONDS)
-        tried = await compact_idle(controller, tried)
+        await compact_idle(controller)
 
 
-async def compact_idle(controller, tried: list | None = None) -> list | None:
-    """Start compacting an idle conversation too big for its next backup.
-
-    `tried` is the history last compacted here, which isn't tried again: a
-    failure would otherwise repeat every minute. Returns what to pass next time.
-    """
+async def compact_idle(controller) -> None:
+    """Start compacting an idle conversation too big for its next backup."""
     from pcode.activity import SYSTEM_COMMAND_LABELS
     from pcode.antigravity import unwrap
     from pcode.compaction import context_estimate
 
     runtime = controller.runtime
     history = getattr(runtime, "history", None)
-    if not history or history is tried or not controller.at_rest():
-        return tried
-    if not getattr(runtime, "auto_compact", False) or runtime.recovery_blocked:
-        return tried
+    if not history or not controller.at_rest() or runtime.recovery_blocked:
+        return
     # An agent that keeps its own context compacts that, not what a backup is sent.
-    if unwrap(runtime.agent.model) is not None:
-        return tried
-    if (backup := await runtime.next_backup()) is None:
-        return tried
-    # The user may have sent something, or moved elsewhere, meanwhile.
-    if runtime is not controller.runtime or runtime.history is not history:
-        return tried
-    if not controller.at_rest():
-        return tried
-    if context_estimate(history) < backup.threshold(runtime.auto_compact_limit):
-        return tried
+    agent = runtime.agent
+    if not runtime.auto_compact or unwrap(unwrap_failover(agent.model)) is not None:
+        return
+    backup = await runtime.next_backup()
+    # The user may have sent something, switched models or moved elsewhere meanwhile.
+    if backup is None or not controller.at_rest() or runtime is not controller.runtime:
+        return
+    if runtime.agent is not agent or runtime.history is not history:
+        return
+    size = context_estimate(history)
+    if not backup.outgrown(runtime, size):
+        return
+    # Counts as tried from the start: a failure isn't repeated every minute.
+    backup.compacted(runtime, size)
+
+    def done(result) -> str:
+        backup.compacted(runtime, result.after)
+        return result.description()
+
     controller.start_history_task(
         runtime.compact(backup=backup),
         label=SYSTEM_COMMAND_LABELS["/compact"],
         detail="",
         status="Compacting context…",
         note=f"{backup.notice} Ctrl+C cancels.",
-        done=lambda result: result.description(),
+        done=done,
         cancelled="Compaction cancelled; history unchanged.",
         failed="Compaction failed",
         keep_queue=True,
     )
-    return history

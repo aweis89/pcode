@@ -263,6 +263,16 @@ def _agent_has_tool(agent: object, name: str) -> bool:
     return walk(agent)
 
 
+def model_spec(model) -> str:
+    """Best-effort `provider[@profile]:model` spec of a model object."""
+    if isinstance(model, str):
+        return model
+    for name in ("_pcode_model_spec", "spec", "model_id", "model_name"):
+        if isinstance(spec := getattr(model, name, None), str) and spec:
+            return spec
+    return ""
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -1136,10 +1146,12 @@ class AgentRuntime:
             self.tree = self.session.tree
         return self.session
 
-    async def next_backup(self):
+    async def next_backup(self, answering=None):
+        """The backup about to replace `answering`, the model of a request, or the session's."""
         from pcode.next_backup import next_backup
 
-        return await next_backup(self.agent.model, self._turn_model_spec(None))
+        spec = model_spec(self.agent.model if answering is None else answering)
+        return await next_backup(self.agent.model, spec, answering)
 
     async def compact(self, focus: str = "", *, backup=None):
         """Persist a new branch-local checkpoint, sized for `backup` if given, then publish it."""
@@ -1757,16 +1769,9 @@ class AgentRuntime:
         """Best-effort `provider[@profile]:model` spec for the model that ran this turn."""
         if model is not None:
             return model.name
-        target = self.context.model if self.context.model is not None else self.agent.model
-        if isinstance(target, str):
-            return target
-        tagged = getattr(target, "_pcode_model_spec", None)
-        if isinstance(tagged, str) and tagged:
-            return tagged
-        spec = getattr(target, "spec", None)
-        if isinstance(spec, str) and spec:
-            return spec
-        return str(getattr(target, "model_id", "") or getattr(target, "model_name", "") or "")
+        return model_spec(
+            self.context.model if self.context.model is not None else self.agent.model
+        )
 
     def _failover_turn_model(
         self,

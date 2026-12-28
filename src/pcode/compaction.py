@@ -1019,24 +1019,23 @@ class AutoCompaction(AbstractCapability):
         # The summary and the history kept verbatim are sized from the window,
         # so a cap shrinks that budget too, or the result can overshoot the cap.
         window = min(window, limit or window)
-        enough = threshold
-        if (backup := await self.next_backup()) is not None:
-            fits = backup.threshold(limit)
-            if fits < threshold:
-                threshold, window = fits, min(window, backup.window)
-            else:
-                backup = None
         self._threshold = threshold
         before = context_estimate(
             messages, request_context.model_request_parameters, schema_cache=self._schemas
         )
         due = before >= max(threshold, self._not_before)
+        target = threshold
+        if (backup := await self.next_backup(request_context.model)) is not None:
+            if backup.threshold(limit) < threshold and backup.outgrown(self.runtime, before):
+                target, window, due = backup.threshold(limit), min(window, backup.window), True
+            else:
+                backup = None
         # Past the window or the user's cap a turn can't go on uncompacted. At the
         # default limit, when the model asked, or in a worker, it still can.
         required = self.publishes and before >= (min(ceiling, limit) if limit else ceiling)
         if not (due or required) and requested is None:
             return request_context
-        if backup is not None and due:
+        if backup is not None:
             starting = backup.notice
         elif due or required:
             starting = "Compacting context automatically…"
@@ -1052,7 +1051,7 @@ class AutoCompaction(AbstractCapability):
                 request_context,
                 messages,
                 window=window,
-                limit=threshold,
+                limit=target,
                 focus=requested,
                 facts=facts,
                 spent=spent,
@@ -1062,7 +1061,9 @@ class AutoCompaction(AbstractCapability):
                 raise
             logger.warning("Compaction failed; continuing without it", exc_info=True)
             result = None
-        if result is None or not result.changed or result.after >= enough:
+        if result is None or not result.changed or result.after >= threshold:
+            if backup is not None:
+                backup.compacted(self.runtime, before)
             if not required:
                 # Not again on every request: only once there is a tenth more.
                 self._not_before = int(before * 1.1)
@@ -1075,11 +1076,12 @@ class AutoCompaction(AbstractCapability):
                 + ("Raise the cap (/autocompact 300k or /autocompact auto), " if limit else "")
                 + "Use /compact with a focus, reduce input, or start /new."
             )
-        # Room for this model but not for the backup: not again until it has grown.
-        self._not_before = int(result.after * 1.1) if result.after >= threshold else 0
+        self._not_before = 0
+        if backup is not None:
+            backup.compacted(self.runtime, result.after)
         history = in_history(result.messages)
         trigger = "size" if due or required else "model"
-        if backup is not None and due:
+        if backup is not None:
             trigger = "backup"
         await self.publish(
             ctx,
@@ -1157,9 +1159,9 @@ class AutoCompaction(AbstractCapability):
             usage=request_usage(spent),
         )
 
-    async def next_backup(self):
-        """The smaller backup model to fit already, once the plan is nearly used up."""
-        return await self.runtime.next_backup()
+    async def next_backup(self, model):
+        """The backup to fit already, once the plan `model` runs on is nearly used up."""
+        return await self.runtime.next_backup(model)
 
     async def facts(self) -> Facts:
         return await runtime_facts(self.runtime, self.context.plan_store)
@@ -1270,7 +1272,7 @@ class WorkerCompaction(AutoCompaction):
         self.runtime.auto_compact = self.parent.auto_compact
         self.runtime.auto_compact_limit = self.parent.auto_compact_limit
 
-    async def next_backup(self):
+    async def next_backup(self, model):
         # A worker is short-lived and has backups of its own.
         return None
 
