@@ -368,12 +368,16 @@ extension TranscriptDocumentView {
                 return (.image, "Drawing", [isMissing ? "Couldn’t be drawn" : nil, drawing.title, drawing.words].compactMap { $0 }.joined(separator: ". "), false)
             }
             if case .pending? = item.figure { return (.image, "Drawing", "Being drawn", false) }
-            let layout = (mountedViews[item.id] as? FigureRowView)?.comparison?.arrangement.title
-            var name = "Before and after"
+            let label: String
             if case .comparison(let spec)? = item.figure, spec.isDescribed {
-                name = "\(spec.before.spoken). \(spec.after.spoken)"
+                label = spec.sides.map(\.spoken).joined(separator: ". ")
+            } else if case .comparison(let spec)? = item.figure, !spec.isPair {
+                label = "Comparison (\(spec.sides.count))"
+            } else {
+                label = "Before and after"
             }
-            return (.image, "Figure", [name, layout].compactMap { $0 }.joined(separator: ", "), false)
+            let layout = (mountedViews[item.id] as? FigureRowView)?.comparison?.arrangement.title
+            return (.image, "Figure", [label, layout].compactMap { $0 }.joined(separator: ", "), false)
         case .codeBlock(let lang, _, _, _, _, _):
             let name = (lang?.isEmpty == false) ? "\(lang!) code block" : "Code block"
             return (.group, "Code block", name, false)

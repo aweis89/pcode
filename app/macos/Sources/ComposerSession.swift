@@ -2254,12 +2254,7 @@ final class ComposerSession: ObservableObject {
         let textView = editor.textView
         switch action {
         case .submit:
-            // First Enter takes a selected completion; the next one sends.
-            if let row = completion.chosen {
-                take(row)
-                return true
-            }
-            sendDraft()
+            if !completion.handleReturn(in: textView) { sendDraft() }
             return true
         case .submitToEveryone:
             return onSendToEveryone?() ?? false

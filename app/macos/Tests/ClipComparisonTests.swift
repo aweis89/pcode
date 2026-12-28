@@ -68,6 +68,18 @@ import Testing
         #expect(spec("/a.mp3", "/b.mp3") == nil)
         // Whatever view was asked for, they are next to each other.
         #expect(spec("/a.mp4", "/b.mp4", view: "view: slider\n") != nil)
+        // Three clips also form a valid clip comparison.
+        let triple = TranscriptFigure.of(
+            language: "compare", code: "One: /a.mp4\nTwo: /b.mp4\nThree: /c.mp4")
+        if case .comparison(let tripleSpec)? = triple {
+            #expect(tripleSpec.hasClips && tripleSpec.sides.count == 3)
+            let threeSizes: [CGSize?] = Array(repeating: CGSize(width: 320, height: 240), count: 3)
+            let panes = ClipPair.panes(in: CGRect(origin: .zero, size: ClipPair.size(threeSizes)), sizes: threeSizes)
+            #expect(panes.count == 3)
+            #expect(panes[0].maxX < panes[1].minX && panes[1].maxX < panes[2].minX)
+        } else {
+            #expect(Bool(false), "expected 3-clip comparison")
+        }
     }
 
     @Test func theyRunTogetherAndTheShorterOneWaits() async throws {

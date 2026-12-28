@@ -130,15 +130,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             knownMarks = nil
             answerRuleRow = (false, nil)
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
+            if sessionAssetsState.onChange != nil { scheduleSessionAssetsRefresh() }
         }
     }
     /// Whether any row shows, as last reported to `onHasItemsChange`.
     private(set) var reportedHasItems = false
     /// Called when the transcript goes from no rows to some, or back.
     var onHasItemsChange: ((Bool) -> Void)?
-    private(set) var layoutEngine = TranscriptLayoutEngine() {
-        didSet { lastMountedState = nil }
-    }
+    let sessionAssetsState = SessionAssetsState()
+    private(set) var layoutEngine = TranscriptLayoutEngine() { didSet { lastMountedState = nil } }
     /// Whether the view follows its end, and where that puts the scroll origin.
     let following = ScrollFollowing()
     private(set) lazy var textSelection = TranscriptSelectionController(view: .init(

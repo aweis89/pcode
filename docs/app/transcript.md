@@ -123,14 +123,18 @@ Text in a picture can be selected and copied. With some selected, in a picture o
 
 ### Before and after
 
-When a change is something you can see, ask for a comparison. A header over each picture says what to notice in it, such as **Discount takes $25 off** over the old one. It comes in one of two views:
+When a change is something you can see, ask for a comparison. A block can hold two or more pictures (or options/states), and a header over each says what to notice in it, such as **Discount takes $25 off** over the old one:
 
-- **Side by Side** shows both pictures whole, so a changed price or a new layout stands out at a glance.
-- **Slider** puts both in one frame. Drag across it to move the line between them, which suits wide screenshots and small shifts.
+- **Side by Side** shows every picture whole, so a changed price or layout stands out at a glance.
+- **Slider** (two pictures) puts both in one frame with a draggable divider, suited to wide screenshots and small shifts.
+- **Slideshow** (three or more pictures) shows one picture at full width with a thumbnail filmstrip underneath, keeping smaller screens readable.
+- **Stacked** places pictures one above another, suited to wide strips like toolbars or banners.
 
-The agent picks the view that suits the change, or else Pcode picks from the shape of the pictures. Side by side is skipped when it would make them too small to read. To switch, use the control above the pictures or right-click them. Your choice applies only to that comparison.
+The agent picks the view that suits the change, or else Pcode picks from the count and shape of the pictures. Side by side is skipped when it would make them too small to read. To switch, use the control above the pictures or right-click them. Your choice applies only to that comparison.
 
-Click a comparison for the large view, where both pictures zoom and scroll together. There, `←` and `→` flip between them in one frame, which makes a small shift easy to spot.
+Click a comparison for the large view, where pictures zoom and scroll together. Use `←` and `→` (or number keys `1`–`9` for multi-image slideshows) to flip or step between them in one frame, which makes small shifts easy to spot.
+
+When a session includes images, comparisons, drawings, or other attachments, a paperclip badge beside the session title opens all of them in the same slideshow viewer with a filmstrip, auto-play, and a button to jump back to the message where each appeared.
 
 When what changed is how something moves, ask for videos instead. Two clips play side by side as one, over and over, with a single set of controls:
 

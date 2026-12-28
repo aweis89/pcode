@@ -1314,6 +1314,8 @@ private struct ActiveSessionTitleContent: View {
                 .allowsHitTesting(false)
             ForkTreeButton(workspace: workspace, resources: workspace.resources, pane: pane)
                 .layoutPriority(1)
+            SessionAssetsButton(workspace: workspace, pane: pane)
+                .layoutPriority(1)
         }
     }
 

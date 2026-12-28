@@ -15,18 +15,22 @@ struct ClipPair {
     /// Between the clips, as a share of one's width: it scales with them.
     private static func gap(_ side: CGSize) -> CGFloat { max(2, (side.width * 0.02).rounded()) }
 
-    /// Room for both at one scale, from the sizes of the two.
+    /// Room for all clips at one scale, from their sizes.
     static func size(_ sizes: [CGSize?]) -> CGSize {
+        let count = max(2, sizes.count)
         let side = ComparisonView.whole(sizes)
-        return CGSize(width: side.width * 2 + gap(side), height: side.height)
+        return CGSize(width: side.width * CGFloat(count) + gap(side) * CGFloat(count - 1), height: side.height)
     }
 
     /// Where each clip goes in a picture `bounds` big.
     static func panes(in bounds: CGRect, sizes: [CGSize?]) -> [CGRect] {
-        let side = ComparisonView.whole(sizes), scale = bounds.width / size(sizes).width
+        let count = max(2, sizes.count)
+        let side = ComparisonView.whole(sizes), total = size(sizes)
+        let scale = bounds.width / max(1, total.width)
         let width = side.width * scale
-        return [bounds.minX, bounds.maxX - width].map {
-            CGRect(x: $0, y: bounds.minY, width: width, height: bounds.height)
+        let spacing = gap(side) * scale
+        return (0..<count).map { index in
+            CGRect(x: bounds.minX + CGFloat(index) * (width + spacing), y: bounds.minY, width: width, height: bounds.height)
         }
     }
 
@@ -133,7 +137,7 @@ final class ClipComparisonView: NSView, FigureContent {
 
     let spec: ComparisonSpec
     var ask: ((ComposerQuote) -> Void)?
-    var sizes: [CGSize?] = [nil, nil] { didSet { names.sizes = sizes } }
+    var sizes: [CGSize?] { didSet { names.sizes = sizes } }
 
     let bar = MediaPlayerBar()
     private let picture = CALayer()
@@ -156,6 +160,7 @@ final class ClipComparisonView: NSView, FigureContent {
 
     init(_ spec: ComparisonSpec) {
         self.spec = spec
+        sizes = Array(repeating: nil, count: spec.sides.count)
         names = ClipNames(spec)
         super.init(frame: .zero)
         wantsLayer = true
@@ -174,10 +179,10 @@ final class ClipComparisonView: NSView, FigureContent {
         // Its header has the names otherwise.
         names.isHidden = spec.isDescribed
         for view in [problem, playMark, names, bar] { addSubview(view) }
-        toolTip = "Click to play both"
+        toolTip = spec.isPair ? "Click to play both" : "Click to play all"
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("Compare \(spec.before.spoken) and \(spec.after.spoken)")
+        setAccessibilityLabel("Compare \(spec.spoken)")
         // Pressing it plays, and outside a transcript no row speaks for it.
         setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Open large view") { [weak self] in
             self?.openLarge()
@@ -320,10 +325,11 @@ final class ClipComparisonView: NSView, FigureContent {
 /// What each clip is called, over its corner. Clicks go to the picture under it.
 final class ClipNames: NSView {
     let labels: [NSTextField]
-    var sizes: [CGSize?] = [nil, nil] { didSet { if sizes != oldValue { needsLayout = true } } }
+    var sizes: [CGSize?] { didSet { if sizes != oldValue { needsLayout = true } } }
 
     init(_ spec: ComparisonSpec) {
-        labels = [spec.before.label, spec.after.label].map(ComparisonView.pill)
+        sizes = Array(repeating: nil, count: spec.sides.count)
+        labels = spec.sides.map { ComparisonView.pill($0.label) }
         super.init(frame: .zero)
         labels.forEach(addSubview)
     }

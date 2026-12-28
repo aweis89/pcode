@@ -272,12 +272,7 @@ final class BtwInput: ObservableObject {
         let completion = session.btwCompletion
         switch action {
         case .submit, .interruptSubmit:
-            // First Enter takes a selected completion; the next one sends.
-            if let row = completion.chosen {
-                completion.take(row, into: textView)
-            } else {
-                submit()
-            }
+            if !completion.handleReturn(in: textView) { submit() }
         case .newline, .submitToEveryone:
             return false
         case .clearOrCancel:

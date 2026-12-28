@@ -29,10 +29,10 @@ final class FailedSessionsOffer: ObservableObject {
 
     func refresh() { update(failed: current()) }
 
-    /// How many failures to offer, or nil for none.
+    /// Only new failures bring the offer back, but Continue All acts on the entire set.
     var count: Int? {
         let count = failed.filter { !dismissed.contains($0) }.count
-        return count >= Self.minimum ? count : nil
+        return count >= Self.minimum ? failed.count : nil
     }
 
     func dismiss() { dismissed.formUnion(failed) }
@@ -130,13 +130,11 @@ extension Workspace {
     }
 }
 
-/// Drops from under the title bar once several sessions have failed. Over the content rather
-/// than in the title bar, so that a failure never moves the session names or a transcript.
+/// Part of the sidebar layout: neither a failure nor its recovery moves or covers the answer.
 struct ContinueFailedOffer: View {
     let workspace: Workspace
     @ObservedObject private var offer: FailedSessionsOffer
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -144,53 +142,43 @@ struct ContinueFailedOffer: View {
     }
 
     var body: some View {
-        let count = offer.count
-        ZStack(alignment: .top) {
-            if let outcome = offer.outcome {
-                pill(border: surfaceColors.divider) {
-                    Text(outcome).padding(.trailing, 6)
-                }
-                .transition(.opacity)
-            } else if let count {
-                pill(border: Color.pcodeError.opacity(0.45)) {
-                    SidebarFailureMark().accessibilityHidden(true)
-                    Text("\(count) sessions failed").fixedSize()
-                    Button("Continue All") { workspace.continueAllFailed() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .help("Continue every failed session from its last checkpoint, in every project")
-                        .accessibilityLabel("Continue all failed sessions")
-                    Button { offer.dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss")
-                    .accessibilityLabel("Dismiss")
-                }
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        VStack(spacing: 0) {
+            if offer.outcome != nil || offer.count != nil {
+                card
             }
         }
-        .animation(.easeOut(duration: 0.2), value: count != nil)
-        .animation(.easeOut(duration: 0.2), value: offer.outcome)
         .onAppear { offer.follow(workspace) }
     }
 
-    private func pill(border: Color, @ViewBuilder _ content: () -> some View) -> some View {
-        // A continuous capsule's hairline draws stray ticks at its ends.
-        let shape = Capsule(style: .circular)
-        return HStack(spacing: 8, content: content)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(surfaceColors.foreground.opacity(0.9))
-            .padding(.leading, 12)
-            .padding(.trailing, 6)
-            .frame(height: 32)
-            .background(
-                shape.fill(surfaceColors.background)
-                    .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 3))
-            .overlay(shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false))
+    private var card: some View {
+        Group {
+            if let outcome = offer.outcome {
+                Text(outcome)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let count = offer.count {
+                VStack(spacing: 4) {
+                    HStack(spacing: 6) {
+                        SidebarFailureMark().accessibilityHidden(true)
+                        Text("\(count) sessions failed")
+                        Spacer(minLength: 0)
+                        SidebarIconButton("xmark", help: "Dismiss") { offer.dismiss() }
+                    }
+                    HStack {
+                        Text("All projects").foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button("Continue All") { workspace.continueAllFailed() }
+                            .controlSize(.small)
+                            .help("Continue every failed session from its last checkpoint, in every project and Space")
+                            .accessibilityLabel("Continue all failed sessions across projects and Spaces")
+                    }
+                }
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(surfaceColors.background, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
     }
 }

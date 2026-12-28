@@ -24,16 +24,16 @@ extension ThemedDrawing {
     }
 }
 
-/// Shows an `svg` block in the transcript's colours and gives it a menu.
+/// Shows an `svg` or `mermaid` block in the transcript's colours and gives it a menu.
 final class DrawingView: NSView, FigureContent {
     var ask: ((ComposerQuote) -> Void)?
-    private var drawing: ThemedDrawing?
+    private var drawing: Drawing?
     private var colors: [String: String] = [:]
     private(set) var image: CGImage?
     private(set) var isMissing = false
     private var ink = NSColor.secondaryLabelColor
-    /// The drawing in its colours, which also names it in `cache`.
-    private var svg = ""
+    /// Names the drawing in its colours in `cache`.
+    private var key = ""
 
     private final class Picture { let image: CGImage; init(_ image: CGImage) { self.image = image } }
     private static let cache: NSCache<NSString, Picture> = {
@@ -44,17 +44,17 @@ final class DrawingView: NSView, FigureContent {
 
     override var isFlipped: Bool { true }
 
-    func show(_ drawing: ThemedDrawing, theme: TranscriptTheme) {
+    func show(_ drawing: Drawing, theme: TranscriptTheme) {
         let isSame = self.drawing == drawing
         self.drawing = drawing
         colors = ThemedDrawing.colors(theme)
         ink = theme.secondaryForeground
         toolTip = "Double-click to enlarge"
-        let svg = drawing.filled(colors)
-        guard svg != self.svg else { return }
-        self.svg = svg
+        let key = drawing.source + colors.sorted { $0.key < $1.key }.map(\.value).joined()
+        guard key != self.key else { return }
+        self.key = key
         isMissing = false
-        if let known = Self.cache.object(forKey: svg as NSString) {
+        if let known = Self.cache.object(forKey: key as NSString) {
             image = known.image
             needsDisplay = true
             return
@@ -62,14 +62,12 @@ final class DrawingView: NSView, FigureContent {
         // In new colours, the old picture stays until the new one is ready.
         if !isSame { image = nil }
         needsDisplay = true
-        let size = drawing.size, scale = min(2, 4096 / max(size.width, size.height))
-        let pixels = CGSize(width: size.width * scale, height: size.height * scale)
-        SVGRenderer.shared.draw(Data(svg.utf8), pixels: pixels) { [weak self] drawn in
-            let drawn = try? drawn.get()
+        Task { [weak self, colors] in
+            let drawn = await drawing.picture(colors, scale: 2)
             if let drawn {
-                Self.cache.setObject(Picture(drawn), forKey: svg as NSString, cost: drawn.bytesPerRow * drawn.height)
+                Self.cache.setObject(Picture(drawn), forKey: key as NSString, cost: drawn.bytesPerRow * drawn.height)
             }
-            guard let self, self.svg == svg else { return }
+            guard let self, self.key == key else { return }
             image = drawn
             isMissing = drawn == nil
             needsDisplay = true
@@ -104,19 +102,33 @@ final class DrawingView: NSView, FigureContent {
         openLarge()
     }
 
-    /// The drawing as a file, on its own paper: the large view draws it again at its size.
-    private func file() -> URL? {
-        guard let drawing else { return nil }
+    /// The drawing as a file, on its own paper. An SVG the large view draws again at its size.
+    static func exportFile(for drawing: Drawing, colors: [String: String]) async -> URL? {
+        let key = drawing.source + colors.sorted { $0.key < $1.key }.map(\.value).joined()
         let folder = FileManager.default.temporaryDirectory.appending(path: "Pcode Drawings")
-        let file = folder.appending(path: "Drawing \(UInt(bitPattern: svg.hashValue)).svg")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let written: Void? = try? Data(drawing.filled(colors, isBacked: true).utf8).write(to: file)
+        let name = "Drawing \(UInt(bitPattern: key.hashValue))", data: Data?
+        switch drawing {
+        case .svg(let svg): data = Data(svg.filled(colors, isBacked: true).utf8)
+        case .mermaid:
+            data = await drawing.picture(colors, scale: 3, isBacked: true)
+                .flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+        }
+        let file = folder.appending(path: name + (drawing.format == "SVG" ? ".svg" : ".png"))
+        let written: Void? = try? data?.write(to: file)
         return written == nil ? nil : file
     }
 
+    private func file() async -> URL? {
+        guard let drawing else { return nil }
+        return await Self.exportFile(for: drawing, colors: colors)
+    }
+
     func openLarge() {
-        guard let file = file() else { return }
-        _ = WorkspacePreview.showMedia([file], at: 0, ask: ask, from: self)
+        Task {
+            guard let file = await file() else { return }
+            _ = WorkspacePreview.showMedia([file], at: 0, ask: ask, from: self)
+        }
     }
 
     /// What the row offers VoiceOver.
@@ -136,11 +148,13 @@ final class DrawingView: NSView, FigureContent {
                 ComposerQuote(text: "\(name)\n\(drawing.words)", origin: .reply).map(ask)
             })
         }
-        menu.addItem(BlockMenuItem("Copy Drawing") { [weak self] in self?.file().map { MediaActions.copy($0) } })
-        menu.addItem(BlockMenuItem("Copy SVG") { [weak self] in
+        menu.addItem(BlockMenuItem("Copy Drawing") { [weak self] in
+            Task { await self?.file().map { MediaActions.copy($0) } }
+        })
+        menu.addItem(BlockMenuItem("Copy \(drawing.format)") { [weak self] in
             guard let self else { return }
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(drawing.filled(colors), forType: .string)
+            NSPasteboard.general.setString(drawing.text(colors), forType: .string)
         })
         return menu
     }

@@ -58,9 +58,10 @@ extension ComparisonSpec.Side {
 
 /// Where a comparison's headers and pictures go in the width its row has.
 struct ComparisonPlan: Equatable {
-    /// Empty when neither side is described: then the labels sit on the pictures instead.
+    /// One for each side, or empty when none is described: then the labels sit on the pictures.
     private(set) var captions: [CGRect] = []
-    /// One for the slider and for clips, which share a frame; otherwise one for each picture.
+    /// One for the slider, the slideshow (with its filmstrip) and clips, which share a frame;
+    /// otherwise one for each picture.
     private(set) var panes: [CGRect] = []
     var size: CGSize {
         let all = captions + panes
@@ -69,58 +70,56 @@ struct ComparisonPlan: Equatable {
 
     /// Between a header and its picture.
     private static let captionGap: CGFloat = 6
-    /// Two headers side by side take at least this much, however narrow the pictures are.
-    private static let leastCaptionWidth: CGFloat = 600
+    /// A header next to another takes at least this much, however narrow the pictures are.
+    private static let leastCaptionWidth: CGFloat = 296
 
     init(_ spec: ComparisonSpec, sizes: [CGSize?], width: CGFloat, layout: ComparisonLayout) {
-        let gap = ComparisonView.gap
-        if spec.hasClips {
-            share(ClipComparisonView.fitted(sizes, width: width), spec, width: width)
-            return
+        let gap = ComparisonView.gap, count = CGFloat(spec.sides.count), gaps = gap * (count - 1)
+        // The width every header has together, side by side.
+        let least = spec.isDescribed ? min(width, Self.leastCaptionWidth * count + gaps) : 0
+        func columns(_ across: CGFloat) -> [CGRect] {
+            let column = (across - gaps) / count
+            return spec.sides.indices.map { CGRect(x: CGFloat($0) * (column + gap), y: 0, width: column, height: 0) }
         }
-        let whole = ComparisonView.fitted(sizes, width: width, layout: layout)
+        let layout = spec.resolved(layout)
+        let whole = spec.hasClips
+            ? ClipComparisonView.fitted(sizes, width: width) : ComparisonView.fitted(sizes, width: width, layout: layout)
+        let alone = spec.isDescribed ? max(whole.width, min(Self.leastCaptionWidth * 2 + gap, width)) : whole.width
         switch layout {
-        case .slider:
-            share(whole, spec, width: width)
+        case _ where spec.hasClips, .slider:
+            let top = placeCaptions(spec, in: columns(max(whole.width, least)))
+            panes = [CGRect(origin: CGPoint(x: 0, y: top), size: whole)]
+        case .slideshow:
+            // All in one place, since one shows at a time, with room for the longest.
+            let top = placeCaptions(spec, in: spec.sides.map { _ in CGRect(x: 0, y: 0, width: alone, height: 0) })
+            panes = [CGRect(origin: CGPoint(x: 0, y: top), size: whole)]
         case .sideBySide:
-            let pane = CGSize(width: (whole.width - gap) / 2, height: whole.height)
-            let least = spec.isDescribed ? min(Self.leastCaptionWidth, width) : 0
-            let column = max(pane.width, (least - gap) / 2)
-            let columns = [0, column + gap].map { CGRect(x: $0, y: 0, width: column, height: 0) }
-            let top = placeCaptions(spec, in: columns)
-            panes = columns.map { CGRect(origin: CGPoint(x: $0.minX, y: top), size: pane) }
+            let pane = CGSize(width: (whole.width - gaps) / count, height: whole.height)
+            let places = columns(max(whole.width, least))
+            let top = placeCaptions(spec, in: places)
+            panes = places.map { CGRect(origin: CGPoint(x: $0.minX, y: top), size: pane) }
         case .stacked:
-            let pane = CGSize(width: whole.width, height: (whole.height - gap) / 2)
-            guard spec.isDescribed else {
-                panes = [0, pane.height + gap].map { CGRect(origin: CGPoint(x: 0, y: $0), size: pane) }
-                return
-            }
-            let captionWidth = max(pane.width, min(Self.leastCaptionWidth, width))
+            let pane = CGSize(width: whole.width, height: (whole.height - gaps) / count)
             var y: CGFloat = 0
-            for side in [spec.before, spec.after] {
-                let height = ComparisonCaption.height(side, width: captionWidth)
-                captions.append(CGRect(x: 0, y: y, width: captionWidth, height: height))
-                y += height + Self.captionGap
+            for side in spec.sides {
+                if spec.isDescribed {
+                    let height = ComparisonCaption.height(side, width: alone)
+                    captions.append(CGRect(x: 0, y: y, width: alone, height: height))
+                    y += height + Self.captionGap
+                }
                 panes.append(CGRect(origin: CGPoint(x: 0, y: y), size: pane))
-                y += pane.height + gap * 1.5
+                y += pane.height + (spec.isDescribed ? gap * 1.5 : gap)
             }
         }
-    }
-
-    /// Both sides in one frame, each with its header over its half.
-    private mutating func share(_ frame: CGSize, _ spec: ComparisonSpec, width: CGFloat) {
-        let gap = ComparisonView.gap
-        let across = max(frame.width, min(Self.leastCaptionWidth, width)), column = (across - gap) / 2
-        let top = placeCaptions(spec, in: [0, column + gap].map { CGRect(x: $0, y: 0, width: column, height: 0) })
-        panes = [CGRect(origin: CGPoint(x: 0, y: top), size: frame)]
     }
 
     /// Put the headers in `columns`, if there are any. Returns where the pictures start.
     private mutating func placeCaptions(_ spec: ComparisonSpec, in columns: [CGRect]) -> CGFloat {
         guard spec.isDescribed else { return 0 }
-        let heights = zip([spec.before, spec.after], columns).map { ComparisonCaption.height($0, width: $1.width) }
         // On the same line above the pictures, however long each is.
-        captions = zip(columns, heights).map { CGRect(x: $0.minX, y: 0, width: $0.width, height: $1) }
-        return (heights.max() ?? 0) + Self.captionGap
+        captions = zip(spec.sides, columns).map { side, column in
+            CGRect(x: column.minX, y: 0, width: column.width, height: ComparisonCaption.height(side, width: column.width))
+        }
+        return (captions.map(\.height).max() ?? 0) + Self.captionGap
     }
 }

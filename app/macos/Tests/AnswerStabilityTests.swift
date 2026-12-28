@@ -2839,4 +2839,46 @@ extension TranscriptTests {
         #expect(doc.layoutEngine.entries[1].yOffset == answerY)
         #expect(row.frame.height == rowHeight)
     }
+
+    /// A 3-image slideshow comparison reserves its full stage + filmstrip height before decode
+    /// and never moves prose below it when images load or when the reader steps slides.
+    @Test @MainActor func multiImageSlideshowReservesHeightBeforeDecodeAndAcrossSteps() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("slide-stab-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func saveShot(_ name: String) throws -> URL {
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 1440, pixelsHigh: 900, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0))
+            let url = folder.appendingPathComponent(name)
+            try #require(rep.representation(using: .png, properties: [:])).write(to: url)
+            return url
+        }
+        let a = try saveShot("now.png")
+        let b = try saveShot("a.png")
+        let c = try saveShot("b.png")
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 760)
+        scrollView.layoutSubtreeIfNeeded()
+        let compare = "Current: \(a.path)\nOption A: \(b.path)\nOption B: \(c.path)"
+        doc.setItems([
+            TranscriptItem(id: "slides", payload: .codeBlock(
+                language: "compare", code: compare, fullCopyCode: compare, showHeader: true, groupID: nil)),
+            Self.prose("answer", "Prose below a 3-image slideshow stays put."),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+        let row = try #require(doc.mountedRow(forItemID: "slides") as? FigureRowView)
+        let view = try #require(row.comparison)
+        #expect(view.arrangement == .slideshow)
+        let answerY = doc.layoutEngine.entries[1].yOffset
+        let rowHeight = row.frame.height
+        try await Task.sleep(for: .milliseconds(100))
+        view.step(1, animated: false)
+        view.step(1, animated: false)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.layoutEngine.entries[1].yOffset == answerY)
+        #expect(row.frame.height == rowHeight)
+    }
 }
