@@ -14,6 +14,8 @@ struct AgentOverviewCard: View {
     /// `nil` when folding does not apply; `true` collapses a finished card to its header bar.
     var folded: Bool? = nil
     var toggleFold: (() -> Void)? = nil
+    /// Set on a card opened by itself from the transcript.
+    var close: (() -> Void)? = nil
     let theme: TranscriptTheme
     let sessionDirectory: String?
     let showTranscript: () -> Void
@@ -153,6 +155,9 @@ struct AgentOverviewCard: View {
             }
             InspectorIconButton(systemImage: "arrow.up.right.square",
                                      label: "Open full worker transcript", action: showTranscript)
+            if let close {
+                InspectorIconButton(systemImage: "xmark", label: "Close worker card", action: close)
+            }
         }
         .padding(.leading, 10)
         .padding(.trailing, 7)

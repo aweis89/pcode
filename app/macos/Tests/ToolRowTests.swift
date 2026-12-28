@@ -902,7 +902,6 @@ extension TranscriptTests {
             call: running, isExpanded: false, attributedText: runningAttr, width: 480,
             theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
         #expect(runningH == ToolRowHeader.height)
-        #expect(card.inspectButton.toolTip == "Show in Sub-agent Overview")
         #expect(!card.modelBadgeView.isHidden)
         #expect(card.modelBadgeView.iconView.image != nil)
         #expect(card.modelBadgeView.iconView.contentTintColor != nil)

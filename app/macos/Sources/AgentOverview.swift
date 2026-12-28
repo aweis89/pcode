@@ -22,6 +22,9 @@ final class AgentOverviewState: ObservableObject {
     @Published private(set) var mode: Mode = .hidden
     /// Keeps an explicitly inspected worker (including one from an earlier turn) in `cards(in:)`.
     @Published private(set) var pinnedID: String?
+    /// The workers the reader opened one by one from the transcript, in that order; `nil` shows
+    /// the whole team.
+    @Published private(set) var picked: [String]?
     /// One-shot scroll target so opening or unfolding a worker brings its card into view.
     @Published private(set) var scrollRequest: OverviewScrollTarget<String>?
     @Published var threadID: String?
@@ -99,6 +102,12 @@ final class AgentOverviewState: ObservableObject {
             if kept.count != folds.count { folds = kept }
         }
         if let pinnedID, !agents.contains(where: { $0.id == pinnedID }) { self.pinnedID = nil }
+        if let picked {
+            let present = Set(agents.map(\.id))
+            let kept = picked.filter(present.contains)
+            if kept.isEmpty { collapse() }
+            else if kept.count != picked.count { self.picked = kept }
+        }
         if let targetID = scrollRequest?.id, !agents.contains(where: { $0.id == targetID }) {
             scrollRequest = nil
         }
@@ -110,7 +119,53 @@ final class AgentOverviewState: ObservableObject {
         }
     }
 
+    /// A click on the worker's row in the transcript: its card joins the ones already open, or
+    /// leaves them. Over the whole team the click only brings the worker up, and in Threads it
+    /// moves to that worker's thread or closes the one being read.
+    func toggle(_ id: String) {
+        // `canDock` is unset while this pane isn't the one on screen: nothing shows to close.
+        let shows = (mode == .docked || mode == .expanded) && canDock != nil
+        if shows, threadID == id { return collapse() }
+        if shows, threadID == nil, let picked, picked.contains(id) { return close(id) }
+        let showsTeam = shows && picked == nil
+        if !showsTeam {
+            let kept = mode == .docked || mode == .expanded ? picked ?? [] : []
+            picked = kept.filter { $0 != id } + [id]
+            if !shows { threadID = nil }
+        }
+        open(callID: id, unfoldFinished: true)
+    }
+
+    /// The workers a click opened that are on show: the thread being read, or the picked cards.
+    /// A click on one of their rows closes it.
+    var opened: AnyPublisher<Set<String>, Never> {
+        Publishers.CombineLatest3($mode, $picked, $threadID)
+            .map { mode, picked, threadID in
+                guard mode == .docked || mode == .expanded else { return [] }
+                return Set(threadID.map { [$0] } ?? picked ?? [])
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
+    /// Take one picked worker's card away; the last one takes the split with it.
+    func close(_ id: String) {
+        guard let picked, picked.contains(id) else { return }
+        if picked.count == 1 { return collapse() }
+        self.picked = picked.filter { $0 != id }
+        if pinnedID == id { pinnedID = nil }
+        if scrollRequest?.id == id { scrollRequest = nil }
+    }
+
+    /// Show one worker's conversation: its brief, questions, replies and reports.
+    func openThread(_ id: String) {
+        threadID = id
+        open(callID: id)
+    }
+
+    /// The whole team, or one of its workers. The picked cards stay if they include it.
     func open(callID: String? = nil, unfoldFinished: Bool = false) {
+        if callID.map({ picked?.contains($0) != true }) ?? true { picked = nil }
         if let callID {
             if threadID != nil { threadID = callID }
             pinnedID = callID
@@ -131,6 +186,7 @@ final class AgentOverviewState: ObservableObject {
         pendingOpen = false
         prefersCollapsed = true
         pinnedID = nil
+        picked = nil
         scrollRequest = nil
         composerVisibleWhileDocked = false
         userHidComposer = false
@@ -152,6 +208,7 @@ final class AgentOverviewState: ObservableObject {
         pendingOpen = false
         if mode != .hidden { mode = .hidden }
         if pinnedID != nil { pinnedID = nil }
+        if picked != nil { picked = nil }
         if scrollRequest != nil { scrollRequest = nil }
         if threadID != nil { threadID = nil }
         if composerVisibleWhileDocked { composerVisibleWhileDocked = false }
@@ -162,16 +219,23 @@ final class AgentOverviewState: ObservableObject {
 
     /// Activity owns the full history. Here, keep just the latest team and any still-running
     /// workers, plus an older card explicitly opened from the transcript. Live workers come
-    /// ahead of finished ones (creation order within each group).
+    /// ahead of finished ones (creation order within each group). Picked workers keep the order
+    /// they were opened in, so a card never moves when its worker finishes.
     func cards(in agents: [InspectorAgentItem]) -> [InspectorAgentItem] {
+        if let picked { return picked.compactMap { id in agents.first { $0.id == id } } }
+        return team(in: agents)
+    }
+
+    func team(in agents: [InspectorAgentItem]) -> [InspectorAgentItem] {
         let latest = agents.compactMap(\.turnIndex).max()
         return agents.filter { $0.isActive || $0.turnIndex == latest || $0.id == pinnedID }
             .sorted { ($0.isActive ? 0 : 1, $0.createdSequence) < ($1.isActive ? 0 : 1, $1.createdSequence) }
     }
 
-    /// Finished cards stay compact even when the last worker finishes.
+    /// Finished cards stay compact even when the last worker finishes. A picked card is there to
+    /// be read, so it has no fold: it closes instead.
     func folded(_ agent: InspectorAgentItem) -> Bool? {
-        guard !agent.isActive else { return nil }
+        guard picked == nil, !agent.isActive else { return nil }
         return folds[agent.id] ?? true
     }
 
@@ -363,6 +427,10 @@ struct AgentOverviewSplit<Conversation: View>: View {
                         agent: agent, agentsStore: store, actions: actions,
                         folded: fold,
                         toggleFold: fold.map { current in { state.setFolded(agent.id, !current) } },
+                        close: state.picked == nil ? nil : {
+                            state.close(agent.id)
+                            if state.mode == .collapsed { pane.focusInput() }
+                        },
                         theme: theme, sessionDirectory: pane.filesStore.sessionDirectory,
                         showTranscript: { pane.showActiveAgent(agent.id) }
                     )
@@ -389,8 +457,12 @@ struct AgentOverviewSplit<Conversation: View>: View {
     }
 
     private func toolbar(_ cards: [InspectorAgentItem], expanded: Bool) -> some View {
-        let waiting = cards.filter(SessionAgents.isWaiting)
-        let running = cards.filter(\.isActive).count - waiting.count
+        // The composer's own badge is tucked away with it, so a question from a worker that
+        // wasn't picked still has to show here.
+        let team = state.team(in: store.agents)
+        let hidden = state.picked == nil ? [] : team.filter { agent in !cards.contains { $0.id == agent.id } }
+        let waiting = (cards + hidden).filter(SessionAgents.isWaiting)
+        let running = cards.filter { $0.isActive && !SessionAgents.isWaiting($0) }.count
         let failed = cards.filter { $0.status == .failed }.count
         let summary: String = {
             if running > 0 {
@@ -446,6 +518,12 @@ struct AgentOverviewSplit<Conversation: View>: View {
                       : (composerHasDraft
                          ? "Show main composer (your unsent draft is saved)"
                          : "Show main composer to message the lead session"))
+            }
+            if !hidden.isEmpty, state.threadID == nil {
+                OverviewBarButton(title: "Show all \(team.count)", systemImage: "rectangle.grid.2x2") {
+                    state.open()
+                }
+                .help("Show every sub-agent in this team")
             }
             if !cards.isEmpty {
                 OverviewBarButton(

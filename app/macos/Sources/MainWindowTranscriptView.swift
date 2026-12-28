@@ -396,6 +396,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                     }
                     state.openCommand(callID: call)
                 case "worker", "worker_message", "worker_question":
+                    if source != "worker_question", pane.showAgentThread(worker: id, in: pane.commandWorkspace) { return }
                     prepareActivity(pane)
                     let agent = TranscriptEventTarget.worker(id, in: pane.agentsStore.agents)
                     if agent == nil { state.activityFilter = .agents }
@@ -432,6 +433,11 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                 pane.showAgentOverview(in: pane.commandWorkspace, callID: callID)
             }
         }
+        scrollView.transcriptDocumentView.onToggleAgentCard = nativePane == nil ? nil : { callID in
+            guard let pane = paneFor() else { return false }
+            return MainActor.assumeIsolated { pane.toggleAgentCard(callID, in: pane.commandWorkspace) }
+        }
+        scrollView.transcriptDocumentView.followOpenAgentCards(of: nativePane?.agentsStore.overview)
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {

@@ -186,6 +186,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var onOpenTask: ((_ taskID: String) -> Void)?
     var onOpenEvent: ((_ source: String, _ target: String) -> Void)?
     var onInspectAgent: ((_ callID: String) -> Void)?
+    /// Open or close a sub-agent's card in the split below; false when there is none to open.
+    /// Without this (or with that answer) the row expands in place.
+    var onToggleAgentCard: ((_ callID: String) -> Bool)?
+    /// The sub-agents whose cards the reader has open, kept in step with the split.
+    var openAgentCards: Set<String> = []
+    var openAgentCardsSubscription: AnyCancellable?
     var onInspectCommand: ((_ callID: String, _ command: String) -> Void)?
     /// In the `/btw` drawer, `q` hands focus back to the composer without forwarding `q` (`btw_tail`).
     var swallowsQToReturnFocus = false
@@ -316,7 +322,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var appliedStates: [String: AppliedRowState] = [:] {
         didSet { lastMountedState = nil }
     }
-    private var rawItemIndexByID: [String: Int] = [:]
+    private(set) var rawItemIndexByID: [String: Int] = [:]
     private var itemIndexByID: [String: Int] = [:]
     /// What is open, held open or folded.
     let folding = TranscriptFolding()
@@ -769,12 +775,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     // MARK: Row secondary actions (hover controls and accessibility)
 
-    /// A tool row's inspect action: the sub-agent, the file it read, or the command.
+    /// A tool row's inspect action: the file it read, or the command. A sub-agent has none, as
+    /// the row itself opens its card.
     func toolInspectAction(itemID: String, call: PeekToolCall) -> (() -> Void)? {
-        let rawCallID = itemID.hasPrefix("call-") ? String(itemID.dropFirst(5)) : itemID
-        if call.isDelegate, let onInspectAgent {
-            return { [weak self] in self?.rowPeek.cancel(); onInspectAgent(rawCallID) }
-        }
+        guard !call.isDelegate else { return nil }
+        let rawCallID = Self.callID(ofRow: itemID)
         if ReadFileReference.isInspectableFileTool(call.name),
            let ref = ReadFileReference.parse(detail: call.detail),
            let onInspectFile {
@@ -887,11 +892,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             actions += (mountedViews[item.id] as? FigureRowView)?.namedActions.map(action) ?? []
         case .tool(let call, _):
             if let inspect = toolInspectAction(itemID: item.id, call: call) {
-                let name = call.isDelegate
-                    ? "Show in Sub-agent Overview"
-                    : (ReadFileReference.isInspectableFileTool(call.name)
-                        ? "Open file in Inspector"
-                        : "Open command in Inspector")
+                let name = ReadFileReference.isInspectableFileTool(call.name)
+                    ? "Open file in Inspector"
+                    : "Open command in Inspector"
                 actions.append(action(name, inspect))
             }
             let text = !call.output.isEmpty ? call.output : call.summaryText
@@ -928,7 +931,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard let index = itemIndexByID[id], items.indices.contains(index) else { return nil }
         return items[index]
     }
-
 
     /// Replace all transcript items (e.g. when opening Peek or loading history).
     /// Settled history gets no reveal animation.
@@ -5179,7 +5181,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         switch (rowView, item.payload) {
         case (let view as PromptRowView, .prompt(let label, let text, let isSide)):
             view.pasteboard = textSelection.pasteboard
-            var event = item.eventCard
+            var event = shownEventCard(item)
             if folding.isEventToggled(item.id) { event?.expanded.toggle() }
             let sideTint = isSide || item.fromSide
             let attr = cachedPromptAttributedString(
@@ -5199,7 +5201,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel,
                 bandColumn: bandColumn,
-                promptText: item.promptSource == "event_group" ? "" : text,
+                promptText: item.promptSource == "event_group" || event?.isReportLine == true ? "" : text,
                 images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
                 lines: item.promptSource.isEmpty ? SentLines.shown(in: text, row: item.id) : [],
                 rowID: item.id,
@@ -5210,8 +5212,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 siblingActions: siblings,
                 event: event,
                 onToggleEvent: { [weak self] in self?.toggleEvent(id: item.id) },
-                onOpenEvent: onOpenEvent.map { open in
-                    { open(item.promptSource, item.promptSource == "schedule" ? text : event?.target ?? "") }
+                onOpenEvent: onOpenEvent.map { [target = eventTarget(of: item)] open in
+                    { open(item.promptSource, target) }
                 })
 
         case (let view as ProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent, let quoteCopyText)):
@@ -5316,9 +5318,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 selectedRange: localSel,
                 trailingMeta: .some(cachedToolTrailingMeta(for: item, call: call, isExpanded: isExpanded)),
                 typography: typography,
-                onToggle: { [weak self] in
-                    self?.toggleToolExpansion(id: item.id)
-                },
+                agentCard: agentCardLink(itemID: item.id, call: call),
+                onToggle: { [weak self] in self?.pressToolRow(id: item.id) },
                 onInspect: inspectAction)
 
         case (let view as ToolGroupCardView, .toolGroup(let payload)):
@@ -5575,7 +5576,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
-    private func toggleToolExpansion(id: String) {
+    func toggleToolExpansion(id: String) {
         guard let index = itemIndexByID[id],
               items.indices.contains(index),
               case .tool(let call, let isExpanded) = items[index].payload
@@ -5677,6 +5678,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 mountViews(in: pcodeClipViewportRect)
             }
         }
+    }
+
+    /// Draw these rows again where they stand: something outside them changed how they look.
+    func redrawRows(_ ids: [String]) {
+        for id in ids { appliedStates.removeValue(forKey: id) }
+        mountViews(in: pcodeClipViewportRect)
     }
 
     private func remountVisibleViews() {
@@ -6179,9 +6186,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard let idx = itemIndexByID[id], items.indices.contains(idx) else { return }
         switch items[idx].payload {
         case .prompt:
-            toggleEvent(id: id)
+            if let card = items[idx].eventCard, card.isReportLine, !folding.isEventToggled(id), let onOpenEvent {
+                onOpenEvent(card.source, eventTarget(of: items[idx]))
+            } else {
+                toggleEvent(id: id)
+            }
         case .tool:
-            toggleToolExpansion(id: id)
+            pressToolRow(id: id)
         case .toolGroup:
             toggleToolGroupExpansion(id: id)
         case .diff:

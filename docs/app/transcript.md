@@ -82,10 +82,12 @@ A long stretch of work would otherwise alternate between those rows and the summ
 *Clicking a folded tool group expands its individual calls (file edits with +/− counts and shell commands) without shifting text above.*
 
 - Click any folded tool group, shell command, or edit row to expand full output or a color-coded inline unified diff (long cards include a **Collapse** bar at the bottom so you do not have to scroll back up).
-- Hover a collapsed row for a moment to float a non-blocking preview card (the calls inside a tool group, the start of a command's output, or a sub-agent's report) without shifting the transcript.
+- Hover a collapsed row for a moment to float a non-blocking preview card (the calls inside a tool group, or the start of a command's output) without shifting the transcript.
 - Hover a collapsed edit to read its diff: line numbers, syntax colors and changed words marked, in a card that widens to fit the code and scrolls when it is long.
 - Hover a running command to watch the end of its output live, background jobs included. Progress bars redraw in place, and the card stays on the result when the command finishes. Some programs hide their progress bar because they aren't writing to a terminal; those show only what they print.
-- Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md). On a sub-agent row, the inspect button opens that worker in the [Sub-agent Overview](agents.md#sub-agent-overview).
+- Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md).
+- Click a sub-agent's row to open its card in a split below the conversation. Click another to put it beside the first, and click an open one again to close it. The rows stay highlighted while their cards are open. See the [Sub-agent Overview](agents.md#sub-agent-overview).
+- Click a sub-agent's **Report** line to read the report in **Threads**, below the conversation, with the brief and replies that led to it.
 
 ## Pictures, video, sound and documents
 

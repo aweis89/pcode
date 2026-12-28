@@ -108,6 +108,14 @@ struct TranscriptItem: Identifiable, Equatable {
         return promptSource == "worker" || promptSource == "worker_question" || promptSource == "worker_message"
     }
 
+    private static let workerReportPrefix = "worker-report-"
+
+    /// The row of the delegation whose report this is.
+    var reportingRowID: String? {
+        guard id.hasPrefix(Self.workerReportPrefix) else { return nil }
+        return String(id.dropFirst(Self.workerReportPrefix.count))
+    }
+
     /// Leave raw tool rows intact for inspectors, updates by call ID and replay.
     /// Questions should be visible even when the delegate's child tools are folded.
     /// Keep its whole child block contiguous, then show questions before the report.
@@ -123,7 +131,7 @@ struct TranscriptItem: Identifiable, Equatable {
             if case .tool(let call, _) = item.payload, !call.failed, let prompt = call.workerPrompt {
                 let isReport = prompt.source == "worker"
                 let row = Self(
-                    id: isReport ? "worker-report-\(item.id)" : item.id,
+                    id: isReport ? workerReportPrefix + item.id : item.id,
                     payload: .prompt(label: promptLabel(forSource: prompt.source), text: prompt.text, isSide: false),
                     spacingAfter: 12, revision: item.revision, isMainTurnPrompt: false, promptSource: prompt.source)
                 if isReport { output.append(item) }
@@ -139,7 +147,9 @@ struct TranscriptItem: Identifiable, Equatable {
             }
             if index + 1 == items.count || items[index + 1].depth == 0 {
                 output.append(contentsOf: pending)
-                output.append(contentsOf: pendingReports)
+                // Several reports read as one list.
+                output.append(contentsOf: pendingReports.dropLast().map { $0.withSpacingAfter(2) })
+                output.append(contentsOf: pendingReports.suffix(1))
                 pending.removeAll(keepingCapacity: true)
                 pendingReports.removeAll(keepingCapacity: true)
             }

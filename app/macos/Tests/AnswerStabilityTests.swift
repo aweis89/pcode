@@ -297,6 +297,44 @@ extension TranscriptTests {
         #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
     }
 
+    @Test @MainActor func subAgentRowsAndReportsOpenBelowInsteadOfExpanding() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        let result = "---\nworker_id: w4\n---\n\n## Summary\n\nUse **one** gradient."
+        var opened: [String] = []
+        var known = true
+        doc.onToggleAgentCard = { opened.append($0); return known }
+        doc.onOpenEvent = { opened.append($0 + ":" + $1) }
+        doc.groupTools = true
+        let call = PeekToolCall(
+            id: 1, name: "delegate_task", detail: "worker · Advise on SVG → Completed", failed: false,
+            elapsedSeconds: 5, command: "", output: result,
+            workerPrompt: WorkerPrompt.report(name: "delegate_task", result: result))
+        doc.setItems([
+            TranscriptItem(id: "call-a", payload: .tool(call, isExpanded: false)), Self.prose("answer", "Done"),
+        ], pinToBottom: true)
+        let row = try #require(doc.mountedRow(forItemID: "call-a") as? ToolCardView)
+        let report = try #require(doc.mountedRow(forItemID: "worker-report-call-a") as? PromptRowView)
+        let height = doc.layoutEngine.totalHeight
+        #expect(row.peekAnchorRect == nil && row.inspectButton.isHidden && !row.headerTapButton.isHidden)
+        row.setHovered(true)
+        #expect(!row.glyphView.showsChevron)
+
+        row.headerTapButton.performClick(nil)
+        report.eventDisclosure.performClick(nil)
+        doc.toggleExpansionForAccessibility(id: "worker-report-call-a")
+        #expect(opened == ["a", "worker:a", "worker:a"])
+        #expect(doc.layoutEngine.totalHeight == height && !doc.isItemExpanded(id: "call-a"))
+        #expect(report.eventDisclosure.attributedTitle.string == "Report: Advise on SVG · Use one gradient.")
+
+        #expect(report.frame.minX == row.frame.minX && report.frame.height == ToolRowHeader.height)
+
+        // A worker the split knows nothing about still shows what the row has.
+        known = false
+        row.headerTapButton.performClick(nil)
+        #expect(doc.isItemExpanded(id: "call-a"))
+    }
+
     @Test func aHandedBackAppIsNotTheUsersPrompt() throws {
         let card = try #require(TranscriptEventCard(source: "handback", text: "[pcode] The user handed the apps back."))
         #expect(card.title == "App handed back" && card.preview.isEmpty && !card.expanded)

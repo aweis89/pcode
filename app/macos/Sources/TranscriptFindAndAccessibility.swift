@@ -352,7 +352,7 @@ extension TranscriptDocumentView {
     ) -> (role: NSAccessibility.Role, roleDescription: String, label: String, expandable: Bool) {
         switch item.payload {
         case .prompt(let label, _, _):
-            if let card = item.eventCard {
+            if let card = shownEventCard(item) {
                 let state = eventIsExpanded(item) ? "expanded" : "collapsed"
                 return (.group, "Event", "\(card.title) \(card.target)\(card.spokenOutcome) (\(state))", true)
             }
@@ -377,7 +377,8 @@ extension TranscriptDocumentView {
             // The row's status lives in its glyph, so say it.
             let status = ToolCardView.statusLabel(for: call).lowercased()
             let state = "\(status), \(isExpanded ? "expanded" : "collapsed")"
-            return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))", call.canExpand)
+            return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))",
+                    call.canExpand || (call.isDelegate && onToggleAgentCard != nil))
         case .toolGroup(let payload) where payload.isLiveHeading:
             let phase = liveHeading.spokenPhase?() ?? "Working"
             guard !payload.entries.isEmpty else { return (.staticText, "Status", phase, false) }

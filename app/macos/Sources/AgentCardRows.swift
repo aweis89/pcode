@@ -1,0 +1,66 @@
+import Combine
+import Foundation
+
+/// A sub-agent's row opens its card in the split below the conversation.
+enum AgentCardLink: Equatable {
+    case closed, open
+
+    var isOpen: Bool { self == .open }
+    var clickName: String { isOpen ? "Close card of" : "Open card of" }
+}
+
+/// A sub-agent's row and its report open below the conversation instead of unfolding in it.
+extension TranscriptDocumentView {
+    /// Light the rows of the sub-agents whose cards are open below.
+    func followOpenAgentCards(of overview: AgentOverviewState?) {
+        openAgentCardsSubscription = overview?.opened.sink { [weak self] opened in
+            MainActor.assumeIsolated { self?.setOpenAgentCards(opened) }
+        }
+        if overview == nil { setOpenAgentCards([]) }
+    }
+
+    private func setOpenAgentCards(_ ids: Set<String>) {
+        let changed = openAgentCards.symmetricDifference(ids)
+        guard !changed.isEmpty else { return }
+        openAgentCards = ids
+        redrawRows(changed.map { "call-" + $0 })
+    }
+
+    static func callID(ofRow itemID: String) -> String {
+        itemID.hasPrefix("call-") ? String(itemID.dropFirst(5)) : itemID
+    }
+
+    func agentCardLink(itemID: String, call: PeekToolCall) -> AgentCardLink? {
+        guard call.isDelegate, onToggleAgentCard != nil else { return nil }
+        return openAgentCards.contains(Self.callID(ofRow: itemID)) ? .open : .closed
+    }
+
+    /// A click on a tool row: a sub-agent opens its card below, anything else expands in place.
+    /// One already expanded (search opens the row its match is in) collapses.
+    func pressToolRow(id: String) {
+        if case .tool(let call, false)? = item(withID: id)?.payload, call.isDelegate,
+           let onToggleAgentCard {
+            rowPeek.cancel()
+            if onToggleAgentCard(Self.callID(ofRow: id)) { return }
+            guard call.canExpand else { return }
+        }
+        toggleToolExpansion(id: id)
+    }
+
+    /// What an event's link opens: the reporting call, a schedule by its prompt, or the ID it names.
+    func eventTarget(of item: TranscriptItem) -> String {
+        if let rowID = item.reportingRowID { return Self.callID(ofRow: rowID) }
+        if item.promptSource == "schedule", case .prompt(_, let text, _) = item.payload { return text }
+        return item.eventCard?.target ?? ""
+    }
+
+    /// The row's event card, a report named by the task of the sub-agent that wrote it.
+    func shownEventCard(_ item: TranscriptItem) -> TranscriptEventCard? {
+        var card = item.eventCard
+        if let rowID = item.reportingRowID, let index = rawItemIndexByID[rowID], rawItems.indices.contains(index),
+           case .tool(let call, _) = rawItems[index].payload {
+            card?.nameReporter(call.delegateTitle)
+        }
+        return card
+    }
+}
