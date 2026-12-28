@@ -409,7 +409,7 @@ final class GUIRecorder: ObservableObject {
         private let framesPerSecond: Double
         var file: URL { writer.file }
 
-        init(file: URL, filter: SCContentFilter, displayID: CGDirectDisplayID, windows: [CGRect], isSmooth: Bool) throws {
+        init(file: URL, filter: SCContentFilter, displayID: CGDirectDisplayID, windows: [CGRect], isSmooth: Bool = false) throws {
             self.displayID = displayID
             framesPerSecond = isSmooth ? GUIRecordingWriter.smoothFramesPerSecond : GUIRecordingWriter.framesPerSecond
             // All of the display at its own pixels, cropped as it is written: a stream's crop
