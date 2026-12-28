@@ -62,13 +62,17 @@ final class EventTranscriptDriver {
         let reducer = TranscriptEventReducer(documentView: document)
         self.reducer = reducer
         load(feed.history(), into: document, with: reducer)
+        document.landOnLatestAnswer()
         cancellable = feed.updates.sink { [weak self] update in
             guard let self, let document = self.document, let reducer = self.reducer else { return }
             switch update {
             case .event(let event):
                 reducer.apply(event, reveal: true)
             case .reload:
+                // Someone following past the answer, or reading elsewhere, isn't taken back to it.
+                let wasHolding = document.following.isHoldingAnswer
                 self.load(feed.history(), into: document, with: reducer)
+                if wasHolding { document.landOnLatestAnswer() }
             }
         }
     }
@@ -95,7 +99,6 @@ final class EventTranscriptDriver {
         for event in open {
             reducer.apply(event, reveal: false, isLive: false)
         }
-        document.landOnLatestAnswer()
     }
 }
 
@@ -178,6 +181,12 @@ struct EventTranscriptView: FillingRepresentable {
                 doc.unpinFromBottom()
                 doc.scroll(NSPoint(x: 0, y: offset))
             }
+        } else if let passed = workerReadingPosition?.passedAnswerID {
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.driver.feedID != nil else { return }
+                view.layoutSubtreeIfNeeded()
+                view.scrollView.transcriptDocumentView.returnToBottom(passing: passed)
+            }
         }
         return view
     }
@@ -204,6 +213,7 @@ struct EventTranscriptView: FillingRepresentable {
         // Stopped at an answer by itself, it lands on the latest one when shown again.
         coordinator.position?.offset = following.followsBottom || following.isHoldingAnswer
             ? nil : scroll.contentView.bounds.minY
+        coordinator.position?.passedAnswerID = scroll.transcriptDocumentView.answerPassedAtBottom
         view.driver.detach()
     }
 

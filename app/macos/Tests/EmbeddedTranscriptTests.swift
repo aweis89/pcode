@@ -49,7 +49,7 @@ struct EmbeddedTranscriptTests {
 
     /// A card fitted to its content grows just after the text lands; it must not stay stopped
     /// at an answer that now shows whole.
-    @Test func growingUntilEverythingFitsFollowsAgain() {
+    @Test func growingUntilEverythingFitsFollowsAgain() throws {
         let view = hostView(height: 120)
         let doc = view.scrollView.transcriptDocumentView
         doc.beginStreamingTurn(prompt: "Report")
@@ -59,5 +59,28 @@ struct EmbeddedTranscriptTests {
         view.frame.size.height = doc.layoutEngine.totalHeight + 1
         view.layoutSubtreeIfNeeded()
         #expect(doc.following.mode == .pinnedToBottom)
+
+        // At its height limit, the same answer still stops at its first line.
+        for i in 0..<40 { doc.appendStreamingDelta("More \(i).\n\n") }
+        #expect(doc.following.isHoldingAnswer)
+        #expect(abs(try answerTop(view) - ScrollFollowing.answerTopMargin) < 1)
+    }
+
+    @Test func reloadLeavesSomeoneWhoWentPastTheAnswerAtTheBottom() {
+        let view = hostView(height: 280)
+        let doc = view.scrollView.transcriptDocumentView
+        let updates = PassthroughSubject<TranscriptFeedUpdate, Never>()
+        view.driver.attach(
+            TranscriptEventFeed(
+                id: "w", history: { [.message(markdown: Self.report)] }, updates: updates.eraseToAnyPublisher()),
+            to: doc)
+        view.layoutSubtreeIfNeeded()
+        #expect(doc.answerPassedAtBottom == nil)
+        doc.scrollToBottomAndPin(byReader: true)
+        #expect(doc.answerPassedAtBottom != nil)
+        updates.send(.reload)
+        view.layoutSubtreeIfNeeded()
+        #expect(doc.following.mode == .pinnedToBottom)
+        #expect(doc.answerPassedAtBottom != nil)
     }
 }
