@@ -116,6 +116,8 @@ _FORMAT_INSTRUCTIONS = (
     "[PR #12: fix totals](https://github.com/org/repo/pull/12), not a bare URL "
     "or number. Name code as `path/to/file.py:42`, with the line for a specific place, "
     "and commits by their hash in backticks. "
+    # Opened by `SystemURLHandler.swift`.
+    "Link another pcode session as `[its title](pcode://session/<session id>)`. "
     # Rules for when to make a visual, not only how to write one: by the time a reply is
     # written, the old look is gone. The fences are read by `ChartSpec.swift`,
     # `TranscriptFigure.swift` and `chart_block.py`.

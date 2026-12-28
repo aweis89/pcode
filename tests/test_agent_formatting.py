@@ -15,6 +15,7 @@ def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
         assert "Assume a rich UI that renders Markdown, charts, images and video" in instructions
         assert "Link pages, issues and pull requests with descriptive text" in instructions
         assert "`path/to/file.py:42`" in instructions
+        assert "(pcode://session/<session id>)" in instructions
         assert "fenced code blocks with a language tag" in instructions
         assert "inline backticks for identifiers and short commands" in instructions
         # Showing it well is each client's job, not something the model has to weigh.
