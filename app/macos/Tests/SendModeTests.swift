@@ -10,9 +10,9 @@ struct SendModeTests {
         #expect(Set(SendMode.allCases.map(\.symbol)).count == 3)
         #expect(SendMode.steering.symbol == "arrow.up")
         #expect(SendMode(named: "from the future") == .steering)
-        #expect(SendMode.steering.placeholder() == "Steer the reply… ⌃S to queue or interrupt")
-        #expect(SendMode.queue.placeholder() == "Queue for after this reply… ⌃S to interrupt or steer")
-        #expect(SendMode.steering.placeholder(offering: SendMode.sideModes) == "Steer the reply… ⌃S to queue")
+        #expect(SendMode.steering.placeholder() == "Steer the reply… ⌃s to queue or interrupt")
+        #expect(SendMode.queue.placeholder() == "Queue for after this reply… ⌃s to interrupt or steer")
+        #expect(SendMode.steering.placeholder(offering: SendMode.sideModes) == "Steer the reply… ⌃s to queue")
         #expect(SendMode.queue.next(in: SendMode.sideModes) == .steering)
     }
 
@@ -33,6 +33,19 @@ struct SendModeTests {
             let width = (form as NSString).size(withAttributes: [.font: font]).width
             #expect(ComposerTextView.fittedPlaceholder(text, width: width + 1, font: font) == form)
         }
+    }
+
+    @Test func theHintsShortcutIsSmallerThanItsWords() {
+        let font = NSFont.systemFont(ofSize: 20)
+        func size(_ text: String, at word: String) -> CGFloat? {
+            let at = (text as NSString).range(of: word).location
+            let drawn = ComposerTextView.styledPlaceholder(text, font: font)
+            return (drawn.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize
+        }
+        let text = SendMode.steering.placeholder()
+        #expect(size(text, at: "⌃") == 16 && size(text, at: "s to") == 16)
+        #expect(size(text, at: "Steer") == 20 && size(text, at: " to queue") == 20)
+        #expect(ComposerTextView.shortcutRanges(in: ComposerEditorView.placeholder).isEmpty)
     }
 
     private final class Log {

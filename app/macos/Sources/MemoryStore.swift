@@ -57,6 +57,53 @@ struct MemoryEntry: Identifiable, Equatable, Sendable {
     func matches(_ query: String) -> Bool {
         query.isEmpty || title.localizedCaseInsensitiveContains(query) || body.localizedCaseInsensitiveContains(query)
     }
+
+    /// Profiles whose Conductor can see this entry.
+    func ownerProfiles(profiles: [Profile], projectProfile: (String) -> Profile) -> [Profile] {
+        switch scope {
+        case .shared:
+            return profiles.filter { !$0.ownMemory }
+        case .profile(let id):
+            guard let uuid = UUID(uuidString: id),
+                  let match = profiles.first(where: { $0.id == uuid }) else { return [] }
+            return [match]
+        case .project(let path):
+            if path.hasPrefix("/") { return [projectProfile(path)] }
+            return profiles.filter(\.isDefault)
+        }
+    }
+
+    /// Profiles that have at least one pending entry, with their counts, in profile order.
+    static func pendingCountsByProfile(
+        _ entries: [MemoryEntry], profiles: [Profile], projectProfile: (String) -> Profile
+    ) -> [(profile: Profile, count: Int)] {
+        profiles.compactMap { profile in
+            let count = entries.filter {
+                $0.ownerProfiles(profiles: profiles, projectProfile: projectProfile)
+                    .contains { $0.id == profile.id }
+            }.count
+            return count > 0 ? (profile, count) : nil
+        }
+    }
+
+    /// Best profile for Conductor to review `entries`: prefer `preferredProfileID`, then
+    /// `currentProfileID`, then the first profile with pending entries.
+    static func reviewProfileID(
+        for entries: [MemoryEntry],
+        currentProfileID: UUID,
+        preferredProfileID: UUID? = nil,
+        profiles: [Profile],
+        projectProfile: (String) -> Profile
+    ) -> UUID? {
+        let counts = pendingCountsByProfile(entries, profiles: profiles, projectProfile: projectProfile)
+        if let preferredProfileID, counts.contains(where: { $0.profile.id == preferredProfileID }) {
+            return preferredProfileID
+        }
+        if counts.contains(where: { $0.profile.id == currentProfileID }) {
+            return currentProfileID
+        }
+        return counts.first?.profile.id
+    }
 }
 
 enum MemoryFiles {

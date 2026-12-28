@@ -191,7 +191,9 @@ struct WindowTitleBar: View {
                         ActiveSessionTitleContent(
                             pane: pane, workspace: workspace, usageStore: workspace.usageStore,
                             leadingClearance: leading, trailingClearance: trailing,
-                            leadingAlignment: max(0, cardMinX - leading))
+                            leadingAlignment: max(0, cardMinX - leading),
+                            canvasLeadingInset: cardMinX,
+                            canvasTrailingInset: ChromeStyle.panelOuterInset)
                             .id(pane.id)
                     }
                 } else {
@@ -199,7 +201,9 @@ struct WindowTitleBar: View {
                         workspace: workspace,
                         usageStore: workspace.usageStore,
                         leadingClearance: leading,
-                        trailingClearance: trailing
+                        trailingClearance: trailing,
+                        canvasLeadingInset: cardMinX,
+                        canvasTrailingInset: ChromeStyle.panelOuterInset
                     )
                 }
             }
@@ -450,8 +454,9 @@ struct SpaceReorderDrop: DropDelegate {
 
 /// Pure horizontal layout math for the three-zone window title bar:
 /// places leading and trailing pill clusters at the outer edges, centers the
-/// session title over the full window when there is room, and smoothly shifts
-/// it into the available gap when the window narrows.
+/// session title over the content canvas (or full window when no canvas bounds
+/// are given) when there is room, and smoothly shifts it into the available gap
+/// when the window narrows.
 enum TitleBarGeometry {
     struct Placement: Equatable {
         let leadingX: CGFloat
@@ -473,7 +478,9 @@ enum TitleBarGeometry {
         trailingMin: CGFloat = 0,
         trailingReserve: CGFloat = 0,
         leadingKeeps: CGFloat = 0,
-        spacing: CGFloat = 12
+        spacing: CGFloat = 12,
+        canvasLeadingInset: CGFloat? = nil,
+        canvasTrailingInset: CGFloat = 0
     ) -> Placement {
         let avail = max(0, availableWidth)
         let hasLeading = leadingIdeal > 0
@@ -514,9 +521,16 @@ enum TitleBarGeometry {
         let centerSlotWidth = max(0, rightEdge - leftEdge)
         let centerWidth = min(centerIdeal, centerSlotWidth)
 
-        // True geometric center of the full window expressed in content-bounds coordinates.
+        // Geometric center of the content canvas when provided, else of the full window,
+        // expressed in content-bounds coordinates.
         let totalWindowWidth = avail + leadingInset + trailingInset
-        let idealCenterX = (totalWindowWidth / 2) - leadingInset
+        let targetCenterX: CGFloat
+        if let canvasLeadingInset {
+            targetCenterX = (canvasLeadingInset + (totalWindowWidth - canvasTrailingInset)) / 2
+        } else {
+            targetCenterX = totalWindowWidth / 2
+        }
+        let idealCenterX = targetCenterX - leadingInset
         let centeredX = idealCenterX - (centerWidth / 2)
         let centerX = min(max(centeredX, leftEdge), max(leftEdge, rightEdge - centerWidth))
 
@@ -624,6 +638,9 @@ private struct TitleBarLayout: Layout {
     var labelWidth: CGFloat = 0
     /// How far in the leading zone would like to start, where there is room.
     var leadingAlignment: CGFloat = 0
+    /// Content canvas bounds in window coordinates so the title centers over the transcript.
+    var canvasLeadingInset: CGFloat? = nil
+    var canvasTrailingInset: CGFloat = 0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let sizes = subviews.prefix(3).map { $0.sizeThatFits(.unspecified) }
@@ -667,7 +684,9 @@ private struct TitleBarLayout: Layout {
             trailingMin: trailingMinWidth,
             trailingReserve: trailingReserve,
             leadingKeeps: leadingKeeps,
-            spacing: spacing
+            spacing: spacing,
+            canvasLeadingInset: canvasLeadingInset,
+            canvasTrailingInset: canvasTrailingInset
         )
 
         leading.place(
@@ -707,6 +726,8 @@ struct LabellingTitleBar<Zones: View>: View {
     let trailingInset: CGFloat
     var trailingReserve: CGFloat = 0
     var leadingAlignment: CGFloat = 0
+    var canvasLeadingInset: CGFloat? = nil
+    var canvasTrailingInset: CGFloat = 0
     /// Exactly three views: leading, center, trailing.
     @ViewBuilder let zones: () -> Zones
     @State private var showsLabels = false
@@ -719,7 +740,9 @@ struct LabellingTitleBar<Zones: View>: View {
             trailingReserve: trailingReserve,
             showsLabels: showsLabels,
             labelWidth: labelWidth,
-            leadingAlignment: leadingAlignment
+            leadingAlignment: leadingAlignment,
+            canvasLeadingInset: canvasLeadingInset,
+            canvasTrailingInset: canvasTrailingInset
         ) {
             zones()
             Color.clear
@@ -920,6 +943,8 @@ private struct EmptyTitleContent: View {
     @Environment(\.controlActiveState) private var controlActiveState
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
+    var canvasLeadingInset: CGFloat? = nil
+    var canvasTrailingInset: CGFloat = 0
 
     @State private var usageClock = Date()
     private static let usageRefreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
@@ -928,7 +953,9 @@ private struct EmptyTitleContent: View {
         TitleBarLayout(
             leadingInset: leadingClearance,
             trailingInset: trailingClearance,
-            spacing: 12
+            spacing: 12,
+            canvasLeadingInset: canvasLeadingInset,
+            canvasTrailingInset: canvasTrailingInset
         ) {
             Color.clear.frame(width: 0, height: 1)
                 .allowsHitTesting(false)
@@ -1151,6 +1178,8 @@ private struct ActiveSessionTitleContent: View {
     let trailingClearance: CGFloat
     /// From `leadingClearance` to the content card's edge.
     var leadingAlignment: CGFloat = 0
+    var canvasLeadingInset: CGFloat? = nil
+    var canvasTrailingInset: CGFloat = 0
     /// Set when the sessions' names sit above their columns (`SessionTitleStrip`): only the
     /// controls draw here.
     var controlsOnly = false
@@ -1163,7 +1192,9 @@ private struct ActiveSessionTitleContent: View {
 
     init(
         pane: SessionPane, workspace: Workspace, usageStore: UsageStore, leadingClearance: CGFloat,
-        trailingClearance: CGFloat, leadingAlignment: CGFloat = 0, controlsOnly: Bool = false
+        trailingClearance: CGFloat, leadingAlignment: CGFloat = 0,
+        canvasLeadingInset: CGFloat? = nil, canvasTrailingInset: CGFloat = 0,
+        controlsOnly: Bool = false
     ) {
         self.pane = pane
         self.workspace = workspace
@@ -1171,6 +1202,8 @@ private struct ActiveSessionTitleContent: View {
         self.leadingClearance = leadingClearance
         self.trailingClearance = trailingClearance
         self.leadingAlignment = leadingAlignment
+        self.canvasLeadingInset = canvasLeadingInset
+        self.canvasTrailingInset = canvasTrailingInset
         self.controlsOnly = controlsOnly
         watch = pane.workWatch
     }
@@ -1325,7 +1358,9 @@ private struct ActiveSessionTitleContent: View {
                 trailingInset: trailingClearance,
                 trailingReserve: controls
                     ? WindowTitleBarMetrics.minControlsWidth(modelInTitleBar: placement == .titleBar) : 0,
-                leadingAlignment: leadingAlignment
+                leadingAlignment: leadingAlignment,
+                canvasLeadingInset: canvasLeadingInset,
+                canvasTrailingInset: canvasTrailingInset
             ) {
                 leadingCluster
                     .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)

@@ -27,59 +27,6 @@ private final class DisplayLinkProxy: NSObject {
 final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLinkResolving, TaskLinkResolving, CommitLinkResolving, VirtualizedDocumentView {
     static let horizontalPadding: CGFloat = 24
 
-    func columnMetrics(forAvailableWidth availableWidth: CGFloat) -> Column {
-        Self.columnMetrics(forAvailableWidth: availableWidth, typography: typography)
-    }
-
-    /// A top-level prompt drawn as an edge-to-edge band (its text still sits in the column).
-    func isFullBleedBand(_ item: TranscriptItem) -> Bool {
-        item.kind == .prompt && promptStyle == .band && item.depth == 0 && item.eventCard == nil
-    }
-
-    /// Document-space x and width of `item`'s row view. Mounting, selection and
-    /// accessibility frames all go through here so they agree.
-    func rowHorizontalSpan(
-        for item: TranscriptItem,
-        column: Column,
-        availableWidth: CGFloat
-    ) -> (x: CGFloat, width: CGFloat) {
-        if isFullBleedBand(item) { return (0, availableWidth) }
-        let span = columnSpan(for: item, column: column)
-        // Collapsible rows start a little left of the column, so their highlight has room
-        // around a chevron that sits on the prose's left edge (`ToolRowHeader`).
-        guard Self.hangsLeft(item) else { return span }
-        let hang = min(ToolRowHeader.hang, max(0, span.x))
-        return (span.x - hang, span.width + hang)
-    }
-
-    /// Rows whose view starts `ToolRowHeader.hang` points left of the column.
-    static func hangsLeft(_ item: TranscriptItem) -> Bool {
-        switch item.kind {
-        case .tool, .toolGroup, .diff, .narration: return true
-        default: return false
-        }
-    }
-
-    private func columnSpan(for item: TranscriptItem, column: Column) -> (x: CGFloat, width: CGFloat) {
-        let isLiveWork = indexOfItem(id: item.id).map { $0 >= liveWorkStart } ?? false
-        let indent = item.leadingIndent(typography: typography) + (isLiveWork ? TranscriptItem.depthIndent : 0)
-        guard item.usesWideMeasure else {
-            return (column.originX + indent, max(1, column.proseWidth - indent))
-        }
-        let width = column.width(fitting: naturalWidth(for: item) + indent)
-        if indent > 0 || draftedCodeIDs.contains(item.id) {
-            // Nested rows (lists, quotes, sub-agents) keep the column's edge, so their
-            // indent and quote bars line up with the prose around them; they scroll instead.
-            // So does code seen being written, which a longer line would slide sideways.
-            return (column.originX + indent, max(1, min(width, column.maxX - column.originX) - indent))
-        }
-        return (column.minX(forWidth: width), width)
-    }
-
-    /// Preferred width for a code, table, or diff row (0 when the prose measure will do).
-    /// Code and diff rows ask for the width needed to avoid scrolling sideways; tables stay
-    /// on the prose measure whenever they can wrap readably and otherwise snap to the wide
-    /// measure. Chunks of one long code block share the widest chunk's width.
     func naturalWidth(for item: TranscriptItem) -> CGFloat {
         if case .diff(_, let isExpanded) = item.payload, !isExpanded { return 0 }
         guard let groupID = item.codeBlockGroupID, let index = itemIndexByID[item.id] else {
@@ -129,49 +76,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
         naturalWidthCache[item.id] = (item.revision, typography, measure)
         return measure
-    }
-
-    /// Draw quote bars beside a code card split out of a blockquote, aligned with the prose
-    /// rows' bars (at the column edge) and bridging the gaps to neighbouring quoted rows.
-    private func updateQuoteBars(_ view: CodeBlockView, at index: Int, frame: CGRect, column: Column) {
-        let quoteDepth = items[index].codeBlockMarkdownIndent?.quoteDepth ?? 0
-        guard quoteDepth > 0 else {
-            view.setQuoteBars(depth: 0, columnOffset: 0, extendAbove: 0, extendBelow: 0)
-            return
-        }
-        let entries = layoutEngine.entries
-        func isQuoted(_ i: Int) -> Bool {
-            guard items.indices.contains(i), entries.indices.contains(i) else { return false }
-            switch items[i].payload {
-            case .prose(_, _, _, _, let indent, _): return indent.quoteDepth > 0
-            case .codeBlock(_, _, _, _, _, let indent): return indent.quoteDepth > 0
-            default: return false
-            }
-        }
-        // Reach across the row gap and the prose row's text inset to its bars.
-        let rowInset = ProseRowView.textInsetY
-        let gapAbove = isQuoted(index - 1)
-            ? max(0, frame.minY - (entries[index - 1].yOffset + entries[index - 1].height)) + rowInset : 0
-        let gapBelow = isQuoted(index + 1)
-            ? max(0, entries[index + 1].yOffset - frame.maxY) + rowInset : 0
-        // Prose rows draw their bars from their text view's edge, inset inside the row.
-        let columnEdge = column.originX + CGFloat(items[index].depth) * TranscriptItem.depthIndent
-            + ProseRowView.textInsetX
-        view.setQuoteBars(
-            depth: quoteDepth,
-            calloutColor: items[index].codeBlockMarkdownIndent?.callout?.color(in: theme),
-            columnOffset: frame.minX - columnEdge,
-            extendAbove: gapAbove,
-            extendBelow: gapBelow)
-    }
-
-    /// `rowHorizontalSpan` for the row at `index` at the current width, as `mountViews` places it.
-    func rowSpan(at index: Int) -> (x: CGFloat, width: CGFloat) {
-        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
-        return rowHorizontalSpan(
-            for: items[index],
-            column: columnMetrics(forAvailableWidth: availableWidth),
-            availableWidth: availableWidth)
     }
 
     private struct AppliedRowState: Equatable {
@@ -258,7 +162,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// session's working directory); with none, only absolute and `~/` paths become links.
     var pathLinkBaseDirectoriesProvider: (() -> [String])?
     var pathLinkBaseDirectories: [String] { pathLinkBaseDirectoriesProvider?() ?? [] }
-    private let imagePreviews = MarkdownImage.Previews()
+    let imagePreviews = MarkdownImage.Previews()
     /// Whether a task ID written in the transcript names a task on the session's project
     /// board; with none, task IDs stay plain text.
     var taskLinkExists: ((_ taskID: String) -> Bool)?
@@ -461,7 +365,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
     /// `naturalMeasure` per item ID, valid for that revision and typography; invalidated with the attributed cache.
     /// Code rows that were on screen while their block was still being written.
-    private var draftedCodeIDs: Set<String> = []
+    var draftedCodeIDs: Set<String> = []
     private var naturalWidthCache: [String: (revision: UInt64, typography: TypographySnapshot, measure: NaturalMeasure)] = [:]
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
@@ -4762,6 +4666,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     item: item,
                     index: idx,
                     width: effectiveWidth,
+                    spanX: span.x,
+                    column: column,
                     bandColumn: isFullBleedBand ? (column.originX, column.proseWidth) : nil)
                 appliedStates[item.id] = targetState
                 checkReferences(in: rowView)
@@ -4812,6 +4718,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             if let codeView = rowView as? CodeBlockView {
                 updateQuoteBars(codeView, at: idx, frame: targetFrame, column: column)
+            }
+            if let figureView = rowView as? FigureRowView {
+                figureView.setControlOriginX(max(0, column.originX - span.x))
             }
 
             // Apply active reveal state (or clear if fully revealed).
@@ -5026,6 +4935,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 item: item,
                 index: idx,
                 width: span.width,
+                spanX: span.x,
+                column: column,
                 bandColumn: isFullBleedBand(item) ? (column.originX, column.proseWidth) : nil)
             view.resetForTranscriptReuse()
 
@@ -5220,6 +5131,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         item: TranscriptItem,
         index: Int,
         width: CGFloat,
+        spanX: CGFloat,
+        column: Column,
         bandColumn: (originX: CGFloat, width: CGFloat)? = nil
     ) -> CGFloat {
         let selection = textSelection.selection
@@ -5274,6 +5187,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 : nil
             let files = markdown.contains("![")
                 ? MarkdownImage.files(in: attr, directory: pathLinkBaseDirectories.first) : []
+            let previews = imagePreviews(files, row: item.id)
+            let standaloneMaxImageWidth: CGFloat? = (
+                item.depth == 0 && index < liveWorkStart && indent == .none
+                    && quoteCopyText?.isEmpty != false && files.count == 1
+                    && MarkdownImage.replacesText(attr, with: previews)
+            ) ? max(1, column.wideWidth - ProseRowView.textInsetX * 2) : nil
             return view.configure(
                 attributedText: attr,
                 copyMarkdown: copyMarkdown,
@@ -5283,7 +5202,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel,
                 turnActions: actions,
-                images: imagePreviews(files, row: item.id),
+                images: previews,
+                imageMaxWidth: standaloneMaxImageWidth,
                 // Offscreen measurements need the same space but must not decode anything.
                 showsImages: !attributedCache.isMeasuringOffscreen,
                 onToggleImage: { [weak self] in self?.toggleImage($0, inRow: item.id) })
@@ -5314,6 +5234,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
         case (let view as FigureRowView, .codeBlock(_, let code, _, _, _, _)):
             guard let figure = item.figure else { return 0 }
+            let isTopLevelFigure = item.usesWideMeasure
+                && item.leadingIndent(typography: typography) == 0
+                && index < liveWorkStart
+            let layoutWidth = isTopLevelFigure ? column.figureWidth : width
             return view.configure(
                 figure: figure,
                 sourceLength: (code as NSString).length,
@@ -5323,8 +5247,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 draws: !attributedCache.isMeasuringOffscreen,
                 ask: onAskAbout,
                 layout: imagePreviews.layout(
-                    of: figure, row: item.id, width: width, isDrawn: !attributedCache.isMeasuringOffscreen),
+                    of: figure, row: item.id, width: layoutWidth, isDrawn: !attributedCache.isMeasuringOffscreen),
                 isChosen: imagePreviews.chosenLayouts[item.id] != nil,
+                controlOriginX: max(0, column.originX - spanX),
                 choose: { [weak self] in self?.showComparison(as: $0, inRow: item.id) })
 
         case (let view as TableBlockView, .table(let table)):
@@ -6476,7 +6401,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             siblingInfoByTurnID: menus.treeSnapshot.siblingInfoByTurnID)
     }
 
-    private func cachedProseAttributedString(
+    func cachedProseAttributedString(
         for id: String,
         markdown: String,
         referenceDefinitions: String,

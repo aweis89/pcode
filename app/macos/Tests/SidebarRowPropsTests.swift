@@ -98,7 +98,9 @@ struct SidebarRowPropsTests {
         for source in [WorkSnapshot.Source.session, .local, .pullRequest] {
             for status in [WorkSnapshot.Status.done, .unverified] {
                 let quiet = WorkSnapshot(sessionID: "s", status: status, reason: "", source: source)
-                #expect(Badge(quiet, activity: .idle) == nil)
+                let delivered = source != .session && status == .done
+                #expect((Badge(quiet, activity: .idle)?.status == .done) == delivered)
+                #expect(Badge(quiet, activity: .running) == nil)
             }
         }
         let review = WorkSnapshot(sessionID: "s", status: .review, reason: "Inspect diff", source: .local)
@@ -108,6 +110,30 @@ struct SidebarRowPropsTests {
         let value = SessionRow<EmptyView>.stateDescription(
             unread: true, activity: .failed, reviewHelp: badge.help)
         #expect(value == "Unread, Failed, Local changes · Review\nInspect diff")
+    }
+
+    @Test func bulkReadRequiresAnUnreadDeliveredChange() throws {
+        let row = SidebarRow.recent(try makeInfo("s"))
+        var facts = SidebarRowFacts(unseenIDs: ["s"], trackedWork: TrackedWorkIndex(["p": []]))
+        #expect(!facts.canMarkCompletedRead(row))
+        for source in [WorkSnapshot.Source.session, .local, .pullRequest] {
+            for status in [WorkSnapshot.Status.done, .waiting, .unverified, .blocked, .review, .manual] {
+                let snapshot = WorkSnapshot(sessionID: "s", status: status, reason: "", source: source)
+                facts.reviewItems["s"] = ReviewItem(project: "p", title: "", snapshot: snapshot, checkedAt: now)
+                #expect(facts.canMarkCompletedRead(row) == (source != .session && status == .done))
+            }
+        }
+        let delivered = WorkSnapshot(sessionID: "s", status: .done, reason: "Merged", source: .local)
+        facts.reviewItems["s"] = ReviewItem(project: "p", title: "", snapshot: delivered, checkedAt: now)
+        facts.trackedWork = TrackedWorkIndex(snapshots: ["p": .unavailable], previous: facts.trackedWork)
+        #expect(!facts.canMarkCompletedRead(row))
+        facts.trackedWork = TrackedWorkIndex(["p": []])
+        #expect(facts.canMarkCompletedRead(row))
+        facts.starredIDs = ["s"]
+        #expect(!facts.canMarkCompletedRead(row))
+        facts.starredIDs = []
+        facts.unseenIDs = []
+        #expect(!facts.canMarkCompletedRead(row))
     }
 
     @Test func trafficChangesOnlyTheTwoEndpointRowsAndExpires() throws {

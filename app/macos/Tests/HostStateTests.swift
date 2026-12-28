@@ -1321,6 +1321,35 @@ struct HostStateTests {
         #expect(zero.leadingWidth == 0)
         #expect(zero.centerWidth == 0)
         #expect(zero.trailingWidth == 0)
+
+        // Canvas centering with sidebar open (2560pt total, 284pt sidebar, 8pt right outer inset):
+        // title centers over [284, 2552] -> window x = 1418 instead of full-window x = 1280.
+        let canvasWide = TitleBarGeometry.resolve(
+            availableWidth: 2560 - 284 - 84,
+            leadingInset: 284,
+            trailingInset: 84,
+            leadingIdeal: 180,
+            centerIdeal: 240,
+            trailingIdeal: 300,
+            spacing: 12,
+            canvasLeadingInset: 284,
+            canvasTrailingInset: 8
+        )
+        #expect(abs((284 + canvasWide.centerX + canvasWide.centerWidth / 2) - 1418) < 0.001)
+
+        // Sidebar closed (canvasLeadingInset == canvasTrailingInset == 8) matches full window center.
+        let canvasCollapsed = TitleBarGeometry.resolve(
+            availableWidth: 2560 - 120 - 84,
+            leadingInset: 120,
+            trailingInset: 84,
+            leadingIdeal: 180,
+            centerIdeal: 240,
+            trailingIdeal: 300,
+            spacing: 12,
+            canvasLeadingInset: 8,
+            canvasTrailingInset: 8
+        )
+        #expect(abs((120 + canvasCollapsed.centerX + canvasCollapsed.centerWidth / 2) - 1280) < 0.001)
     }
 
     @Test func sandboxStateDecodesFromSessionState() {

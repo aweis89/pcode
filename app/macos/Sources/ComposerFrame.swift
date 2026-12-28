@@ -198,12 +198,22 @@ struct ComposerStaticText: View {
         if text.isEmpty {
             ViewThatFits(in: .horizontal) {
                 ForEach(ComposerTextView.placeholderForms(placeholder), id: \.self) {
-                    Text($0).lineLimit(1)
+                    Text(styled($0)).lineLimit(1)
                 }
             }
         } else {
             Text(text)
         }
+    }
+
+    /// `ComposerTextView.styledPlaceholder` for SwiftUI, which ignores AppKit's font attribute.
+    private func styled(_ form: String) -> AttributedString {
+        var styled = AttributedString(form)
+        let font = Font(ComposerTextView.shortcutFont(in: typography.snapshot.proseNSFont()))
+        for range in ComposerTextView.shortcutRanges(in: form) {
+            if let range = Range(range, in: styled) { styled[range].font = font }
+        }
+        return styled
     }
 }
 

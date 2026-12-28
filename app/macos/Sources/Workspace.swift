@@ -3730,6 +3730,7 @@ final class Workspace: ObservableObject {
             attention: resources.attention.bySession,
             unseenIDs: resources.readState.unseenIDs,
             reviewItems: reviewItems,
+            trackedWork: resources.taskBoard.trackedWorkIndex,
             activityTracker: history.activityTracker,
             doneMarks: history.doneMarks,
             doneAfterDays: history.doneAfterDays,

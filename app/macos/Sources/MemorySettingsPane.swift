@@ -61,14 +61,20 @@ struct MemorySettingsPane: View {
         let groups = Self.groups(center.entries, query: query) { store.profile(id: $0)?.name }
         let declined = center.entries.filter { $0.status == .declined && $0.matches(query) }
         Form {
+            savingSection
             if !center.pending.isEmpty {
-                Section("Waiting for You") {
+                Section {
                     ForEach(center.pending) { entry in
                         MemoryRequestCard(entry: entry, openSession: { openSession($0) }, ask: { ask(entry) })
                     }
+                } header: {
+                    HStack {
+                        Text("Waiting for You")
+                        Spacer()
+                        reviewWithConductorControl
+                    }
                 }
             }
-            savingSection
             lessonsSection(isEmpty: groups.isEmpty && declined.isEmpty)
             ForEach(groups) { group in
                 Section {
@@ -133,8 +139,8 @@ struct MemorySettingsPane: View {
             Text("Saving").settingsAnchor("memory.saving")
         } footer: {
             Text(store.profiles.count > 1
-                ? "Global memory reaches every project. A profile with its own neither sees nor adds to the shared one. Requests wait in the title bar and never hold up the agent."
-                : "Requests wait in the title bar and never hold up the agent.")
+                ? "Lessons agents save for later sessions. Global memory reaches every project; a profile with its own neither sees nor adds to the shared one. Requests wait below and in the title bar, and never hold up the agent."
+                : "Lessons agents save for later sessions. Requests wait below and in the title bar, and never hold up the agent.")
                 .settingsFooter()
         }
     }
@@ -183,6 +189,59 @@ struct MemorySettingsPane: View {
         guard let target = WorkspaceController.navigationWorkspace(), let pane = target.askAbout(entry)
         else { return }
         target.presentation(for: pane).window?.makeKeyAndOrderFront(nil)
+    }
+
+    private var conductorWorkspace: Workspace? {
+        guard let nav = WorkspaceController.navigationWorkspace() else { return nil }
+        if let presenter = nav.resources.conductorPresenter, presenter.conductor.isPoppedOut {
+            return presenter
+        }
+        return nav
+    }
+
+    @ViewBuilder private var reviewWithConductorControl: some View {
+        let target = conductorWorkspace
+        let currentProfileID = target?.conductorProfileID ?? Conductor.loadProfileID()
+        let buckets = MemoryEntry.pendingCountsByProfile(
+            center.pending, profiles: store.profiles, projectProfile: { store.profile(forProject: $0) })
+        let disabled = target == nil || target?.isConductorRunning == true
+        let helpText = target?.isConductorRunning == true
+            ? "Conductor is busy with another turn"
+            : "Ask Conductor to analyze pending requests, clear stale ones, and summarize the rest"
+        if buckets.count > 1, !buckets.contains(where: { $0.count == center.pending.count }) {
+            Menu {
+                ForEach(buckets, id: \.profile.id) { bucket in
+                    Button("Review \(bucket.profile.name) (\(bucket.count))") {
+                        reviewWithConductor(profileID: bucket.profile.id)
+                    }
+                }
+            } label: {
+                Label("Review with Conductor", systemImage: Conductor.systemImage)
+            }
+            .controlSize(.small)
+            .disabled(disabled)
+            .help(helpText)
+        } else {
+            let profileID = MemoryEntry.reviewProfileID(
+                for: center.pending,
+                currentProfileID: currentProfileID,
+                profiles: store.profiles,
+                projectProfile: { store.profile(forProject: $0) })
+            Button { reviewWithConductor(profileID: profileID) } label: {
+                Label("Review with Conductor", systemImage: Conductor.systemImage)
+            }
+            .controlSize(.small)
+            .disabled(disabled)
+            .help(helpText)
+        }
+    }
+
+    private func reviewWithConductor(profileID: UUID?) {
+        guard let target = conductorWorkspace, !target.isConductorRunning else { return }
+        target.reviewMemoryRequests(forProfile: profileID)
+        if !target.conductor.isPoppedOut {
+            target.window?.makeKeyAndOrderFront(nil)
+        }
     }
 
     @ViewBuilder private func row(_ entry: MemoryEntry) -> some View {

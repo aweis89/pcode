@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -158,6 +159,8 @@ def test_screenshot_decodes_into_binary_content():
     (content,) = result.content
     assert isinstance(content, BinaryContent)
     assert content.data == PNG and content.media_type == "image/png"
+    # A model can only show the user a picture it has a path for.
+    assert Path(result.return_value.rpartition("Saved to ")[2]).read_bytes() == PNG
 
 
 @pytest.mark.parametrize("encoded", [None, "", "not base64!"])

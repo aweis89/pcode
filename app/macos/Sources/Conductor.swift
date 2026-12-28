@@ -476,6 +476,13 @@ enum Conductor {
             + "Group the report into: (1) Needs you (questions, blockers, failures), (2) Not actually done (unfinished work or missed repo rules), and (3) Ready to mark read/done (genuinely completed). "
             + "Keep each item to 1-2 lines and offer to mark the done ones read/done or nudge any unfinished ones."
     }
+
+    static func reviewMemoryRequestsPrompt() -> String {
+        "Review my pending memory requests using `list_memories(status='pending')` alongside existing active memories (`list_memories(status='active')`). "
+            + "For each pending request, check whether it is still accurate, non-duplicate, and worth keeping — inspect its `source_session` with `read_session` and check the relevant repo's `AGENTS.md`, code, or git history when needed (use parallel read-only workers if there are more than 3). "
+            + "Decline clearly stale, duplicate, already-documented, or no-longer-needed requests right away with `decline_memory`. "
+            + "Leave worthwhile or borderline requests pending, and summarize everything in two short groups: (1) Cleared (what you declined and why) and (2) Recommended to keep or edit (1-2 lines each, ready for me to confirm before you approve or edit)."
+    }
 }
 
 // MARK: - Adaptive Side-Card Layout Geometry

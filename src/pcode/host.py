@@ -1461,8 +1461,8 @@ class SessionHost:
     def start(self) -> None:
         """Run the controller's loops: turns, commands, and background jobs."""
         controller = self.controller
-        for loop in (controller.consume, controller.consume_commands, controller.watch_jobs):
-            self._run_loop(loop)
+        for name in ("consume", "consume_commands", "watch_jobs", "watch_quota"):
+            self._run_loop(getattr(controller, name))
         controller.open_queue()
         # A resumed conversation restored its plan before anything was sent.
         self.refresh_plan()

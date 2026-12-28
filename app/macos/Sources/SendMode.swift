@@ -62,7 +62,7 @@ enum SendMode: String, CaseIterable {
 
     /// What the empty editor says while a turn runs. In a narrow one only the part up to
     /// the ellipsis shows (`ComposerTextView.fittedPlaceholder`).
-    func placeholder(offering modes: [Self] = allCases) -> String { "\(action)…" + others(modes, after: " ⌃S to ") }
+    func placeholder(offering modes: [Self] = allCases) -> String { "\(action)…" + others(modes, after: " ⌃s to ") }
 
     /// The Send button's tooltip while a turn runs.
     func sendHelp(offering modes: [Self] = allCases) -> String { "\(action) (Enter)" + others(modes, after: " · Hold to ") }

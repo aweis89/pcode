@@ -215,7 +215,7 @@ extension TranscriptTests {
                                      turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
         // Room for the drawer beside the conversation; without it nothing moves.
         for spare: CGFloat in [700, 480] {
-            let width = TranscriptDocumentView.readingMeasures(for: typography).wide + spare
+            let width = TranscriptDocumentView.maxBreakoutWidth(for: typography) + spare
             let placement = PeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
                                                          canSplit: true, canCover: true, typography: typography)
             let reserved = placement.leadingReserve
@@ -2677,5 +2677,49 @@ extension TranscriptTests {
         doc.setItems([], pinToBottom: false)
         #expect(doc.mountedRowCount == 0)
         #expect(doc.reusePoolCount == TranscriptDocumentView.reusePoolLimitPerKind)
+    }
+
+    @Test @MainActor func wideFigureResizeKeepsProseBelowStableWhenHeightUnchanged() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wide-peek-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func savePNG(_ name: String) throws -> URL {
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 1600, pixelsHigh: 900, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0))
+            let url = folder.appendingPathComponent(name)
+            try #require(rep.representation(using: .png, properties: [:])).write(to: url)
+            return url
+        }
+        let beforeURL = try savePNG("before.png")
+        let afterURL = try savePNG("after.png")
+
+        let (scrollView, doc) = Self.stabilityDoc()
+        let typography = Typography.shared.snapshot
+        let target = PeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
+                                turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
+        let width = TranscriptDocumentView.maxBreakoutWidth(for: typography) + 700
+        let placement = PeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
+                                              canSplit: true, canCover: true, typography: typography)
+        #expect(placement.leadingReserve > 0)
+        scrollView.frame = CGRect(x: 0, y: 0, width: width, height: 900)
+        scrollView.layoutSubtreeIfNeeded()
+        let compare = "view: side-by-side\nBefore: \(beforeURL.path)\nAfter: \(afterURL.path)"
+        doc.setItems([
+            TranscriptItem(id: "cmp", payload: .codeBlock(
+                language: "compare", code: compare, fullCopyCode: compare, showHeader: true, groupID: nil)),
+            Self.prose("answer", String(repeating: "Answer text that stays steady across Peek slides. ", count: 8)),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+        let initialY = try #require(Self.screenY("answer", doc, scrollView))
+        let initialCmpH = try #require(doc.mountedRow(forItemID: "cmp")).frame.height
+        // Sliding Peek open beside a wide comparison keeps both the comparison and answer below steady.
+        for progress: CGFloat in [0.5, 1, 0.5, 0] {
+            scrollView.frame.size.width = width - placement.leadingReserve * progress
+            scrollView.layoutSubtreeIfNeeded()
+            #expect(abs(try #require(doc.mountedRow(forItemID: "cmp")).frame.height - initialCmpH) < 0.5)
+            #expect(abs(try #require(Self.screenY("answer", doc, scrollView)) - initialY) < 0.5)
+        }
     }
 }

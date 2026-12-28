@@ -547,3 +547,6 @@ def test_a_tools_picture_is_kept_as_the_model_saw_it(tmp_path, monkeypatch):
     assert tool_pictures.keep(plain) == ""
     bare = FunctionToolResultEvent(ToolReturnPart("shot", png, tool_call_id="4"))
     assert tool_pictures.keep(bare) == str(kept)
+    # A screenshot tool names the same file to the model.
+    assert tool_pictures.saved_note(png) == f" Saved to {kept}"
+    assert tool_pictures.saved_note(BinaryContent(data=b"x", media_type="text/plain")) == ""
