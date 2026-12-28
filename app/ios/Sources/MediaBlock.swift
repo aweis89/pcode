@@ -84,7 +84,8 @@ struct ComparisonBlock: View {
                 .padding(.top, first == 0 ? 0 : 8)
                 GridRow {
                     ForEach(row, id: \.self) { index in
-                        MediaTile(file: files[index], caption: spec.sides[index].label) { opened = $0 }
+                        // A clip's card goes by its file's name, since its label is right above.
+                        MediaTile(file: files[index], caption: spec.hasClips ? "" : spec.sides[index].label) { opened = $0 }
                     }
                 }
             }
