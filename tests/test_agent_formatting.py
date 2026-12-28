@@ -2,7 +2,7 @@
 
 from pydantic_ai.models.function import FunctionModel
 
-from pcode.agent import create_agent
+from pcode.agent import _FORMAT_INSTRUCTIONS, create_agent
 
 
 def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
@@ -12,13 +12,18 @@ def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
 
     async def respond(messages, info):
         instructions = info.instructions
-        assert "a terminal or a desktop app, both with Markdown rendering" in instructions
+        assert "Assume a rich UI that renders Markdown, charts, images and video" in instructions
         assert "Link pages, issues and pull requests with descriptive text" in instructions
         assert "`path/to/file.py:42`" in instructions
         assert "fenced code blocks with a language tag" in instructions
         assert "inline backticks for identifiers and short commands" in instructions
-        assert "Close all code fences." in instructions
-        assert "Write ordinary prose outside code blocks." in instructions
+        # Showing it well is each client's job, not something the model has to weigh.
+        for client in ("terminal", "desktop app", "phone", "Pcode.app"):
+            assert client not in _FORMAT_INSTRUCTIONS
+        # When to make a visual, not only how to write one.
+        assert "before your first edit and after, shown in a `compare` fence" in instructions
+        assert "never invented numbers, in a `chart` fence" in instructions
+        assert "never ASCII art" in instructions
         assert "Prefer edit_file and write_file for file changes over shell tools." in instructions
         assert "GPT-6" not in instructions  # The rationale stays in the code comment.
         assert "Repository-specific guidance marker" in instructions

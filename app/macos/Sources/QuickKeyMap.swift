@@ -22,7 +22,7 @@ enum QuickKeyAction: String, CaseIterable {
     // Panes and windows
     case zoomPane, onlyPane, closePane, swapPanes, equalPanes, widerPane, narrowerPane, nextWindow, previousSpace
     // Session
-    case sideChat
+    case sideChat, nextQuestion, clickByLetter, previousPrompt, nextPrompt, foldWork, mainAgent
     // Terminal
     case newTerminalTab, nextTerminalTab, previousTerminalTab, closeTerminalTab, findInTerminal
     // Board
@@ -35,26 +35,35 @@ extension QuickCommand {
     /// punctuation: people type straight after moving to a session or changing its effort,
     /// and "just" must not lose its j to another step.
     var repeats: Bool {
-        guard case .quick(let action) = self else { return false }
-        return [
-            .widerPane, .narrowerPane, .nextTerminalTab, .previousTerminalTab,
-            .boardNextProject, .boardPreviousProject,
-        ].contains(action)
+        switch self {
+        case .app(let action): [.previousAgent, .nextAgent].contains(action)
+        case .quick(let action):
+            [
+                .widerPane, .narrowerPane, .nextTerminalTab, .previousTerminalTab,
+                .boardNextProject, .boardPreviousProject, .previousPrompt, .nextPrompt,
+            ].contains(action)
+        case .space, .custom: false
+        }
     }
+
+    /// Not while it is about a page whose extension is off.
+    @MainActor var isOffered: Bool { if case .app(let action) = self { action.isOffered } else { true } }
 }
 
 extension QuickCommand {
-    /// Means nothing without a split, a second window, tab or project: left off the panel
-    /// until there is one.
+    /// Means nothing without a split, a sub-agent, a second window, tab or project: left off
+    /// the panel until there is one.
     var needsLayout: Bool {
         switch self {
         case .app(let action):
-            return [.focusLeftSpace, .focusRightSpace, .moveSplitLeft, .moveSplitRight].contains(action)
+            return [
+                .focusLeftSpace, .focusRightSpace, .moveSplitLeft, .moveSplitRight, .previousAgent, .nextAgent,
+            ].contains(action)
         case .quick(let action):
             return [
                 .zoomPane, .onlyPane, .closePane, .swapPanes, .equalPanes, .widerPane, .narrowerPane, .nextWindow,
                 .previousSpace, .nextTerminalTab, .previousTerminalTab, .boardNextProject,
-                .boardPreviousProject,
+                .boardPreviousProject, .mainAgent,
             ].contains(action)
         case .space, .custom: return false
         }
@@ -133,15 +142,15 @@ struct QuickKeyMap: Equatable {
     /// Keys the panel itself uses, so no binding can take them.
     static let reserved: Set<Character> = ["/", "?"]
 
-    /// Letters go to the surfaces first: they are pressed most. Every other workspace key is
-    /// fixed too, so a surface's own keys must keep clear of them (`problem` checks it).
+    /// Workspace keys mean the same everywhere, so a surface's own must keep clear of them
+    /// (`problem` checks it), including the pages' while their extension is off: adding one
+    /// must not move a key someone has learned.
     static let defaults: [QuickBinding] = workspace + sessions + terminal + board
 
     private static let workspace: [QuickBinding] = [
         .init(.workspace, "s", .app(.showSessions), "Sessions"),
         .init(.workspace, "t", .app(.showTerminal), "Terminal"),
         .init(.workspace, "k", .app(.showBoard), "Board"),
-        .init(.workspace, "b", .app(.toggleLiveBrowser), "Browser"),
         .init(.workspace, "j", .quick(.jump), "Jump to session…"),
         .init(.workspace, "n", .quick(.newSession), "New session"),
         .init(.workspace, "p", .app(.openProject), "New session in project…"),
@@ -169,7 +178,9 @@ struct QuickKeyMap: Equatable {
         .init(.workspace, "gg", .quick(.lastSession), "Last session"),
         .init(.workspace, "gj", .quick(.nextSession), "Next session"),
         .init(.workspace, "gk", .quick(.previousSession), "Previous session"),
+        .init(.workspace, "gq", .quick(.nextQuestion), "Next question"),
         .init(.workspace, "gu", .app(.nextUnread), "Next unread"),
+        .init(.workspace, "gU", .app(.previousUnread), "Previous unread"),
         .init(.workspace, "gs", .app(.findSession), "Find session…"),
         .init(.workspace, "gr", .app(.reviewChanges), "Review work"),
         .init(.workspace, "gb", .app(.navigateBack), "Back"),
@@ -181,7 +192,11 @@ struct QuickKeyMap: Equatable {
     ]
 
     private static let sessions: [QuickBinding] = [
-        .init(.surface(.sessions), "f", .app(.findSession), "Find session…"),
+        // `f` was Find session: a key saved for that must not become this one's.
+        .init(.surface(.sessions), "f", .quick(.clickByLetter), "Click by letter…", savedAs: "click"),
+        .init(.surface(.sessions), "[", .quick(.previousPrompt), "Previous prompt"),
+        .init(.surface(.sessions), "]", .quick(.nextPrompt), "Next prompt"),
+        .init(.surface(.sessions), "z", .quick(.foldWork), "Fold or unfold work"),
         .init(.surface(.sessions), "u", .app(.nextUnread), "Next unread"),
         .init(.surface(.sessions), "r", .app(.reviewChanges), "Review changes"),
         .init(.surface(.sessions), "m", .app(.modelPicker), "Model…"),
@@ -191,12 +206,16 @@ struct QuickKeyMap: Equatable {
         .init(.surface(.sessions), "q", .quick(.sideChat), "Side question"),
         .init(.surface(.sessions), "v", .app(.dictate), "Voice dictation", savedAs: "dictate"),
         .init(.surface(.sessions), "o", .app(.openInEditor), "Open in editor"),
+        .init(.surface(.sessions), ",", .app(.previousAgent), "Previous agent"),
+        .init(.surface(.sessions), ".", .app(.nextAgent), "Next agent"),
+        .init(.surface(.sessions), "0", .quick(.mainAgent), "Main agent"),
 
         .init(.surface(.sessions), "ii", .app(.toggleInspector), "Show or hide"),
         .init(.surface(.sessions), "ip", .app(.togglePlan), "Plan", savedAs: "v"),
         .init(.surface(.sessions), "if", .app(.inspectorFiles), "Files"),
         .init(.surface(.sessions), "ia", .app(.inspectorActivity), "Activity"),
         .init(.surface(.sessions), "ib", .app(.toggleLiveBrowser), "Browser"),
+        .init(.surface(.sessions), "ig", .app(.inspectorApps), "Apps"),
         .init(.surface(.sessions), "io", .app(.quickOpenFile), "Open file by name…"),
         .init(.surface(.sessions), "it", .app(.conversationTree), "Conversation tree"),
         .init(.surface(.sessions), "ie", .app(.expandInspector), "Expand"),
@@ -284,7 +303,7 @@ struct QuickKeyMap: Equatable {
         }
         if let used = keys.first(where: Self.reserved.contains) { return "\(used) is used by the panel" }
         if keys.last?.isNumber == true, ["g", "wn"].contains(keys.dropLast()) { return "Digits there choose a Space" }
-        if keys.count == 1, keys.first?.isNumber == true { return "Digits choose an editor" }
+        if keys.count == 1, keys != "0", keys.first?.isNumber == true { return "Digits choose an editor" }
         // Another scope matters only if both can be live at once.
         let overlapping = QuickScope.all.filter {
             $0 == binding.scope || $0 == .workspace || binding.scope == .workspace
@@ -292,6 +311,9 @@ struct QuickKeyMap: Equatable {
         if let taken = Self.defaults.first(where: {
             $0.id != binding.id && overlapping.contains($0.scope) && self.keys(for: $0) == keys
         }) {
+            if case .app(let action) = taken.command, let item = action.pageExtension {
+                return "Kept for \(taken.title), in the \(item.title) extension"
+            }
             return "Already used by \(taken.title) (\(taken.scope.title))"
         }
         if let group = Self.groups.first(where: { overlapping.contains($0.scope) && $0.keys == keys }) {
@@ -358,7 +380,8 @@ enum QuickTrigger: String, CaseIterable, Identifiable {
 
 /// Tells a modifier tapped on its own from one held for a shortcut, a click or a scroll.
 struct ModifierTap {
-    static let longestTap: TimeInterval = 0.25
+    /// Up to where holding the key starts dictation, so letting go always does one or the other.
+    static let longestTap: TimeInterval = 0.4
 
     var trigger: QuickTrigger
     private var pressedAt: TimeInterval?
@@ -366,7 +389,9 @@ struct ModifierTap {
     init(trigger: QuickTrigger) { self.trigger = trigger }
 
     /// A modifier went down or up. How long it was held, when that completes a tap.
-    mutating func flagsChanged(keyCode: UInt16, flags: NSEvent.ModifierFlags, at time: TimeInterval) -> TimeInterval? {
+    mutating func flagsChanged(
+        keyCode: UInt16, flags: NSEvent.ModifierFlags, at time: TimeInterval, longest: TimeInterval = longestTap
+    ) -> TimeInterval? {
         let held = flags.intersection([.command, .option, .control, .shift, .function])
         if trigger != .off, trigger.keyCodes.contains(keyCode), held == trigger.flag, pressedAt == nil {
             pressedAt = time
@@ -375,7 +400,7 @@ struct ModifierTap {
         defer { pressedAt = nil }
         guard held.isEmpty, trigger.keyCodes.contains(keyCode), let pressedAt else { return nil }
         let duration = time - pressedAt
-        return duration <= Self.longestTap ? duration : nil
+        return duration < longest ? duration : nil
     }
 
     /// A key, click or scroll arrived: the modifier is being used for something.
@@ -442,10 +467,10 @@ final class QuickKeysStore: ObservableObject {
         trigger == .off ? ShortcutAction.quickKeys.hint : trigger.symbol
     }
 
-    /// `⌃ W S`, or nil if the action has no sequence.
+    /// `tap ⌃, W S`: "⌃ W S" would read as a chord to hold. Nil if the action has no sequence.
     func label(for command: QuickCommand) -> String? {
         guard let start = triggerLabel, let keys = map.sequence(for: command) else { return nil }
-        return ([start] + keys.map(Self.keyLabel)).joined(separator: " ")
+        return (trigger == .off ? start : "tap \(start)") + ", " + keys.map(Self.keyLabel).joined(separator: " ")
     }
 
     /// A key as its keycap draws it. Shifted letters say so, since plain ones are drawn in capitals.
