@@ -226,6 +226,8 @@ struct SessionColumnTitle: View {
             }
             ForkTreeButton(workspace: workspace, resources: workspace.resources, pane: pane)
                 .layoutPriority(1)
+            SessionAssetsButton(workspace: workspace, pane: pane)
+                .layoutPriority(1)
             if hiddenCount > 0 {
                 Text("+\(hiddenCount)")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()

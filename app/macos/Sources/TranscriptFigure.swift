@@ -81,24 +81,37 @@ extension ChartFigure {
     }
 }
 
-/// How a comparison shows its two pictures.
+/// How a comparison shows its pictures.
 enum ComparisonLayout: String, CaseIterable {
-    /// In one frame, with a line to drag between them.
+    /// In one frame, with a line to drag between them (pairs only).
     case slider
+    /// One picture at a time with navigation and filmstrip.
+    case slideshow
     case sideBySide = "side-by-side"
     /// One above the other, each at full width.
     case stacked
 
     /// As written in the block; nil for a name that isn't one.
     init?(written text: String) {
-        self.init(rawValue: text.lowercased().split { " -_".contains($0) }.joined(separator: "-"))
+        let normalized = text.lowercased().split { " -_".contains($0) }.joined(separator: "-")
+        if normalized == "slide-show" || normalized == "carousel" {
+            self = .slideshow
+            return
+        }
+        self.init(rawValue: normalized)
+    }
+
+    /// The layouts offered for a comparison with `count` pictures.
+    /// The drag slider only applies to pairs; 3+ pictures use slideshow instead.
+    static func available(for count: Int) -> [ComparisonLayout] {
+        count == 2 ? [.slider, .sideBySide, .stacked] : [.slideshow, .sideBySide, .stacked]
     }
 }
 
-/// Two pictures of the same thing: `Before: /path/a.png` and `After: /path/b.png`, with
-/// `view: side-by-side`, `view: stacked`, or `view: slider` above them when the writer knows which
-/// shows it best. Or two clips, which are always side by side: a line moving over moving pictures
-/// is hard to read.
+/// Two or more pictures of the same thing: `Before: /path/a.png`, `After: /path/b.png`, and any
+/// additional options/states, with `view: side-by-side`, `view: stacked`, `view: slider` (pairs),
+/// or `view: slideshow` (3+) above them when the writer knows which shows it best. Or two or more
+/// clips, which play side by side as one.
 struct ComparisonSpec: Equatable {
     struct Side: Equatable {
         let label: String
@@ -108,8 +121,15 @@ struct ComparisonSpec: Equatable {
         }
     }
 
-    let before: Side
-    let after: Side
+    let sides: [Side]
+    var before: Side { sides[0] }
+    var after: Side { sides[1] }
+    var isPair: Bool { sides.count == 2 }
+
+    /// Readable title naming the comparison's sides.
+    var title: String {
+        isPair ? "\(before.label) and \(after.label)" : sides.map(\.label).joined(separator: " · ")
+    }
 
     /// The layout the writer asked for.
     let layout: ComparisonLayout?
@@ -120,18 +140,19 @@ struct ComparisonSpec: Equatable {
             let line = line.lowercased()
             return Self.side(line) == nil && (line.hasPrefix("view:") || "view:".hasPrefix(line))
         }
-        let sides = lines.filter { !isView($0) }, views = lines.filter(isView)
-        guard sides.count == 2, views.count <= 1,
-              let before = Self.side(sides[0]), let after = Self.side(sides[1]),
-              Self.isClip(before) == Self.isClip(after) else { return nil }
-        self.before = before
-        self.after = after
+        let sideLines = lines.filter { !isView($0) }, views = lines.filter(isView)
+        guard sideLines.count >= 2, views.count <= 1 else { return nil }
+        let parsed = sideLines.compactMap(Self.side)
+        guard parsed.count == sideLines.count else { return nil }
+        let firstIsClip = Self.isClip(parsed[0])
+        guard parsed.allSatisfy({ Self.isClip($0) == firstIsClip }) else { return nil }
+        self.sides = parsed
         // A view this version doesn't know must not cost the reader the pictures.
         layout = views.first.flatMap { ComparisonLayout(written: String($0.dropFirst("view:".count))) }
     }
 
-    /// Whether the two are clips, not pictures.
-    var hasClips: Bool { Self.isClip(before) }
+    /// Whether the sides are clips, not pictures.
+    var hasClips: Bool { Self.isClip(sides[0]) }
 
     private static func isClip(_ side: Side) -> Bool { MarkdownImage.Kind(side.file) == .video }
 
@@ -144,5 +165,5 @@ struct ComparisonSpec: Equatable {
         return Side(label: label, path: path)
     }
 
-    var files: [URL] { [before.file, after.file] }
+    var files: [URL] { sides.map(\.file) }
 }

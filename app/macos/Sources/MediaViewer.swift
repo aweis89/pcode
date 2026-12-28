@@ -7,16 +7,25 @@ import QuickLookUI
 /// others an arrow key away. A click outside it, or Escape, goes back to the text.
 final class MediaViewer: NSView {
     private let files: [URL]
+    private let titles: [String?]
+    private let rowIDs: [String?]
     private var index: Int
     /// Borrowed from a clip already playing in the answer, so it carries on where it was.
     private var borrowed: MediaPlayer?
     private let ask: ((ComposerQuote) -> Void)?
+    private let onReveal: ((String) -> Void)?
     /// Set by whoever put it on screen.
     var onDismiss: () -> Void = {}
 
     private let title = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private let header = NSStackView()
+    private lazy var playSlideshowButton = MediaIconButton("play.fill", "Play slideshow") { [weak self] in
+        self?.toggleAutoPlay()
+    }
+    private lazy var revealButton = MediaIconButton("text.alignleft", "Show in conversation") { [weak self] in
+        self?.revealCurrent()
+    }
     private lazy var askButton = MediaIconButton("text.bubble", "Add to Message") { [weak self] in self?.askAbout() }
     private(set) lazy var areaButton = MediaIconButton("rectangle.dashed", "Add part of this to message (drag a box)") { [weak self] in
         self?.toggleArea()
@@ -24,8 +33,11 @@ final class MediaViewer: NSView {
     private lazy var trimButton = MediaIconButton("scissors", "Trim and save a copy") { [weak self] in self?.trim() }
     private lazy var moreButton = MediaIconButton("ellipsis", "More") { [weak self] in self?.showMenu() }
     private lazy var closeButton = MediaIconButton("xmark", "Close") { [weak self] in self?.onDismiss() }
-    private lazy var previous = MediaIconButton("chevron.left", "Previous") { [weak self] in self?.step(-1) }
-    private lazy var next = MediaIconButton("chevron.right", "Next") { [weak self] in self?.step(1) }
+    private lazy var previous = MediaIconButton("chevron.left", "Previous") { [weak self] in self?.navigate(-1) }
+    private lazy var next = MediaIconButton("chevron.right", "Next") { [weak self] in self?.navigate(1) }
+    private(set) var filmstrip: SlideshowFilmstripView?
+    private var slideshowTimer: Timer?
+    private(set) var isAutoPlaying = false
     private var stage: NSView?
     /// A clip's controls, under it.
     private(set) var bar: MediaPlayerBar?
@@ -52,13 +64,19 @@ final class MediaViewer: NSView {
 
     init(
         files: [URL], index: Int, player: MediaPlayer?, ask: ((ComposerQuote) -> Void)?,
+        titles: [String?] = [],
+        rowIDs: [String?] = [],
+        onReveal: ((String) -> Void)? = nil,
         comparison: ComparisonStage? = nil,
         clips: (spec: ComparisonSpec, sizes: [CGSize?], player: MediaPlayer)? = nil
     ) {
         self.files = files
+        self.titles = titles
+        self.rowIDs = rowIDs
         self.index = index
         borrowed = player
         self.ask = ask
+        self.onReveal = onReveal
         super.init(frame: .zero)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.textColor = .white
@@ -72,7 +90,9 @@ final class MediaViewer: NSView {
         let gap = NSView()
         gap.setContentHuggingPriority(.init(1), for: .horizontal)
         layoutControl.isHidden = true
-        for view in [title, detail, gap, layoutControl, askButton, areaButton, trimButton, moreButton, closeButton] {
+        playSlideshowButton.isHidden = true
+        revealButton.isHidden = true
+        for view in [title, detail, gap, layoutControl, playSlideshowButton, revealButton, askButton, areaButton, trimButton, moreButton, closeButton] {
             header.addArrangedSubview(view)
         }
         askButton.isHidden = ask == nil
@@ -80,7 +100,7 @@ final class MediaViewer: NSView {
         previous.isHidden = files.count < 2
         next.isHidden = files.count < 2
         // Tab goes round the buttons here, and VoiceOver stays off the covered conversation.
-        let ring = [self, layoutControl, askButton, areaButton, trimButton, moreButton, closeButton, previous, next]
+        let ring = [self, layoutControl, playSlideshowButton, revealButton, askButton, areaButton, trimButton, moreButton, closeButton, previous, next]
         for (view, following) in zip(ring, ring.dropFirst() + [self]) { view.nextKeyView = following }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -90,6 +110,20 @@ final class MediaViewer: NSView {
         } else if let clips {
             load(clips.spec, sizes: clips.sizes, player: clips.player)
         } else {
+            if files.count > 1 {
+                let strip = SlideshowFilmstripView(style: .overlay)
+                let items = files.enumerated().map { i, url in
+                    SlideshowItem(file: url, label: titles.indices.contains(i) ? titles[i] : nil)
+                }
+                strip.setItems(items, selected: index)
+                strip.onSelect = { [weak self] target in
+                    self?.stopAutoPlay()
+                    self?.jump(to: target)
+                }
+                addSubview(strip)
+                filmstrip = strip
+                playSlideshowButton.isHidden = false
+            }
             load()
         }
     }
@@ -122,7 +156,7 @@ final class MediaViewer: NSView {
     }
 
     private func name(_ spec: ComparisonSpec) {
-        title.stringValue = "\(spec.before.label) and \(spec.after.label)"
+        title.stringValue = spec.title
         setAccessibilityLabel(title.stringValue)
         for view in [trimButton, areaButton, moreButton, previous, next] { view.isHidden = true }
     }
@@ -130,17 +164,61 @@ final class MediaViewer: NSView {
     private func load(_ comparison: ComparisonStage) {
         self.comparison = comparison
         name(comparison.spec)
-        let shapes = comparison.sizes.map { $0.map { "\(Int($0.width)) × \(Int($0.height))" } ?? "missing" }
-        detail.stringValue = (shapes[0] == shapes[1] ? shapes[0] : "sizes differ: \(shapes[0]) and \(shapes[1])")
-            + " · ← and → flip between them"
+        let layouts = ComparisonLayout.available(for: comparison.spec.sides.count)
         layoutControl.isHidden = !ComparisonView.canChoose(comparison.sizes)
         layoutControl.appearance = NSAppearance(named: .darkAqua)
-        comparison.onArrange = { [weak self, weak comparison] in
-            guard let self, let comparison else { return }
-            layoutControl.show(comparison.arrangement) { [weak comparison] in comparison?.pick($0) }
+        if !comparison.spec.isPair {
+            let strip = SlideshowFilmstripView(style: .overlay)
+            strip.setItems(
+                comparison.spec.sides.map { SlideshowItem(file: $0.file, label: $0.label) },
+                selected: comparison.activeIndex)
+            strip.onSelect = { [weak self, weak comparison] target in
+                self?.stopAutoPlay()
+                comparison?.selectSlide(target)
+            }
+            addSubview(strip)
+            filmstrip = strip
+            comparison.onPicturesLoaded = { [weak strip] pictures in
+                strip?.setPictures(pictures)
+            }
         }
-        comparison.onArrange()
+        let refreshChrome: () -> Void = { [weak self, weak comparison] in
+            guard let self, let comparison else { return }
+            self.updateComparisonChrome(comparison, layouts: layouts)
+        }
+        comparison.onArrange = { [weak self] in
+            self?.stopAutoPlay()
+            refreshChrome()
+        }
+        comparison.onSlideChange = refreshChrome
+        refreshChrome()
         show(comparison)
+    }
+
+    private func updateComparisonChrome(_ comparison: ComparisonStage, layouts: [ComparisonLayout]) {
+        layoutControl.show(comparison.arrangement, layouts: layouts) { [weak comparison] in comparison?.pick($0) }
+        let shapes = comparison.sizes.map { $0.map { "\(Int($0.width)) × \(Int($0.height))" } ?? "missing" }
+        if comparison.spec.isPair {
+            detail.stringValue = (shapes[0] == shapes[1] ? shapes[0] : "sizes differ: \(shapes[0]) and \(shapes[1])")
+                + " · ← and → flip between them"
+        } else {
+            let unique = Set(shapes)
+            let shapeText = unique.count == 1 ? shapes[0] : "sizes vary"
+            let isSlideshow = comparison.arrangement == .slideshow
+            let place = isSlideshow ? "\(comparison.activeIndex + 1) of \(comparison.spec.sides.count)" : "\(comparison.spec.sides.count) images"
+            detail.stringValue = "\(shapeText) · \(place) · ← and → step"
+            previous.isHidden = !isSlideshow
+            next.isHidden = !isSlideshow
+            playSlideshowButton.isHidden = !isSlideshow
+            filmstrip?.isHidden = !isSlideshow
+            filmstrip?.select(comparison.activeIndex, animated: true)
+            if isSlideshow {
+                title.stringValue = comparison.spec.sides[comparison.activeIndex].label
+            } else {
+                title.stringValue = comparison.spec.title
+            }
+            needsLayout = true
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -150,6 +228,7 @@ final class MediaViewer: NSView {
 
     /// Stop whatever is playing or loaded.
     func close() {
+        stopAutoPlay()
         reading?.cancel()
         endArea()
         picture = nil
@@ -169,16 +248,30 @@ final class MediaViewer: NSView {
 
     // MARK: Showing a file
 
-    private func load() {
+    private func load(animated: Bool = false) {
+        let wasPlaying = isAutoPlaying
         close()
-        title.stringValue = file.lastPathComponent
-        setAccessibilityLabel(file.lastPathComponent)
+        if wasPlaying { resumeAutoPlayTimer() }
+        let customTitle = titles.indices.contains(index) ? titles[index] : nil
+        let displayTitle = (customTitle?.isEmpty == false) ? customTitle! : file.lastPathComponent
+        title.stringValue = displayTitle
+        setAccessibilityLabel(displayTitle)
+        let currentRowID = rowIDs.indices.contains(index) ? rowIDs[index] : nil
+        revealButton.isHidden = onReveal == nil || currentRowID == nil
+        filmstrip?.select(index, animated: animated)
         toolTip = nil
         trimButton.isHidden = true
         areaButton.isHidden = true
         MediaPlayer.pauseOthers(than: borrowed)
         naturalSize = nil
         showDetail(nil)
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.18
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer?.add(fade, forKey: "slideFade")
+        }
         let kind = MarkdownImage.Kind(file)
         switch kind {
         case .image, .vector:
@@ -315,20 +408,95 @@ final class MediaViewer: NSView {
         detail.stringValue = [text, place].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    private func navigate(_ by: Int) {
+        stopAutoPlay()
+        if let comparison, !comparison.spec.isPair {
+            comparison.step(by)
+        } else {
+            step(by)
+        }
+    }
+
     private func step(_ by: Int) {
         guard files.count > 1 else { return }
         index = (index + by + files.count) % files.count
-        load()
+        load(animated: true)
+    }
+
+    func jump(to target: Int) {
+        guard files.indices.contains(target), target != index else { return }
+        index = target
+        load(animated: true)
+    }
+
+    private func revealCurrent() {
+        guard let onReveal, rowIDs.indices.contains(index), let rowID = rowIDs[index] else { return }
+        onDismiss()
+        onReveal(rowID)
+    }
+
+    func toggleAutoPlay() {
+        if isAutoPlaying { stopAutoPlay() } else { startAutoPlay() }
+    }
+
+    private func startAutoPlay() {
+        let canPlay = (comparison != nil && !comparison!.spec.isPair && comparison!.arrangement == .slideshow)
+            || (comparison == nil && clips == nil && files.count > 1)
+        guard canPlay else { return }
+        isAutoPlaying = true
+        updateAutoPlayButton()
+        resumeAutoPlayTimer()
+    }
+
+    private func resumeAutoPlayTimer() {
+        slideshowTimer?.invalidate()
+        slideshowTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isAutoPlaying else { return }
+                if let comparison = self.comparison, !comparison.spec.isPair, comparison.arrangement == .slideshow {
+                    comparison.step(1)
+                } else if self.comparison == nil && self.clips == nil && self.files.count > 1 {
+                    if let player = self.player, player.rate != 0 { return }
+                    self.step(1)
+                } else {
+                    self.stopAutoPlay()
+                }
+            }
+        }
+    }
+
+    private func stopAutoPlay() {
+        slideshowTimer?.invalidate()
+        slideshowTimer = nil
+        if isAutoPlaying {
+            isAutoPlaying = false
+            updateAutoPlayButton()
+        }
+    }
+
+    private func updateAutoPlayButton() {
+        let symbol = isAutoPlaying ? "pause.fill" : "play.fill"
+        let tip = isAutoPlaying ? "Pause slideshow" : "Play slideshow"
+        playSlideshowButton.show(symbol, tip)
     }
 
     // MARK: Layout and input
 
+    private static let filmstripGap: CGFloat = 12
+    private static let filmstripBottomInset: CGFloat = 14
+
     override func layout() {
         super.layout()
         header.frame = CGRect(x: 16, y: 8, width: max(0, bounds.width - 32), height: 28)
-        let side: CGFloat = files.count > 1 ? 48 : 20
+        let showsNav = !previous.isHidden || !next.isHidden
+        let side: CGFloat = showsNav ? 48 : 20
+        let showsStrip = filmstrip.map { !$0.isHidden } == true
+        let stripH = SlideshowFilmstripView.Style.overlay.height
+        let bottomReserve: CGFloat = showsStrip ? (stripH + Self.filmstripGap + Self.filmstripBottomInset) : 20
         let area = CGRect(
-            x: side, y: 44, width: max(1, bounds.width - side * 2), height: max(1, bounds.height - 64))
+            x: side, y: 44,
+            width: max(1, bounds.width - side * 2),
+            height: max(1, bounds.height - 44 - bottomReserve))
         previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
         next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
         let stageFrame = stageFrame(in: area)
@@ -339,6 +507,15 @@ final class MediaViewer: NSView {
             controls.frame = CGRect(
                 x: (stageFrame.midX - width / 2).rounded(), y: stageFrame.maxY + Self.controlsGap,
                 width: width, height: controlsHeight)
+        }
+        if let filmstrip, !filmstrip.isHidden {
+            let maxW = max(1, bounds.width - 64)
+            let stripW = filmstrip.idealWidth(maxWidth: maxW)
+            filmstrip.frame = CGRect(
+                x: floor((bounds.width - stripW) / 2),
+                y: bounds.height - Self.filmstripBottomInset - stripH,
+                width: stripW,
+                height: stripH)
         }
         if let selector = self.area, let stage {
             selector.frame = bounds
@@ -376,6 +553,7 @@ final class MediaViewer: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if let stage, !(stage is ZoomView), !(stage is ComparisonStage), stage.frame.contains(point) { return }
         if trimmer?.frame.contains(point) == true { return }
+        if let filmstrip, !filmstrip.isHidden, filmstrip.frame.contains(point) { return }
         onDismiss()
     }
     override func cancelOperation(_ sender: Any?) { onDismiss() }
@@ -402,16 +580,51 @@ final class MediaViewer: NSView {
         // With the keyboard on the control, they choose a view.
         case 123, 124 where comparison != nil:
             if window?.firstResponder === layoutControl { return false }
-            comparison?.flip(toFirst: event.keyCode == 123)
+            stopAutoPlay()
+            if comparison?.spec.isPair == true {
+                comparison?.flip(toFirst: event.keyCode == 123)
+            } else {
+                comparison?.step(event.keyCode == 123 ? -1 : 1)
+            }
         // In a clip the arrows step through its frames.
-        case 123 where !(stage is AVPlayerView): step(-1)
-        case 124 where !(stage is AVPlayerView): step(1)
-        default: return false
+        case 123 where !(stage is AVPlayerView):
+            stopAutoPlay()
+            step(-1)
+        case 124 where !(stage is AVPlayerView):
+            stopAutoPlay()
+            step(1)
+        case 115 where !(stage is AVPlayerView): // Home
+            stopAutoPlay()
+            if let comparison, !comparison.spec.isPair { comparison.selectSlide(0) } else { jump(to: 0) }
+        case 119 where !(stage is AVPlayerView): // End
+            stopAutoPlay()
+            if let comparison, !comparison.spec.isPair {
+                comparison.selectSlide(comparison.spec.sides.count - 1)
+            } else if !files.isEmpty {
+                jump(to: files.count - 1)
+            }
+        default:
+            if !(stage is AVPlayerView), let ch = event.charactersIgnoringModifiers, ch.count == 1,
+               let digit = Int(ch), digit >= 1, digit <= 9 {
+                let target = digit - 1
+                if let comparison, !comparison.spec.isPair, comparison.spec.sides.indices.contains(target) {
+                    stopAutoPlay()
+                    comparison.selectSlide(target)
+                    return true
+                }
+                if comparison == nil, clips == nil, files.count > 1, files.indices.contains(target) {
+                    stopAutoPlay()
+                    jump(to: target)
+                    return true
+                }
+            }
+            return false
         }
         return true
     }
 
     override func keyDown(with event: NSEvent) {
+        if handles(event) { return }
         switch event.charactersIgnoringModifiers {
         case " ": onDismiss()
         case "\t": window?.selectNextKeyView(nil)
@@ -744,15 +957,21 @@ final class ZoomView: NSScrollView {
         fit()
     }
 
-    /// The other picture of a pair, which zooms and pans with this one.
-    private weak var partner: ZoomView?
+    /// The other pictures of a group, which zoom and pan with this one.
+    private final class WeakZoom { weak var value: ZoomView?; init(_ value: ZoomView) { self.value = value } }
+    private var partners: [WeakZoom] = []
     private var isFollowing = false
     /// The document moved or changed size on screen.
     var onMove: () -> Void = {}
 
     func pair(with other: ZoomView) {
-        partner = other
-        other.partner = self
+        Self.pairAll([self, other])
+    }
+
+    static func pairAll(_ zooms: [ZoomView]) {
+        for zoom in zooms {
+            zoom.partners = zooms.filter { $0 !== zoom }.map(WeakZoom.init)
+        }
     }
 
     override func reflectScrolledClipView(_ clip: NSClipView) {
@@ -762,12 +981,15 @@ final class ZoomView: NSScrollView {
 
     private func moved() {
         let clip = contentView
-        if let partner, !isFollowing {
-            partner.isFollowing = true
-            if partner.magnification != magnification { partner.magnification = magnification }
-            partner.contentView.scroll(to: clip.bounds.origin)
-            partner.reflectScrolledClipView(partner.contentView)
-            partner.isFollowing = false
+        if !isFollowing {
+            for ref in partners {
+                guard let partner = ref.value, !partner.isFollowing else { continue }
+                partner.isFollowing = true
+                if partner.magnification != magnification { partner.magnification = magnification }
+                partner.contentView.scroll(to: clip.bounds.origin)
+                partner.reflectScrolledClipView(partner.contentView)
+                partner.isFollowing = false
+            }
         }
         onMove()
     }
@@ -784,7 +1006,10 @@ final class ZoomView: NSScrollView {
 
     /// Whether it still shows whole, so a resized window should refit it.
     private var isFitted = true {
-        didSet { if isFitted != oldValue { partner?.isFitted = isFitted } }
+        didSet {
+            guard isFitted != oldValue else { return }
+            for ref in partners { ref.value?.isFitted = isFitted }
+        }
     }
 
     func fit() {
@@ -869,40 +1094,65 @@ final class ZoomView: NSScrollView {
     }
 }
 
-/// A comparison large: in one frame, or next to each other and zoomed and panned together.
+/// A comparison large: in one frame (slider for pairs, slideshow for 3+), or side by side /
+/// stacked and zoomed and panned together.
 final class ComparisonStage: NSView {
     let spec: ComparisonSpec
     let sizes: [CGSize?]
     private(set) var arrangement: ComparisonLayout
+    private(set) var activeIndex: Int
     private(set) var zooms: [ZoomView] = []
     private(set) var labels: [NSTextField]
     var onArrange: () -> Void = {}
+    var onSlideChange: () -> Void = {}
+    var onPicturesLoaded: (([CGImage?]) -> Void)?
     private let choose: (ComparisonLayout) -> Void
-    /// The slider, then one for each picture on its own.
-    private let canvases: [ComparisonCanvas]
+    private let sliderCanvas: ComparisonCanvas?
+    private let slideshowCanvas: ComparisonCanvas?
+    private let paneCanvases: [ComparisonCanvas]
+    private var allCanvases: [ComparisonCanvas] {
+        [sliderCanvas, slideshowCanvas].compactMap { $0 } + paneCanvases
+    }
 
     private static let gap: CGFloat = 12
 
     init(
-        _ spec: ComparisonSpec, sizes: [CGSize?], layout: ComparisonLayout,
+        _ spec: ComparisonSpec, sizes: [CGSize?], layout: ComparisonLayout, initialIndex: Int = 0,
         choose: @escaping (ComparisonLayout) -> Void
     ) {
         self.spec = spec
         self.sizes = sizes
         self.choose = choose
-        arrangement = layout
-        canvases = [0.5, 1, 0].map { split in
-            let canvas = ComparisonCanvas(spec)
+        let available = ComparisonLayout.available(for: spec.sides.count)
+        let resolved = available.contains(layout) ? layout : (spec.isPair ? .slider : .slideshow)
+        arrangement = resolved
+        let clamped = min(max(0, initialIndex), max(0, spec.sides.count - 1))
+        activeIndex = clamped
+        if spec.isPair {
+            let slider = ComparisonCanvas(spec)
+            slider.sizes = sizes
+            slider.split = 0.5
+            sliderCanvas = slider
+            slideshowCanvas = nil
+        } else {
+            sliderCanvas = nil
+            let slide = ComparisonCanvas(spec, sideIndex: clamped)
+            slide.sizes = sizes
+            slideshowCanvas = slide
+        }
+        paneCanvases = spec.sides.indices.map { index in
+            let canvas = ComparisonCanvas(spec, sideIndex: index)
             canvas.sizes = sizes
-            canvas.split = split
             return canvas
         }
-        labels = [spec.before.label, spec.after.label].map(ComparisonView.pill)
+        labels = spec.sides.map { ComparisonView.pill($0.label) }
         super.init(frame: .zero)
         labels.forEach(addSubview)
-        canvases[0].onSplit = { [weak self] in self?.placeLabels() }
-        ComparisonCanvas.load(canvases, maxPixels: 8192)
-        arrange(layout)
+        sliderCanvas?.onSplit = { [weak self] in self?.placeLabels() }
+        ComparisonCanvas.load(allCanvases, maxPixels: 8192) { [weak self] pictures in
+            self?.onPicturesLoaded?(pictures)
+        }
+        arrange(resolved)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -911,16 +1161,40 @@ final class ComparisonStage: NSView {
 
     /// The reader's choice, which the answer keeps too.
     func pick(_ layout: ComparisonLayout) {
-        canvases[0].split = 0.5
-        if layout != arrangement { arrange(layout) }
-        choose(layout)
+        let available = ComparisonLayout.available(for: spec.sides.count)
+        let resolved = available.contains(layout) ? layout : (spec.isPair ? .slider : .slideshow)
+        sliderCanvas?.split = 0.5
+        if resolved != arrangement { arrange(resolved) }
+        choose(resolved)
     }
 
-    /// Show one picture whole, in the place of the other. Only a way of looking: the answer
-    /// keeps its layout.
+    /// Show one picture whole, in the place of the other (pairs only). Only a way of looking:
+    /// the answer keeps its layout.
     func flip(toFirst: Bool) {
+        guard spec.isPair else { return }
         if arrangement != .slider { arrange(.slider) }
-        canvases[0].split = toFirst ? 1 : 0
+        sliderCanvas?.split = toFirst ? 1 : 0
+    }
+
+    /// Step through slides in a 3+ comparison, keeping zoom/pan steady.
+    func step(_ delta: Int) {
+        guard !spec.isPair, !spec.sides.isEmpty else { return }
+        let target = (activeIndex + delta + spec.sides.count) % spec.sides.count
+        selectSlide(target)
+    }
+
+    /// Jump to a specific slide in a 3+ comparison.
+    func selectSlide(_ index: Int) {
+        guard !spec.isPair, spec.sides.indices.contains(index) else { return }
+        activeIndex = index
+        if arrangement != .slideshow {
+            slideshowCanvas?.setSideIndex(index, animated: false)
+            arrange(.slideshow)
+        } else {
+            slideshowCanvas?.setSideIndex(index, animated: true)
+            placeLabels()
+            onSlideChange()
+        }
     }
 
     private func arrange(_ layout: ComparisonLayout) {
@@ -928,7 +1202,16 @@ final class ComparisonStage: NSView {
         // Someone zoomed in on a detail is still looking at it.
         let place = zooms.first?.zoomedPlace
         zooms.forEach { $0.removeFromSuperview() }
-        let shown = layout == .slider ? [canvases[0]] : Array(canvases.dropFirst())
+        let shown: [ComparisonCanvas]
+        switch layout {
+        case .slider:
+            shown = [sliderCanvas ?? paneCanvases[0]]
+        case .slideshow:
+            slideshowCanvas?.setSideIndex(activeIndex, animated: false)
+            shown = [slideshowCanvas ?? paneCanvases[activeIndex]]
+        case .sideBySide, .stacked:
+            shown = paneCanvases
+        }
         zooms = shown.map { canvas in
             let zoom = ZoomView()
             zoom.show(canvas, size: ComparisonView.whole(sizes), divides: layout == .slider)
@@ -936,7 +1219,7 @@ final class ComparisonStage: NSView {
             addSubview(zoom, positioned: .below, relativeTo: labels[0])
             return zoom
         }
-        if zooms.count == 2 { zooms[0].pair(with: zooms[1]) }
+        if zooms.count >= 2 { ZoomView.pairAll(zooms) }
         needsLayout = true
         if let place {
             layoutSubtreeIfNeeded()
@@ -947,13 +1230,14 @@ final class ComparisonStage: NSView {
 
     override func layout() {
         super.layout()
-        if arrangement == .stacked, zooms.count == 2 {
-            let height = max(1, (bounds.height - Self.gap) / 2)
+        if arrangement == .stacked, zooms.count >= 2 {
+            let count = CGFloat(zooms.count)
+            let height = max(1, (bounds.height - Self.gap * (count - 1)) / count)
             for (index, zoom) in zooms.enumerated() {
                 zoom.frame = CGRect(x: 0, y: CGFloat(index) * (height + Self.gap), width: bounds.width, height: height)
             }
         } else {
-            let count = CGFloat(zooms.count)
+            let count = CGFloat(max(1, zooms.count))
             let width = max(1, (bounds.width - Self.gap * (count - 1)) / count)
             for (index, zoom) in zooms.enumerated() {
                 zoom.frame = CGRect(x: CGFloat(index) * (width + Self.gap), y: 0, width: width, height: bounds.height)
@@ -964,12 +1248,25 @@ final class ComparisonStage: NSView {
 
     private func placeLabels() {
         let panes = zooms.map { convert($0.pictureBounds, from: $0.pictureView).intersection($0.frame) }
-        // Until both have been laid out.
+        // Until panes have been laid out.
         guard !panes.contains(where: \.isNull) else { return }
-        if panes.count == 2 {
+        switch arrangement {
+        case .slider:
+            if let pane = panes.first, let sliderCanvas {
+                ComparisonView.place(labels, in: pane, split: sliderCanvas.split)
+            }
+        case .slideshow:
+            if let pane = panes.first {
+                for (index, label) in labels.enumerated() {
+                    if index == activeIndex {
+                        ComparisonView.place([label], in: [pane])
+                    } else {
+                        label.isHidden = true
+                    }
+                }
+            }
+        case .sideBySide, .stacked:
             ComparisonView.place(labels, in: panes)
-        } else if let pane = panes.first {
-            ComparisonView.place(labels, in: pane, split: canvases[0].split)
         }
     }
 

@@ -296,14 +296,33 @@ final class WorkspacePreview: NSView {
         present(chart, from: source, focus: chart, background: theme.background)
     }
 
-    /// Two pictures large, zoomed and panned as one.
+    /// Two or more pictures large, zoomed and panned as one.
     static func showComparison(
-        _ spec: ComparisonSpec, sizes: [CGSize?], layout: ComparisonLayout,
+        _ spec: ComparisonSpec, sizes: [CGSize?], layout: ComparisonLayout, initialIndex: Int = 0,
         choose: @escaping (ComparisonLayout) -> Void, ask: ((ComposerQuote) -> Void)?, from source: NSView
     ) -> Bool {
         guard let root = source.window?.contentView?.superview else { return false }
-        let stage = ComparisonStage(spec, sizes: sizes, layout: layout, choose: choose)
+        let stage = ComparisonStage(spec, sizes: sizes, layout: layout, initialIndex: initialIndex, choose: choose)
         show(MediaViewer(comparison: stage, ask: ask), in: root)
+        return true
+    }
+
+    /// A session's collected assets in the large slideshow viewer, with filmstrip and reveal.
+    static func showAssets(
+        _ assets: [SessionAsset], at index: Int = 0, ask: ((ComposerQuote) -> Void)? = nil,
+        reveal: ((String) -> Void)? = nil, from source: NSView
+    ) -> Bool {
+        guard let root = source.window?.contentView?.superview, !assets.isEmpty else { return false }
+        let clamped = min(max(0, index), assets.count - 1)
+        let viewer = MediaViewer(
+            files: assets.map(\.file),
+            index: clamped,
+            player: nil,
+            ask: ask,
+            titles: assets.map(\.title),
+            rowIDs: assets.map(\.rowID),
+            onReveal: reveal)
+        show(viewer, in: root)
         return true
     }
 

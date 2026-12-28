@@ -28,10 +28,19 @@ final class SessionPane: ObservableObject, Identifiable {
                     self.showsThinking = shown
                 }
             }
+            let publishAssets: ([SessionAsset]) -> Void = { [weak self, weak scrollView] assets in
+                DispatchQueue.main.async {
+                    guard let self, let scrollView, self.transcriptScrollView === scrollView,
+                          self.sessionAssets != assets else { return }
+                    self.sessionAssets = assets
+                }
+            }
             MainActor.assumeIsolated {
                 let document = scrollView.transcriptDocumentView
                 publish(document.showThinking)
                 document.onShowThinkingChange = publish
+                document.onSessionAssetsChange = publishAssets
+                publishAssets(document.sessionAssets)
             }
         }
     }
@@ -42,6 +51,25 @@ final class SessionPane: ObservableObject, Identifiable {
     }
     /// The native transcript's thinking visibility, published for the composer's toggle.
     @Published private(set) var showsThinking = ThinkingVisibility.loadDefaultFromPreferences()
+    /// All readable media assets and attachments in this session's transcript.
+    @Published private(set) var sessionAssets: [SessionAsset] = []
+
+    /// Open all of this session's assets in the full-window slideshow viewer.
+    @MainActor
+    func openSessionAssets(at index: Int = 0) {
+        guard let scrollView = transcriptScrollView else { return }
+        let document = scrollView.transcriptDocumentView
+        let resolved = sessionAssets.compactMap { $0.resolved(theme: document.theme) }
+        guard !resolved.isEmpty else { return }
+        _ = WorkspacePreview.showAssets(
+            resolved,
+            at: index,
+            ask: document.onAskAbout,
+            reveal: { [weak document] rowID in
+                document?.revealRow(id: rowID)
+            },
+            from: scrollView)
+    }
     /// The transcript this pane has on screen.
     var shownTranscript: TranscriptScrollView? { transcriptScrollView }
     /// Where the pane was opened. The session can run elsewhere (a worktree): the host

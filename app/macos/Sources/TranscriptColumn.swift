@@ -159,7 +159,7 @@ extension TranscriptDocumentView {
             expandedRowWidths.remove(key)
         }
 
-        // For a two-image slider whose slider size is height-capped at prose width,
+        // For a single-frame comparison (slider or slideshow) whose width is height-capped at prose width,
         // expanding promotes it to side-by-side (and collapsing restores it unless the
         // reader explicitly picked a layout meanwhile).
         if let figure = item.figure, case .comparison(let spec) = figure, !spec.hasClips {
@@ -168,12 +168,12 @@ extension TranscriptDocumentView {
                 let column = columnMetrics(forAvailableWidth: availableWidth)
                 let sizes = imagePreviews.sizes(in: figure, row: item.id)
                 let currentLayout = imagePreviews.layout(of: figure, row: item.id, width: column.proseWidth, isDrawn: false)
-                let sliderW = ComparisonView.fitted(sizes, width: column.figureWidth, layout: .slider).width
+                let singleW = ComparisonView.fitted(sizes, width: column.figureWidth, layout: currentLayout).width
                 let besideW = ComparisonView.fitted(sizes, width: column.figureWidth, layout: .sideBySide).width
-                if currentLayout == .slider,
+                if (currentLayout == .slider || currentLayout == .slideshow),
                    imagePreviews.chosenLayouts[item.id] == nil,
                    ComparisonView.canChoose(sizes),
-                   sliderW <= column.proseWidth + Self.minWidthExpandGain,
+                   singleW <= column.proseWidth + Self.minWidthExpandGain,
                    besideW > column.proseWidth + Self.minWidthExpandGain
                 {
                     autoSideBySideOnExpand.insert(item.id)
@@ -346,9 +346,9 @@ extension TranscriptDocumentView {
             let sizes = imagePreviews.sizes(in: figure, row: itemID)
             let layout = imagePreviews.layout(of: figure, row: itemID, width: column.proseWidth, isDrawn: false)
             var fitted = ComparisonView.fitted(sizes, width: column.figureWidth, layout: layout).width
-            // When a two-image slider barely grows at wide width (height-capped), expanding
-            // promotes it to side-by-side if the reader has not pinned slider.
-            if layout == .slider,
+            // When a single-frame comparison (slider or slideshow) barely grows at wide width
+            // (height-capped), expanding promotes it to side-by-side if the reader has not pinned it.
+            if (layout == .slider || layout == .slideshow),
                imagePreviews.chosenLayouts[itemID] == nil,
                ComparisonView.canChoose(sizes),
                fitted <= column.proseWidth + Self.minWidthExpandGain

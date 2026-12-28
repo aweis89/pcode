@@ -105,13 +105,22 @@ final class DrawingView: NSView, TranscriptControl {
     }
 
     /// The drawing as a file, on its own paper: the large view draws it again at its size.
+    static func exportFile(for drawing: ThemedDrawing, colors: [String: String]) -> URL? {
+        let filled = drawing.filled(colors, isBacked: true)
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Pcode Drawings")
+        let file = folder.appending(path: "Drawing \(UInt(bitPattern: filled.hashValue)).svg")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let written: Void? = try? Data(filled.utf8).write(to: file)
+        return written == nil ? nil : file
+    }
+
+    static func exportFile(for drawing: ThemedDrawing, theme: TranscriptTheme) -> URL? {
+        exportFile(for: drawing, colors: ThemedDrawing.colors(theme))
+    }
+
     private func file() -> URL? {
         guard let drawing else { return nil }
-        let folder = FileManager.default.temporaryDirectory.appending(path: "Pcode Drawings")
-        let file = folder.appending(path: "Drawing \(UInt(bitPattern: svg.hashValue)).svg")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let written: Void? = try? Data(drawing.filled(colors, isBacked: true).utf8).write(to: file)
-        return written == nil ? nil : file
+        return Self.exportFile(for: drawing, colors: colors)
     }
 
     func openLarge() {
