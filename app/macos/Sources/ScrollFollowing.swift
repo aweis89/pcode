@@ -237,8 +237,8 @@ final class ScrollFollowing {
     static let answerTopMargin: CGFloat = 12
 
     /// Following stops once the turn's answer reaches the top of the viewport, so streaming
-    /// never scrolls an unread answer out of sight. Off by default; live panes and Peek turn
-    /// it on.
+    /// never scrolls an unread answer out of sight. Off by default; live panes, Peek
+    /// and embedded transcripts (`EmbeddedTranscriptHostView`) turn it on.
     var holdsAtAnswers = false
     /// The answer following last stopped at or already passed; each answer holds once.
     private var doneAnswerID: String?

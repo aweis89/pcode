@@ -195,6 +195,9 @@ final class BtwInput: ObservableObject {
                 threads: Set(ComposerSession.threads(session.asideList)), at: Date())
         }
         let (model, effort) = (targetModel, targetEffort)
+        // One sent while an answer runs waits its turn, and leaves the reader where they are.
+        let startsTurn = ComposerSession.isBtwQuestion(text)
+            && session.btwDrawer.thread?.asides.last?.isRunning != true
         let accepted = session.submitBtw(text, about: asked, target: target, mode: sendMode) { [weak self] restored in
             guard let self, !self.hasDraft else { return }
             self.replaceText(with: restored)
@@ -204,6 +207,10 @@ final class BtwInput: ObservableObject {
         }
         if accepted {
             sentFirstQuestion = nil
+            if startsTurn, let transcript = session.btwDrawer.contentView as? BtwTranscriptHostView {
+                // The view may rest at the last answer's first line: follow the new question.
+                transcript.scrollView.transcriptDocumentView.scrollToBottomAndPin(byReader: true)
+            }
             // Picks go with one message; the thread carries them on by itself.
             targetModel = nil
             targetEffort = nil

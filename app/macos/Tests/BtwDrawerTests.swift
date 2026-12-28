@@ -605,6 +605,53 @@ struct BtwDrawerTests {
         ])
     }
 
+    /// How far below the viewport's top the streamed answer's first row is.
+    @MainActor
+    private func answerTop(_ hostView: BtwTranscriptHostView) throws -> CGFloat {
+        let doc = hostView.scrollView.transcriptDocumentView
+        let start = try #require(Narration.latestAnswerStart(in: doc.items))
+        return doc.layoutEngine.entries[start.index].yOffset
+            - hostView.scrollView.contentView.bounds.origin.y - hostView.scrollView.contentInsets.top
+    }
+
+    private static let longAnswer = (0..<40)
+        .map { "Paragraph \($0) with enough words to wrap in a narrow drawer.\n\n" }.joined()
+
+    @MainActor
+    @Test func streamingStopsWithTheAnswerAtTheTop() throws {
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        // Out of a window there is no glide to wait for.
+        window.contentView = nil
+        hostView.layoutSubtreeIfNeeded()
+        let doc = hostView.scrollView.transcriptDocumentView
+        let streamer = BtwAnswerStreamer()
+        streamer.sync([Self.aside("a", status: "running", answer: "")], docked: false, into: doc)
+        hostView.scrollView.needsLayout = true
+        hostView.layoutSubtreeIfNeeded()
+        streamer.sync([Self.aside("a", status: "running", answer: Self.longAnswer)], docked: false, into: doc)
+        #expect(doc.following.isHoldingAnswer)
+        #expect(abs(try answerTop(hostView) - ScrollFollowing.answerTopMargin) < 1)
+
+        streamer.sync([Self.aside("a", answer: Self.longAnswer + "Done.")], docked: false, into: doc)
+        hostView.layoutSubtreeIfNeeded()
+        #expect(abs(try answerTop(hostView) - ScrollFollowing.answerTopMargin) < 1)
+    }
+
+    /// Drawn before the drawer has a size, answered or still answering.
+    @MainActor
+    @Test(arguments: ["answered", "running"])
+    func openingLandsOnTheAnswersFirstLine(status: String) throws {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let hostView = BtwTranscriptHostView(typography: .shared, theme: theme)
+        let doc = hostView.scrollView.transcriptDocumentView
+        let asides = [Self.aside("a", answer: Self.longAnswer), Self.aside("b", status: status, answer: Self.longAnswer)]
+        BtwAnswerStreamer().sync(asides, docked: false, into: doc)
+        hostView.frame = NSRect(x: 0, y: 0, width: 420, height: 280)
+        hostView.layoutSubtreeIfNeeded()
+        #expect(abs(try answerTop(hostView) - ScrollFollowing.answerTopMargin) < 1)
+    }
+
     /// The answer's last words used to stay held back and half faded while a tool ran.
     @MainActor
     @Test func textBeforeAToolCallFinishesWhileTheToolRuns() throws {

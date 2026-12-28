@@ -95,13 +95,15 @@ final class EventTranscriptDriver {
         for event in open {
             reducer.apply(event, reveal: false, isLive: false)
         }
+        document.landOnLatestAnswer()
     }
 }
 
-/// Holds an embedded transcript, its driver and its height reports.
-final class EventTranscriptHostView: NSView {
+/// Fills itself with a transcript that sits in other chrome (a side thread, a worker's card).
+/// It follows its answer the way a session pane does: down to the answer's first line, no
+/// further, so streaming never scrolls an unread answer out of sight.
+class EmbeddedTranscriptHostView: NSView {
     let scrollView: TranscriptScrollView
-    let driver = EventTranscriptDriver()
 
     init(
         typography: Typography,
@@ -114,10 +116,8 @@ final class EventTranscriptHostView: NSView {
             allowsNoteDemotion: false,
             typographyTransform: typographyTransform)
         super.init(frame: .zero)
-        scrollView.forwardsEdgeScrollToOuter = true
+        scrollView.transcriptDocumentView.following.holdsAtAnswers = true
         scrollView.autoresizingMask = [.width, .height]
-        // The card around it already has its own key handling and focus.
-        scrollView.transcriptDocumentView.focusesOnClick = false
         addSubview(scrollView)
     }
 
@@ -129,6 +129,22 @@ final class EventTranscriptHostView: NSView {
     override func layout() {
         super.layout()
         scrollView.frame = bounds
+    }
+}
+
+/// Holds an embedded transcript, its driver and its height reports.
+final class EventTranscriptHostView: EmbeddedTranscriptHostView {
+    let driver = EventTranscriptDriver()
+
+    override init(
+        typography: Typography,
+        theme: TranscriptTheme,
+        typographyTransform: ((TypographySnapshot) -> TypographySnapshot)?
+    ) {
+        super.init(typography: typography, theme: theme, typographyTransform: typographyTransform)
+        scrollView.forwardsEdgeScrollToOuter = true
+        // The card around it already has its own key handling and focus.
+        scrollView.transcriptDocumentView.focusesOnClick = false
     }
 }
 
@@ -184,7 +200,9 @@ struct EventTranscriptView: FillingRepresentable {
 
     static func dismantleNSView(_ view: EventTranscriptHostView, coordinator: Coordinator) {
         let scroll = view.scrollView
-        coordinator.position?.offset = scroll.transcriptDocumentView.following.followsBottom
+        let following = scroll.transcriptDocumentView.following
+        // Stopped at an answer by itself, it lands on the latest one when shown again.
+        coordinator.position?.offset = following.followsBottom || following.isHoldingAnswer
             ? nil : scroll.contentView.bounds.minY
         view.driver.detach()
     }

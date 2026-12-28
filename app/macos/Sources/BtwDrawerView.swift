@@ -274,6 +274,7 @@ final class BtwAnswerStreamer {
                 rows(asides, docked: docked, bootDate: bootDate), to: document, preserving: Self.isStreamRow)
         }
 
+        defer { if startsOver { document.landOnLatestAnswer() } }
         guard begins, let id = liveID, let aside = byID[id] else { return }
         textCount = 0
         beginText(of: id, in: document)
@@ -590,27 +591,13 @@ struct BtwCloseButton: View {
 
 /// Holds the drawer's transcript and answers the drawer's own keys: ⌘W while
 /// it has the keyboard closes the drawer (no terminal is there to ask).
-final class BtwTranscriptHostView: NSView {
-    let scrollView: TranscriptScrollView
+final class BtwTranscriptHostView: EmbeddedTranscriptHostView {
     var onClose: (() -> Void)?
     var onNextThread: (() -> Void)?
     var handlesCtrlQ = false
 
     init(typography: Typography, theme: TranscriptTheme) {
-        scrollView = TranscriptScrollView(typography: typography, theme: theme, allowsNoteDemotion: false)
-        super.init(frame: .zero)
-        scrollView.autoresizingMask = [.width, .height]
-        addSubview(scrollView)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layout() {
-        super.layout()
-        scrollView.frame = bounds
+        super.init(typography: typography, theme: theme, typographyTransform: nil)
     }
 
     /// True while this view, or a view inside it, is the window's first responder.

@@ -1165,6 +1165,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
                         transcriptDocumentView.shiftScrollOrigin(by: topDelta)
                     }
                 }
+                transcriptDocumentView.followAgainIfHeldAnswerFits()
                 transcriptDocumentView.wakeRevealIfVisible()
             }
             transcriptDocumentView.refreshJumpToBottomVisibility()

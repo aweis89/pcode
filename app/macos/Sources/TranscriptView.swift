@@ -3287,7 +3287,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// The answer following may have to stop at. A Peek follows past it.
     private func latestAnswer(in scrollView: NSScrollView) -> ScrollFollowing.Answer? {
+        // Without a height yet, every answer would seem to have reached the top.
         guard (scrollView as? TranscriptScrollView)?.pausePolicy != .peek,
+              unobstructedViewportHeight(in: scrollView) > 0,
               let answer = Narration.latestAnswerStart(in: items),
               layoutEngine.entries.indices.contains(answer.index)
         else { return nil }
@@ -3363,6 +3365,23 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard following.mode != .userScrolledUp || following.isHoldingAnswer,
               !following.isLiveScrolling, !textSelection.isDragging, !textSelection.hasSelectedText else { return }
         scrollToBottomAndPin()
+    }
+
+    /// The rows were just drawn from scratch: start reading at the latest answer's first line,
+    /// or at the bottom when all of it fits.
+    func landOnLatestAnswer() {
+        // Stopped at an answer while drawing, before the view had its place.
+        if following.isHoldingAnswer { scrollToBottomAndPin() }
+        revealLatestAnswer()
+    }
+
+    /// The view grew (a card fitted to its content) until everything shows: nothing is left to
+    /// stop for, so follow again. The answer can still hold once it outgrows the view.
+    func followAgainIfHeldAnswerFits() {
+        guard following.isHoldingAnswer, let scrollView = enclosingScrollView,
+              layoutEngine.totalHeight <= unobstructedViewportHeight(in: scrollView) + 0.5 else { return }
+        scrollToBottomAndPin()
+        following.holdAgain()
     }
 
     /// Bring the latest answer into view for someone glancing at the transcript (Peek): its
