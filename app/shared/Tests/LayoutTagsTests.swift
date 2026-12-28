@@ -56,6 +56,34 @@ struct LayoutTagsTests {
         <arrow from="active" to="unknown" dash="true" both="true">node lost / restored</arrow>
         </svg>
         """,
+        // A long label on an arrow back to its own box, below another box.
+        """
+        <svg><row><box id="a">API</box><box id="b">Worker</box></row><box id="c">Scheduler</box>
+        <arrow from="a" to="b">enqueue</arrow>
+        <arrow from="c" to="c">polls for due jobs every 30 seconds, then sleeps until the next one</arrow></svg>
+        """,
+        // Arrows that once left where another arrived.
+        """
+        <svg>
+        <box id="v">View</box><row><box id="m">Model</box><box id="c">Controller</box></row>
+        <arrow from="v" to="c">user action</arrow>
+        <arrow from="c" to="m">updates</arrow>
+        <arrow from="m" to="v">notifies</arrow>
+        <arrow from="c" to="v">selects</arrow>
+        </svg>
+        """,
+        """
+        <svg>
+        <row><box id="o">Order</box><box id="p">Payment</box><box id="i">Inventory</box><box id="s">Shipping</box></row><box id="c" color="accent">Coordinator</box>
+        <arrow from="c" to="o">create</arrow>
+        <arrow from="c" to="p">charge</arrow>
+        <arrow from="c" to="i">reserve</arrow>
+        <arrow from="c" to="s">book</arrow>
+        <arrow from="p" to="c" color="danger">declined</arrow>
+        <arrow from="i" to="c" color="danger">out of stock</arrow>
+        <arrow from="s" to="c" color="danger">no carrier</arrow>
+        </svg>
+        """,
         // One whose label once hid its own arrowhead.
         """
         <svg>
@@ -199,6 +227,11 @@ struct LayoutTagsTests {
             for (point, frame) in [(first, route.arrow.from.frame), (last, route.arrow.to.frame)] {
                 #expect(frame.insetBy(dx: -0.5, dy: -0.5).contains(point) && !frame.insetBy(dx: 0.5, dy: 0.5).contains(point))
             }
+            // One leaving where another arrives would look like a single arrow pointing both ways.
+            for other in routes where !other.arrow.pointsBack && !route.arrow.pointsBack && other.arrow.tag != route.arrow.tag {
+                let start = try #require(other.points.first)
+                #expect(abs(start.x - last.x) + abs(start.y - last.y) >= 7, "\(route.arrow.label) meets \(other.arrow.label)")
+            }
             guard !route.arrow.label.isEmpty else { continue }
             #expect(route.labelLines.joined(separator: " ") == route.arrow.label)
             #expect(boxes.allSatisfy { !$0.frame.intersects(route.label) }, "\(route.arrow.label) covers a box")
@@ -218,6 +251,20 @@ struct LayoutTagsTests {
         let drawing = try #require(ThemedDrawing(block))
         #expect(drawing.size.width <= 710 && drawing.source == block)
         #expect(LayoutTags(block)?.svg() == LayoutTags(block)?.svg())
+    }
+
+    /// Making way for labels once took seconds here. Counted, not timed: a busy machine is slow.
+    @Test func aTangleGetsFewRepairs() throws {
+        let rows = (0..<8).map { row in "<row>" + (0..<3).map { "<box id=\"b\(row * 3 + $0)\">Box \(row * 3 + $0)</box>" }.joined() + "</row>" }
+        let arrows = (0..<40).map { "<arrow from=\"b\($0 * 7 % 24)\" to=\"b\(($0 * 7 + 1 + $0 % 6) % 24)\">label number \($0)</arrow>" }
+        let tags = try #require(LayoutTags("<svg>\((rows + arrows).joined())</svg>"))
+        _ = try #require(LayoutPlacement(tags))
+        var effort = LayoutRoutes.effort
+        let routes = try #require(LayoutRoutes(tags, effort: &effort))
+        // Some labels are left unclear, and only the repair under way may overrun.
+        #expect(routes.misplaced > 0 && effort <= 0)
+        #expect(LayoutRoutes.effort - effort < LayoutRoutes.effort + 10 * 40 * 40)
+        #expect(tags.laidOut() != nil)
     }
 
     @Test func eachWordFitsItsBox() throws {

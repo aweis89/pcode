@@ -31,6 +31,8 @@ struct LayoutTags {
         var nameLines: [String] = [], detailLines: [String] = []
         /// Free space on its right, for an arrow back to itself.
         var loopRoom: CGFloat = 0
+        /// The least height that leaves room beside it for that arrow's label and other lines.
+        var loopHeight: CGFloat = 0
         /// The space after each child but the last.
         var gaps: [CGFloat] = []
         var frame = CGRect.zero

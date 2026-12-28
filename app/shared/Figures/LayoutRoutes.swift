@@ -65,8 +65,13 @@ struct LayoutRoutes {
     private let words: [CGRect]
     private let area: CGRect
 
-    /// Nil if an arrow finds no way.
-    init?(_ tags: LayoutTags) {
+    /// What making way for labels may take, over all attempts at a diagram. Each repair costs the
+    /// square of how many arrows there are, about as its time grows: dozens for ten arrows, a
+    /// few for forty.
+    static let effort = 5000
+
+    /// Nil if an arrow finds no way. What it takes to make way for labels comes off `effort`.
+    init?(_ tags: LayoutTags, effort: inout Int) {
         let nodes = tags.root.all
         boxes = nodes.filter { $0.kind == .box }
         groups = nodes.filter { $0.kind == .group }
@@ -95,7 +100,7 @@ struct LayoutRoutes {
             }
         }
         placeLabels(first: nil)
-        clearLabels()
+        clearLabels(effort: &effort)
         crossedTips = countCrossedTips()
     }
 
@@ -119,8 +124,8 @@ struct LayoutRoutes {
         route.labelLines = LayoutPlacement.labelLines(arrow.label)
         guard let widest = route.labelLines.map({ LayoutPlacement.width($0, size: LayoutPlacement.smallSize) }).max() else { return route }
         let height = CGFloat(route.labelLines.count) * 15 + 1
-        // Upwards from the loop, clear of what leaves the box below it.
-        route.label = CGRect(x: out + 3, y: down + 2 - height, width: widest + 4, height: height)
+        // Upwards from the loop, clear of what leaves the box below it, but not past the box.
+        route.label = CGRect(x: out + 3, y: max(box.minY - 4, down + 2 - height), width: widest + 4, height: height)
         return route
     }
 
@@ -290,7 +295,9 @@ struct LayoutRoutes {
             guard let first = route.points.first, let last = route.points.last, isNear(first) || isNear(last) else { return total }
             let isShared = Self.areKin(route.arrow, arrow)
                 && (isStart ? route.arrow.from === arrow.from && isNear(first) : route.arrow.to === arrow.to && isNear(last))
-            return isShared ? total : total + 90
+            // One leaving where another arrives looks like a single arrow pointing both ways.
+            let isOpposite = isStart ? isNear(last) : isNear(first)
+            return isShared ? total : total + (isOpposite ? 240 : 90)
         }
     }
 
@@ -314,7 +321,7 @@ struct LayoutRoutes {
         func beside(_ rect: CGRect) -> (CGFloat, CGFloat) { isAcross ? (rect.minY, rect.maxY) : (rect.minX, rect.maxX) }
         var total = high - low, shared: CGFloat = 0
         for rect in words where at > beside(rect).0 - 3 && at < beside(rect).1 + 3 && min(high, along(rect).1) > max(low, along(rect).0) {
-            total += 160
+            total += 400
         }
         for tip in tips where at >= beside(tip).0 && at <= beside(tip).1 && low < along(tip).1 + 1 && high > along(tip).0 - 1
             && beside(tip).0 < beside(tip).1 {
@@ -417,13 +424,11 @@ struct LayoutRoutes {
 
     /// Lines are led before there are labels, and may leave one no room. Such a label takes a
     /// place all the same, and the lines there are led around it, if that leaves fewer unclear.
-    private mutating func clearLabels() {
-        var triesLeft = 24
-        while !unclear.isEmpty, triesLeft > 0 {
+    private mutating func clearLabels(effort: inout Int) {
+        while !unclear.isEmpty, effort > 0 {
             var best = self
             for index in unclear {
-                for repaired in repairs(of: index) {
-                    triesLeft -= 1
+                for repaired in repairs(of: index, effort: &effort) {
                     if (repaired.misplaced, repaired.untidiness) < (best.misplaced, best.untidiness) { best = repaired }
                 }
             }
@@ -433,27 +438,29 @@ struct LayoutRoutes {
         }
     }
 
-    private func repairs(of index: Int) -> [LayoutRoutes] {
+    private func repairs(of index: Int, effort: inout Int) -> [LayoutRoutes] {
         var repairs: [LayoutRoutes] = []
-        func add(_ repair: LayoutRoutes?) {
-            guard var repair else { return }
+        func add(leading indices: [Int], around labels: [CGRect], berth: CGFloat) {
+            guard effort > 0 else { return }
+            effort -= (indices.count + 1) * routes.count * routes.count
+            guard var repair = led(indices, around: labels, berth: berth) else { return }
             repair.placeLabels(first: index)
             repairs.append(repair)
         }
-        add(self)
+        add(leading: [], around: [], berth: berth)
         // Its own line further from the rest, with room for the label.
         let labels = routes.indices.filter { $0 != index }.map { routes[$0].label }.filter { !$0.isNull }
-        for berth in [48, 80] as [CGFloat] { add(led([index], around: labels, berth: berth)) }
+        for berth in [48, 80] as [CGFloat] { add(leading: [index], around: labels, berth: berth) }
 
         let loops = routes.indices.filter(isLoop).map { routes[$0].loopArea }
         var chosen: [CGRect] = []
         for spot in spots(for: index, taken: fixed + loops, others: []).sorted(by: { $0.cost < $1.cost }) {
-            guard chosen.count < 6, spot.cost < 200 else { break }
+            guard chosen.count < 6, spot.cost < 200, effort > 0 else { break }
             // Another a little further along would lead to the same.
             guard chosen.allSatisfy({ abs($0.midX - spot.frame.midX) + abs($0.midY - spot.frame.midY) > 24 }) else { continue }
             chosen.append(spot.frame)
             let inTheWay = routes.indices.filter { $0 != index && !isLoop($0) && routes[$0].passes(spot.frame.insetBy(dx: -3, dy: -3)) }
-            if !inTheWay.isEmpty { add(led(inTheWay, around: [spot.frame], berth: berth)) }
+            if !inTheWay.isEmpty { add(leading: inTheWay, around: [spot.frame], berth: berth) }
         }
         return repairs
     }
@@ -486,10 +493,14 @@ struct LayoutRoutes {
     }
 
     private func countCrossedTips() -> Int {
-        routes.reduce(0) { total, route in
+        var total = 0
+        for (index, route) in routes.enumerated() {
             let tips = route.tips
-            return routes.reduce(total) { $0 + (Self.areKin($1.arrow, route.arrow) ? 0 : tips.count(where: $1.passes)) }
+            for (other, line) in routes.enumerated() where other != index && !Self.areKin(line.arrow, route.arrow) {
+                total += tips.count(where: line.passes)
+            }
         }
+        return total
     }
 
     /// What it costs a label to cover something, more than all else together.

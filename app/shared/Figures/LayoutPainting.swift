@@ -3,8 +3,9 @@ import Foundation
 extension LayoutTags {
     /// Places and routes everything, with more room if a label would otherwise cover something.
     func laidOut() -> (LayoutPlacement, [LayoutRoutes.Route])? {
+        var effort = LayoutRoutes.effort
         func attempt(_ room: CGFloat) -> (LayoutPlacement, LayoutRoutes)? {
-            guard let placement = LayoutPlacement(self, room: room), let routes = LayoutRoutes(self) else { return nil }
+            guard let placement = LayoutPlacement(self, room: room), let routes = LayoutRoutes(self, effort: &effort) else { return nil }
             return (placement, routes)
         }
         guard var best = attempt(0) else { return nil }

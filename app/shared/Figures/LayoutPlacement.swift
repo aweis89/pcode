@@ -23,7 +23,8 @@ struct LayoutPlacement {
     init?(_ tags: LayoutTags, room: CGFloat = 0) {
         let root = tags.root
         for arrow in tags.arrows where arrow.from === arrow.to {
-            let widest = Self.labelLines(arrow.label).map { Self.width($0, size: Self.smallSize) }.max()
+            let lines = Self.labelLines(arrow.label), widest = lines.map { Self.width($0, size: Self.smallSize) }.max()
+            arrow.from.loopHeight = max(arrow.from.loopHeight, 58, CGFloat(lines.count) * 15 + 20)
             arrow.from.loopRoom = max(arrow.from.loopRoom, Self.loopReach + (widest.map { $0 + 10 } ?? 4))
         }
         for wrap in [190, 150, 120, 96] as [CGFloat] {
@@ -132,7 +133,7 @@ struct LayoutPlacement {
                 + node.detailLines.map { width($0, size: smallSize) }).max() ?? 0
             size = CGSize(
                 width: max(92, widest + 24),
-                height: max(node.loopRoom > 0 ? 58 : 38, CGFloat(node.nameLines.count) * nameLine + CGFloat(node.detailLines.count) * smallLine + 18))
+                height: max(38, node.loopHeight, CGFloat(node.nameLines.count) * nameLine + CGFloat(node.detailLines.count) * smallLine + 18))
         case .text:
             node.nameLines = ([node.name] + node.details).flatMap { lines($0, size: smallSize, within: wrap * 2.4) }
             size = CGSize(
