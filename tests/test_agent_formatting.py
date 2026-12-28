@@ -37,6 +37,7 @@ def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
             "before your first edit and after, cropped alike, shown in a `compare` fence"
             in instructions
         )
+        assert "`Before: /abs/a.png | what to notice`" in instructions
         assert "Name states or options instead" in instructions
         assert "a user flow as one MP4" in instructions
         assert "never invented numbers, in a `chart` fence" in instructions

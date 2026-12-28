@@ -28,10 +28,19 @@ final class SessionPane: ObservableObject, Identifiable {
                     self.showsThinking = shown
                 }
             }
+            let publishAssets: ([SessionAsset]) -> Void = { [weak self, weak scrollView] assets in
+                DispatchQueue.main.async {
+                    guard let self, let scrollView, self.transcriptScrollView === scrollView,
+                          self.sessionAssets != assets else { return }
+                    self.sessionAssets = assets
+                }
+            }
             MainActor.assumeIsolated {
                 let document = scrollView.transcriptDocumentView
                 publish(document.showThinking)
                 document.onShowThinkingChange = publish
+                document.onSessionAssetsChange = publishAssets
+                publishAssets(document.sessionAssets)
             }
         }
     }
@@ -42,6 +51,46 @@ final class SessionPane: ObservableObject, Identifiable {
     }
     /// The native transcript's thinking visibility, published for the composer's toggle.
     @Published private(set) var showsThinking = ThinkingVisibility.loadDefaultFromPreferences()
+    /// All readable media assets and attachments in this session's transcript.
+    @Published private(set) var sessionAssets: [SessionAsset] = []
+
+    /// Open all of this session's assets in the full-window slideshow viewer,
+    /// or close the overlay if it is already open.
+    @MainActor
+    func openSessionAssets(at index: Int = 0) {
+        guard let scrollView = transcriptScrollView else { return }
+        if WorkspacePreview.dismissActive(in: scrollView.window) { return }
+        let document = scrollView.transcriptDocumentView
+        let assets = sessionAssets
+        let theme = document.theme
+        guard !assets.isEmpty else { return }
+        let hasDrawings = assets.contains { $0.drawing != nil }
+        let present: ([SessionAsset]) -> Void = { [weak scrollView, weak document] resolved in
+            guard let scrollView, let document, !resolved.isEmpty else { return }
+            _ = WorkspacePreview.showAssets(
+                resolved,
+                at: index,
+                ask: document.onAskAbout,
+                reveal: { [weak document] rowID in
+                    document?.revealRow(id: rowID)
+                },
+                from: scrollView)
+        }
+        if !hasDrawings {
+            present(assets)
+            return
+        }
+        let colors = ThemedDrawing.colors(theme)
+        Task { @MainActor in
+            var resolved: [SessionAsset] = []
+            for asset in assets {
+                if let ready = await asset.resolved(colors: colors) {
+                    resolved.append(ready)
+                }
+            }
+            present(resolved)
+        }
+    }
     /// The transcript this pane has on screen.
     var shownTranscript: TranscriptScrollView? { transcriptScrollView }
     /// Where the pane was opened. The session can run elsewhere (a worktree): the host

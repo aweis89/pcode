@@ -8,7 +8,7 @@ extension TranscriptDocumentView {
     static let maxChartWidth: CGFloat = 1080
     /// Maximum width of an expanded comparison figure when the window has room to spare.
     static let maxFigureWidth: CGFloat = 1360
-    /// Minimum horizontal gain required before offering an inline Expand width control.
+    /// Minimum horizontal gain required before offering an inline Expand control.
     static let minWidthExpandGain: CGFloat = 24
     /// A code card's width beyond its text: insets on both sides plus the line slack.
     static let wideCardChrome: CGFloat = CodeBlockView.textInsetX * 2 + CodeBlockView.lineSlack
@@ -159,7 +159,7 @@ extension TranscriptDocumentView {
             expandedRowWidths.remove(key)
         }
 
-        // For a two-image slider whose slider size is height-capped at prose width,
+        // For a single-frame comparison (slider or slideshow) whose width is height-capped at prose width,
         // expanding promotes it to side-by-side (and collapsing restores it unless the
         // reader explicitly picked a layout meanwhile).
         if let figure = item.figure, case .comparison(let spec) = figure, !spec.hasClips {
@@ -168,12 +168,12 @@ extension TranscriptDocumentView {
                 let column = columnMetrics(forAvailableWidth: availableWidth)
                 let sizes = imagePreviews.sizes(in: figure, row: item.id)
                 let currentLayout = imagePreviews.layout(of: figure, row: item.id, width: column.proseWidth, isDrawn: false)
-                let sliderW = ComparisonView.fitted(sizes, width: column.figureWidth, layout: .slider).width
+                let singleW = ComparisonView.fitted(sizes, width: column.figureWidth, layout: currentLayout).width
                 let besideW = ComparisonView.fitted(sizes, width: column.figureWidth, layout: .sideBySide).width
-                if currentLayout == .slider,
+                if (currentLayout == .slider || currentLayout == .slideshow),
                    imagePreviews.chosenLayouts[item.id] == nil,
                    ComparisonView.canChoose(sizes),
-                   sliderW <= column.proseWidth + Self.minWidthExpandGain,
+                   singleW <= column.proseWidth + Self.minWidthExpandGain,
                    besideW > column.proseWidth + Self.minWidthExpandGain
                 {
                     autoSideBySideOnExpand.insert(item.id)
@@ -209,7 +209,7 @@ extension TranscriptDocumentView {
         guard imagePreviews.choose(layout, row: id), let index = indexOfItem(id: id) else { return }
         // If switching back to a layout that already fits inside `proseWidth` (e.g. a
         // height-capped slider), clear the width-expanded flag so the row doesn't show a
-        // no-op "Fit to column" button.
+        // no-op "Shrink in answer" button.
         let item = items[index]
         if isWidthExpanded(item) {
             let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
@@ -346,9 +346,9 @@ extension TranscriptDocumentView {
             let sizes = imagePreviews.sizes(in: figure, row: itemID)
             let layout = imagePreviews.layout(of: figure, row: itemID, width: column.proseWidth, isDrawn: false)
             var fitted = ComparisonView.fitted(sizes, width: column.figureWidth, layout: layout).width
-            // When a two-image slider barely grows at wide width (height-capped), expanding
-            // promotes it to side-by-side if the reader has not pinned slider.
-            if layout == .slider,
+            // When a single-frame comparison (slider or slideshow) barely grows at wide width
+            // (height-capped), expanding promotes it to side-by-side if the reader has not pinned it.
+            if (layout == .slider || layout == .slideshow),
                imagePreviews.chosenLayouts[itemID] == nil,
                ComparisonView.canChoose(sizes),
                fitted <= column.proseWidth + Self.minWidthExpandGain

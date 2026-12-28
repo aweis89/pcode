@@ -930,6 +930,69 @@ struct ComposerTests {
         #expect(menu.isOpen && menu.selected == nil)
     }
 
+    @Test @MainActor func returnChoosesTheHighlightedFileUnlessDismissed() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for path in ["alpha.txt", "beta.txt"] { try Data().write(to: dir.appendingPathComponent(path)) }
+        let index = FileIndex(root: dir)
+        index.refreshNow()
+        let menu = ComposerCompletion(catalog: catalog(), files: index)
+        let view = NSTextView(frame: .zero)
+        view.string = "see @"
+        menu.update(text: view.string, caret: 5)
+        let deadline = Date().addingTimeInterval(5)
+        while menu.rows.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(menu.rows.count == 2)
+        #expect(menu.selected == 0 && menu.chosen == menu.rows.first)
+        menu.move(1)
+        #expect(menu.selected == 1)
+        menu.move(1)
+        #expect(menu.selected == 0)
+        menu.move(-1)
+        let expected = menu.rows[1].insertion
+        #expect(menu.handleReturn(in: view))
+        #expect(view.string == "see " + expected)
+        #expect(!menu.handleReturn(in: view))
+
+        // Return before the next ranking lands must not take the old range or send.
+        view.string = "@a"
+        menu.update(text: view.string, caret: 2)
+        menu.move(1)
+        view.string = "@alpha"
+        menu.update(text: view.string, caret: 6)
+        #expect(menu.handleReturn(in: view))
+        #expect(view.string == "./alpha.txt ")
+
+        view.string = "@unknown"
+        menu.update(text: view.string, caret: 8)
+        #expect(menu.handleReturn(in: view))
+        #expect(view.string == "@unknown")
+        #expect(!menu.handleReturn(in: view))
+
+        view.string = "@a"
+        menu.update(text: view.string, caret: 2)
+        #expect(menu.isOpen)
+        menu.dismiss()
+        menu.update(text: view.string, caret: 2)
+        #expect(!menu.handleReturn(in: view))
+        #expect(view.string == "@a")
+    }
+
+    @Test @MainActor func emptyFirstListingReleasesCompletionKeys() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let index = FileIndex(root: dir)
+        let menu = ComposerCompletion(catalog: catalog(), files: index)
+        menu.update(text: "@", caret: 1)
+        let deadline = Date().addingTimeInterval(5)
+        while menu.isOpen, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(index.isLoaded)
+        #expect(!menu.isOpen)
+        #expect(!menu.handleReturn(in: NSTextView(frame: .zero)))
+    }
+
     @Test func fileTokenNeedsAnIndex() {
         let menu = ComposerCompletion(catalog: catalog(), files: nil)
         menu.update(text: "look at @ui", caret: 11)

@@ -418,8 +418,8 @@ final class BlockActionButton: NSButton {
 
     static let expandWidthSymbol = "arrow.up.left.and.arrow.down.right"
     static let collapseWidthSymbol = "arrow.down.right.and.arrow.up.left"
-    static let expandWidthTitle = "Expand width"
-    static let collapseWidthTitle = "Fit to column"
+    static let expandWidthTitle = "Expand in answer"
+    static let collapseWidthTitle = "Shrink in answer"
 
     static func widthExpandButton(symbolPointSize: CGFloat = 10) -> BlockActionButton {
         let button = BlockActionButton(
