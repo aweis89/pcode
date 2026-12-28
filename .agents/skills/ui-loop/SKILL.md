@@ -41,9 +41,10 @@ Read this before editing: the old look is gone once you build over it.
   Two states of one build are `Filter off:` and `Filter on:`. For options, use the
   current look as the same baseline each time.
 - **A new screen is one picture, a click flow one video.**
-- **Open the final files with `read_file` before you send them.** Retake one with a
-  blank or white area, mirrored text, or an empty web view: that is the capture,
-  not the app.
+- **Open the final files with `read_file` before you send them.** If one has a
+  blank area, mirrored text or an empty web view, check the running app another
+  way (`views`, `layers`, a second `snap`) to learn whether the app or the capture
+  is wrong. Never send it unexplained.
 
 ## Build, launch, look
 

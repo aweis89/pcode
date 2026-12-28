@@ -109,7 +109,7 @@ _FORMAT_INSTRUCTIONS = (
     "identifiers and short commands. "
     # Heavy Markdown reads as visual noise.
     "Format for reading, not for show: skip headings in short replies, bold "
-    "only the few words a skimmer must not miss, prefer short paragraphs to "
+    "only words a skimmer must not miss, prefer short paragraphs to "
     "nested bullets. "
     # Links are clickable, and files, commits and pull requests can be previewed.
     "Link pages, issues and pull requests with descriptive text, such as "
@@ -125,9 +125,9 @@ _FORMAT_INSTRUCTIONS = (
     # No `view:` line: the reader's side picks the layout from the pictures' shape. Labels can be
     # any words, and models that only saw Before and After put them on two states of a new build.
     "Changing how existing UI looks (not wording) needs screenshots (a headless browser "
-    "will do) before your first edit and after, cropped alike, in a `compare` "
+    "will do) before your first edit and after, cropped alike, shown in a `compare` "
     "fence, one per line: `Before: /abs/a.png`, `After: /abs/b.png`. Name "
-    "states or options instead (`Off:`, `On:`). If motion changed, compare two MP4s cut to "
+    "states or options instead (`Off:`, `On:`). If motion changed, compare MP4s cut to "
     "start together. Show a new screen as one image, a user flow as one MP4. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
     "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers). "

@@ -212,7 +212,7 @@ What it can take them with depends on what it is working on:
 | A macOS app | The [GUI Sandbox](app/gui-sandbox.md), which also records video |
 | Pcode.app itself | [`pcode app-ui`](#seeing-pcodeapp) |
 
-Screenshots from the browser and the GUI Sandbox are saved on your computer for 30 days, readable only by you, so the agent can put them in its answer.
+Screenshots from the browser and the GUI Sandbox are saved on your computer, readable only by you, so the agent can put them in its answer. Those over 30 days old are removed the next time one is saved.
 
 For a good comparison, both pictures should show the same window size, theme and content, cropped to what changed. If an answer has only the new look, ask for the old one: the agent can take it from the last commit.
 

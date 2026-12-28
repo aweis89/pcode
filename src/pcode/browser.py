@@ -958,8 +958,8 @@ def _toolset_class():
                 A short note with the page URL and the file it is saved to, and the
                 PNG as image content so vision models can see it.
             """
-            area = _clip_area(clip) if clip else None
-            if clip and area is None:
+            area = None if clip is None else _clip_area(clip)
+            if clip is not None and area is None:
                 return self._error("clip must be 'x,y,width,height', with a size above 0.")
 
             async def _screenshot(page, deadlines):
@@ -968,15 +968,18 @@ def _toolset_class():
                 )
                 if (oversized := self._oversized_screenshot_error(png)) is not None:
                     return self._error(oversized)
-                image = BinaryContent(data=png, media_type="image/png")
-                saved = await asyncio.to_thread(tool_pictures.saved_note, image)
                 return ToolReturn(
-                    f"Screenshot captured (CSS pixels). URL: {_without_credentials(page.url)}"
-                    + (f"\n{saved.strip()}" if saved else ""),
-                    content=[image],
+                    f"Screenshot captured (CSS pixels). URL: {_without_credentials(page.url)}",
+                    content=[BinaryContent(data=png, media_type="image/png")],
                 )
 
-            return await self._in_operation("screenshot", timeout_ms, _screenshot)
+            result = await self._in_operation("screenshot", timeout_ms, _screenshot)
+            # Saved only now: a picture the user cut in on is never handed over, so never kept.
+            if isinstance(result, ToolReturn) and result.content:
+                saved = await asyncio.to_thread(tool_pictures.saved_note, result.content[0])
+                if saved:
+                    result.return_value = f"{result.return_value}\n{saved.strip()}"
+            return result
 
         async def download(
             self,
