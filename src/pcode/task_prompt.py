@@ -18,6 +18,7 @@ from rich.style import Style
 from rich.text import Text
 
 from pcode.markdown import Markdown
+from pcode.prompt_source import source_kind
 from pcode.row_marks import marking, row_mark
 from pcode.smooth_scroll import MARK_TURN
 from pcode.terminal_text import safe_text
@@ -147,8 +148,9 @@ class TaskPrompt:
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         # Popups render prompts on a console that may carry no pcode theme.
-        from_side = self.source == "side"
-        header = PROMPT_HEADERS.get(self.source, "")
+        kind = source_kind(self.source)
+        from_side = kind == "side"
+        header = PROMPT_HEADERS.get(kind, "")
         rail_style = console.get_style("pcode.btw" if from_side else "pcode.accent", default="none")
         text_style = console.get_style("pcode.accent", default="none")
         code_style = console.get_style("markdown.code", default="none")
@@ -167,7 +169,7 @@ class TaskPrompt:
                 yield Segment(prefix, rail_style)
                 yield from line
                 yield Segment.line()
-        if self.source in MARKDOWN_PROMPT_SOURCES:
+        if kind in MARKDOWN_PROMPT_SOURCES:
             # The prompt is one stop: code quoted in it is not another.
             with marking(False):
                 lines = _render_prompt_markdown(self.text, console, inner, self.code_theme)

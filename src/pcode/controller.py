@@ -77,6 +77,7 @@ from pcode.preferences import (
     save_preferences,
     subagent_models,
 )
+from pcode.prompt_source import normalize_source, source_kind
 from pcode.queue_holds import Hold, HoldKind, QueueHolds
 from pcode.rpc import transportable
 from pcode.running_turn import RESENT_MODES, RunningTurn, Stop, Turns, interrupted_turn
@@ -301,7 +302,7 @@ STARTUP_FAILED = "Agent startup failed; choose another model with /model or rest
 
 def _coordination_notice(text: str, mode: str, source: str) -> bool:
     return (
-        source == "conductor"
+        source_kind(source) == "conductor"
         and mode == "queue"
         and re.match(
             r"Coordination request [0-9a-fA-F]{32}: "
@@ -1664,6 +1665,7 @@ class SessionController:
         than being spliced into a running one. `owner` hears when it starts
         (for steering, when it joins a running turn), or that it was dropped.
         """
+        source = normalize_source(source)
         if (
             self.conductor_mode
             and _coordination_notice(text, mode, source)
@@ -1693,7 +1695,7 @@ class SessionController:
         # At once, so Enter + Ctrl+C in one input batch cancels the pending
         # request rather than clearing the user's draft.
         self.refresh_busy()
-        if mode == "steering" and source not in UNATTENDED_SOURCES:
+        if mode == "steering" and source_kind(source) not in UNATTENDED_SOURCES:
             message_sent()  # A sub-agent waiting on the user goes on, too.
         if mode == "steering" and self.turns.running:
             # Queued above, released here: the wait returns its handle and the

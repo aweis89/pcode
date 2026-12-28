@@ -1411,7 +1411,7 @@ def test_send_to_host_first_turn_announces_new_session(tmp_path, wait, late):
 
 
 def test_send_to_host_propagates_conductor_source_and_falls_back(tmp_path):
-    """Non-self send_to_host passes source='conductor' on both wait=False and wait=True."""
+    """Non-self send_to_host includes the sender session on both wait=False and wait=True."""
     from pcode.gateway import send_nowait
 
     async def run():
@@ -1441,7 +1441,9 @@ def test_send_to_host_propagates_conductor_source_and_falls_back(tmp_path):
                     _ctx("parent-00000000"), "h-cond-src", "### Plan\n- Step 1", wait=False
                 )
                 assert res["status"] == "sent"
-            assert calls == [("send", ("### Plan\n- Step 1", "steering", "conductor"))]
+            assert calls == [
+                ("send", ("### Plan\n- Step 1", "steering", "conductor:parent-00000000"))
+            ]
 
             # wait=True passes source="conductor" to gateway.send.
             sent_sources: list[str] = []
@@ -1459,10 +1461,10 @@ def test_send_to_host_propagates_conductor_source_and_falls_back(tmp_path):
                 patch("pcode.gateway.send", side_effect=fake_gateway_send),
             ):
                 res = await tools["send_to_host"](
-                    _ctx("parent-00000000"), "h-cond-src", "Run check", wait=True
+                    _ctx("parent-00000000.btw-deadbeef"), "h-cond-src", "Run check", wait=True
                 )
                 assert res["status"] == "completed"
-            assert sent_sources == ["conductor"]
+            assert sent_sources == ["conductor:parent-00000000"]
 
             # send_nowait falls back cleanly on hosts older than the source argument.
             fallback_calls: list[tuple] = []
@@ -1569,7 +1571,9 @@ def test_send_to_host_propagates_conductor_source_and_falls_back(tmp_path):
                         )
                 assert r3["status"] == "still_running"
                 assert "user sent a follow-up" in r3["note"]
-            assert start_calls == [("### Brief\nRun checks.", "steering", "conductor")]
-            assert start_wait_sources == ["conductor"]
+            assert start_calls == [
+                ("### Brief\nRun checks.", "steering", "conductor:parent-00000000")
+            ]
+            assert start_wait_sources == ["conductor:parent-00000000"]
 
     asyncio.run(run())

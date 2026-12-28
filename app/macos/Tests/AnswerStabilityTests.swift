@@ -263,6 +263,43 @@ extension TranscriptTests {
         }
     }
 
+    @Test @MainActor func relayLinksSurviveReplayAndDoNotFoldOrMoveTheAnswer() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        let journal = #"""
+        {"kind":"turn_started","prompt":"Try **this**.","run_id":"r","source":"side:thread-7"}
+        {"kind":"steering","prompt":"Keep it.","run_id":"r","source":"conductor:sender_2"}
+        """#
+        let prompts = TranscriptItem.flatten(turns: TranscriptLoader.parseTranscript(Data(journal.utf8)))
+            .filter { $0.kind == .prompt }
+        #expect(prompts.count == 2)
+        #expect(prompts.first?.fromSide == true)
+        #expect(PromptOrigin("side:../wrong").id.isEmpty)
+        #expect(PromptOrigin("conductor").id.isEmpty)
+        var opened: [String] = []
+        doc.onOpenEvent = { opened.append($0 + ":" + $1) }
+        doc.setItems(prompts + [Self.prose("answer", "Done")], pinToBottom: true)
+        let initial = try #require(doc.layoutEngine.entries.last?.yOffset)
+        for item in prompts {
+            let row = try #require(doc.mountedRow(forItemID: item.id) as? PromptRowView)
+            #expect(row.textView.frame.minX == PromptRowView.pillPadX)
+            #expect(row.textView.frame.maxX <= PromptRowView.maxPillWidth(rowWidth: row.bounds.width))
+            #expect(!row.eventAction.isHidden && !row.eventDisclosure.isHidden)
+            #expect(!row.eventAction.frame.intersects(row.eventDisclosure.frame))
+            let point = CGPoint(x: row.eventAction.bounds.midX, y: row.eventAction.bounds.midY)
+            #expect(doc.hitTest(row.eventAction.convert(point, to: doc.superview)) === row.eventAction)
+            row.eventAction.performClick(nil)
+            #expect(doc.layoutEngine.entries.last?.yOffset == initial)
+            #expect(!row.textView.isHidden)
+            row.eventDisclosure.performClick(nil)
+            #expect(row.textView.isHidden)
+            #expect(!row.eventAction.isHidden)
+            doc.toggleEvent(id: item.id)
+            #expect(doc.layoutEngine.entries.last?.yOffset == initial)
+        }
+        #expect(opened == ["side:thread-7", "conductor:sender_2"])
+    }
+
     @Test @MainActor func automatedCardsKeepTheirHeightUntilReaderExpands() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }

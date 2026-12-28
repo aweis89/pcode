@@ -163,6 +163,14 @@ final class AgentOverviewState: ObservableObject {
         if scrollRequest?.id == id { scrollRequest = nil }
     }
 
+    /// Following a message is navigation, not a toggle. Keep other picked cards open.
+    func openCard(_ id: String) {
+        threadID = nil
+        let kept = isOnScreen ? picked ?? [] : []
+        picked = kept.contains(id) ? kept : kept + [id]
+        open(callID: id, unfoldFinished: true)
+    }
+
     /// Show one worker's conversation: its brief, questions, replies and reports.
     func openThread(_ id: String) {
         threadID = id

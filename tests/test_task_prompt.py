@@ -75,7 +75,7 @@ def test_conductor_and_side_prompts_render_compact_markdown():
         TaskPrompt(
             "# Context\n- Check `src/pcode/ui.py`\n- **Bold** item\n\n"
             "> Quoted rule\n\nLine 1\nLine 2",
-            source="conductor",
+            source="conductor:session-a",
         )
     )
     rendered = buf.getvalue()
@@ -107,7 +107,7 @@ def test_conductor_and_side_prompts_render_compact_markdown():
 
     side_buf = StringIO()
     Console(file=side_buf, width=80, color_system=None).print(
-        TaskPrompt("**Decision:** use `TaskPrompt`.", source="side")
+        TaskPrompt("**Decision:** use `TaskPrompt`.", source="side:abcd1234")
     )
     side_rendered = side_buf.getvalue()
     assert "▌ From side thread\n" in side_rendered

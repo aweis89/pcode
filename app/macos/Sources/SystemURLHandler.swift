@@ -117,8 +117,16 @@ final class SystemURLHandler: NSObject {
         // Looked up first: opening one dismisses Conductor, even when there is nothing to open.
         let sessionID = workspace.linkedSessionID(id)
         if let info = sessionID.flatMap(workspace.notificationInfo), Conductor.isConductorSession(info) {
-            // Conductor's chats belong to its own card, never to a project's pane.
+            // Open the sender's Conductor, not whichever profile the reader last used.
             bringForward(workspace)
+            let profile = Conductor.profileID(forWorkspace: info.workspace)
+                ?? Conductor.profileID(forWorkspace: info.normalizedProjectPath) ?? Profile.defaultID
+            guard Conductor.loadSessionID(forProfile: profile) == sessionID
+                    || workspace.conductorPane?.sessionID == sessionID else {
+                workspace.selectedPane?.composer.showToast("That Conductor conversation is no longer active.")
+                return
+            }
+            workspace.setConductorProfile(profile, recordHistory: true)
             return workspace.showConductor()
         }
         guard let sessionID,

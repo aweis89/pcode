@@ -26,6 +26,14 @@ from pcode.live import AgentRuntime
 SENT = "Main should know: the parser is LL(1)."
 
 
+@pytest.mark.parametrize("invalid", ["", "../x", "a:b", "a/b", "x\n", "a" * 129])
+def test_invalid_backlinks_keep_only_the_prompt_kind(invalid):
+    from pcode.prompt_source import linked_source, normalize_source
+
+    assert linked_source("side", invalid) == "side"
+    assert normalize_source(f"conductor:{invalid}") == "conductor"
+
+
 def _send_to_host_stub(target: str, prompt: str, wait: bool = False, timeout: float = 120.0) -> str:
     """Stub representing conductor's send_to_host tool."""
     raise AssertionError(f"underlying send_to_host should not be called: {target!r}, {prompt!r}")
@@ -171,7 +179,7 @@ def test_a_follow_up_asking_to_send_the_thread_steers_the_conversation(tmp_path)
         await asyncio.gather(*app.controller.side_questions._summaries)
 
     asyncio.run(run())
-    assert sent_on == [(summary_message(SENT), "steering", "side")]
+    assert sent_on == [(summary_message(SENT), "steering", f"side:{app.asides.items[0].thread}")]
     follow_up = app.asides.items[-1]
     assert (follow_up.answer, follow_up.bridged) == ("Sent it.", "summarized")
     # No disconnected floating note before the prompt; provenance lives on the prompt itself.
@@ -473,6 +481,25 @@ def test_read_session_self_resolves_current_session(tmp_path):
         unsaved.read("self")
 
 
+def test_session_steering_preserves_the_sender_for_live_display_and_history(tmp_path):
+    from unittest.mock import Mock
+
+    from pcode.sessions import SavedSession
+
+    saved = SavedSession.create("test:local", tmp_path, root=tmp_path / "sessions")
+    runtime = AgentRuntime(Agent("test"), saved)
+    app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
+    controller = app.controller
+    controller.view.user = Mock()
+    runtime.take_steering = controller.take_steering
+    saved.append("turn_started", prompt="start", run_id="r1", parent_id=None)
+    controller.submit("follow up", "steering", source="conductor:session-a")
+    assert runtime._consume_steering("r1") == ["follow up"]
+    controller.view.user.assert_called_once_with("follow up", source="conductor:session-a")
+    [steer] = [r for r in saved.transcript_records() if r["kind"] == "steering"]
+    assert (steer["prompt"], steer["source"]) == ("follow up", "conductor:session-a")
+
+
 def test_tui_replay_and_protocol2_client_kwargs_for_side_source(tmp_path):
     from pcode.host_protocol import client_kwargs
     from pcode.sessions import SavedSession
@@ -494,7 +521,7 @@ def test_tui_replay_and_protocol2_client_kwargs_for_side_source(tmp_path):
     saved.append(
         "turn_started", prompt="From side turn", run_id="r1", parent_id=None, source="side"
     )
-    saved.append("steering", run_id="r1", prompt="From side steer", source="side")
+    saved.append("steering", run_id="r1", prompt="From side steer", source="side:c001d00d")
     saved.append("Message", run_id="r1", markdown="Main reply.")
     saved.append("turn_completed", run_id="r1")
 
@@ -622,7 +649,7 @@ def test_end_to_end_aside_two_way_send_to_host_wait_true_journals_side_source(
             await host.serve()
             host.start()
             try:
-                reply = await runtime.aside("Go back and forth with main")
+                reply = await runtime.aside("Go back and forth with main", thread="c001d00d")
                 assert reply.answer == "Got main's reply."
                 assert any("Main agrees on option B." in r for r in side_returns)
                 assert any(
@@ -630,7 +657,8 @@ def test_end_to_end_aside_two_way_send_to_host_wait_true_journals_side_source(
                 )
                 turns = [r for r in saved.transcript_records() if r.get("kind") == "turn_started"]
                 assert any(
-                    r.get("prompt") == "Debate round 1" and r.get("source") == "side" for r in turns
+                    r.get("prompt") == "Debate round 1" and r.get("source") == "side:c001d00d"
+                    for r in turns
                 )
             finally:
                 await host.close()

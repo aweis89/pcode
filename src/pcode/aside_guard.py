@@ -114,6 +114,7 @@ class AsideGuard(AbstractCapability):
     `wait=True`, or `ask_host`) within this side turn against `max_self_round_trips`.
     """
 
+    thread: str
     headless: bool
     allow_conductor: bool
     summary: str
@@ -123,10 +124,12 @@ class AsideGuard(AbstractCapability):
     def __init__(
         self,
         *,
+        thread: str = "",
         headless: bool = False,
         allow_conductor: bool | None = None,
         max_self_round_trips: int = MAX_SELF_ROUND_TRIPS,
     ) -> None:
+        self.thread = thread
         self.headless = headless
         self.allow_conductor = (not headless) if allow_conductor is None else allow_conductor
         self.summary = ""

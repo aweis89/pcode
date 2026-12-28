@@ -899,6 +899,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 actions.append(action(title) { [weak self] in self?.toggleRowWidth(for: item.id) })
             }
         case .prompt:
+            if let card = item.eventCard, card.isRelay, let open = onOpenEvent {
+                let target = eventTarget(of: item)
+                actions.append(action(card.action) { open(card.source, target) })
+            }
             actions += (mountedViews[item.id] as? PromptRowView)?.lineCards.namedActions.map(action) ?? []
         case .codeBlock where item.figure != nil:
             actions += (mountedViews[item.id] as? FigureRowView)?.namedActions.map(action) ?? []
@@ -5249,8 +5253,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 siblingActions: siblings,
                 event: event,
                 onToggleEvent: { [weak self] in self?.toggleEvent(id: item.id) },
-                onOpenEvent: onOpenEvent.map { [target = eventTarget(of: item)] open in
-                    { open(item.promptSource, target) }
+                onOpenEvent: onOpenEvent.map { [source = event?.source ?? item.promptSource, target = eventTarget(of: item)] open in
+                    { open(source, target) }
                 })
 
         case (let view as ProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent, let quoteCopyText)):

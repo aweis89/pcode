@@ -358,7 +358,7 @@ def test_malformed_saved_questions_are_dropped():
 def test_only_a_real_message_settles_a_question(tmp_path, monkeypatch):
     _ask(tmp_path, monkeypatch, [{"question": "Which store?"}])
     session_dir = tmp_path / "sessions"
-    for source in ("job", "schedule", "side"):
+    for source in ("job", "schedule", "side", "side:abcd1234"):
         notif.message_arrived(session_dir, "sess-ask", source)
         assert notif.has_open_question(session_dir, "sess-ask")
     notif.message_arrived(session_dir, "sess-ask")

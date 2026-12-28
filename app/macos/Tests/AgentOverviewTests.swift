@@ -653,9 +653,11 @@ struct AgentOverviewTests {
         #expect(overview.threadID == "b" && overview.mode == .docked && opened == ["b"])
         _ = pane.toggleAgentCard("b", in: nil)
         #expect(overview.mode == .collapsed && opened.isEmpty)
-        // The next click is back to cards.
-        _ = pane.toggleAgentCard("a", in: nil)
-        #expect(overview.threadID == nil && opened == ["a"])
+        // Following the message twice always shows the card, never toggles it away.
+        for _ in 0..<2 {
+            #expect(pane.showAgentThread(worker: "a", in: nil, asCard: true))
+            #expect(overview.threadID == nil && opened == ["a"] && overview.mode == .docked)
+        }
     }
 
     @Test func collapsePlainOpenAndWorkerRemovalClearStalePinsAndScrolls() {

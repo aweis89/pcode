@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from pcode.prompt_source import source_kind
+
 KINDS = ("question", "handover", "blocked", "incomplete", "info")
 ATTENTION_KINDS = frozenset({"question", "handover", "blocked", "incomplete"})
 ATTENTION_FILE = "attention.json"
@@ -253,7 +255,7 @@ def message_arrived(session_dir: Path, session_id: str, source: str = "") -> Non
     flag = load_attention(session_dir, session_id)
     if flag is None or flag.kind == "handover":
         return
-    if flag.kind == "question" and source in UNATTENDED_SOURCES:
+    if flag.kind == "question" and source_kind(source) in UNATTENDED_SOURCES:
         return
     clear_attention(session_dir, session_id)
 

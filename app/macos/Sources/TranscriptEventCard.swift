@@ -1,5 +1,24 @@
 import AppKit
 
+/// Live events and journal replay share the same optional `kind:id` source (prompt_source.py).
+struct PromptOrigin {
+    let kind: String
+    let id: String
+
+    init(_ source: String) {
+        guard let colon = source.firstIndex(of: ":"), source[..<colon] == "side" || source[..<colon] == "conductor" else {
+            kind = source
+            id = ""
+            return
+        }
+        kind = String(source[..<colon])
+        let suffix = source[source.index(after: colon)...]
+        id = suffix.utf8.count <= 128 && suffix.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+        } ? String(suffix) : ""
+    }
+}
+
 /// Presentation only. Never infer authorship from the words in a human prompt.
 struct TranscriptEventCard {
     let source: String
@@ -16,8 +35,15 @@ struct TranscriptEventCard {
     var jobCount = 0
     var nonZeroExits = 0
 
-    init?(source: String, text: String) {
+    var isRelay: Bool {
+        source == "side" || source == "conductor" || source == "worker_message" || source == "worker_question"
+    }
+
+    init?(source rawSource: String, text: String) {
+        let origin = PromptOrigin(rawSource)
+        let source = origin.kind
         self.source = source
+        target = origin.id
         let lines = text.split(separator: "\n", maxSplits: 1)
         let first = lines.first.map(String.init) ?? ""
         preview = first
@@ -75,14 +101,15 @@ struct TranscriptEventCard {
             action = "Schedules"
             expanded = false
         case "conductor":
-            title = "From Conductor"
-            symbol = "point.3.connected.trianglepath.dotted"
-            action = "Conductor"
+            title = target.isEmpty ? "From Conductor" : "From session \(target.prefix(8))"
+            symbol = "arrow.down.left"
+            role = .sideThread
+            action = target.isEmpty ? "Open Conductor" : "Open session"
         case "side":
             title = "From side thread"
             symbol = "arrow.turn.down.right"
-            role = .attention
-            action = "Side thread"
+            role = .sideThread
+            action = "Open side thread"
         case "worker", "worker_message", "worker_question":
             target = first
             let question = source == "worker_question"
@@ -91,10 +118,10 @@ struct TranscriptEventCard {
             preview = quiet ? Self.reportPreview(body) : String(body.prefix { !$0.isNewline })
             neutral = quiet
             expanded = !quiet
-            title = question ? "Agent question" : quiet ? "Agent report" : "Message to agent"
-            symbol = question ? "questionmark.circle.fill" : quiet ? "doc.text" : "bubble.left"
-            if question { role = .attention }
-            action = question ? "Answer" : quiet ? "View report" : "View agent"
+            title = quiet ? "Agent report" : Self.workerTitle(source, "agent \(target)")
+            symbol = question ? "arrow.left" : quiet ? "doc.text" : "arrow.right"
+            if !quiet { role = .sideThread }
+            action = quiet ? "View report" : "Open agent card"
         case "event_group":
             title = text
             symbol = "square.stack"
@@ -105,6 +132,10 @@ struct TranscriptEventCard {
             nonZeroExits = text.contains(" non-zero exit") ? 1 : 0
         default: return nil
         }
+    }
+
+    static func workerTitle(_ source: String, _ name: String) -> String {
+        source == "worker_question" ? "Question from \(name)" : "To \(name)"
     }
 
     /// A report is one quiet line that opens the worker's thread; it only unfolds in place where
