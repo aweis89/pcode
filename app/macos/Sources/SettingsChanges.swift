@@ -155,21 +155,16 @@ enum SettingsChanges {
         let base = Typography(defaults: untouched, codeFamilyAvailable: true)
         // Nil leaves the appearance to the user's Ghostty config, which Use Ghostty themes already says.
         if let mode = now.canvasMode, let standard = base.canvasMode {
-            // System hides which dark canvas it uses for its dark side.
-            let dark = Typography.CanvasMode(now.darkCanvas)
-            let hidden = mode == .system && now.darkCanvas != base.darkCanvas && !now.usesGhosttyThemes
-            list.add(
-                "appearance.windowAppearance", hidden ? "\(mode.label) (\(dark.label))" : mode.label,
-                default: standard.label)
+            list.add("appearance.windowAppearance", mode.label, default: standard.label)
+            // System picks its dark canvas beside the dark colors.
+            if mode == .system, !now.usesGhosttyThemes {
+                list.add(
+                    "appearance.darkColors", Typography.CanvasMode(now.darkCanvas).label,
+                    default: Typography.CanvasMode(base.darkCanvas).label, title: "Dark background")
+            }
         }
-        // A fixed appearance shows only its own side's colors.
-        if now.fixedAppearance != .dark {
-            list.add(
-                "appearance.palette", now.lightPalette.name, default: base.lightPalette.name, title: "Light colors")
-        }
-        if now.fixedAppearance != .light {
-            list.add("appearance.palette", now.darkPalette.name, default: base.darkPalette.name, title: "Dark colors")
-        }
+        list.add("appearance.lightColors", now.lightPalette.name, default: base.lightPalette.name)
+        list.add("appearance.darkColors", now.darkPalette.name, default: base.darkPalette.name)
         list.add("appearance.matchesModel", now.matchesModel, default: base.matchesModel)
         list.add("appearance.proseColor", now.proseColor.label, default: base.proseColor.label)
         list.add("appearance.style", now.style.label, default: base.style.label)

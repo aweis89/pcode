@@ -1,35 +1,45 @@
 import SwiftUI
 
 /// Settings › Appearance › Theme: the colours of light and of dark windows. The ones on screen
-/// come first and open; when the other side can come up too, it is folded below and says when it
-/// applies, so a click on a card in view always changes something.
+/// come first and open; the other side is folded below and says when it applies, so a click on a
+/// card in view always changes something.
 struct PaletteSettings: View {
     @ObservedObject var typography: Typography
     /// The appearance on screen.
     let current: AppTheme.Appearance
 
-    @State private var showsOther = false
+    @Binding var showsOther: Bool
 
-    private var other: AppTheme.Appearance { current == .light ? .dark : .light }
+    private var other: AppTheme.Appearance { current.other }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            label(current)
-            PalettePicker(typography: typography, appearance: current)
+        anchored(current) {
+            VStack(alignment: .leading, spacing: 6) {
+                label(current)
+                PalettePicker(typography: typography, appearance: current)
+            }
         }
-        .settingsAnchor("appearance.palette")
-        if typography.fixedAppearance == nil {
-            shade(for: current)
-            DisclosureGroup(isExpanded: $showsOther) {
-                PalettePicker(typography: typography, appearance: other)
-                shade(for: other)
-            } label: {
+        shade(for: current)
+        DisclosureGroup(isExpanded: $showsOther) {
+            PalettePicker(typography: typography, appearance: other)
+            shade(for: other)
+        } label: {
+            anchored(other) {
                 LabeledContent {
                     Text(typography[keyPath: other.palette].name)
                 } label: {
                     label(other)
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func anchored(
+        _ side: AppTheme.Appearance, @ViewBuilder content: () -> some View
+    ) -> some View {
+        switch side {
+        case .light: content().settingsAnchor("appearance.lightColors")
+        case .dark: content().settingsAnchor("appearance.darkColors")
         }
     }
 
@@ -41,7 +51,7 @@ struct PaletteSettings: View {
 
     /// The Appearance setting picks the dark canvas itself, except on System.
     @ViewBuilder private func shade(for side: AppTheme.Appearance) -> some View {
-        if side == .dark, !typography.usesGhosttyThemes {
+        if side == .dark, typography.fixedAppearance == nil, !typography.usesGhosttyThemes {
             Picker("Dark background", selection: $typography.darkCanvas) {
                 ForEach(AppCanvas.Tone.allCases.filter { !$0.isLight }, id: \.self) { tone in
                     Text(Typography.CanvasMode(tone).label).tag(tone)
@@ -53,6 +63,11 @@ struct PaletteSettings: View {
 }
 
 extension AppTheme.Appearance {
+    var other: Self { self == .light ? .dark : .light }
+
+    /// The settings anchor of this side's colors.
+    var colorsAnchor: String { self == .light ? "appearance.lightColors" : "appearance.darkColors" }
+
     /// Where this side's palette is kept.
     fileprivate var palette: ReferenceWritableKeyPath<Typography, AppPalette> {
         self == .light ? \.lightPalette : \.darkPalette
@@ -64,8 +79,12 @@ extension Typography {
     func usage(of side: AppTheme.Appearance, current: AppTheme.Appearance) -> String {
         let name = side == .light ? "light" : "dark"
         if side == current { return "In use now" }
-        return fixedAppearance == nil
-            ? "Used when macOS is in \(name) mode" : "Not used while Appearance is \(canvasMode?.label ?? "")"
+        return switch canvasMode {
+        case .system: "Used when macOS is in \(name) mode"
+        case let mode?: "Not used while Appearance is \(mode.label)"
+        // The user's Ghostty config may keep the window in one appearance.
+        case nil: "Not in use now: your Ghostty config picks light or dark"
+        }
     }
 }
 

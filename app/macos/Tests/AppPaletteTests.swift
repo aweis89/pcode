@@ -198,5 +198,9 @@ struct AppPaletteTests {
         typography.canvasMode = .softDark
         #expect(typography.fixedAppearance == .dark)
         #expect(typography.usage(of: .light, current: .dark) == "Not used while Appearance is Soft Dark")
+        // The user's Ghostty config decides, and may never show the other side.
+        typography.canvasMode = nil
+        typography.usesGhosttyThemes = true
+        #expect(typography.usage(of: .light, current: .dark).hasPrefix("Not in use now"))
     }
 }

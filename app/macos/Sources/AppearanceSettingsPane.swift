@@ -12,6 +12,8 @@ struct AppearanceSettingsPane: View {
     /// Line width while its slider is dragged. Each change re-lays out every transcript,
     /// so the drag applies once, on release.
     @State private var proseWidthDraft: Double?
+    /// Whether the colors of the appearance that isn't on screen are unfolded.
+    @State private var showsOtherColors = false
 
     /// Installed families plus the explicit system-font (SF Pro) choice, since the
     /// default (`nil`) prose family is Avenir.
@@ -41,7 +43,7 @@ struct AppearanceSettingsPane: View {
                 .pickerStyle(.segmented)
                 .settingsAnchor("appearance.windowAppearance")
 
-                PaletteSettings(typography: typography, current: current)
+                PaletteSettings(typography: typography, current: current, showsOther: $showsOtherColors)
 
                 Toggle(isOn: $typography.matchesModel) {
                     SettingLabel(
@@ -203,6 +205,8 @@ struct AppearanceSettingsPane: View {
             }
         }
         .formStyle(.grouped)
+        // On the form: an offscreen row may not be mounted when search opens it.
+        .settingsDisclosure(current.other.colorsAnchor, isExpanded: $showsOtherColors)
         .onAppear {
             if allFamilies.isEmpty {
                 let discovered = Typography.discoverSystemFontFamilies()
