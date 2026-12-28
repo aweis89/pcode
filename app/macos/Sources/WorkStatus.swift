@@ -48,7 +48,9 @@ struct WorkGlance: Equatable {
     private var namesPullRequest = false
 
     /// Nil when there is nothing to show: a session that only answered a question.
-    init?(work: SessionResults.Work?, trackedWork: [TrackedWorkItem] = [], now: Date = Date()) {
+    init?(
+        work: SessionResults.Work?, trackedWork: [TrackedWorkItem] = [], ci: CommitCI? = nil, now: Date = Date()
+    ) {
         lines = work?.changes.map { Lines(files: $0.fileCount, added: $0.added, removed: $0.removed) }
         if case .uncommitted = work?.changes?.mergeState, let merge = work?.changes?.mergeState {
             // Not in the pull request yet, however well that one is doing.
@@ -60,6 +62,9 @@ struct WorkGlance: Equatable {
             namesPullRequest = true
         } else if let merge = work?.changes?.mergeState {
             status = Self.status(of: merge)
+            if case .merged(_, let pushed) = merge, pushed != false, let ci = Status(ci, now: now) {
+                status = Status(text: ci.text, symbol: ci.symbol, tone: ci.tone, help: "\(merge.detail)\n\(ci.help)")
+            }
         } else if lines == nil, work?.canReview == true {
             status = Status(text: "Review", symbol: "eye", tone: .neutral, help: "Changes to review")
         } else if lines == nil, let item = trackedWork.first {
@@ -249,6 +254,10 @@ final class WorkWatch: ObservableObject {
     @Published private(set) var created = CreatedPRs()
     @Published private(set) var createdPRs: [SessionResults.CreatedPR] = []
 
+    /// What CI says of the session's pushed work, and whether the line under the answer shows it.
+    @Published private(set) var commitCI: CommitCI?
+    @Published private(set) var showsCommitCI = false
+
     /// The one watcher doing the checks: the title bar and Peek can show the same pane.
     @Published private(set) var leader: UUID?
 
@@ -436,6 +445,33 @@ final class WorkWatch: ObservableObject {
         if followedCreated == check, createdPRs != shown { createdPRs = shown }
     }
 
+    struct CICheck: Hashable {
+        let check: CommitCIs.Check?
+        let isRunning: Bool
+    }
+
+    /// Follow CI during a turn too, so what it says is known when the answer lands and the line
+    /// under it is there from the start.
+    func followCommitCI(_ follow: CICheck, store: CommitCIs = .shared) async {
+        if follow.isRunning { showsCommitCI = false }
+        guard let check = follow.check else { return showCI(nil) }
+        while !Task.isCancelled {
+            showCI(store.entry(for: check)?.ci, isRunning: follow.isRunning)
+            await store.refreshIfDue(check)
+            guard !Task.isCancelled else { return }
+            showCI(store.entry(for: check)?.ci, isRunning: follow.isRunning)
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    /// Once there, the line stays until the next turn: one that left when its news got old
+    /// would move the answer being read.
+    func showCI(_ ci: CommitCI?, isRunning: Bool = false, now: Date = Date()) {
+        if ci != commitCI { commitCI = ci }
+        let shows = ci != nil && !isRunning && (showsCommitCI || ci?.isNews(now: now) == true)
+        if shows != showsCommitCI { showsCommitCI = shows }
+    }
+
     struct PRCheck: Hashable {
         let project: String
         let directory: String
@@ -602,11 +638,14 @@ struct WorkWatcher: View {
             changes: changes, mergeState: watch.mergeState, createdPRs: watch.createdPRs)
         let createdCheck = WorkWatch.CreatedCheck(
             project: prCheck.project, sessionID: pane.sessionID, created: watch.created)
+        let ciCheck = WorkWatch.CICheck(
+            check: CommitCIs.Check(project: prCheck.project, sessionID: pane.sessionID, recorded: watch.recorded),
+            isRunning: pane.isTurnInFlight)
         let hasLanded = watch.mergeState?.distanceFromMerged == 0 && watch.branchPR?.pr?.state == .open
         let glance = WorkGlance(
             work: watch.hasNewEdits ? work?.withoutMergedPullRequest : work,
             trackedWork: pane.sessionID.map { resources.taskBoard.trackedWork(for: $0) } ?? [],
-            now: now)
+            ci: watch.hasNewEdits ? nil : watch.commitCI, now: now)
         Color.clear
             .task(id: recordCheck) { await watch.followRecord(recordCheck) }
             .task {
@@ -620,7 +659,9 @@ struct WorkWatcher: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await watch.promptPullRequest(prCheck) }
                 Task { await watch.promptCreated() }
+                Task { if let check = ciCheck.check { await CommitCIs.shared.refreshIfDue(check, prompted: true) } }
             }
+            .task(id: ciCheck) { await watch.followCommitCI(ciCheck) }
             .task(id: createdCheck) { await watch.followCreated(createdCheck) }
             // An open pull request's status covers the merge until GitHub answers.
             // GitHub can take some seconds to notice a push.

@@ -1,0 +1,177 @@
+"""What GitHub's checks say of the commit a session's work went out in, for Pcode.app.
+
+A pull request already shows its checks (`review_github.branch_status`). Work pushed without
+one, such as straight to the default branch, had only the agent's word: "CI is still running".
+The commit comes from the session's own record (`session_changes`), never from the model.
+
+CI runs on the commit that was pushed, which is often a merge made after the session's own
+last commit. So this looks from that commit forward along the default branch, and takes the
+first that has checks: the earliest to hold the work and be tested.
+"""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from pcode import session_changes
+from pcode.board_git import _Blocked, _Checks
+from pcode.review_github import _api, _select_account
+from pcode.review_policy import project_policy
+from pcode.sessions import session_root
+from pcode.trust import is_folder_trusted
+
+# How far forward to look for the pushed commit.
+MAX_COMMITS = 12
+MAX_NAMED = 3
+_SHA = re.compile(r"[0-9a-f]{40}")
+_FAILED = {"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
+_PASSED = {"SUCCESS"}
+_WAITING = {"PENDING", "EXPECTED"}
+
+_CHECKS = """
+fragment Checks on Commit {
+  oid
+  statusCheckRollup { contexts(first:100) { nodes {
+    __typename
+    ... on CheckRun {
+      name status conclusion detailsUrl startedAt completedAt
+      checkSuite { workflowRun { runNumber workflow { name } } }
+    }
+    ... on StatusContext { context state targetUrl createdAt }
+  } } }
+}
+"""
+
+
+def candidates(checks: _Checks, tree: dict[str, Any]) -> list[str]:
+    """The commits CI may have run on for this worktree's work, the likeliest first."""
+    commits, landed = tree.get("commits") or [], tree.get("landed") or []
+    remote = "refs/remotes/origin/"
+
+    def holds(ref: str, commit: str) -> bool:
+        return bool(checks.git("for-each-ref", "--contains", commit, "--format=%(refname)", ref))
+
+    # Work that is out on a branch of its own is newer than what has landed.
+    newest, branch = commits[-1] if commits else "", tree.get("branch") or ""
+    if newest and newest not in landed and branch and holds(remote + branch, newest):
+        return [checks.git("rev-parse", remote + branch)]
+    base = remote + str(tree.get("base") or "")
+    if not landed or not holds(base, landed[-1]):
+        return []
+    forward = checks.git(
+        "rev-list", "--reverse", "--ancestry-path", "--first-parent", f"{landed[-1]}..{base}"
+    )
+    return [landed[-1], *forward.split()][:MAX_COMMITS]
+
+
+def _latest(nodes: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Each check as it stands now: one that was run again replaces its earlier run."""
+    found: dict[tuple[str, str], tuple[tuple[int, str], dict[str, str]]] = {}
+    for node in nodes:
+        if node["__typename"] == "CheckRun":
+            run = (node.get("checkSuite") or {}).get("workflowRun") or {}
+            workflow, name = (run.get("workflow") or {}).get("name") or "", str(node["name"])
+            order = (int(run.get("runNumber") or 0), str(node.get("startedAt") or ""))
+            done = node["status"] == "COMPLETED"
+            result = str(node.get("conclusion") or "") if done else "PENDING"
+            url, ended = node.get("detailsUrl"), node.get("completedAt") if done else ""
+        else:
+            workflow, name = "", str(node["context"])
+            order = (0, str(node.get("createdAt") or ""))
+            result, url, ended = str(node["state"]), node.get("targetUrl"), node.get("createdAt")
+        label = f"{workflow} / {name}" if workflow and workflow != name else name
+        row = {"name": label, "result": result, "url": str(url or ""), "ended": str(ended or "")}
+        key = (workflow, name)
+        if key not in found or order >= found[key][0]:
+            found[key] = (order, row)
+    return [row for _, row in found.values()]
+
+
+def verdict(nodes: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """What the checks add up to; None when none of them says anything.
+
+    One that was cancelled, usually for a newer push, is neither a pass nor a failure.
+    """
+    rows = _latest(nodes)
+    failed = [row for row in rows if row["result"] in _FAILED]
+    running = [row for row in rows if row["result"] in _WAITING]
+    passed = [row for row in rows if row["result"] in _PASSED]
+    cancelled = [row for row in rows if row["result"] == "CANCELLED"]
+    counted = [*failed, *running, *passed, *cancelled]
+    if not counted:
+        return None
+    state = (
+        "failed" if failed else "running" if running else "passed" if passed else "cancelled"
+    )  # fmt: skip
+    return {
+        "state": state,
+        "passed": len(passed),
+        "running": len(running),
+        "cancelled": len(cancelled),
+        "total": len(counted),
+        "failing": [row["name"][:80] for row in failed[:MAX_NAMED]],
+        "failed": len(failed),
+        "failingURL": failed[0]["url"] if failed else "",
+        "finishedAt": "" if running else max(row["ended"] for row in counted),
+    }
+
+
+def commit_status(args: list[str]) -> int:
+    """`--commit-ci PROJECT SESSION`: print what CI says of the session's work, if anything.
+
+    Prints `none` when GitHub has no checks for it (yet), nothing when there is nothing pushed
+    or nobody to ask. Exits 1 when it could not tell.
+    """
+    if len(args) != 2 or not re.fullmatch(r"[\w-]{1,80}", args[1]):
+        return 2
+    project = Path(args[0])
+    if not project.is_absolute():
+        return 2
+    try:
+        if not Path.cwd().samefile(project) or not is_folder_trusted(project):
+            return 1
+        record = session_changes.load(session_root() / args[1])
+        checks = _Checks(project)
+        origin = checks.github_origin(required=False)
+        if not record or not origin:
+            return 0
+        shas: list[str] = []
+        for tree in [record, *(record.get("worktrees") or [])]:
+            # Another repository's checks need that project's own trust and account.
+            if (main := tree.get("main")) and Path(main).exists() and project.samefile(main):
+                shas = shas or candidates(checks, tree)
+        shas = [sha for sha in shas if _SHA.fullmatch(sha)]
+        if not shas:
+            return 0
+        login = _select_account(checks, project_policy(project))
+        owner, name = origin.split("/")
+        aliases = " ".join(f'c{n}: object(oid:"{s}") {{ ...Checks }}' for n, s in enumerate(shas))
+        query = (
+            "query($owner:String!, $name:String!) { viewer { login } "
+            f"repository(owner:$owner, name:$name) {{ nameWithOwner {aliases} }} }}{_CHECKS}"
+        )
+        fields = {"query": query, "owner": owner, "name": name}
+        flags = [part for key, value in fields.items() for part in ("-f", f"{key}={value}")]
+        data = _api(checks, "graphql", *flags)["data"]
+        if login and data["viewer"]["login"].lower() != login.lower():
+            return 1
+        found = data["repository"]
+        if (
+            found["nameWithOwner"].lower() != origin.lower()
+            or not is_folder_trusted(project)
+            or checks.github_origin() != origin
+        ):
+            return 1
+        for index, sha in enumerate(shas):
+            rollup = (found[f"c{index}"] or {}).get("statusCheckRollup")
+            if rollup and (said := verdict(rollup["contexts"]["nodes"])):
+                said["url"] = f"https://github.com/{origin}/commit/{sha}/checks"
+                if not said["failingURL"].startswith(f"https://github.com/{origin}/"):
+                    said["failingURL"] = said["url"]
+                print(json.dumps({"sha": sha, **said}))
+                return 0
+        print(json.dumps({"none": shas[0]}))
+    except _Blocked, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError:
+        return 1
+    return 0

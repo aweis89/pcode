@@ -96,6 +96,10 @@ def main() -> None:
         from pcode.review_github import branch_status
 
         sys.exit(branch_status(sys.argv[2:]))
+    if sys.argv[1:2] == ["--commit-ci"]:
+        from pcode.commit_ci import commit_status
+
+        sys.exit(commit_status(sys.argv[2:]))
     if sys.argv[1:2] == ["--project-init"]:
         from pcode.project_create import main as project_init
 
