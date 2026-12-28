@@ -52,6 +52,7 @@ import Testing
         let editor = editor("See \(one) and \(two) ")
         let view = editor.textView
         #expect(view.images.map(\.number) == [1, 2])
+        #expect(view.images.map(\.mark) == ["1", "2"])
         let first = view.images[0].range
         // The caret passes over it, and a selection takes it whole.
         view.setSelectedRange(NSRange(location: first.location, length: 0))
@@ -66,6 +67,8 @@ import Testing
         view.deleteBackward(nil)
         #expect(view.string == "See  and \(two) ")
         #expect(view.images.map(\.number) == [1])
+        // Nothing to tell it from, so only the icon.
+        #expect(view.images.map(\.mark) == [""])
         view.removeImages(of: URL(fileURLWithPath: two))
         #expect(view.string == "See  and ")
     }
@@ -147,11 +150,50 @@ import Testing
         }
         let (before, row) = try height()
         #expect(row.imageGrid.thumbnails.map(\.file.path) == [one])
-        #expect(row.textView.textContentStorage.attributedString?.string == "Why is Image 1 clipped?")
+        #expect(row.textView.textContentStorage.attributedString?.string == "Why is Image clipped?")
         let picture = try #require(row.imageGrid.thumbnails.first).frame
         #expect(before > picture.height)
         try FileManager.default.removeItem(at: folder)
         #expect(try height().0 == before)
+    }
+
+    /// The picture is right below, so its name in the text is only worth the room inside a sentence.
+    @Test func aSentPromptLeavesOutPicturesBesideItsWords() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let one = try png("one.png"), two = try png("two words.png")
+        PromptImages.noteSent("\(one) \"\(two)\"")
+        func drawn(_ prompt: String) -> String {
+            let text = NSMutableAttributedString(string: prompt)
+            PromptImages.label(text, of: prompt, color: .red, picturesShown: true)
+            return text.string
+        }
+        #expect(drawn("\(one) can we include it?") == "can we include it?")
+        #expect(drawn("Fix this\n\n\(one) \"\(two)\"\n") == "Fix this")
+        #expect(drawn("\(one)\n\"\(two)\"\nWhich is best? 👍🏽") == "Which is best? 👍🏽")
+        #expect(drawn("\(one) ").isEmpty)
+        // In a sentence, or on both sides of one, they are part of what it says.
+        #expect(drawn("\(one) should look like \"\(two)\"") == "Image 1 should look like Image 2")
+        #expect(drawn("\(one), as before") == "Image, as before")
+        #expect(drawn("Fix it (\(one))") == "Fix it (Image)")
+        // Where no picture is shown, one alone still needs a name.
+        #expect(PromptImages.displayText("\(one) can we?") == "can we?")
+        #expect(PromptImages.displayText(one) == "Image")
+    }
+
+    @Test func aPictureSentAloneHasNoEmptyLineAboveIt() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let one = try png("one.png")
+        PromptImages.noteSent(one)
+        let scroll = TranscriptScrollView(typography: .shared, theme: .make(background: .black, foreground: .white))
+        scroll.frame = CGRect(x: 0, y: 0, width: 720, height: 900)
+        scroll.layoutSubtreeIfNeeded()
+        let doc = scroll.transcriptDocumentView
+        doc.setItems([TranscriptItem(id: "p", payload: .prompt(label: "", text: one, isSide: false))], pinToBottom: true)
+        let row = try #require(doc.mountedRow(forItemID: "p") as? PromptRowView)
+        #expect(row.textView.isHidden)
+        #expect(row.imageGrid.frame.minY < 16)
+        #expect(abs(doc.layoutEngine.entries[0].height - row.imageGrid.frame.maxY - row.imageGrid.frame.minY) < 2)
+        withExtendedLifetime(scroll) {}
     }
 
     /// A wide strip was cropped to its middle and scaled up to fill a box of another shape.

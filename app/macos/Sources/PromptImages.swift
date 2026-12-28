@@ -1,8 +1,9 @@
 import AppKit
 
 /// The pictures a prompt names by path, as `pcode.prompt_images` finds them. The path stays in
-/// the text, so drafts, history, forks and the host see what they always did; the editor and
-/// the sent prompt draw it as "Image 1" and show the picture.
+/// the text, so drafts, history, forks and the host see what they always did. The editor draws
+/// it as an icon, and the sent prompt leaves it out where the sentence reads without it: both
+/// show the picture itself.
 enum PromptImages {
     struct Reference: Equatable, Identifiable {
         /// The path as written, with its quotes.
@@ -10,9 +11,11 @@ enum PromptImages {
         let file: URL
         /// Counted from one; a picture named twice keeps its number.
         let number: Int
+        /// The number, when there are others to tell it from.
+        var mark = ""
 
         var id: Int { range.location }
-        var label: String { "Image \(number)" }
+        var label: String { mark.isEmpty ? "Image" : "Image \(mark)" }
     }
 
     /// `pcode.images.IMAGE_SUFFIXES`.
@@ -56,7 +59,32 @@ enum PromptImages {
             numbers[file.path] = number
             references.append(Reference(range: range, file: file, number: number))
         }
+        if numbers.count > 1 {
+            for index in references.indices { references[index].mark = "\(references[index].number)" }
+        }
         return references
+    }
+
+    /// What to leave out of `text` when its pictures all stand together before or after the
+    /// words, with the space between. Nil when one is part of a sentence.
+    private static func apart(_ references: [Reference], in text: NSString) -> NSRange? {
+        guard let first = references.first, let last = references.last else { return nil }
+        let space = CharacterSet.whitespacesAndNewlines
+        func words(_ start: Int, _ end: Int) -> String {
+            text.substring(with: NSRange(location: start, length: end - start))
+        }
+        for (one, next) in zip(references, references.dropFirst())
+        where !words(NSMaxRange(one.range), next.range.location).trimmingCharacters(in: space).isEmpty { return nil }
+        let before = words(0, first.range.location), after = words(NSMaxRange(last.range), text.length)
+        if before.trimmingCharacters(in: space).isEmpty {
+            // "(picture), and" would leave its comma behind.
+            guard after.first?.isWhitespace != false else { return nil }
+            let gap = after.prefix(while: \.isWhitespace).utf16.count
+            return NSRange(location: 0, length: NSMaxRange(last.range) + gap)
+        }
+        guard after.trimmingCharacters(in: space).isEmpty, before.last?.isWhitespace == true else { return nil }
+        let gap = before.reversed().prefix(while: \.isWhitespace).reduce(0) { $0 + String($1).utf16.count }
+        return NSRange(location: first.range.location - gap, length: text.length - first.range.location + gap)
     }
 
     private static func trimmed(_ range: NSRange, in text: NSString) -> NSRange {
@@ -106,9 +134,12 @@ enum PromptImages {
     private static func wasSent(_ file: URL) -> Bool { sentPaths.contains(file.path) }
 
     /// `text` with each picture's path and each line reference as its label, where only words can
-    /// be shown.
+    /// be shown. Pictures beside the words are left out, unless there are no words.
     static func displayText(_ text: String) -> String {
-        let found = references(in: text, sent: true).map { ($0.range, $0.label) }
+        let images = references(in: text, sent: true)
+        let whole = text as NSString
+        let apart = apart(images, in: whole).flatMap { $0.length < whole.length ? $0 : nil }
+        let found = (apart.map { [($0, "")] } ?? images.map { ($0.range, $0.label) })
             + LineReference.mentions(in: text).map { ($0.range, $0.reference.label) }
         guard !found.isEmpty else { return text }
         let out = NSMutableString(string: text)
@@ -121,12 +152,18 @@ enum PromptImages {
     /// The start of a prompt that way, for a line or two of it.
     static func excerpt(_ text: String) -> String { displayText(String(text.prefix(2_000))) }
 
-    /// The same for a sent prompt as it is drawn. `prompt` is its source: the quotes in it no
-    /// longer look like quotes in `text`.
-    static func label(_ text: NSMutableAttributedString, of prompt: String, color: NSColor) {
+    /// The same for a sent prompt as it is drawn, above its pictures: `text` is left empty when
+    /// they are all there is. `prompt` is its source: the quotes in it no longer look like quotes
+    /// in `text`.
+    static func label(_ text: NSMutableAttributedString, of prompt: String, color: NSColor, picturesShown: Bool) {
         let numbers = Dictionary(references(in: prompt, sent: true).map { ($0.file, $0.label) }) { first, _ in first }
         guard !numbers.isEmpty else { return }
-        for reference in references(in: text.string, sent: true).reversed() {
+        let found = references(in: text.string, sent: true).filter { numbers[$0.file] != nil }
+        if picturesShown, let apart = apart(found, in: text.string as NSString) {
+            text.deleteCharacters(in: apart)
+            return
+        }
+        for reference in found.reversed() {
             guard let label = numbers[reference.file] else { continue }
             var attributes = text.attributes(at: reference.range.location, effectiveRange: nil)
             attributes[.link] = nil
@@ -154,7 +191,7 @@ enum PromptImages {
                 .applying(.init(paletteColors: [color])))
     }
 
-    /// The label standing in for a path in the editor.
+    /// The icon standing in for a path in the editor, with its `label` if it has one.
     static func pill(_ label: String, symbol name: String, font: NSFont, accent: NSColor) -> NSTextAttachment {
         let words = NSAttributedString(string: label, attributes: [
             .font: NSFont.systemFont(ofSize: max(10, font.pointSize - 1.5), weight: .medium), .foregroundColor: accent,
@@ -162,7 +199,8 @@ enum PromptImages {
         let symbol = symbol(name, size: max(9, font.pointSize - 3.5), color: accent)
         let text = words.size(), icon = symbol?.size ?? .zero
         let height = ceil(font.ascender - font.descender)
-        let size = CGSize(width: ceil(6 + icon.width + 4 + text.width + 7), height: height)
+        let labelWidth = label.isEmpty ? 0 : 4 + text.width
+        let size = CGSize(width: ceil(6 + icon.width + labelWidth + 6), height: height)
         let attachment = NSTextAttachment()
         attachment.image = NSImage(size: size, flipped: false) { rect in
             accent.withAlphaComponent(0.14).setFill()
