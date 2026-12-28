@@ -3,15 +3,20 @@ import SwiftUI
 /// Notices a row leaving Status's Unread for Read, so the list can show where it went: Read is
 /// usually folded, and then lists only that row, one click away until the next takes its place.
 ///
-/// One per window, kept by its `SidebarStore`. A plain class updated while the list draws, like `SidebarFolderTransitionState`: a removed
-/// row's transition has to know in the same update why the row left.
+/// One per window, kept by its `SidebarStore`. A plain class updated while the list draws, like
+/// `SidebarFolderTransitionState`: a removed row's transition has to know in the same update why
+/// the row left.
 final class SidebarReadMove {
     /// The row that left in the last change to Unread.
     private(set) var key: String?
     /// How many rows have left, to pulse Read's count by.
     private(set) var arrivals = 0
-    /// The session last open in Read or last to move there.
-    private var recent: String?
+    /// The row folded Read is handing over to, while the row it shows is one that just moved there.
+    private(set) var arriving: String?
+    /// The sessions last left or moved to Read, newest first.
+    private var recent: [String] = []
+    private var shown: String?
+    private var shownArrivals = 0
     private var unread: Set<String> = []
     private var pinned: Set<String> = []
 
@@ -34,18 +39,28 @@ final class SidebarReadMove {
         key = left.count == 1 ? left.first.flatMap { read.contains($0) ? $0 : nil } : nil
         if let key {
             arrivals += 1
-            recent = key
+            note(key)
         }
+    }
+
+    /// `key` was read or left: the way back, once it is in Read.
+    func note(_ key: String) {
+        recent.removeAll { $0 == key }
+        recent = [key] + recent.prefix(19)
     }
 
     /// The one row of Read to show while it is folded: the open session, else the last one read,
     /// else (after a launch) the newest.
     func foldedRow(of read: [SidebarRowList.FolderRow], open: String?) -> SidebarRowList.FolderRow? {
-        if let open, let row = read.first(where: { $0.row.key == open }) {
-            recent = open
-            return row
+        let row = ([open].compactMap { $0 } + recent).lazy
+            .compactMap { key in read.first { $0.row.key == key } }.first ?? read.first
+        // Only a change made by a move is a handoff; one made later swaps at once.
+        if row?.row.key != shown {
+            shown = row?.row.key
+            arriving = arrivals != shownArrivals && key == shown ? key : nil
         }
-        return read.first { $0.row.key == recent } ?? read.first
+        shownArrivals = arrivals
+        return row
     }
 }
 
@@ -56,11 +71,11 @@ struct SidebarReadArrivalTransition: Transition {
     let key: String
 
     func body(content: Content, phase: TransitionPhase) -> some View {
-        let arrives = move.key == key
+        let arrives = move.arriving == key
         let offset: CGFloat = switch phase {
         case .willAppear: arrives ? -Motion.readMoveDrop : 0
         case .identity: 0
-        case .didDisappear: move.key == nil ? 0 : Motion.readMoveDrop
+        case .didDisappear: move.arriving == nil ? 0 : Motion.readMoveDrop
         }
         content
             .geometryGroup()
@@ -75,7 +90,7 @@ struct SidebarReadArrivalTransition: Transition {
                         ? .easeOut(duration: Motion.scaled(Motion.readArrivalDuration))
                             .delay(Motion.scaled(Motion.readMoveGapDelay)) : nil
                 case .didDisappear:
-                    transaction.animation = move.key == nil
+                    transaction.animation = move.arriving == nil
                         ? nil : .easeOut(duration: Motion.scaled(Motion.readMoveGapDelay))
                 }
             }

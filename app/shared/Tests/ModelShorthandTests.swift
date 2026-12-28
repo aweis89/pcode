@@ -22,7 +22,9 @@ struct ModelShorthandTests {
         ("grok:glm-5p3-flash", "GLM 5.3 Flash"),
         ("openai:o3-mini", "o3 Mini"),
         ("local:custom", "Custom"),
+        ("bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0", "Haiku 4.5"),
         ("team:pair", "pair"),
+        ("chain:my-work", "my-work"),
         ("auto", "Auto"),
         ("", ""),
     ])

@@ -225,13 +225,20 @@ struct SidebarStoreTests {
         move.sync(unread: [keys[1], keys[2]], read: [keys[0]])
         move.sync(unread: [keys[2]], read: [keys[0], keys[1]])
         #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[1])
+        #expect(move.arriving == keys[1])
         move.sync(unread: [], read: Set(keys))
         #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[2])
-        // An open one shows itself, and stays when another session is selected.
+        // Drawn again while it is still dropping in.
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[2])
+        #expect(move.arriving == keys[2])
+        // An open one shows itself, and stays when another session is selected. That is no arrival.
         #expect(move.foldedRow(of: read, open: keys[0])?.row.key == keys[0])
+        #expect(move.arriving == nil)
+        move.note(keys[0])
         #expect(move.foldedRow(of: read, open: "elsewhere")?.row.key == keys[0])
-        // Archived or unread again.
-        #expect(move.foldedRow(of: Array(read.dropFirst()), open: nil)?.row.key == keys[1])
+        // Archived or unread again: the one read before it.
+        #expect(move.foldedRow(of: Array(read.dropFirst()), open: nil)?.row.key == keys[2])
+        #expect(move.arriving == nil)
         #expect(move.foldedRow(of: [], open: nil) == nil)
     }
 

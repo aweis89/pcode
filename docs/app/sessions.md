@@ -140,7 +140,7 @@ With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the
 
 Open the **⋯** menu above the session list to switch views or add a project. Pcode remembers your choice.
 
-**Status** sorts the Space's sessions by what they need from you, with nothing to check off. Thin lines separate the groups, and each row's icon says which one it is in. Click the line above **Pinned**, **Unread** or **Running** to fold that group away. A row with the group's name and count takes its place. If the session you have open is in there, its row stays in view. Empty groups disappear. It is the default view.
+**Status** sorts the Space's sessions by what they need from you, with nothing to check off. Thin lines separate the groups, and each row's icon says which one it is in. The line above **Pinned**, **Unread** and **Running** ends in how many sessions are in the group. Click it to fold that group away. A row with the group's name and count takes its place. If the session you have open is in there, its row stays in view. Empty groups disappear. It is the default view.
 
 1. **Pinned** sessions stay at the top, newest first, marked with a pin (in your accent color when there is an unread reply). A pinned session that needs you or is running moves to that group and keeps its pin.
 2. **Needs you** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. You can clear or restore a failure from its row menu.

@@ -7,11 +7,15 @@ enum ModelShorthand {
     /// model keeps all its words (`Grok 4.7`, `Kimi K2.7 Code`). Empty for no model.
     static func name(_ spec: String) -> String {
         var name = spec.trimmingCharacters(in: .whitespaces)
-        if name.hasPrefix("team:") { return String(name.dropFirst("team:".count)) }
+        // The user's own names.
+        for own in ["team:", "chain:"] where name.hasPrefix(own) { return String(name.dropFirst(own.count)) }
         if let colon = name.firstIndex(of: ":") { name = String(name[name.index(after: colon)...]) }
         // `openrouter:anthropic/claude-…`, `…[1m]`, `…+high`.
         name = name.split(separator: "/").last.map(String.init) ?? name
         name = String(name.prefix { $0 != "[" && $0 != "+" })
+        // Bedrock's `global.anthropic.claude-…-v1:0`.
+        name = name.replacingOccurrences(
+            of: #"^(\w+\.)?anthropic\.|-v\d+:\d+$"#, with: "", options: .regularExpression)
 
         var words = name.split(separator: "-").map(String.init)
         words.removeAll { $0 == "preview" || $0 == "latest" || ($0.count == 8 && $0.allSatisfy(\.isNumber)) }

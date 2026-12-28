@@ -150,6 +150,7 @@ final class SidebarStore: ObservableObject {
 
     /// `pane` is about to be selected: keep its row where it was clicked.
     func willSelect(_ pane: SessionPane) {
+        if let leaving = selectedRowKey { readMove.note(leaving) }
         if unreadFilterOn {
             unreadFilterSticky = Unread.sticky(
                 afterSelecting: Unread.key(sessionID: pane.sessionID, paneID: pane.id),

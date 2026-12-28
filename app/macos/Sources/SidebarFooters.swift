@@ -257,6 +257,9 @@ struct SidebarSectionEdge<Icon: View, Controls: View>: View {
                         Rectangle()
                             .fill(Color(nsColor: .separatorColor))
                             .frame(height: 1)
+                        Text(count, format: .number).monospacedDigit()
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.secondary.opacity(hovering ? 1 : 0.7))
                     }
                 }
                 .font(.system(size: 12, weight: .medium))
