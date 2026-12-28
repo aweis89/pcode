@@ -133,7 +133,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             width: max(0, width - Self.padding.width * 2),
             height: max(0, height - Self.padding.height * 2))
         /// Where the buttons go: inside this, at its top right corner.
-        var corner = card.frame
+        var corner = card.frame, leastHeight: CGFloat = 44
         switch figure {
         case .drawing(let spec):
             drop(chart: true, comparison: true, clips: true, pending: true)
@@ -182,7 +182,8 @@ final class FigureRowView: NSView, TranscriptRowHosting {
                 view.choose = choose
                 view.sizes = sizes
                 view.isDark = theme.isDark
-                view.largeLayout = isChosen ? layout : spec.layout.map(spec.resolved) ?? layout
+                // A view that isn't for this many pictures says nothing about the large one either.
+                view.largeLayout = isChosen ? layout : spec.layout.flatMap { spec.resolved($0) == $0 ? $0 : nil } ?? layout
                 view.onSlide = { [weak self] in self?.updateCaptions() }
                 if view.arrangement != layout { view.show(layout) }
                 view.frame = CGRect(origin: CGPoint(x: 0, y: top), size: plan.size)
@@ -193,8 +194,13 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             updateCaptions()
             let panes = plan.panes.reduce(plan.panes[0]) { $0.union($1) }
             corner = CGRect(x: 0, y: top + panes.minY, width: panes.maxX, height: panes.height)
+            if !spec.hasClips, layout == .slideshow {
+                corner.size.height -= ComparisonView.filmstripGap + ComparisonView.filmstripHeight
+                // Under a lower picture's corner is the arrow to the next one.
+                leastHeight = 100
+            }
         }
-        placeControls(in: corner)
+        placeControls(in: corner, leastHeight: leastHeight)
         return height
     }
 
@@ -212,13 +218,13 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         for (index, caption) in captions.enumerated() { caption.isHidden = slide.map { $0 != index } ?? false }
     }
 
-    private func placeControls(in corner: CGRect) {
+    private func placeControls(in corner: CGRect, leastHeight: CGFloat) {
         controls.expandButton?.isHidden = onToggleWidth == nil
         controls.showExpanded(isWidthExpanded)
         let size = controls.fittingSize
         controls.frame = CGRect(x: corner.maxX - size.width - 8, y: corner.minY + 8, width: size.width, height: size.height)
         // As over a picture: one the size of an icon has no room for them, and its menu does the same.
-        hasRoomForControls = content != nil && corner.width >= 160 && corner.height >= 44
+        hasRoomForControls = content != nil && corner.width >= 160 && corner.height >= leastHeight
         updateControls()
     }
 

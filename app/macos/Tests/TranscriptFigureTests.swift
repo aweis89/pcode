@@ -215,6 +215,14 @@ import Testing
         #expect(view.canvas.frame.minY + view.frame.minY >= row.captions[1].frame.maxY)
         view.step(1)
         #expect(row.captions.map(\.isHidden) == [true, false, true])
+        row.setHovered(true)
+        #expect(!row.controls.isHidden)
+        // On a low strip they would cover the arrow to the next slide.
+        let strips = [CGSize?](repeating: CGSize(width: 1200, height: 100), count: 3)
+        _ = row.configure(
+            figure: .comparison(made), sourceLength: 1, sizes: strips, width: 700,
+            theme: .make(background: .black, foreground: .white), draws: true, ask: nil, layout: .slideshow)
+        #expect(row.controls.isHidden)
 
         let stage = ComparisonStage(made, sizes: sizes, layout: .slideshow, initialIndex: 2) { _ in }
         let viewer = MediaViewer(comparison: stage, ask: nil)
