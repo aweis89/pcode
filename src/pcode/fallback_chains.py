@@ -625,7 +625,7 @@ _selected_model_box: ContextVar[list[Model] | None] = ContextVar(
 )
 
 
-def _find_failover_model(model: object) -> FailoverModel | None:
+def find_failover_model(model: object) -> FailoverModel | None:
     seen: set[int] = set()
     for _ in range(8):
         if model is None or id(model) in seen:
@@ -644,7 +644,7 @@ def _find_failover_model(model: object) -> FailoverModel | None:
 @contextmanager
 def observe_failover(target: object, callback: _FailoverCallback):
     """Observe which candidate a specific `FailoverModel` selects in this task."""
-    failover = _find_failover_model(target)
+    failover = find_failover_model(target)
     if failover is None:
         yield
         return

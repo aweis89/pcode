@@ -36,6 +36,8 @@ RESERVE_PERCENT = 20
 FRESH_SECONDS = 300
 KEEP_SECONDS = 3600
 WAIT_SECONDS = 10.0
+# How long one session's reading keeps the others from starting theirs.
+CLAIM_SECONDS = 60
 
 DEFAULT_MODELS = {
     "claude": "claude:claude-opus-latest",
@@ -359,6 +361,48 @@ def refresh(found: list[Candidate]) -> dict[str, threading.Thread]:
         readers[provider] = threading.Thread(target=_read, args=(provider, path), daemon=True)
         readers[provider].start()
     return readers
+
+
+def watch_budget(spec: str) -> Budget:
+    """What `spec`'s plan had left when last read, starting a new reading when that is old.
+
+    For sessions that ask over and over: they share one reading, which one of them starts.
+    Does not wait for it, but blocks on small files.
+    """
+    path = _cache_path()
+    budget = budget_for(spec, _load_usage(path))
+    head = spec.partition(":")[0]
+    if budget.unlimited or head.partition("@")[2] not in ("", "default"):
+        return budget
+    if _claim_reading(budget.provider, path):
+        threading.Thread(target=_read, args=(budget.provider, path), daemon=True).start()
+    return budget
+
+
+def _claim_reading(provider: str, path: Path) -> bool:
+    """Whether the caller is to read `provider` now: it is due, and nobody else is at it."""
+    from filelock import FileLock, Timeout
+
+    from pcode.preferences import write_json
+
+    def due(entry: dict | None, now: float) -> bool:
+        claimed = _number((entry or {}).get("claimed"))
+        return not _is_fresh(entry, now) and not 0 <= now - claimed < CLAIM_SECONDS
+
+    if not due(_load_usage(path).get(provider), time.time()):
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(path) + ".lock", timeout=1):
+            data, now = _load_usage(path), time.time()
+            if not due(data.get(provider), now):
+                return False
+            data[provider] = {**data.get(provider, {}), "claimed": now}
+            write_json(path, data)
+    except (OSError, Timeout) as error:
+        logger.warning("Could not claim reading %s usage: %s", provider, error)
+        return False
+    return True
 
 
 def survey(*, wait: float = WAIT_SECONDS, enough: bool = False) -> list[Candidate]:

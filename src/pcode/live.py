@@ -1136,8 +1136,13 @@ class AgentRuntime:
             self.tree = self.session.tree
         return self.session
 
-    async def compact(self, focus: str = ""):
-        """Persist a new branch-local context checkpoint before publishing it."""
+    async def next_backup(self):
+        from pcode.next_backup import next_backup
+
+        return await next_backup(self.agent.model, self._turn_model_spec(None))
+
+    async def compact(self, focus: str = "", *, backup=None):
+        """Persist a new branch-local checkpoint, sized for `backup` if given, then publish it."""
         if self.recovery_blocked:
             raise SessionError(self.recovery_blocked)
         from pcode.antigravity import unwrap
@@ -1147,7 +1152,7 @@ class AgentRuntime:
         usage = RunUsage()
         try:
             async with self.agent:
-                result, made = await compact_conversation(self, focus, usage)
+                result, made = await compact_conversation(self, focus, usage, backup)
         finally:
             # A cancelled/failed summary can still have incurred provider usage.
             self.totals.add(usage)

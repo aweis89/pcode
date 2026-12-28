@@ -818,7 +818,7 @@ class SessionConnection:
         app = self._prompt().app
         controller.closing = lambda: not app.is_running
         controller.interactive = True
-        for name in ("watch_jobs", "consume", "consume_commands"):
+        for name in ("watch_jobs", "watch_quota", "consume", "consume_commands"):
             loop = self._loops.get(name)
             if loop is None or loop.done() or loop.cancelling():
                 self._loops[name] = app.create_background_task(getattr(controller, name)())

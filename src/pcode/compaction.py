@@ -476,17 +476,27 @@ async def summarize(
     return finish(messages, candidate, measured, parameters, facts, user_budget(window))
 
 
-async def compact_conversation(runtime, focus: str, usage: RunUsage) -> tuple:
-    """`/compact`: the compacted history, and what to journal about it."""
+async def compact_conversation(runtime, focus: str, usage: RunUsage, backup=None) -> tuple:
+    """`/compact`: the compacted history, and what to journal about it.
+
+    With `backup`, the compaction is pcode's own, to fit that backup model.
+    """
     # Size the kept history and summary to the autocompact cap, as automatic
     # compaction does, or the result can land just under it and recompact.
     window = None
     if runtime.auto_compact and (limit := runtime.auto_compact_limit):
         window = min(effective_window(runtime.agent.model) or limit, limit)
+    model = runtime.agent.model
+    if backup is not None:
+        from pcode.fallback_chains import unwrap_failover
+
+        window = min(backup.window, window or backup.window)
+        # The backup must not write it: this is to spare it a history it can't read whole.
+        model = unwrap_failover(model)
     started = monotonic()
     result = await summarize(
         runtime.history,
-        model=runtime.agent.model,
+        model=model,
         focus=focus or None,
         usage=usage,
         window=window,
@@ -495,8 +505,8 @@ async def compact_conversation(runtime, focus: str, usage: RunUsage) -> tuple:
     if not result.changed:
         return result, {}
     seconds = monotonic() - started
-    record = compaction_record(result, usage, seconds, runtime.agent.model, focus)
-    return result, {"trigger": "user", **record}
+    record = compaction_record(result, usage, seconds, model, focus)
+    return result, {"trigger": "backup" if backup else "user", **record}
 
 
 async def compact_native(native, history, cwd: str, focus: str) -> "CompactionResult":
@@ -1009,6 +1019,13 @@ class AutoCompaction(AbstractCapability):
         # The summary and the history kept verbatim are sized from the window,
         # so a cap shrinks that budget too, or the result can overshoot the cap.
         window = min(window, limit or window)
+        enough = threshold
+        if (backup := await self.next_backup()) is not None:
+            fits = backup.threshold(limit)
+            if fits < threshold:
+                threshold, window = fits, min(window, backup.window)
+            else:
+                backup = None
         self._threshold = threshold
         before = context_estimate(
             messages, request_context.model_request_parameters, schema_cache=self._schemas
@@ -1019,11 +1036,13 @@ class AutoCompaction(AbstractCapability):
         required = self.publishes and before >= (min(ceiling, limit) if limit else ceiling)
         if not (due or required) and requested is None:
             return request_context
-        self.runtime.compaction_notice(
-            "Compacting context automatically…"
-            if due or required
-            else "Compacting context at the model's request…"
-        )
+        if backup is not None and due:
+            starting = backup.notice
+        elif due or required:
+            starting = "Compacting context automatically…"
+        else:
+            starting = "Compacting context at the model's request…"
+        self.runtime.compaction_notice(starting)
         spent = RunUsage()
         started = monotonic()
         try:
@@ -1043,7 +1062,7 @@ class AutoCompaction(AbstractCapability):
                 raise
             logger.warning("Compaction failed; continuing without it", exc_info=True)
             result = None
-        if result is None or not result.changed or result.after >= threshold:
+        if result is None or not result.changed or result.after >= enough:
             if not required:
                 # Not again on every request: only once there is a tenth more.
                 self._not_before = int(before * 1.1)
@@ -1056,9 +1075,12 @@ class AutoCompaction(AbstractCapability):
                 + ("Raise the cap (/autocompact 300k or /autocompact auto), " if limit else "")
                 + "Use /compact with a focus, reduce input, or start /new."
             )
-        self._not_before = 0
+        # Room for this model but not for the backup: not again until it has grown.
+        self._not_before = int(result.after * 1.1) if result.after >= threshold else 0
         history = in_history(result.messages)
         trigger = "size" if due or required else "model"
+        if backup is not None and due:
+            trigger = "backup"
         await self.publish(
             ctx,
             replace(result, messages=history),
@@ -1134,6 +1156,10 @@ class AutoCompaction(AbstractCapability):
             handler="pcode",
             usage=request_usage(spent),
         )
+
+    async def next_backup(self):
+        """The smaller backup model to fit already, once the plan is nearly used up."""
+        return await self.runtime.next_backup()
 
     async def facts(self) -> Facts:
         return await runtime_facts(self.runtime, self.context.plan_store)
@@ -1243,6 +1269,10 @@ class WorkerCompaction(AutoCompaction):
         """Read the conversation's /autocompact as it is now."""
         self.runtime.auto_compact = self.parent.auto_compact
         self.runtime.auto_compact_limit = self.parent.auto_compact_limit
+
+    async def next_backup(self):
+        # A worker is short-lived and has backups of its own.
+        return None
 
     async def facts(self) -> Facts:
         return Facts()

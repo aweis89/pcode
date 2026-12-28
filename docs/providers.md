@@ -158,6 +158,10 @@ You can also set profile-wide **Rate-Limit Backups** with
 `/chain backup set MODEL1 MODEL2 ...` or in Pcode.app under
 **Settings > Profiles** ([details](app/settings.md)).
 
+If the next model has a smaller context window, sessions compact to fit it
+[before your plan runs out](context.md#context-compaction), so the switch doesn't cost
+them their earlier work.
+
 **Sub-agents and `/advisor`** combine models inside a single session in two
 different ways:
 
