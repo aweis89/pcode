@@ -91,33 +91,31 @@ def test_the_log_shows_the_step_with_paths_of_this_checkout():
             "4G",
         ]
     )
-    shown = remote_mac.excerpt(log, "Test", Path("/here"))
+    shown = remote_mac.excerpt(log, Path("/here"))
     assert shown == "/here/app/macos/A.swift:3: error: no\n/here/app/B.swift"
 
 
-def started(tmp_path, **env):
-    """Run the script with a `gh` and `git` that can't reach GitHub."""
+def test_the_caller_builds_when_github_cannot(tmp_path):
     for name in ("gh", "git"):
         (tmp_path / name).write_text("#!/bin/sh\necho no network >&2\nexit 1\n")
         (tmp_path / name).chmod(0o755)
     environment = {key: value for key, value in os.environ.items() if key != "CI"}
-    environment |= {"PATH": f"{tmp_path}:{environment['PATH']}"} | env
-    return subprocess.run(
-        [sys.executable, SCRIPT, "app-test", "ATests", "--", "/bin/sh", "-c", "echo here; exit 3"],
-        env=environment,
-        capture_output=True,
-        text=True,
-    )
+    environment["PATH"] = f"{tmp_path}:{environment['PATH']}"
 
+    def ask(where):
+        done = subprocess.run(
+            [sys.executable, SCRIPT, "test", "ATests"],
+            env=environment | {"PCODE_BUILD_ON": where},
+            capture_output=True,
+            text=True,
+        )
+        return done.returncode, done.stderr
 
-def test_it_builds_here_when_github_cannot(tmp_path):
-    done = started(tmp_path)
-    assert (done.returncode, done.stdout) == (3, "here\n")
-    assert "no network; building on this Mac" in done.stderr
-    done = started(tmp_path, PCODE_BUILD_ON="github")
-    assert (done.returncode, done.stdout) == (1, "")
-    done = started(tmp_path, PCODE_BUILD_ON="local")
-    assert (done.returncode, done.stdout, done.stderr) == (3, "here\n", "")
+    status, said = ask("auto")
+    assert status == 75 and "no network; building on this Mac" in said
+    status, said = ask("github")
+    assert status == 1 and "no network" in said
+    assert ask("local") == (75, "")
 
 
 @pytest.fixture
@@ -160,7 +158,7 @@ def deletes_branch(command):
 def test_no_free_mac_cancels_every_run_and_deletes_the_branch(github):
     ran, _ = github
     with pytest.raises(remote_mac.Unavailable, match="no Mac was free"):
-        remote_mac.on_github("app-test", "", 60)
+        remote_mac.on_github("test", "", 60)
     assert cancelled(ran) == ["1", "2", "3"]
     assert deletes_branch(ran[-1])
 
@@ -168,6 +166,6 @@ def test_no_free_mac_cancels_every_run_and_deletes_the_branch(github):
 def test_a_mac_got_by_asking_again_runs_the_build(github, capsys):
     ran, statuses = github
     statuses[2] = {"status": "completed", "conclusion": "success"}
-    assert remote_mac.on_github("app-build", "", 60) == 0
+    assert remote_mac.on_github("build-debug", "", 60) == 0
     assert capsys.readouterr().out == "built\n"
     assert cancelled(ran) == ["1"] and deletes_branch(ran[-1])

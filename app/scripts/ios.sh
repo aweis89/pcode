@@ -4,7 +4,7 @@
 #   ios.sh run    build, install and launch it, connected to `pcode mobile` on this Mac
 #   ios.sh device   sign it, install it on a paired iPhone and launch it, connected to
 #                 `pcode mobile` through `tailscale serve` (dev/ios.md)
-#   ios.sh test   run its unit tests
+#   ios.sh test   run its unit tests, on one of GitHub's Macs if one is free (remote_mac.py)
 #   ios.sh ui-test   tap through it against PCODE_MOBILE_URL. It sends messages to
 #                 the first session listed: use a throwaway one (dev/ios.md)
 #
@@ -86,6 +86,12 @@ print(reach["url"] if reach.get("ready") else "")' || true)
         DEVICECTL_CHILD_PCODE_MOBILE_NAME=$(scutil --get ComputerName) \
         xcrun devicectl device process launch --terminate-existing --device "$phone" com.pcode.mobile
     exit
+fi
+
+if [ "$command" = test ] && [ -z "${PCODE_IOS_DEVICE:-}" ]; then
+    rc=0
+    /usr/bin/python3 ../scripts/remote_mac.py ios-test || rc=$?
+    [ "$rc" = 75 ] || exit "$rc"
 fi
 
 device=$(xcrun simctl list devices available --json | python3 -I -c '

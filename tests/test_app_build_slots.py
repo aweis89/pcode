@@ -136,6 +136,7 @@ class TestBuildScript:
             "HOME": str(tmp_path / "home"),
             "PATH": f"{fakes}:/usr/bin:/bin",
             "LANG": "en_US.UTF-8",
+            "PCODE_BUILD_ON": "local",
             "FAKE_LOG": str(tmp_path / "log"),
             "FAKE_HOLD": str(tmp_path / "hold"),
         }
@@ -143,7 +144,13 @@ class TestBuildScript:
     def checkout(self, tmp_path: Path, name: str) -> Path:
         root = tmp_path / name
         (root / "app/scripts").mkdir(parents=True)
-        for script in ("build.sh", "build_slot.py", "test_sources.py"):
+        for script in (
+            "build.sh",
+            "compile_here.sh",
+            "remote_mac.py",
+            "build_slot.py",
+            "test_sources.py",
+        ):
             shutil.copy(SCRIPTS / script, root / "app/scripts")
         (root / "scripts").mkdir()
         shutil.copy(SCRIPTS.parent.parent / "scripts/swift_boundaries.py", root / "scripts")
@@ -170,6 +177,16 @@ class TestBuildScript:
             errors="replace",
             timeout=60,
         )
+
+    def test_github_builds_when_it_can_and_this_mac_otherwise(self, tmp_path, env):
+        root = self.checkout(tmp_path, "one")
+        remote = root / "app/scripts/remote_mac.py"
+        for status, builds_here in ((0, False), (1, False), (75, True)):
+            remote.write_text(f"import sys; print(sys.argv[1:]); sys.exit({status})")
+            done = self.build(root, env)
+            assert "['test']" in done.stdout
+            assert (tmp_path / "log").exists() == builds_here, done.stderr
+            assert done.returncode == (status if not builds_here else 0)
 
     def test_switching_checkouts_touches_only_what_differs(self, tmp_path, env):
         one, two = self.checkout(tmp_path, "one"), self.checkout(tmp_path, "two")

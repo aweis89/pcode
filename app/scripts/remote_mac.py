@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Run a Swift build or test on one of GitHub's Macs, or here when none is free.
+"""Compile or test the Swift apps on one of GitHub's Macs, when one is free.
 
-    remote_mac.py app-test [ONLY] -- <command that does it on this Mac>
-    remote_mac.py app-build       -- <command>
-    remote_mac.py ios-test        -- <command>
+    remote_mac.py test [SUITE[/test()] ...]      Pcode.app's tests
+    remote_mac.py build debug|release [DEST.app] Pcode.app, put at DEST, not yet signed
+    remote_mac.py ios-test                       the iPhone app's tests
 
-Compiling the app loads a machine for minutes, and several sessions want it at once. So
-the checkout's app sources, uncommitted edits included, go to a throwaway branch, and
-the `app-tests` workflow runs on that. It prints the build's output and leaves with its
-result. The command after `--` runs instead when GitHub has no Mac within a short wait,
-can't be reached, or fails at anything but the build itself.
+build.sh and ios.sh ask it first, since compiling loads a machine for minutes and several
+sessions want it at once. The checkout's app sources, uncommitted edits included, go to a
+throwaway branch, and the `app-tests` workflow runs on that. It prints the build's output
+and exits with its result, or with 75 when the caller should build on this Mac: GitHub has
+no Mac within a short wait, can't be reached, or failed at anything but the build itself.
 
 The repository is public, so the branch is too, until it is deleted at the end. It holds
 only `PATHS`, on top of origin/master: nothing else of the checkout leaves this machine.
@@ -39,6 +39,7 @@ PATHS = ("app", "tests/data", "scripts/swift_boundaries.py")
 # The workflow's steps whose failure is the code's, not the machine's.
 VERDICTS = ("Build", "Test")
 POLL_SECONDS = 10
+BUILD_HERE = 75  # EX_TEMPFAIL, as build_slot.py has it.
 # A job gets a Mac within seconds of being asked for, or else 5 or 10 minutes later, or
 # never. So one that hasn't by now is cancelled and asked for again.
 TRY_SECONDS = 25
@@ -56,7 +57,9 @@ def say(text: str) -> None:
     print(f"[github mac] {text}", file=sys.stderr, flush=True)
 
 
-def run(*command: str, env: dict[str, str] | None = None, stdin: str = "") -> str:
+def run(
+    *command: str, env: dict[str, str] | None = None, stdin: str = "", seconds: float = 120
+) -> str:
     try:
         done = subprocess.run(
             command,
@@ -65,7 +68,7 @@ def run(*command: str, env: dict[str, str] | None = None, stdin: str = "") -> st
             input=stdin,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=seconds,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Unavailable(f"{command[0]} {command[1]}: {error}") from error
@@ -108,8 +111,8 @@ def snapshot() -> str:
     )
 
 
-def excerpt(log: str, step: str, repo: Path = REPO) -> str:
-    """What one step printed, with paths that open in this checkout."""
+def excerpt(log: str, repo: Path = REPO) -> str:
+    """What the build printed, with paths that open in this checkout."""
     lines = []
     printing = False
     for line in log.splitlines():
@@ -121,7 +124,7 @@ def excerpt(log: str, step: str, repo: Path = REPO) -> str:
             printing = False
         elif printing:
             lines.append(line)
-    text = "\n".join(lines) or f"(nothing in the log for {step})"
+    text = "\n".join(lines) or "(the build left no log)"
     return RUNNER_SLOT.sub(f"{repo}/", text).replace(RUNNER_CHECKOUT, f"{repo}/")
 
 
@@ -143,6 +146,7 @@ class Remote:
         self.branch = f"remote-mac/{target}-{secrets.token_hex(4)}"
         self.pushed = False
         self.run_id = ""  # The current run, while it needs cancelling.
+        self.done = ""  # The one that finished.
         self.asked: set[str] = set()
 
     def push(self) -> None:
@@ -202,11 +206,10 @@ class Remote:
                     raise
                 job = {"status": "unknown"}
             if job["status"] == "completed":
-                self.run_id = ""
+                self.done, self.run_id = self.run_id, ""
                 status = verdict(job)
-                step = VERDICTS[0] if self.target == "app-build" else VERDICTS[1]
                 log = api(f"actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
-                print(excerpt(log, step), flush=True)
+                print(excerpt(log), flush=True)
                 return status
             steps = [s["name"] for s in job.get("steps", ()) if s["status"] == "in_progress"]
             if steps and steps[0] != doing:
@@ -214,6 +217,16 @@ class Remote:
                 say(doing)
             time.sleep(POLL_SECONDS)
         raise Unavailable("the run took too long")
+
+    def fetch(self, app: Path) -> None:
+        """Put the app that was built at `app`."""
+        with tempfile.TemporaryDirectory() as folder:
+            run("gh", "run", "download", self.done, "-n", "app", "-D", folder, seconds=600)
+            app.parent.mkdir(parents=True, exist_ok=True)
+            # A zip of the bundle alone: its links and permissions have to survive.
+            run("ditto", "-x", "-k", f"{folder}/Pcode.zip", str(app.parent), seconds=300)
+            if app.name != "Pcode.app":
+                (app.parent / "Pcode.app").rename(app)
 
     def close(self) -> None:
         def drop_branch() -> None:
@@ -227,7 +240,7 @@ class Remote:
                 say(f"not cleaned up: {error}")
 
 
-def on_github(target: str, only: str, wait: float) -> int:
+def on_github(target: str, only: str, wait: float, app: Path | None = None) -> int:
     remote = Remote(target, only)
     try:
         remote.push()
@@ -235,7 +248,10 @@ def on_github(target: str, only: str, wait: float) -> int:
         remote.get_mac(wait)
         url = run("gh", "run", "view", remote.run_id, "--json", "url", "--jq", ".url")
         say(f"running {target} {only}".rstrip() + f": {url}")
-        return remote.finish()
+        status = remote.finish()
+        if status == 0 and app is not None:
+            remote.fetch(app)
+        return status
     finally:
         remote.close()
 
@@ -244,33 +260,36 @@ def stop(signum, _frame) -> None:
     raise SystemExit(128 + signum)
 
 
-def main() -> int:
-    if "--" not in sys.argv:
+def main(arguments: list[str]) -> int:
+    app = None
+    if arguments[:1] == ["test"]:
+        target, only = "test", " ".join(arguments[1:])
+    elif arguments[:1] == ["build"] and len(arguments) in (2, 3):
+        target, only = f"build-{arguments[1]}", ""
+        app = Path(arguments[2]) if len(arguments) == 3 else None
+    elif arguments == ["ios-test"]:
+        target, only = "ios-test", ""
+    else:
         raise SystemExit(__doc__)
-    split = sys.argv.index("--")
-    target, only = (sys.argv[1:split] + [""])[:2]
-    local = sys.argv[split + 1 :]
     where = os.environ.get("PCODE_BUILD_ON", "auto")
     if where not in ("auto", "local", "github"):
         raise SystemExit("error: PCODE_BUILD_ON must be auto, local or github")
-    # What only this machine has: a Ghostty checkout being worked on, or its screen.
-    here = [name for name in ("GHOSTTY_SRC", "PCODE_TESTS_VISIBLE") if os.environ.get(name)]
-    if where != "local" and not here and not os.environ.get("CI"):
-        # A signal must still cancel the run and delete the branch.
-        signal.signal(signal.SIGTERM, stop)
-        signal.signal(signal.SIGHUP, stop)
-        try:
-            return on_github(target, only, float(os.environ.get("PCODE_REMOTE_WAIT", "90")))
-        except Unavailable as error:
-            if where == "github":
-                say(str(error))
-                return 1
-            say(f"{error}; building on this Mac")
-        except KeyboardInterrupt:
-            return 130
-    os.chdir(REPO)
-    os.execvp(local[0], local)
+    if where == "local" or os.environ.get("CI"):
+        return BUILD_HERE
+    # A signal must still cancel the run and delete the branch.
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+    try:
+        return on_github(target, only, float(os.environ.get("PCODE_REMOTE_WAIT", "90")), app)
+    except KeyboardInterrupt:
+        return 130
+    except Unavailable as error:
+        if where == "github":
+            say(str(error))
+            return 1
+        say(f"{error}; building on this Mac")
+        return BUILD_HERE
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

@@ -4,9 +4,9 @@ name: app-tests
 #
 # - On master, after a change under app/. This also keeps the caches warm: a
 #   branch's run can read master's caches, but not another branch's.
-# - On request, for uncommitted work: `make app-test`, `app-build` and `ios-test`
-#   push a snapshot and start this workflow on it, so the build doesn't load the
-#   machine asking (scripts/remote_mac.py).
+# - On request, for uncommitted work: build.sh and `make ios-test` push a snapshot and
+#   start this workflow on it, so compiling doesn't load the machine asking
+#   (app/scripts/remote_mac.py).
 on:
   push:
     branches: [master]
@@ -18,10 +18,10 @@ on:
       target:
         description: What to run
         type: choice
-        options: [app-test, app-build, ios-test]
-        default: app-test
+        options: [test, build-debug, build-release, ios-test]
+        default: test
       only:
-        description: One app test suite, or Suite/test() (app-test)
+        description: App test suites to run, or Suite/test(), with spaces between (all)
         type: string
         default: ""
 
@@ -82,13 +82,32 @@ jobs:
           key: app-slot-27.3-${{ steps.day.outputs.day }}
           restore-keys: app-slot-27.3-
       - name: Build
-        if: inputs.target == 'app-build'
-        run: app/scripts/build.sh --no-install
+        if: startsWith(inputs.target, 'build-')
+        env:
+          TARGET: ${{ inputs.target }}
+        run: app/scripts/build.sh --no-install "--${TARGET#build-}"
+      - name: Pack
+        if: startsWith(inputs.target, 'build-')
+        run: ditto -c -k --keepParent ~/Library/Caches/pcode/build-slots/1/derived/Build/Products/*/Pcode.app Pcode.zip
+      - uses: actions/upload-artifact@v4
+        if: startsWith(inputs.target, 'build-')
+        with:
+          name: app
+          path: Pcode.zip
+          compression-level: 0
+          retention-days: 1
       - name: Test
-        if: inputs.target != 'app-build'
+        if: ${{ !startsWith(inputs.target, 'build-') }}
         env:
           ONLY: ${{ inputs.only }}
-        run: app/scripts/build.sh --test -- ${ONLY:+"-only-testing:PcodeTests/$ONLY"}
+        run: |
+          set -f --
+          for suite in $ONLY; do set -- "$@" "-only-testing:PcodeTests/$suite"; done
+          app/scripts/build.sh --test -- "$@"
+      # So that installs start warm too. Only when this run saves a warm build.
+      - name: Warm the Release build
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.slot.outputs.cache-hit != 'true' }}
+        run: app/scripts/build.sh --no-install --release
       # Failing tests leave as good a warm build as passing ones.
       - uses: actions/cache/save@v5
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.kit.outputs.cache-hit != 'true' }}
