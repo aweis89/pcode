@@ -20,6 +20,21 @@ struct BtwAnswerPart: Equatable {
 
     private static let marker = "> **You:** "
 
+    var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
+
+    /// The run of backticks or tildes `line` opens a code block with, perhaps as a list item.
+    private static func openingFence(_ line: Substring) -> Substring? {
+        guard let match = line.prefixMatch(of: /\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}|~{3,})/) else { return nil }
+        // Backticks again on the same line make it inline code.
+        if match.1.first == "`", line[match.range.upperBound...].contains("`") { return nil }
+        return match.1
+    }
+
+    private static func closes(_ fence: Substring, _ line: Substring) -> Bool {
+        let content = line.trimmingCharacters(in: .whitespaces)
+        return content.hasPrefix(fence) && content.allSatisfy { $0 == fence.first }
+    }
+
     static func parts(of answer: String) -> [BtwAnswerPart] {
         guard answer.contains(marker) else {
             return [BtwAnswerPart(text: answer, isFromUser: false, range: 0..<answer.count)]
@@ -52,11 +67,10 @@ struct BtwAnswerPart: Equatable {
                 if index < lines.count { written = "\n"; offset += 1 }
                 continue
             }
-            let content = line.drop { $0 == " " }
             if let open = fence {
-                if content.hasPrefix(open), content.allSatisfy({ $0 == open.first || $0 == " " }) { fence = nil }
-            } else if content.hasPrefix("```") || content.hasPrefix("~~~") {
-                fence = content.prefix { $0 == content.first }
+                if closes(open, line) { fence = nil }
+            } else {
+                fence = openingFence(line)
             }
             index += 1
             let text = String(line) + (index < lines.count ? "\n" : "")
@@ -156,7 +170,7 @@ enum BtwThread {
             return PeekToolCall(
                 id: 0, name: aside.status, detail: aside.error, failed: true, elapsedSeconds: elapsed, command: "")
         }
-        if aside.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if BtwAnswerPart.parts(of: aside.answer).allSatisfy({ $0.isFromUser || $0.isBlank }) {
             return PeekToolCall(
                 id: 0, name: aside.status, detail: "no answer", failed: false, elapsedSeconds: elapsed, command: "")
         }

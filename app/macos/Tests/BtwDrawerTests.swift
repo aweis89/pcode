@@ -770,7 +770,10 @@ struct BtwDrawerTests {
         for own in ["> A quote", "So:\n> **You:** inline", "```\n\n> **You:** example\n```"] {
             #expect(split(own) == [own])
         }
-        #expect(split("```\ncode\n```\n\n> **You:** one").last == "you:one")
+        // Code before a message, however it is fenced, doesn't hide the message.
+        for code in ["```\ncode\n```\t", "- ```sh\n  ls\n  ```", "1. ~~~\n   ls\n   ~~~", "```ls``` lists files."] {
+            #expect(split(code + "\n\n> **You:** one").last == "you:one")
+        }
     }
 
     private static func userMessages(_ items: [TranscriptItem]) -> [String] {
@@ -801,6 +804,19 @@ struct BtwDrawerTests {
             == ["btw-a-prompt", "btw-stream-a-b0", "btw-stream-a-steer-1", "btw-stream-a-2-b0"])
         #expect(Self.userMessages(doc.rawItems) == ["Question a?", "only the tests"])
         #expect(doc.rawItems.last?.plainText == "Done.")
+    }
+
+    @MainActor
+    @Test func anAnswerStoppedWithOnlyAMessageInItSaysSo() {
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        let doc = hostView.scrollView.transcriptDocumentView
+        let streamer = BtwAnswerStreamer()
+        let sent = "> **You:** one"
+        streamer.sync([Self.aside("a", status: "running", answer: "")], docked: true, into: doc)
+        streamer.sync([Self.aside("a", status: "running", answer: sent)], docked: true, into: doc)
+        streamer.sync([Self.aside("a", status: "cancelled", answer: sent)], docked: true, into: doc)
+        #expect(doc.rawItems.map(\.id) == ["btw-a-prompt", "btw-stream-a-steer-0", "btw-a-status"])
     }
 
     @MainActor
