@@ -8,8 +8,6 @@ struct ThemedDrawing: Equatable, Sendable {
     /// Roles, not hues: each app has its own colour for them, and another in light and dark.
     static let colorNames: Set = ["text", "muted", "line", "card", "accent", "info", "success", "warning", "danger"]
     static let maxBytes = 200_000
-    /// As tall as a drawing gets in an answer; the rest is for the large view.
-    static let maxHeight: CGFloat = 1200
 
     /// The block's text, as written.
     let source: String
@@ -47,12 +45,6 @@ struct ThemedDrawing: Equatable, Sendable {
         self.box = box
         title = reader.title
         words = reader.words.joined(separator: ". ")
-    }
-
-    /// Its size at `width`, known before anything is drawn. Never larger than its own.
-    func fitted(_ width: CGFloat) -> CGSize {
-        let scale = min(1, width / size.width, Self.maxHeight / size.height)
-        return CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
     }
 
     /// The drawing in these colours. `isBacked` puts its card's colour behind it, for when it

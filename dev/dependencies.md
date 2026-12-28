@@ -493,6 +493,20 @@ Traps:
   this, so it shows up only after a lock or patch change. Fix it with
   `xcodebuild -downloadComponent MetalToolchain` (about 840 MB, no sudo).
 
+### MermaidKit (our fork of 2.13.0)
+
+Both apps link `MermaidLayout` from [aweis89/MermaidKit](https://github.com/aweis89/MermaidKit)
+(MIT), branch `pcode`, pinned by revision in `app/macos/Deps/Package.swift` and in the iPhone
+project. Move both pins together. It adds two things to upstream, each with tests:
+
+- `DiagramSpacing.edgesReachMembers`: an arrow to a box inside a group reaches the box. Upstream
+  ends it on the group's border, which doesn't say which box is meant.
+- `PK`, `FK` and `UK` in `erDiagram`.
+
+To take a new release, rebase `pcode` on its tag and run `swift test` there. If upstream takes
+both changes, go back to a plain version pin. Only `MermaidLayout` is linked: we paint its
+`RenderScene` ourselves, so `MermaidRender` and the Linux backend's packages stay out.
+
 ### Context indicator
 
 `src/pcode/model_metadata.py` resolves context limits; `context_usage.py` and

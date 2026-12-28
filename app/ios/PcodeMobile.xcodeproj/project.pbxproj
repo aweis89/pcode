@@ -37,6 +37,7 @@
 		AC10500000000000000000C2 /* chart_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC10500000000000000000C3 /* chart_cases.json */; };
 		AC10500000000000000000E2 /* drawing_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC10500000000000000000E3 /* drawing_cases.json */; };
 		AC1050000000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC1050000000000000000006 /* Assets.xcassets */; };
+		AC10500000000000000000F1 /* MermaidLayout in Frameworks */ = {isa = PBXBuildFile; productRef = AC10500000000000000000F2 /* MermaidLayout */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -47,6 +48,15 @@
 		AC10500000000000000000C6 /* Shared Names */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Names"; path = ../shared/Names; sourceTree = "<group>"; };
 		AC10500000000000000000C5 /* Shared Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Tests"; path = ../shared/Tests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AC10500000000000000000F3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				AC10500000000000000000F1 /* MermaidLayout in Frameworks */,
+			);
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		AC1050000000000000000002 = {
@@ -84,6 +94,7 @@
 			buildConfigurationList = AC1050000000000000000020 /* Build configuration list for PBXNativeTarget "PcodeMobile" */;
 			buildPhases = (
 				AC1050000000000000000011 /* Sources */,
+				AC10500000000000000000F3 /* Frameworks */,
 				AC1050000000000000000012 /* Resources */,
 			);
 			buildRules = (
@@ -96,6 +107,9 @@
 				AC10500000000000000000C6 /* Shared Names */,
 			);
 			name = PcodeMobile;
+			packageProductDependencies = (
+				AC10500000000000000000F2 /* MermaidLayout */,
+			);
 			productName = PcodeMobile;
 			productReference = AC1050000000000000000003 /* PcodeMobile.app */;
 			productType = "com.apple.product-type.application";
@@ -158,6 +172,9 @@
 			);
 			mainGroup = AC1050000000000000000002;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				AC10500000000000000000F4 /* XCRemoteSwiftPackageReference "MermaidKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = AC105000000000000000000A /* Products */;
 			projectDirPath = "";
@@ -382,6 +399,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		AC10500000000000000000F4 /* XCRemoteSwiftPackageReference "MermaidKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/aweis89/MermaidKit";
+			requirement = {
+				kind = revision;
+				revision = a0c9db8d5fdf309cf147b48ee1799fc1d654c848;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AC10500000000000000000F2 /* MermaidLayout */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC10500000000000000000F4 /* XCRemoteSwiftPackageReference "MermaidKit" */;
+			productName = MermaidLayout;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = AC1050000000000000000001 /* Project object */;
 }

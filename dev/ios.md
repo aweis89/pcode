@@ -92,6 +92,9 @@ relay that needs more than the bearer token also needs a change to the link and 
   its own for light or dark. `SVGRenderer` draws them, and the Mac's `.svg` files, with WebKit:
   AppKit drops arrowheads and UIKit has no SVG. An `svg` block that names no colours is source
   to read and stays code. `tests/data/drawing_cases.json` holds the format's cases.
+- **Mermaid is laid out by MermaidKit and painted by us** (`MermaidDrawing.swift`), so both apps
+  know a diagram's size before drawing it and use their own colours. One that has overlapping
+  boxes, that MermaidKit only partly understood, or that would be too small to read stays code.
 - **Models are named by one rule for both apps,** `app/shared/Names/ModelShorthand.swift`.
 - **What is still arriving doesn't change kind.** While an answer streams, a chart holds its
   place at its final height, and a table's header, a half-written row and a fence's language

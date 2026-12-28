@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// An `svg` block in the phone's own colours. Its place is the right size before it is drawn.
+/// An `svg` or `mermaid` block in the phone's own colours. Its place is the right size before it is drawn.
 /// Tap it for one that zooms.
 struct DrawingBlock: View {
-    let drawing: ThemedDrawing
+    let drawing: Drawing
     @State private var picture: Picture?
     @State private var isMissing = false
     @State private var isLarge = false
@@ -37,8 +37,8 @@ struct DrawingBlock: View {
                     .disabled(picture == nil)
                 Button("Copy Drawing", systemImage: "photo.on.rectangle") { UIPasteboard.general.image = picture?.image }
                     .disabled(picture == nil)
-                Button("Copy SVG", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = drawing.filled(ThemedDrawing.phoneColors(isDark: scheme == .dark))
+                Button("Copy \(drawing.format)", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = drawing.text(ThemedDrawing.phoneColors(isDark: scheme == .dark))
                 }
             }
             .accessibilityElement()
@@ -60,10 +60,9 @@ struct DrawingBlock: View {
 
     /// Sharp enough to zoom, on its own card so it can be copied anywhere.
     private func draw() async -> UIImage? {
-        let scale = min(3, 4096 / max(drawing.size.width, drawing.size.height))
-        let pixels = CGSize(width: drawing.size.width * scale, height: drawing.size.height * scale)
-        let svg = drawing.filled(ThemedDrawing.phoneColors(isDark: scheme == .dark), isBacked: true)
-        return await SVGRenderer.shared.draw(Data(svg.utf8), pixels: pixels).map { UIImage(cgImage: $0, scale: scale, orientation: .up) }
+        await drawing.picture(ThemedDrawing.phoneColors(isDark: scheme == .dark), scale: 3, isBacked: true).map {
+            UIImage(cgImage: $0, scale: CGFloat($0.width) / drawing.size.width, orientation: .up)
+        }
     }
 }
 
