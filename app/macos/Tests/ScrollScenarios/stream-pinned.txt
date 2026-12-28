@@ -1,5 +1,5 @@
 empty: y=0 h=420 c=32 slack=0 pinned turn=nil/nil |  | 
-ask: y=0 h=420 c=85 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 | turn:t1
+ask: y=0 h=420 c=85 slack=0 pinned turn=t1/t1 | stream-turn-1-prompt@16+41 | turn:t1
 first words: y=0 h=420 c=122 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+25 | 
 frames 4: y=0 h=420 c=122 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+25 | 
 say 0: y=0 h=420 c=143 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 | 

@@ -83,6 +83,11 @@ run_xcodebuild() {
 # Leave Xcode's compilation cache off: it made one-line test edits recompile
 # every test file (dev/dependencies.md).
 xcode_settings="COMPILER_INDEX_STORE_ENABLE=NO"
+# On fresh CI VMs DerivedData has new inodes so llbuild always starts cold;
+# opt into Xcode's content-addressed cache there instead.
+if [ "${PCODE_COMPILATION_CACHE:-0}" = 1 ]; then
+    xcode_settings="$xcode_settings COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_PATH=$cache_root/cas"
+fi
 
 # Checkouts with the same package pins share one SwiftPM checkout directory.
 # It is keyed by the pins, or a checkout with other pins would swap sources
@@ -105,24 +110,28 @@ fi
 mkdir -p "$packages"
 touch "$packages"
 find "$packages_root" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} +
-pkglock="$packages.lock"
-while ! mkdir "$pkglock" 2>/dev/null; do
-    holder=$(cat "$pkglock/pid" 2>/dev/null || true)
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-        rm -rf "$pkglock"
-    elif [ -z "$holder" ] && [ -z "$(find "$pkglock" -maxdepth 0 -mmin -1 2>/dev/null)" ]; then
-        rm -rf "$pkglock"
-    else
-        sleep 1
+if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] || [ ! -f "$packages/workspace-state.json" ]; then
+    pkglock="$packages.lock"
+    while ! mkdir "$pkglock" 2>/dev/null; do
+        holder=$(cat "$pkglock/pid" 2>/dev/null || true)
+        if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+            rm -rf "$pkglock"
+        elif [ -z "$holder" ] && [ -z "$(find "$pkglock" -maxdepth 0 -mmin -1 2>/dev/null)" ]; then
+            rm -rf "$pkglock"
+        else
+            sleep 1
+        fi
+    done
+    echo $$ > "$pkglock/pid"
+    if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] || [ ! -f "$packages/workspace-state.json" ]; then
+        # shellcheck disable=SC2086
+        in_slot run_throttled env -u CC -u CXX -u SDKROOT DISABLE_SWIFTLINT=1 \
+            xcodebuild -resolvePackageDependencies -quiet $pins_flag \
+            -project app/macos/Pcode.xcodeproj -scheme Pcode \
+            -clonedSourcePackagesDirPath "$packages" || { rm -rf "$pkglock"; exit 1; }
     fi
-done
-echo $$ > "$pkglock/pid"
-# shellcheck disable=SC2086
-in_slot run_throttled env -u CC -u CXX -u SDKROOT DISABLE_SWIFTLINT=1 \
-    xcodebuild -resolvePackageDependencies -quiet $pins_flag \
-    -project app/macos/Pcode.xcodeproj -scheme Pcode \
-    -clonedSourcePackagesDirPath "$packages" || { rm -rf "$pkglock"; exit 1; }
-rm -rf "$pkglock"
+    rm -rf "$pkglock"
+fi
 [ "${PCODE_UPDATE_PACKAGES:-0}" != 1 ] || cp "$src/$pins" "$pins"
 
 if [ "$mode" = "test" ]; then

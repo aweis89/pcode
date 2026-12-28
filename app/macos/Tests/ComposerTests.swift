@@ -1241,7 +1241,7 @@ struct ComposerTests {
         // strip's pills don't shift as the plan advances.
         func size(_ items: [PlanItem]) -> CGSize {
             NSHostingController(rootView: TaskStripSummary(items: items))
-                .sizeThatFits(in: CGSize(width: 600, height: 24))
+                .sizeThatFits(in: CGSize(width: 600, height: ComposerStatus.stripHeight))
         }
         let longText = String(repeating: "very long active step description ", count: 6)
         let short = size([step("a", "completed"), step("b", "in_progress", active: "Build")])
@@ -1251,7 +1251,7 @@ struct ComposerTests {
         #expect(short.width > 0 && short.width < 90)
         #expect(long == short)
         #expect(waiting == short)
-        #expect(short.height > 0 && short.height <= 24)
+        #expect(short.height > 0 && short.height <= ComposerStatus.stripHeight)
     }
 
     @Test func planDrawerTextStartsWhereTheProseDoes() {

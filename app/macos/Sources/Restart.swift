@@ -154,9 +154,10 @@ enum HostProcess {
                     index += 1
                 }
                 // On macOS/XNU, `sysctl(KERN_PROCARGS2)` returns 0 with `size == cap` and
-                // silently truncates instead of failing with `ENOMEM`. Retry at `maxBytes`
-                // whenever the full NUL-terminated argv did not fit inside `cap`.
-                if (argv.count < argc || !lastArgTerminated) && size == cap && cap < maxBytes {
+                // silently truncates from the start of the stack (returning only the tail of
+                // argv+envp) instead of failing with `ENOMEM`. Retry at `maxBytes` whenever
+                // the buffer filled so env vars are never misread as argv.
+                if size == cap && cap < maxBytes {
                     cap = maxBytes
                     continue
                 }

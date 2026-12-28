@@ -4954,6 +4954,7 @@ struct TranscriptTests {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
+        scrollView.scrollerStyle = .overlay
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
@@ -9481,6 +9482,7 @@ extension TranscriptTests {
         let theme = TranscriptTheme.make(background: .white, foreground: .black)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 320)
+        scrollView.scrollerStyle = .overlay
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         let clip = scrollView.contentView

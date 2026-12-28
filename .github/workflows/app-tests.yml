@@ -69,22 +69,23 @@ jobs:
         id: packages
         with:
           path: ~/Library/Caches/pcode/swift-packages
-          key: swift-packages-${{ hashFiles('app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          key: swift-packages-v2-${{ hashFiles('app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: Name today's warm build
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
-      # The build slot: a copy of the sources that keeps its files' dates, and their
-      # DerivedData, so Xcode recompiles only what changed since (app/scripts/build.sh).
+      # Xcode's content-addressed compilation cache: DerivedData keys on file inodes,
+      # which change on every fresh VM, whereas CAS keys on content hashes.
       - uses: actions/cache/restore@v5
-        id: slot
+        id: cas
         with:
-          path: ~/Library/Caches/pcode/build-slots
-          key: app-slot-27.3-${{ steps.day.outputs.day }}
-          restore-keys: app-slot-27.3-
+          path: ~/Library/Caches/pcode/cas
+          key: app-cas-27.3-${{ steps.day.outputs.day }}
+          restore-keys: app-cas-27.3-
       - name: Build
         if: startsWith(inputs.target, 'build-') || startsWith(inputs.target, 'check-')
         env:
           TARGET: ${{ inputs.target }}
+          PCODE_COMPILATION_CACHE: "1"
         run: app/scripts/build.sh --no-install "--${TARGET#*-}"
       - name: Pack
         if: startsWith(inputs.target, 'build-')
@@ -105,10 +106,13 @@ jobs:
         if: inputs.target == '' || inputs.target == 'test'
         env:
           ONLY: ${{ inputs.only }}
+          PCODE_COMPILATION_CACHE: "1"
         run: sh -fc 'for suite in $ONLY; do set -- "$@" "-only-testing:PcodeTests/$suite"; done; exec app/scripts/build.sh --test -- "$@"' --
-      # So that installs start warm too. Only when this run saves a warm build.
+      # So that Release installs start warm too. Only when this run saves a CAS cache.
       - name: Warm the Release build
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.slot.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.cas.outputs.cache-hit != 'true' }}
+        env:
+          PCODE_COMPILATION_CACHE: "1"
         run: app/scripts/build.sh --no-install --release
       # Failing tests leave as good a warm build as passing ones.
       - uses: actions/cache/save@v5
@@ -116,16 +120,19 @@ jobs:
         with:
           path: tmp/ghosttykit
           key: ${{ steps.kit.outputs.cache-primary-key }}
+      - name: Drop unused SwiftPM bare mirrors before caching
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' }}
+        run: rm -rf ~/Library/Caches/pcode/swift-packages/*/repositories
       - uses: actions/cache/save@v5
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' }}
         with:
           path: ~/Library/Caches/pcode/swift-packages
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - uses: actions/cache/save@v5
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.slot.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.cas.outputs.cache-hit != 'true' }}
         with:
-          path: ~/Library/Caches/pcode/build-slots
-          key: ${{ steps.slot.outputs.cache-primary-key }}
+          path: ~/Library/Caches/pcode/cas
+          key: ${{ steps.cas.outputs.cache-primary-key }}
 
   ios:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'ios-test'
