@@ -330,7 +330,7 @@ Results match session titles, folders, IDs, and the text inside saved conversati
 
 Move through the results with `↑`/`↓`, or point at one, to **Peek** at it beside the list. The Peek opens at the match itself: if it's inside a finished turn's folded work, that work unfolds, and your words are marked throughout the turn. `Return` or a click opens the session at the same place, and clicking in the transcript clears the marks. In a window too narrow to show both, press `⌥Return` to Peek. `Esc` closes the Peek, then clears the query, then closes the search.
 
-When the window is wide enough, the session moves over to make room for search. In a narrower window search floats over the session's left edge and dims the rest; click the dimmed area or press **Done** to go back. Peek appears beside the results if there's room, or above them in a tight split. If the session is already on screen, Peek shows its saved transcript and clicking its composer takes you back to the live editor.
+When the window is wide enough, the session moves over to make room for search. In a narrower window search floats over the session's left edge and dims the rest; click the dimmed area or press **Close** to go back. Peek appears beside the results if there's room, or above them in a tight split. If the session is already on screen, Peek shows its saved transcript and clicking its composer takes you back to the live editor.
 
 Opening a matching passage uncovers the answer without closing side-by-side tools. Search remembers your query, scope, and selected result separately for each Space, so `⇧⌘O` takes you back to the same match.
 

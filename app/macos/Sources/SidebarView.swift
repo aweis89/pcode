@@ -126,7 +126,7 @@ struct SidebarView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(searching ? "Close search" : ShortcutAction.findSession.help("Search sessions and open tabs"))
+        .help(searching ? "Close search and remember this query (Esc clears, then closes)" : ShortcutAction.findSession.help("Search sessions and open tabs"))
         .accessibilityLabel(searching ? "Close search" : "Search sessions and open tabs")
     }
 

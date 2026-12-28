@@ -857,9 +857,6 @@ struct SessionSearchPanel: View {
                     .foregroundStyle(.secondary)
                     .help("Clear")
             }
-            Button("Done") { workspace.endSessionSearch() }
-                .buttonStyle(.borderless)
-                .help("Close search; reopening it returns to this query (Esc clears, then closes)")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
