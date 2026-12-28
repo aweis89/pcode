@@ -957,20 +957,25 @@ struct SessionSearchPanel: View {
             search.selection = index
             Self.open(target, workspace: workspace, search: search)
         } label: {
-            content().modifier(SessionSearchRowFill(
-                isSelected: selected, isPeeked: isPeeked(target), date: date,
-                actionable: target.destination != nil,
-                preview: {
-                    search.selection = index
-                    search.cancelPreview()
-                    Self.peek(target, workspace: workspace, search: search)
-                },
-                alongside: {
-                    search.selection = index
-                    Self.open(target, workspace: workspace, search: search, alongside: true)
-                }))
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, target.destination == nil ? 0 : 54)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
         }
         .focusable(false)
+        .modifier(SessionSearchRowFill(
+            isSelected: selected, isPeeked: isPeeked(target), date: date,
+            actionable: target.destination != nil,
+            preview: {
+                search.selection = index
+                search.cancelPreview()
+                Self.peek(target, workspace: workspace, search: search)
+            },
+            alongside: {
+                search.selection = index
+                Self.open(target, workspace: workspace, search: search, alongside: true)
+            }))
         .onContinuousHover { phase in
             switch phase {
             case .active: hover(target, inside: true)
@@ -1101,37 +1106,36 @@ private struct SessionSearchRowFill: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 6)
-        HStack(spacing: 6) {
-            content
-            if actionable {
-                // Reserve the same space for age and actions so snippets never rewrap on hover.
-                ZStack(alignment: .trailing) {
-                    if hovering || isSelected {
-                        HStack(spacing: 2) {
-                            Button(action: preview) {
-                                Image(systemName: "eye").frame(width: 23, height: 22).contentShape(Rectangle())
+        content
+            // Keep the action buttons outside the press-to-open button, including for VoiceOver.
+            .overlay(alignment: .trailing) {
+                if actionable {
+                    // Reserve the same space for age and actions so snippets never rewrap on hover.
+                    ZStack(alignment: .trailing) {
+                        if hovering || isSelected {
+                            HStack(spacing: 2) {
+                                Button(action: preview) {
+                                    Image(systemName: "eye").frame(width: 23, height: 22).contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Preview")
+                                .help("Preview without opening (⌥Return)")
+                                Button(action: alongside) {
+                                    Image(systemName: "rectangle.split.2x1")
+                                        .frame(width: 23, height: 22).contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Open Alongside")
+                                .help("Open alongside the current session (⌘Return)")
                             }
-                            .accessibilityLabel("Preview")
-                            .help("Preview without opening (⌥Return)")
-                            Button(action: alongside) {
-                                Image(systemName: "rectangle.split.2x1")
-                                    .frame(width: 23, height: 22).contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Open Alongside")
-                            .help("Open alongside the current session (⌘Return)")
+                            .buttonStyle(.borderless)
+                            .focusable(false)
+                        } else if let age = TimeFormat.relative(date) {
+                            Text(age).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.borderless)
-                        .focusable(false)
-                    } else if let age = TimeFormat.relative(date) {
-                        Text(age).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     }
+                    .frame(width: 48, height: 22, alignment: .trailing)
+                    .padding(.trailing, 8)
                 }
-                .frame(width: 48, height: 22, alignment: .trailing)
             }
-        }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 shape.fill(isSelected
                     ? Color.accentColor.opacity(0.22) : (hovering || isPeeked ? Color.primary.opacity(0.06) : Color.clear)))
