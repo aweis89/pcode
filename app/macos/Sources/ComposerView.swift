@@ -85,9 +85,7 @@ struct NativeSessionPaneContent: View {
     /// Measured height of the upper transcript region below any attention banner,
     /// so the plan drawer never fills a short pane.
     @State private var transcriptHeight: CGFloat = 0
-    /// Measured height of the composer card so its completion menu caps to the room above it.
-    @State private var composerCardHeight: CGFloat = 0
-    /// The card with its controls row, for the styles that put the row under the text.
+    /// Completions clear the whole frame, whether controls sit above or below the text.
     @State private var composerStackHeight: CGFloat = 0
     @AppStorage(ComposerStyle.key) private var style = ComposerStyle.classic
     @AppStorage(ModelPlacement.key) private var placement = ModelPlacement.aboveEditor
@@ -285,8 +283,7 @@ struct NativeSessionPaneContent: View {
             let editorHeight = min(maxEditor, contentHeight)
             let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.cardWidth(for: typography.snapshot))
             // The menu opens above the card: count everything between that and the pane's edge.
-            let measuredHeight = style.toolbarBelow ? composerStackHeight : composerCardHeight
-            let measuredCardHeight = (measuredHeight > 0 ? measuredHeight : editorHeight)
+            let measuredCardHeight = (composerStackHeight > 0 ? composerStackHeight : editorHeight)
                 + style.trayBottomPadding - Self.trayBottomPadding
             let completionMaxHeight: CGFloat? = geometry.size.height > 0
                 ? Self.completionMaxHeight(
@@ -492,19 +489,18 @@ struct NativeSessionPaneContent: View {
                             consumePendingPopover()
                         }
                         .onDisappear { composerCardMounted = false }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerCardHeight = $0 }
-                        .overlay(alignment: .topLeading) {
-                            if interactive, workerID == nil {
-                                ComposerCompletionLayer(
-                                    completion: session.completion,
-                                    maxWidth: cardWidth,
-                                    maxHeight: completionMaxHeight,
-                                    anchorX: { session.menuAnchorX() },
-                                    onAccept: { session.takeRow($0) })
-                            }
-                        }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerStackHeight = $0 }
+                    .overlay(alignment: .topLeading) {
+                        if interactive, workerID == nil, !hideComposer {
+                            ComposerCompletionLayer(
+                                completion: session.completion,
+                                maxWidth: cardWidth,
+                                maxHeight: completionMaxHeight,
+                                anchorX: { session.menuAnchorX() },
+                                onAccept: { session.takeRow($0) })
+                        }
+                    }
                 }
                 .frame(width: cardWidth)
                 .overlay(alignment: .top) {
