@@ -214,7 +214,11 @@ def test_compaction_sees_resolved_limit_and_small_windows_remain_usable(
     selected = model()
     metadata[0][id(selected)] = ModelLimits(output=128_000)
     runtime = SimpleNamespace(
-        session=None, compaction_notice=lambda _: None, auto_compact=True, auto_compact_limit=None
+        session=None,
+        compaction_notice=lambda _: None,
+        auto_compact=True,
+        auto_compact_limit=None,
+        next_backup=AsyncMock(return_value=None),
     )
     turn = TurnContext(run_id="test")
     monkeypatch.setattr("pcode.compaction.effective_window", lambda _: window)
