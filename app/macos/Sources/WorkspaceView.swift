@@ -215,7 +215,7 @@ private struct WorkspaceShortcutKeys: View {
         .showSessions, .splitSessions,
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
-        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .openFork, .reviewChanges,
+        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .reviewChanges,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .inspectorApps, .toggleLiveBrowser, .conversationTree,
         .previousAgent, .nextAgent, .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
@@ -633,6 +633,7 @@ struct WorkspaceView: View {
                     .zIndex(30)
             }
         }
+        .overlay { QuickClickOverlay(workspace: workspace) }
         .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.
         .background { WorkspaceShortcutKeys(

@@ -122,6 +122,8 @@ final class QuickKeys: ObservableObject {
     private var showTimer: DispatchWorkItem?
     private var repeatTimer: DispatchWorkItem?
     private var clickTimer: Timer?
+    /// Letters typed before they show; nil once they do.
+    private var earlyClicks: [Character]?
     /// When the tap that began this ended, for telling a letter that only just missed it.
     private var tappedAt: TimeInterval?
     /// When a click last put the panel away: the title bar button's own press does.
@@ -348,6 +350,7 @@ final class QuickKeys: ObservableObject {
         repeatTimer = nil
         clickTimer = nil
         tappedAt = nil
+        earlyClicks = nil
         if !click.isEmpty { click = QuickClick() }
         let jumped = state?.jumping == true ? workspace : nil
         jump.end()
@@ -400,15 +403,44 @@ final class QuickKeys: ObservableObject {
         state?.misses += 1
     }
 
-    /// Put a letter on everything in the transcript a click would act on.
+    /// Put a letter on everything in the window a click would act on.
     /// After `paging`, a page of plain prose may have none, and the next one some again.
     func startClicking(in target: Workspace, paging: Bool = false) {
+        let covered = state?.visible == true
         end()
-        let found = QuickClick(in: target.window)
-        guard paging || !found.isEmpty else { return NSSound.beep() }
         workspace = target
-        click = found
         state = QuickState(surface: target.quickSurface, clicking: true)
+        // The panel lies over what it was opened from until the window is next drawn.
+        if covered { letterOncePanelIsGone(in: target) } else { letter(in: target, paging: paging) }
+    }
+
+    private func letterOncePanelIsGone(in target: Workspace) {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+        earlyClicks = []
+        func attempt() {
+            let wait = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.state?.clicking == true, self.workspace === target else { return }
+                    if self.panelView?.window != nil, ProcessInfo.processInfo.systemUptime < deadline { return attempt() }
+                    let keys = self.earlyClicks ?? []
+                    self.earlyClicks = nil
+                    self.letter(in: target)
+                    for key in keys where self.state?.clicking == true { self.pressClick(.character(key), in: target) }
+                }
+            }
+            showTimer = wait
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: wait)
+        }
+        attempt()
+    }
+
+    private func letter(in target: Workspace, paging: Bool = false) {
+        let found = QuickClick(in: target.window)
+        guard paging || !found.isEmpty else {
+            end()
+            return NSSound.beep()
+        }
+        click = found
         found.announce(in: target.window)
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.followClicks() }
@@ -434,6 +466,8 @@ final class QuickKeys: ObservableObject {
             if workspace.quickTranscript?.page(down: key == .down) == true {
                 return startClicking(in: workspace, paging: true)
             }
+        case .character(let character) where earlyClicks != nil: earlyClicks?.append(character)
+            return
         case .character(let character):
             switch click.press(character) {
             case .waiting: return

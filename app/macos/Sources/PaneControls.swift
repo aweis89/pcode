@@ -107,13 +107,17 @@ struct PaneControls: View {
     var body: some View {
         if workspace.isSplit(pane) {
             let maximized = workspace.isMaximized(pane)
+            // The keys act on the focused pane.
+            let focused = workspace.focusedPane == pane ? workspace : nil
             HStack(spacing: 0) {
                 PaneControlButton(
                     symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                     label: maximized ? "Restore split" : "Maximize pane",
                     help: ShortcutStore.shared.help(maximized ? "Restore split" : "Maximize pane", .zoomSplit)
                 ) { workspace.toggleMaximize(pane) }
+                    .quickCornerBadge(.quick(.zoomPane), in: focused)
                 PaneControlButton(symbol: "xmark", label: "Close pane", help: pane.closeHelp) { workspace.close(pane) }
+                    .quickCornerBadge(.quick(.closePane), in: focused)
             }
             .fixedSize()
             .opacity(hovered || workspace.focusedPane == pane ? 1 : 0.5)

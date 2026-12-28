@@ -178,8 +178,9 @@ struct BackgroundForkLine: View {
     @ObservedObject var fork: BackgroundFork
     let foreground: Color
     let accent: Color
-    /// Its key, or empty where the key would act on another session (Peek).
-    let shortcut: String
+    /// Where its Quick Key shows; none where the key would act on another session (Peek).
+    let workspace: Workspace?
+    let pane: SessionPane
 
     var body: some View {
         HStack(spacing: 7) {
@@ -187,21 +188,11 @@ struct BackgroundForkLine: View {
             Text(fork.phase.text)
                 .foregroundStyle(foreground.opacity(0.72))
                 .lineLimit(1)
-            Button(action: fork.open) {
-                HStack(spacing: 5) {
-                    Text("Open Fork")
-                        .fontWeight(.medium)
-                        .foregroundStyle(accent)
-                    if !shortcut.isEmpty {
-                        Text(shortcut)
-                            .font(.system(size: 10))
-                            .foregroundStyle(foreground.opacity(0.42))
-                            .accessibilityHidden(true)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            Button("Open Fork", action: fork.open)
+                .buttonStyle(.plain)
+                .fontWeight(.medium)
+                .foregroundStyle(accent)
+                .quickCornerBadge(.quick(.openFork), in: workspace, pane: pane, rise: 10, lead: 9)
             Button(action: fork.close) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .semibold))

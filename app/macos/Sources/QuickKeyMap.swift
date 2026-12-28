@@ -22,7 +22,7 @@ enum QuickKeyAction: String, CaseIterable {
     // Panes and windows
     case zoomPane, onlyPane, closePane, swapPanes, equalPanes, widerPane, narrowerPane, nextWindow, previousSpace
     // Session
-    case sideChat, nextQuestion, clickByLetter, previousPrompt, nextPrompt, foldWork, mainAgent
+    case sideChat, nextQuestion, clickByLetter, previousPrompt, nextPrompt, foldWork, mainAgent, openFork
     // Terminal
     case newTerminalTab, nextTerminalTab, previousTerminalTab, closeTerminalTab, findInTerminal
     // Board
@@ -63,7 +63,7 @@ extension QuickCommand {
             return [
                 .zoomPane, .onlyPane, .closePane, .swapPanes, .equalPanes, .widerPane, .narrowerPane, .nextWindow,
                 .previousSpace, .nextTerminalTab, .previousTerminalTab, .boardNextProject,
-                .boardPreviousProject, .mainAgent,
+                .boardPreviousProject, .mainAgent, .openFork,
             ].contains(action)
         case .space, .custom: return false
         }
@@ -206,6 +206,7 @@ struct QuickKeyMap: Equatable {
         .init(.surface(.sessions), "q", .quick(.sideChat), "Side question"),
         .init(.surface(.sessions), "v", .app(.dictate), "Voice dictation", savedAs: "dictate"),
         .init(.surface(.sessions), "o", .app(.openInEditor), "Open in editor"),
+        .init(.surface(.sessions), "b", .quick(.openFork), "Open background fork"),
         .init(.surface(.sessions), ",", .app(.previousAgent), "Previous agent"),
         .init(.surface(.sessions), ".", .app(.nextAgent), "Next agent"),
         .init(.surface(.sessions), "0", .quick(.mainAgent), "Main agent"),
@@ -229,6 +230,7 @@ struct QuickKeyMap: Equatable {
         .init(.surface(.terminal), "]", .quick(.nextTerminalTab), "Next tab"),
         .init(.surface(.terminal), "[", .quick(.previousTerminalTab), "Previous tab"),
         .init(.surface(.terminal), "f", .quick(.findInTerminal), "Find in output"),
+        .init(.surface(.terminal), "F", .quick(.clickByLetter), "Click by letter…"),
         .init(.surface(.terminal), "d", .app(.toggleShell), "Dock or hide"),
         .init(.surface(.terminal), "q", .quick(.closeTerminalTab), "Close tab"),
     ]
@@ -239,6 +241,7 @@ struct QuickKeyMap: Equatable {
         .init(.surface(.board), "e", .quick(.boardEdit), "Edit task…"),
         .init(.surface(.board), "d", .quick(.boardDone), "Mark done"),
         .init(.surface(.board), "f", .quick(.boardFilter), "Filter cards"),
+        .init(.surface(.board), "F", .quick(.clickByLetter), "Click by letter…"),
         .init(.surface(.board), "i", .quick(.boardInbox), "Jump to Inbox"),
         .init(.surface(.board), "m", .quick(.boardSummarize), "Summarize Inbox"),
         .init(.surface(.board), "y", .quick(.boardCopyID), "Copy task ID"),

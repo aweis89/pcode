@@ -518,7 +518,7 @@ struct NativeSessionPaneContent: View {
                         } else if interactive, let fork = session.backgroundFork {
                             BackgroundForkLine(
                                 fork: fork, foreground: surfaceColors.foreground, accent: Color(nsColor: theme.accent),
-                                shortcut: workspace?.selectedPane === pane ? shortcuts.label(.openFork) : "")
+                                workspace: quickKeysWorkspace, pane: pane)
                                 .modifier(ToastPill(surface: cardSurfaceColor, isDark: theme.isDark))
                                 .transition(Motion.toastTransition(reduceMotion: reduceMotion))
                         } else if interactive, let suggestion = dictation.suggestion(for: session) {

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -642,5 +643,62 @@ struct QuickKeysTests {
         for binding in Map.defaults where binding.command.repeats {
             #expect(binding.defaultKeys.last?.isLetter == false, "\(binding.id)")
         }
+    }
+
+    @MainActor @Test func aFollowedForkHasItsOwnKey() {
+        guard case .command(let binding) = Map().match("b", surface: .sessions) else {
+            Issue.record("b is unbound")
+            return
+        }
+        #expect(binding.command == .quick(.openFork))
+        // Off the panel until there is a fork to open.
+        #expect(binding.command.needsLayout)
+    }
+
+    /// Controls that never opted in, drawn by SwiftUI, under a scroller.
+    private struct Controls: View {
+        let pressed: (String) -> Void
+
+        var body: some View {
+            VStack(spacing: 4) {
+                Button("One") { pressed("One") }.buttonStyle(.plain)
+                Button("Off") { pressed("Off") }.disabled(true)
+                Button("Unseen") { pressed("Unseen") }.opacity(0)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(0..<30, id: \.self) { index in
+                            Button("Row \(index)") { pressed("Row \(index)") }.buttonStyle(.plain).frame(height: 20)
+                        }
+                    }
+                }
+                .frame(height: 60)
+            }
+            .frame(width: 240, height: 200)
+        }
+    }
+
+    @MainActor @Test func everyControlInSightGetsALetter() async throws {
+        var pressed: [String] = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Controls { pressed.append($0) })
+        window.orderFront(nil)
+        defer { window.close() }
+        let content = try #require(window.contentView)
+
+        var controls: [QuickControl] = []
+        for _ in 0..<100 where controls.isEmpty {
+            try await Task.sleep(for: .milliseconds(30))
+            controls = QuickControl.inSight(in: content)
+        }
+        let titles = controls.map(\.title)
+        #expect(titles.first == "One" && titles.contains("Row 0"))
+        #expect(!titles.contains("Off") && !titles.contains("Unseen") && !titles.contains("Row 20"))
+
+        let row = try #require(controls.first { $0.title == "Row 1" }?.target(in: window))
+        #expect(content.bounds.contains(row.frame))
+        row.open()
+        #expect(pressed == ["Row 1"])
     }
 }
