@@ -70,6 +70,24 @@ struct FloatingCardTests {
         #expect(nearLeft.frame.minX == Self.screen.minX)
     }
 
+    @Test func aWideCardGrowsLeftInsideItsWindowThenRight() {
+        let anchor = CGRect(x: 400, y: 700, width: 60, height: 20)
+        func frame(width: CGFloat, windowMinX: CGFloat = 50) -> CGRect {
+            FloatingPlacement.place(
+                size: CGSize(width: width, height: 200), anchor: anchor, preferred: .below, alignment: .leading,
+                gap: 5, bounds: Self.screen, leftGrowth: .init(width: 300, minX: windowMinX)).frame
+        }
+        #expect(frame(width: 200).minX == anchor.minX)
+        #expect(frame(width: 300).minX == anchor.minX)
+        // The right edge stays where a card of the usual width has it.
+        #expect(frame(width: 500).minX == 200)
+        #expect(frame(width: 500).maxX == frame(width: 300).maxX)
+        // Only as far as the window goes, then to the right.
+        #expect(frame(width: 500, windowMinX: 350).minX == 350)
+        // A control left of that edge keeps its card where it was.
+        #expect(frame(width: 500, windowMinX: 450).minX == anchor.minX)
+    }
+
     @Test func alignsToTheControlsCenterOrTrailingEdge() {
         let anchor = CGRect(x: 400, y: 40, width: 100, height: 20)
         #expect(place(anchor: anchor, alignment: .center).frame.midX == anchor.midX)
