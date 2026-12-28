@@ -476,11 +476,13 @@ import Testing
             payload: .codeBlock(
                 language: "chart", code: longPathChart, fullCopyCode: longPathChart,
                 showHeader: true, groupID: nil, indent: listIndent))
-        let compactImg = try picture(CGSize(width: 760, height: 360), in: folder, named: "compact.png")
+        // A wide landscape image that is not height-capped at prose width still reports
+        // `canExpand == true` when `expandedColumnWidth` gives it room to grow.
+        let wideLandscape = try picture(CGSize(width: 1000, height: 400), in: folder, named: "landscape.png")
         doc.setItems([
             indentedChart,
             TranscriptItem(id: "expandable-img", payload: .prose(
-                markdown: "![Compact Retina](\(compactImg.path))", referenceDefinitions: "", copyMarkdown: nil)),
+                markdown: "![Wide Landscape](\(wideLandscape.path))", referenceDefinitions: "", copyMarkdown: nil)),
         ], pinToBottom: false)
         scroll.layoutSubtreeIfNeeded()
 
@@ -491,12 +493,65 @@ import Testing
         let indentedRow = try #require(doc.mountedRow(forItemID: "indented-chart") as? FigureRowView)
         #expect(indentedRow.expandButton.isHidden)
 
-        // A standalone image that fits within maxHeight still gets the wide-column budget for
-        // `canExpand` so the reader can grow it in place up to `wideWidth`.
         let imgRow = try #require(doc.mountedRow(forItemID: "expandable-img") as? ProseRowView)
         let imgButton = try #require(imgRow.imageButtons.first)
-        #expect(imgButton.columnWidth == column.wideWidth - ProseRowView.textInsetX * 2)
-        #expect(imgButton.preview.canExpand(fitting: imgButton.columnWidth))
+        let imgRestCol = currentColumn()
+        #expect(imgButton.columnWidth == imgRestCol.proseWidth - ProseRowView.textInsetX * 2)
+        #expect(imgButton.expandedColumnWidth == imgRestCol.wideWidth - ProseRowView.textInsetX * 2)
+        // Without expandedColumnWidth it would not expand (uncapped at prose width); with it, it can.
+        #expect(!imgButton.preview.canExpand(fitting: imgButton.columnWidth))
+        #expect(imgButton.preview.canExpand(fitting: imgButton.columnWidth, expandedWidth: imgButton.expandedColumnWidth))
+        imgButton.image = NSImage(size: CGSize(width: 1000, height: 400))
+        #expect(imgButton.canExpand)
+    }
+
+    @Test func autoPromotedComparisonClearsExpandOnSliderSwitchAndReload() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-cmp-reset-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let before = try picture(CGSize(width: 1440, height: 900), in: folder, named: "before.png")
+        let after = try picture(CGSize(width: 1440, height: 900), in: folder, named: "after.png")
+        let scroll = TranscriptScrollView(typography: .shared, theme: .make(background: .black, foreground: .white))
+        scroll.frame = CGRect(x: 0, y: 0, width: 1800, height: 1400)
+        scroll.layoutSubtreeIfNeeded()
+        let doc = scroll.transcriptDocumentView
+        let item = block("cmp", "compare", "Before: \(before.path)\nAfter: \(after.path)")
+        doc.setItems([item], pinToBottom: false)
+        scroll.layoutSubtreeIfNeeded()
+
+        // Wide 1440x900 images default to slider at prose width; clicking Expand auto-promotes
+        // to side-by-side and widens past prose.
+        let row = try #require(doc.mountedRow(forItemID: "cmp") as? FigureRowView)
+        #expect(row.comparison?.arrangement == .slider)
+        #expect(!row.expandButton.isHidden)
+        row.expandButton.performClick(nil)
+        let expandedCol = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        #expect(doc.isWidthExpanded(item))
+        #expect(row.comparison?.arrangement == .sideBySide)
+        #expect(doc.rowSpan(at: 0).width > expandedCol.proseWidth)
+
+        // Switching explicitly back to Slider (which fits within prose width) clears the
+        // width-expanded state instead of leaving a no-op "Fit to column" button.
+        doc.showComparison(as: .slider, inRow: "cmp")
+        #expect(!doc.isWidthExpanded(item))
+        #expect(row.comparison?.arrangement == .slider)
+        #expect(doc.rowSpan(at: 0).width == doc.columnMetrics(forAvailableWidth: doc.bounds.width).proseWidth)
+
+        // A fresh auto-promoted comparison loses its automatic side-by-side layout on `setItems`
+        // reload so the reloaded transcript does not get stuck in side-by-side.
+        let item2 = block("cmp2", "compare", "Before: \(before.path)\nAfter: \(after.path)")
+        doc.setItems([item2], pinToBottom: false)
+        scroll.layoutSubtreeIfNeeded()
+        doc.toggleRowWidth(for: "cmp2")
+        let row2 = try #require(doc.mountedRow(forItemID: "cmp2") as? FigureRowView)
+        #expect(row2.comparison?.arrangement == .sideBySide)
+
+        doc.setItems([item2], pinToBottom: false)
+        scroll.layoutSubtreeIfNeeded()
+        let reloadedRow = try #require(doc.mountedRow(forItemID: "cmp2") as? FigureRowView)
+        #expect(!doc.isWidthExpanded(item2))
+        #expect(reloadedRow.comparison?.arrangement == .slider)
     }
 
     @Test func wideStripsDefaultToStackedAndStackInLargeView() throws {

@@ -86,6 +86,8 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
     }
 
     func resetForTranscriptReuse() {
+        onToggleWidth = nil
+        isWidthExpanded = false
         setHovered(false)
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
@@ -98,8 +100,6 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         lastHighlightedLanguage = nil
         lastHighlightedAttr = nil
         lastHighlightedPalette = nil
-        onToggleWidth = nil
-        isWidthExpanded = false
         expandButton.isHidden = true
         expandButton.setWidthExpanded(false)
         scrollView.resetScrollOrigin()
@@ -267,7 +267,8 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
                 showsExpand: showExpand)
             languageLabel.frame = frames.label
             copyButton.frame = frames.button
-            if showExpand {
+            expandButton.isHidden = frames.expand.isEmpty
+            if !frames.expand.isEmpty {
                 expandButton.frame = frames.expand
             }
             dividerLayer.frame = CGRect(x: 0, y: headerH - 1, width: width, height: 1)
@@ -354,14 +355,11 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
             y: buttonY,
             width: buttonW,
             height: copyButtonHeight)
-        let expand = showsExpand
-            ? CGRect(
-                x: max(textInsetX, button.minX - headerButtonGap - expandButtonWidth),
-                y: buttonY,
-                width: expandButtonWidth,
-                height: copyButtonHeight)
+        let expandX = button.minX - headerButtonGap - expandButtonWidth
+        let expand = (showsExpand && expandX >= textInsetX)
+            ? CGRect(x: expandX, y: buttonY, width: expandButtonWidth, height: copyButtonHeight)
             : .zero
-        let trailingEdge = showsExpand ? expand.minX : button.minX
+        let trailingEdge = expand.isEmpty ? button.minX : expand.minX
         let labelRoom = max(0, trailingEdge - 8 - textInsetX)
         let label = CGRect(
             x: textInsetX,
@@ -1064,6 +1062,8 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     }
 
     func resetForTranscriptReuse() {
+        isWidthExpanded = false
+        onToggleWidth = nil
         setHovered(false)
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
@@ -1071,8 +1071,6 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         scrollView.resetScrollOrigin()
         pinnedHeader.isHidden = true
         chart = nil
-        onToggleWidth = nil
-        isWidthExpanded = false
         chartButton.isHidden = true
         expandButton.isHidden = true
         expandButton.setWidthExpanded(false)

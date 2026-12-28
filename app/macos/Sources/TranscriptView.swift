@@ -1027,6 +1027,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         liveTurn.rowsReplaced()
         reveals.rowsReplaced()
         draftedCodeIDs.removeAll(keepingCapacity: false)
+        for id in autoSideBySideOnExpand {
+            imagePreviews.clearChosen(row: id)
+        }
         expandedRowWidths.removeAll(keepingCapacity: false)
         autoSideBySideOnExpand.removeAll(keepingCapacity: false)
         following.rowsReplaced(passing: pinToBottom ? latestAnswerID : nil)
@@ -5511,6 +5514,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     func showComparison(as layout: ComparisonLayout, inRow id: String) {
         autoSideBySideOnExpand.remove(id)
         guard imagePreviews.choose(layout, row: id), let index = itemIndexByID[id] else { return }
+        // If switching back to a layout that already fits inside `proseWidth` (e.g. a
+        // height-capped slider), clear the width-expanded flag so the row doesn't show a
+        // no-op "Fit to column" button.
+        let item = items[index]
+        if isWidthExpanded(item) {
+            let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+            let column = columnMetrics(forAvailableWidth: availableWidth)
+            if (expandedRowWidth(for: item, column: column) ?? 0) <= column.proseWidth + Self.minWidthExpandGain {
+                expandedRowWidths.remove(widthExpansionKey(for: item))
+            }
+        }
         // From the large view, the row may have scrolled away under a live answer.
         if layoutEngine.visibleRange(in: pcodeClipViewportRect).contains(index) { unpinFromBottom() }
         shrinkHolds.readerResized(id)

@@ -75,12 +75,6 @@ extension TranscriptDocumentView {
         return (prose, wide)
     }
 
-    /// Widest breakout width any top-level row (code, table, diff, figure) can take on a
-    /// roomy screen, so side-by-side Peek leaves enough room without shrinking rows on hover.
-    static func maxBreakoutWidth(for typography: TypographySnapshot) -> CGFloat {
-        max(readingMeasures(for: typography).wide, maxFigureWidth)
-    }
-
     static func columnMetrics(forAvailableWidth availableWidth: CGFloat, typography: TypographySnapshot) -> Column {
         let measures = readingMeasures(for: typography)
         return columnMetrics(forAvailableWidth: availableWidth, proseMeasure: measures.prose, wideMeasure: measures.wide)
@@ -204,6 +198,12 @@ extension TranscriptDocumentView {
         let indent = item.leadingIndent(typography: typography) + (isLiveWork ? TranscriptItem.depthIndent : 0)
         guard indent == 0, item.depth == 0 else { return false }
         if isWidthExpanded(item) { return true }
+        if case .table = item.payload {
+            guard item.usesWideMeasure, let metrics = naturalMeasure(for: item).tableMetrics else { return false }
+            // Check raw unwrapped width (without expandReserve) so a borderline table that already
+            // fits cleanly inside `proseWidth` is never forced to wrap just to host an Expand icon.
+            return min(column.wideWidth, metrics.naturalRowWidth) > column.proseWidth + Self.minWidthExpandGain
+        }
         guard let target = expandedRowWidth(for: item, column: column) else { return false }
         return target > column.proseWidth + Self.minWidthExpandGain
     }
@@ -211,7 +211,6 @@ extension TranscriptDocumentView {
     /// Target width when the reader expands `item` inline, or `nil` for rows that do not
     /// have an inline width expansion.
     func expandedRowWidth(for item: TranscriptItem, column: Column) -> CGFloat? {
-        guard !draftedCodeIDs.contains(item.id) else { return nil }
         if let figure = item.figure {
             guard item.usesWideMeasure else { return nil }
             return figureExpandedWidth(for: figure, itemID: item.id, column: column)

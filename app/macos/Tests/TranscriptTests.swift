@@ -3736,7 +3736,7 @@ struct TranscriptTests {
         #expect(narrow.prose.minX == TranscriptDocumentView.horizontalPadding)
     }
 
-    @Test @MainActor func wideRowsFitTheirContentAndToolsKeepTheProseMeasure() {
+    @Test @MainActor func wideRowsFitTheirContentAndToolsKeepTheProseMeasure() throws {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let typography = TypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
@@ -3811,6 +3811,50 @@ struct TranscriptTests {
         let nested = doc.rowSpan(at: 2)
         #expect(nested.x == column.originX + 16)
         #expect(nested.width == column.proseWidth - 16)
+
+        // A borderline table whose natural width fits cleanly inside `proseWidth` must not offer
+        // Expand (otherwise reserving space for the Expand button would force the table to wrap).
+        var borderlineTable: MarkdownTable?
+        for count in 20...140 {
+            let text = String(repeating: "w", count: count)
+            let candidate = MarkdownTable(
+                headers: [
+                    MarkdownTableCell(markdown: "Name", plainText: "Name"),
+                    MarkdownTableCell(markdown: "Value", plainText: "Value"),
+                ],
+                alignments: [.left, .left],
+                rows: [[
+                    MarkdownTableCell(markdown: "item", plainText: "item"),
+                    MarkdownTableCell(markdown: text, plainText: text),
+                ]])
+            if let metrics = TableBlockView.metrics(table: candidate, typography: typography, theme: theme),
+               metrics.naturalRowWidth > column.proseWidth - 10 && metrics.naturalRowWidth <= column.proseWidth {
+                borderlineTable = candidate
+                break
+            }
+        }
+        let fitTable = try #require(borderlineTable)
+        let fitItem = TranscriptItem(id: "borderline-table", payload: .table(fitTable), spacingAfter: 10)
+        doc.setItems([fitItem], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+        let fitCol = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        #expect(!doc.canExpandRowWidth(for: fitItem, column: fitCol))
+        let mountedTable = try #require(doc.mountedRow(forItemID: "borderline-table") as? TableBlockView)
+        #expect(mountedTable.expandButton.isHidden)
+
+        // A live-streamed (drafted) wide code block still exposes Expand and widens on toggle.
+        doc.setItems([], pinToBottom: true)
+        doc.beginStreamingTurn(prompt: "Show wide code")
+        doc.beginStreamingMessage(id: "stream-wide")
+        doc.appendStreamingDelta("```swift\n\(long)\n```\n")
+        scrollView.layoutSubtreeIfNeeded()
+        let streamedCode = try #require(doc.items.first { $0.kind == .codeBlock })
+        #expect(doc.draftedCodeIDs.contains(streamedCode.id))
+        let streamCol = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        #expect(doc.canExpandRowWidth(for: streamedCode, column: streamCol))
+        doc.toggleRowWidth(for: streamedCode.id)
+        let streamedIdx = try #require(doc.indexOfItem(id: streamedCode.id))
+        #expect(doc.rowSpan(at: streamedIdx).width == streamCol.wideWidth)
     }
 
     @Test @MainActor func stackedSettledToolsCollapseGapsAndRestoreOnExpand() {

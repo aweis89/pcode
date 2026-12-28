@@ -23,6 +23,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     private var shown: (figure: TranscriptFigure, theme: TranscriptTheme, reserve: CGFloat)?
     private var controlOriginX: CGFloat = 0
     private var onToggleWidth: (() -> Void)?
+    private var showsExpand = false
     private var isWidthExpanded = false
     private var isHovered = false
     private var usesOverlayPill = false
@@ -95,7 +96,8 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         selectableTextLength = sourceLength
         let showExpand = canExpandWidth && onToggleWidth != nil
         let height = Self.height(
-            of: figure, sizes: sizes, width: width, layout: layout, canExpandWidth: showExpand)
+            of: figure, sizes: sizes, width: width, layout: layout,
+            canExpandWidth: draws ? showExpand : canExpandWidth)
         guard draws else { return height }
         let chartReserve: CGFloat = showExpand ? 28 : 0
         let changed = shown.map {
@@ -104,6 +106,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         shown = (figure, theme, chartReserve)
         self.controlOriginX = controlOriginX
         self.onToggleWidth = onToggleWidth
+        self.showsExpand = showExpand
         self.isWidthExpanded = isWidthExpanded
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -223,7 +226,9 @@ final class FigureRowView: NSView, TranscriptRowHosting {
 
     private func updateExpandButtonAlpha() {
         if usesOverlayPill {
-            expandButton.alphaValue = isHovered ? 1 : (isWidthExpanded ? 0.85 : 0)
+            let visible = showsExpand && (isHovered || isWidthExpanded)
+            expandButton.isHidden = !visible
+            expandButton.alphaValue = isHovered ? 1 : 0.85
         } else {
             expandButton.alphaValue = isHovered ? 1 : (isWidthExpanded ? 0.85 : AnswerActionsRowView.idleButtonAlpha)
         }
@@ -295,7 +300,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     /// What the row offers VoiceOver.
     var namedActions: [(String, () -> Void)] {
         var list = comparison?.namedActions ?? clips?.namedActions ?? drawing?.namedActions ?? []
-        if !expandButton.isHidden, let onToggleWidth {
+        if showsExpand, let onToggleWidth {
             let title = isWidthExpanded ? BlockActionButton.collapseWidthTitle : BlockActionButton.expandWidthTitle
             list.append((title, onToggleWidth))
         }
@@ -323,6 +328,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
         shown = nil
         controlOriginX = 0
         onToggleWidth = nil
+        showsExpand = false
         isWidthExpanded = false
         isHovered = false
         usesOverlayPill = false
