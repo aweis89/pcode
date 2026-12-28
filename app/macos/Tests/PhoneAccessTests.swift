@@ -95,4 +95,60 @@ struct PhoneAccessTests {
         #expect(PhoneSettingsPane.target("https://example.com")?.scheme == "https")
         #expect(PhoneSettingsPane.target("") == nil)
     }
+
+    private nonisolated static func state(codes: [String], devices: String = "") -> CLIOutput {
+        output("""
+            {"enabled": true, "running": true, "network": "N", "error": "", "phones": 0, "reach": \
+            {"ready": true, "detail": "", "fix_title": "", "fix_target": ""}, \
+            "codes": \(codes), "devices": [\(devices)]}
+            """)
+    }
+
+    @Test func aCodeGoesOnceAPhoneUsedItAndIsReplacedBeforeItExpires() async {
+        struct Mac { var codes: [String] = [], made = 0, lifetime = 600.0 }
+        let mac = OSAllocatedUnfairLock(initialState: Mac())
+        let store = PhoneAccessStore { arguments in
+            mac.withLock { mac in
+                guard arguments.last == "link" else { return Self.state(codes: mac.codes) }
+                mac.made += 1
+                mac.codes = ["c\(mac.made)"]
+                let expires = Date.now.timeIntervalSince1970 + mac.lifetime
+                return Self.output(
+                    #"{"link": "pcode://\#(mac.made)", "code": "c\#(mac.made)", "expires": \#(expires), "error": ""}"#)
+            }
+        }
+        mac.withLock { $0.lifetime = 10 }
+        await store.showCode()
+        mac.withLock { $0.lifetime = 600 }
+        await store.poll()
+        #expect(store.link == "pcode://2" && !store.didConnect)
+        await store.poll()
+        #expect(store.link == "pcode://2")
+        mac.withLock { $0.codes = [] }
+        await store.poll()
+        #expect(store.link == nil && store.didConnect)
+        await store.showCode()
+        #expect(store.link == "pcode://3" && !store.didConnect)
+    }
+
+    @Test func eachPhoneIsListedAndRemovedByItsID() async throws {
+        let ran = OSAllocatedUnfairLock(initialState: [[String]]())
+        let store = PhoneAccessStore { arguments in
+            ran.withLock { $0.append(arguments) }
+            return Self.state(codes: [], devices: """
+                {"id": "old", "name": "", "added": 0, "last_seen": 0, "connected": false}, \
+                {"id": "a1", "name": "iPhone", "added": 5000, "last_seen": 2800, "connected": false}, \
+                {"id": "b2", "name": "iPhone 2", "added": 5000, "last_seen": 9000, "connected": true}
+                """)
+        }
+        await store.refresh()
+        let devices = try #require(store.access?.devices)
+        let now = Date(timeIntervalSince1970: 10_000)
+        #expect(devices.map(\.title) == ["Phones connected before this update", "iPhone", "iPhone 2"])
+        #expect(devices[0].detail(now: now).hasPrefix("Not connected yet"))
+        #expect(devices[1].detail(now: now).hasPrefix("Last seen 2 hours ago · Added "))
+        #expect(devices[2].detail(now: now).hasPrefix("Connected now · Added "))
+        await store.remove(devices[1])
+        #expect(ran.withLock { $0.last } == ["mobile", "remove", "a1"])
+    }
 }

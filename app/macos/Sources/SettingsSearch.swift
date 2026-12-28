@@ -323,9 +323,11 @@ enum SettingsSearch {
                 Entry(.phone, "phone.access", "Phone access", in: nil,
                       ["iphone", "mobile", "remote", "tailscale", "background"]),
                 Entry(.phone, "phone.connect", "Connect a phone", in: "Connect",
-                      ["qr code", "pair", "scan", "iphone", "token"]),
+                      ["qr code", "pair", "scan", "iphone"]),
+                Entry(.phone, "phone.devices", "Connected phones", in: "Phones",
+                      ["remove", "revoke", "lost phone", "iphone", "device"]),
                 Entry(.phone, "phone.reset", "Disconnect every phone", in: nil,
-                      ["reset", "revoke", "token", "lost phone"]),
+                      ["reset", "revoke", "lost phone"]),
             ]
         case .memory:
             return [

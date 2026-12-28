@@ -63,9 +63,13 @@ struct Row: Decodable, Identifiable, Equatable {
 
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
 enum ServerMessage: Decodable, Equatable {
+    /// The computer asks who this is, says who it is itself, or won't have it (`PhoneKey`).
+    case challenge(nonce: String)
+    case welcome(signature: String)
+    case refused
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
-    /// takes none.
-    case hello(version: Int, uploadLimit: Int? = nil)
+    /// takes none. `key` is the computer's, for a phone that used the shared token.
+    case hello(version: Int, uploadLimit: Int? = nil, key: String? = nil)
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
@@ -89,17 +93,24 @@ enum ServerMessage: Decodable, Equatable {
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
-        case models, efforts, choice, effort, file, patch, cut
+        case models, efforts, choice, effort, file, patch, cut, nonce, signature, key
         case uploadLimit = "upload_limit"
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Key.self)
         switch try values.decode(String.self, forKey: .type) {
+        case "challenge":
+            self = .challenge(nonce: try values.decode(String.self, forKey: .nonce))
+        case "welcome":
+            self = .welcome(signature: try values.decode(String.self, forKey: .signature))
+        case "refused":
+            self = .refused
         case "hello":
             self = .hello(
                 version: try values.decode(Int.self, forKey: .version),
-                uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit))
+                uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit),
+                key: try values.decodeIfPresent(String.self, forKey: .key))
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
         case "projects":

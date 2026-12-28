@@ -10,7 +10,8 @@
 #
 # PCODE_IOS_DEVICE names the simulator (default: a booted iPhone, else the first one)
 # or the iPhone. PCODE_IOS_TEAM is the signing team (default: the only one in Xcode).
-# PCODE_MOBILE_URL and PCODE_MOBILE_OPEN (a session id to open) pass through to the app.
+# PCODE_MOBILE_URL is the address the app gets (ws://HOST:PORT) in place of the usual one,
+# and PCODE_MOBILE_OPEN a session id to open.
 set -eu
 
 cd "$(dirname "$0")/../ios"
@@ -18,16 +19,23 @@ command=${1:-run}
 # Per checkout, so two worktrees never build into each other.
 derived="$HOME/Library/Caches/pcode/ios-build/$(pwd | shasum | cut -c1-12)"
 
-token_file="${XDG_STATE_HOME:-$HOME/.local/state}/pcode/mobile-token"
-need_token() {
-    if [ ! -s "$token_file" ]; then
-        echo "Start \`pcode mobile\` first; it makes the app's token." >&2
-        exit 1
+# What connects the app, once and within minutes: `pcode mobile link`, at the address $1 if given.
+mobile_link() {
+    if [ -n "$1" ]; then
+        answer=$(pcode mobile link --url "$1") || true
+    else
+        answer=$(pcode mobile link) || true
     fi
+    printf '%s' "$answer" | python3 -I -c '
+import json, sys
+text = sys.stdin.read()
+answer = json.loads(text) if text.startswith("{") else {}
+if not answer.get("link"):
+    sys.exit(answer.get("error") or "`pcode mobile link` did not answer. Is pcode up to date?")
+print(answer["link"])'
 }
 
 if [ "$command" = device ]; then
-    need_token
     listing=$(mktemp)
     trap 'rm -f "$listing"' EXIT
     xcrun devicectl list devices --quiet --json-output "$listing" >/dev/null
@@ -55,35 +63,16 @@ print(*found)
     # Signing registers the phone with the team, so never guess between two.
     *[!A-Z0-9]*) echo "Xcode has several teams. Set PCODE_IOS_TEAM to one of:" $team >&2; exit 1 ;;
     esac
-    url=${PCODE_MOBILE_URL:-}
-    if [ -z "$url" ]; then
-        # Its command line can refuse (it wants an administrator) while the VPN is up.
-        host=$(tailscale status --json 2>/dev/null | python3 -I -c '
-import json, sys
-text = sys.stdin.read()
-status = json.loads(text) if text.lstrip().startswith("{") else {}
-print(status["Self"]["DNSName"].rstrip(".") if status.get("BackendState") == "Running" else "")' || true)
-        if [ -n "$host" ]; then
-            url="ws://$host:8790"
-        else
-            # Phone access remembers the address that last worked, and checks it.
-            url=$(pcode mobile status 2>/dev/null | python3 -I -c '
-import json, sys
-text = sys.stdin.read()
-reach = json.loads(text)["reach"] if text.lstrip().startswith("{") else {}
-print(reach["url"] if reach.get("ready") else "")' || true)
-        fi
-        [ -n "$url" ] || { echo "Could not find this Mac's Tailscale address. Start Tailscale and turn on Phone access (\`pcode mobile on\`), or set PCODE_MOBILE_URL=ws://NAME.ts.net:8790." >&2; exit 1; }
-    fi
     xcodebuild -project PcodeMobile.xcodeproj -scheme PcodeMobile -quiet \
         -destination "platform=iOS,id=$phone" -derivedDataPath "$derived" \
         -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" build
     xcrun devicectl device install app --device "$phone" \
         "$derived/Build/Products/Debug-iphoneos/PcodeMobile.app"
     [ -z "${PCODE_MOBILE_OPEN:-}" ] || export DEVICECTL_CHILD_PCODE_MOBILE_OPEN="$PCODE_MOBILE_OPEN"
-    # devicectl hands DEVICECTL_CHILD_* to the app, which keeps the token out of its arguments.
-    DEVICECTL_CHILD_PCODE_MOBILE_TOKEN=$(cat "$token_file") DEVICECTL_CHILD_PCODE_MOBILE_URL=$url \
-        DEVICECTL_CHILD_PCODE_MOBILE_NAME=$(scutil --get ComputerName) \
+    # Made last, as it soon expires. devicectl hands DEVICECTL_CHILD_* to the app, which keeps
+    # the link out of its arguments.
+    link=$(mobile_link "${PCODE_MOBILE_URL:-}")
+    DEVICECTL_CHILD_PCODE_MOBILE_LINK=$link \
         xcrun devicectl device process launch --terminate-existing --device "$phone" com.pcode.mobile
     exit
 fi
@@ -127,20 +116,20 @@ test)
     exit "$rc"
     ;;
 ui-test)
-    : "${PCODE_MOBILE_URL:?}" "${PCODE_MOBILE_TOKEN:?}"
-    # xcodebuild hands TEST_RUNNER_* to the tests, without the prefix.
-    TEST_RUNNER_PCODE_MOBILE_URL=$PCODE_MOBILE_URL TEST_RUNNER_PCODE_MOBILE_TOKEN=$PCODE_MOBILE_TOKEN \
-        build test -only-testing:PcodeMobileUITests
+    : "${PCODE_MOBILE_URL:?}"
+    build build-for-testing
+    # Made last, as it soon expires. xcodebuild hands TEST_RUNNER_* to the tests, without the prefix.
+    TEST_RUNNER_PCODE_MOBILE_LINK=$(mobile_link "$PCODE_MOBILE_URL")
+    export TEST_RUNNER_PCODE_MOBILE_LINK
+    build test-without-building -only-testing:PcodeMobileUITests
     ;;
 run)
-    need_token
     build build
     xcrun simctl bootstatus "$device" -b >/dev/null
     xcrun simctl install "$device" "$derived/Build/Products/Debug-iphonesimulator/PcodeMobile.app"
-    # simctl hands SIMCTL_CHILD_* to the app, which keeps the token out of its arguments.
-    SIMCTL_CHILD_PCODE_MOBILE_TOKEN=$(cat "$token_file")
-    export SIMCTL_CHILD_PCODE_MOBILE_TOKEN
-    [ -z "${PCODE_MOBILE_URL:-}" ] || export SIMCTL_CHILD_PCODE_MOBILE_URL="$PCODE_MOBILE_URL"
+    # simctl hands SIMCTL_CHILD_* to the app, which keeps the link out of its arguments.
+    SIMCTL_CHILD_PCODE_MOBILE_LINK=$(mobile_link "${PCODE_MOBILE_URL:-ws://127.0.0.1:8790}")
+    export SIMCTL_CHILD_PCODE_MOBILE_LINK
     [ -z "${PCODE_MOBILE_OPEN:-}" ] || export SIMCTL_CHILD_PCODE_MOBILE_OPEN="$PCODE_MOBILE_OPEN"
     xcrun simctl launch --terminate-running-process "$device" com.pcode.mobile
     echo "Simulator: $device"

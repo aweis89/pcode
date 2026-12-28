@@ -4,44 +4,52 @@ import XCTest
 /// Skipped without one, so `make ios-test` needs no server.
 @MainActor
 final class SessionUITests: XCTestCase {
-    private var url = ""
-    private var token = ""
+    /// What `pcode mobile link` printed. Its code works once, and then the app's key does.
+    private var link = ""
     private let app = XCUIApplication()
 
     override func setUp() async throws {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
-        guard let url = environment["PCODE_MOBILE_URL"],
-              let token = environment["PCODE_MOBILE_TOKEN"]
+        guard let link = environment["PCODE_MOBILE_LINK"]
         else { throw XCTSkip("Needs a server; run app/scripts/ios.sh ui-test") }
-        self.url = url
-        self.token = token
+        self.link = link
     }
 
-    func testConnectByTypingTheAddressAndToken() {
+    /// The link, for a computer called `name`, at another address if given.
+    private func link(name: String, url: String? = nil) throws -> String {
+        var parts = try XCTUnwrap(URLComponents(string: link))
+        parts.queryItems = parts.queryItems?.map { item in
+            switch item.name {
+            case "name": URLQueryItem(name: "name", value: name)
+            case "url": URLQueryItem(name: "url", value: url ?? item.value)
+            default: item
+            }
+        }
+        // Left alone by URLComponents, and a space to many who read links.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return try XCTUnwrap(parts.string)
+    }
+
+    func testConnectWithALink() throws {
         app.launch()
-        let address = app.textFields["Address"]
-        while !address.waitForExistence(timeout: 10) { remove() }
-        app.textFields["Name (optional)"].tap()
-        app.textFields["Name (optional)"].typeText("First Mac")
-        address.tap()
-        address.typeText(url)
-        app.textFields["Token"].tap()
-        app.textFields["Token"].typeText(token)
+        let field = app.textFields["link"]
+        while !field.waitForExistence(timeout: 10) { remove() }
+        attach("add a computer")
+        field.tap()
+        field.typeText(try link(name: "First Mac"))
         app.buttons["Connect"].tap()
-        XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
+        let new = app.buttons["New Session"]
+        XCTAssertTrue(new.waitForExistence(timeout: 10))
+        wait(for: [expectation(
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
 
         // A second computer, which is not there, then back to the first.
         app.buttons["Connection"].tap()
         app.buttons["Add a Computer"].tap()
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        app.textFields["Name (optional)"].tap()
-        app.textFields["Name (optional)"].typeText("Second Mac")
-        address.tap()
-        address.typeText("ws://127.0.0.1:9")
-        app.textFields["Token"].tap()
-        app.textFields["Token"].typeText("none")
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText(try link(name: "Second Mac", url: "ws://127.0.0.1:9"))
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["New Session"].isEnabled)
@@ -59,12 +67,12 @@ final class SessionUITests: XCTestCase {
         wait(for: [enabled], timeout: 15)
         remove()
         remove()
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
     }
 
     /// Runs first, by its name, and leaves the session the last test needs.
     func testAStartedSessionStaysUp() {
-        app.launchEnvironment = ["PCODE_MOBILE_URL": url, "PCODE_MOBILE_TOKEN": token]
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
         let new = app.buttons["New Session"]
         XCTAssertTrue(new.waitForExistence(timeout: 20))
@@ -106,7 +114,7 @@ final class SessionUITests: XCTestCase {
     }
 
     func testSendAMessageThenStopALongReply() {
-        app.launchEnvironment = ["PCODE_MOBILE_URL": url, "PCODE_MOBILE_TOKEN": token]
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.tap()
@@ -157,7 +165,7 @@ final class SessionUITests: XCTestCase {
 
     /// Starts a session of its own and sends it pictures from the photo library.
     func testAttachingPicturesToMessages() {
-        app.launchEnvironment = ["PCODE_MOBILE_URL": url, "PCODE_MOBILE_TOKEN": token]
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
         let new = app.buttons["New Session"]
         XCTAssertTrue(new.waitForExistence(timeout: 20))
@@ -196,7 +204,7 @@ final class SessionUITests: XCTestCase {
 
     /// Starts a session of its own, which writes a file with a line too long for the screen.
     func testChangesAreShownAndSendingDoesNotBlock() {
-        app.launchEnvironment = ["PCODE_MOBILE_URL": url, "PCODE_MOBILE_TOKEN": token]
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
         let new = app.buttons["New Session"]
         XCTAssertTrue(new.waitForExistence(timeout: 20))

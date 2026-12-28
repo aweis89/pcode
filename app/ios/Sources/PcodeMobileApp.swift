@@ -7,6 +7,7 @@ struct PcodeMobileApp: App {
     @State private var store = ServerStore.launched()
     /// One a scanned code asks to add, until the user agrees: any app or page can open a link.
     @State private var offered: Server?
+    @State private var isBadLink = false
     @State private var saveFailed = false
     @Environment(\.scenePhase) private var scenePhase
 
@@ -27,6 +28,7 @@ struct PcodeMobileApp: App {
                 Task {
                     try? await Task.sleep(for: .seconds(0.6))
                     offered = Server(link: link)
+                    isBadLink = offered == nil
                 }
             }
             .alert(
@@ -38,13 +40,17 @@ struct PcodeMobileApp: App {
                 Button("Cancel", role: .cancel) {}
             } message: { server in
                 Text(store.servers.contains { $0.url == server.url }
-                    ? "This replaces its saved token. Only do this for a computer of your own."
+                    ? "This replaces how it was connected before. Only do this for a computer of your own."
                     : "It calls itself \(server.name). Only connect to a computer of your own.")
             }
-            .alert("Couldn't save the token in the keychain", isPresented: $saveFailed) {}
+            .alert("Couldn't save it in the keychain", isPresented: $saveFailed) {}
+            .alert("Can't use that code", isPresented: $isBadLink) {} message: {
+                Text("Update Pcode on your Mac, then show a new code in its Settings, under Phone.")
+            }
             .environment(gateway)
             .environment(store)
-            .onChange(of: store.selected, initial: true) {
+            .onChange(of: store.selected?.id, initial: true) {
+                gateway.onAccess = { store.update($0) }
                 gateway.forget()
                 reconnect()
             }
@@ -69,44 +75,47 @@ struct PcodeMobileApp: App {
     }
 }
 
-/// Asks for a computer's address and token: the first one, or another in a sheet.
+/// Adds a computer: the first one, or another in a sheet.
 struct ConnectView: View {
     var onCancel: (() -> Void)?
     var onAdd: (() -> Void)?
 
     @Environment(ServerStore.self) private var store
-    @State private var name = ""
-    @State private var address = ""
-    @State private var token = ""
+    @State private var link = ""
+    @State private var isScanning = false
     @State private var saveFailed = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Name (optional)", text: $name)
-                    TextField("Address", text: $address)
+                    step(1, "Open Pcode's Settings on your Mac, then Phone.")
+                    step(2, "Turn on Phone access and click Show QR Code.")
+                    step(3, "Scan it with this phone.")
+                    if CodeScanner.isSupported {
+                        Button { isScanning = true } label: {
+                            Label("Scan the Code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .listRowSeparator(.hidden)
+                    }
+                } footer: {
+                    Text("This phone then has a key of its own for that Mac. You can remove it there at any time.")
+                }
+                Section {
+                    TextField("pcode://connect?…", text: $link)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
-                    // Not a SecureField: iOS offers to save what is typed in one to
-                    // Passwords, which syncs, and the token must stay on this phone.
-                    TextField("Token", text: $token)
-                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("link")
+                    Button("Connect") { if let server = Self.server(link) { add(server) } }
+                        .disabled(Self.server(link) == nil)
+                } header: {
+                    Text("Or paste a link")
                 } footer: {
-                    Text("""
-                        The easy way: on your Mac, open Pcode's Settings, then Phone, and point \
-                        this phone's camera at the code there.
-
-                        By hand: run `pcode mobile` on the computer. It says where the token is. The address \
-                        is the computer's name in Tailscale, like `ws://my-mac.example.ts.net:8790`.
-                        """)
+                    Text("`pcode mobile link` prints one on the computer. It works once, for 10 minutes.")
                 }
-                .autocorrectionDisabled()
-                Button("Connect") {
-                    guard let server else { return }
-                    if store.add(server) { onAdd?() } else { saveFailed = true }
-                }
-                .disabled(server == nil)
             }
             .navigationTitle("Add a Computer")
             .navigationBarTitleDisplayMode(onCancel == nil ? .large : .inline)
@@ -117,9 +126,27 @@ struct ConnectView: View {
                     }
                 }
             }
-            .alert("Couldn't save the token in the keychain", isPresented: $saveFailed) {}
+            .fullScreenCover(isPresented: $isScanning) {
+                CodeScanner { text in
+                    guard let server = Self.server(text) else { return false }
+                    isScanning = false
+                    add(server)
+                    return true
+                }
+            }
+            .alert("Couldn't save it in the keychain", isPresented: $saveFailed) {}
         }
     }
 
-    private var server: Server? { Server(name: name, address: address, token: token) }
+    private func step(_ number: Int, _ text: String) -> some View {
+        Label { Text(text) } icon: { Image(systemName: "\(number).circle.fill").foregroundStyle(.tint) }
+    }
+
+    private func add(_ server: Server) {
+        if store.add(server) { onAdd?() } else { saveFailed = true }
+    }
+
+    private static func server(_ link: String) -> Server? {
+        URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(Server.init(link:))
+    }
 }
