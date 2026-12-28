@@ -89,7 +89,10 @@ final class FigureRowView: NSView, TranscriptRowHosting {
             if chart == nil { addSubview(host); chart = host }
             if changed { host.show(spec, theme: theme) }
             host.ask = ask
-            host.frame = CGRect(x: 0, y: 0, width: width, height: height).insetBy(dx: Self.padding.width, dy: Self.padding.height)
+            host.frame = CGRect(
+                x: Self.padding.width, y: Self.padding.height,
+                width: max(0, width - Self.padding.width * 2),
+                height: max(0, height - Self.padding.height * 2))
         case .comparison(let spec) where spec.hasClips:
             drop(chart: true, comparison: true)
             card.isHidden = true
@@ -356,6 +359,7 @@ final class ComparisonView: NSView, TranscriptControl {
 
     /// Wide, short strips (banners, toolbars) read better stacked than split down the middle.
     static func isWideStrip(_ sizes: [CGSize?]) -> Bool {
+        guard !sizes.compactMap({ $0 }).isEmpty else { return false }
         let whole = whole(sizes)
         return whole.height > 0 && whole.width / whole.height >= 3
     }
@@ -452,8 +456,10 @@ final class ComparisonView: NSView, TranscriptControl {
 
     private static func place(_ label: NSTextField, width: CGFloat, x: CGFloat, in bounds: CGRect) {
         let height = label.intrinsicContentSize.height
-        label.isHidden = width < 24
-        let y = max(bounds.minY + 4, bounds.maxY - height - 8)
+        label.isHidden = width < 24 || bounds.height < height
+        let y = bounds.height < height + 8
+            ? bounds.minY + (bounds.height - height) / 2
+            : bounds.maxY - height - 8
         label.frame = CGRect(x: x, y: y, width: max(0, width), height: height)
     }
 
@@ -706,6 +712,17 @@ struct AnswerFigure: View {
         let previews = imagePreviews(spec.files, row: rowID)
         return !previews.isEmpty && previews.allSatisfy { $0.extent == .unavailable }
     }
+
+    static func fittedSize(
+        for figure: TranscriptFigure, proposedWidth: CGFloat?, rowID: String,
+        imagePreviews: MarkdownImage.Previews
+    ) -> CGSize {
+        let width = proposedWidth.flatMap { $0.isFinite ? max(1, $0) : nil } ?? 480
+        let sizes = imagePreviews.sizes(in: figure, row: rowID)
+        let layout = imagePreviews.layout(of: figure, row: rowID, width: width, isDrawn: false)
+        let height = FigureRowView.height(of: figure, sizes: sizes, width: width, layout: layout)
+        return CGSize(width: width, height: max(1, ceil(height)))
+    }
 }
 
 private struct UnavailableComparisonRow: View {
@@ -717,12 +734,14 @@ private struct UnavailableComparisonRow: View {
             Image(systemName: spec.hasClips ? "film" : "photo.on.rectangle")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
             Text("\(spec.before.label) / \(spec.after.label) — \(spec.hasClips ? "videos" : "images") unavailable")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
+        .accessibilityElement(children: .combine)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -732,7 +751,7 @@ private struct UnavailableComparisonRow: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color.primary.opacity(isDark ? 0.08 : 0.08), lineWidth: 1)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
         .help("\(spec.before.path)\n\(spec.after.path)")
     }
@@ -764,11 +783,8 @@ private struct AnswerFigureRepresentable: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AnswerFigureHostView, context: Context) -> CGSize? {
-        let width = proposal.width.flatMap { $0.isFinite && $0 > 1 ? $0 : nil } ?? 480
-        let sizes = imagePreviews.sizes(in: figure, row: rowID)
-        let layout = imagePreviews.layout(of: figure, row: rowID, width: width, isDrawn: false)
-        let height = FigureRowView.height(of: figure, sizes: sizes, width: width, layout: layout)
-        return CGSize(width: width, height: max(1, ceil(height)))
+        AnswerFigure.fittedSize(
+            for: figure, proposedWidth: proposal.width, rowID: rowID, imagePreviews: imagePreviews)
     }
 }
 
@@ -835,16 +851,21 @@ final class AnswerFigureHostView: NSView {
 
     private func applyIfSized() {
         guard bounds.width > 1, let config else { return }
+        let targetAppearance = NSAppearance(named: config.theme.isDark ? .darkAqua : .aqua)
+        if appearance?.name != targetAppearance?.name {
+            appearance = targetAppearance
+        }
         let sizes = config.imagePreviews.sizes(in: config.figure, row: config.rowID)
         let layout = config.imagePreviews.layout(
             of: config.figure, row: config.rowID, width: bounds.width, isDrawn: true)
+        let isChosen = config.imagePreviews.chosenLayouts[config.rowID] != nil
         let key = AppliedKey(
             figure: config.figure,
             rowID: config.rowID,
             width: bounds.width,
             theme: config.theme,
             layout: layout,
-            isChosen: config.chosenLayout != nil
+            isChosen: isChosen
         )
         guard key != lastApplied else { return }
         lastApplied = key
@@ -857,7 +878,7 @@ final class AnswerFigureHostView: NSView {
             draws: true,
             ask: nil,
             layout: layout,
-            isChosen: config.chosenLayout != nil,
+            isChosen: isChosen,
             controlOriginX: 0,
             choose: config.onChoose
         )
