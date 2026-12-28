@@ -915,27 +915,17 @@ enum TranscriptLoader {
     }
 }
 
-/// Captures the visual handoff when a peeked session is clicked/opened into the active scrollback.
-struct PeekPromotion: Equatable {
-    let token: UUID
-    let paneID: UUID?
-    let sessionID: String?
-    let wasLiveCard: Bool
-    /// Preserve the card's position even if the promoted session has a different Inspector.
-    var placement = PeekPlacement()
-
-    func matches(pane: SessionPane) -> Bool {
-        if let paneID, paneID == pane.id { return true }
-        if let sessionID, !sessionID.isEmpty, pane.sessionID == sessionID { return true }
-        return false
-    }
-}
-
 /// Manages hover and menu-triggered Peek state for `WorkspaceView`. Resting the
 /// pointer on a sidebar row opens Peek; holding `⌥` skips most of the wait.
 final class PeekController: ObservableObject {
     /// Last rendered position, for promotion and keyboard routing, never a layout input.
     var placement = PeekPlacement()
+    /// The part of the window Peek can use, in the window's coordinates from the top left.
+    var area: CGRect = .zero
+    /// Set while Peek is shown for a row of a floating card, and through its fade out.
+    private(set) var clearing: PeekClearing?
+    /// The same for the row last hovered, whose card has the keyboard in place of the window.
+    private var hoverClearing: PeekClearing?
 
     struct ClosedPreview {
         let journal: SettledJournal
@@ -1221,7 +1211,8 @@ final class PeekController: ObservableObject {
             guard mouseMonitor == nil else { return }
             mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
                 guard let self else { return event }
-                if let window = self.windowProvider?(), event.window !== window { return event }
+                if let window = self.windowProvider?(), event.window !== window,
+                   event.window?.parent !== window { return event }
                 self.notePointerMoved()
                 return event
             }
@@ -1256,7 +1247,9 @@ final class PeekController: ObservableObject {
         }
     }
 
-    func rowHoverChanged(_ rowTarget: PeekTarget, hovering: Bool) {
+    /// `card` is the floating card the row is in, in the window's coordinates.
+    func rowHoverChanged(_ rowTarget: PeekTarget, hovering: Bool, in card: CGRect? = nil) {
+        if hovering { hoverClearing = card.map { PeekClearing($0, in: area) } }
         let current = now()
         if target != nil && !pinned {
             _ = recordPointerSample(at: current)
@@ -1393,6 +1386,7 @@ final class PeekController: ObservableObject {
         cancelPendingOpen()
         closeWork?.cancel()
         closeWork = nil
+        hoverClearing = nil
         show(menuTarget, pinned: true)
     }
 
@@ -1568,6 +1562,12 @@ final class PeekController: ObservableObject {
         cancelPendingOpen()
     }
 
+    /// The floating card with the hovered row closed. Peek stays if the user has gone on to it.
+    func rowsClosed() {
+        hoverClearing = nil
+        if !hoveringOverlay { clearHoverAndUnpinned() }
+    }
+
     func clearHoverAndUnpinned() {
         hoveredRow = nil
         cancelPendingOpen()
@@ -1686,7 +1686,7 @@ final class PeekController: ObservableObject {
 
     private func canOpenHoverNow(countsAsSwitch: Bool) -> Bool {
         if let window = windowProvider?() {
-            guard window.isKeyWindow, window.attachedSheet == nil else { return false }
+            guard window.isKeyWindow || hoverClearing != nil, window.attachedSheet == nil else { return false }
         }
         guard NSEvent.pressedMouseButtons == 0, canOpenOnHover?() != false else { return false }
         if countsAsSwitch {
@@ -1734,6 +1734,12 @@ final class PeekController: ObservableObject {
         return pointerTrail[idx]
     }
 
+    /// Between two samples, turned so that Peek is to the right wherever it is.
+    private func travel(from start: CGPoint, to end: CGPoint) -> CGVector {
+        let (dx, dy) = (end.x - start.x, end.y - start.y)
+        return clearing?.towardPeek(dx: dx, dy: dy) ?? CGVector(dx: dx, dy: dy)
+    }
+
     /// True when recent pointer motion is heading rightward toward Peek within the aim cone.
     private func isMovingTowardOverlay(at current: TimeInterval) -> Bool {
         guard let first = pointerTrail.first, let latest = pointerTrail.last, pointerTrail.count >= 2 else {
@@ -1742,14 +1748,14 @@ final class PeekController: ObservableObject {
         if let recentAnchor = sampleAtOrBefore(current - Self.aimRecentWindow) {
             let spanIsRecent = current - recentAnchor.time <= Self.aimTrailWindow + 1e-6
             if spanIsRecent {
-                let recentDx = latest.point.x - recentAnchor.point.x
-                let recentDy = latest.point.y - recentAnchor.point.y
+                let recent = travel(from: recentAnchor.point, to: latest.point)
+                let (recentDx, recentDy) = (recent.dx, recent.dy)
                 let recentDist = hypot(recentDx, recentDy)
                 if recentDist < Self.aimMinHorizontalTravel {
                     // Distinguish a slow steady rightward glide from coming to rest.
                     if recentDx >= 1.5,
                        recentDx >= abs(recentDy) * Self.aimSlopeRatio,
-                       Self.isRightwardVector(from: first.point, to: latest.point) {
+                       isRightward(travel(from: first.point, to: latest.point)) {
                         return true
                     }
                     return false
@@ -1757,11 +1763,11 @@ final class PeekController: ObservableObject {
                 return Self.isRightwardVector(dx: recentDx, dy: recentDy)
             }
         }
-        return Self.isRightwardVector(from: first.point, to: latest.point)
+        return isRightward(travel(from: first.point, to: latest.point))
     }
 
-    private static func isRightwardVector(from start: CGPoint, to end: CGPoint) -> Bool {
-        isRightwardVector(dx: end.x - start.x, dy: end.y - start.y)
+    private func isRightward(_ travel: CGVector) -> Bool {
+        Self.isRightwardVector(dx: travel.dx, dy: travel.dy)
     }
 
     private static func isRightwardVector(dx: CGFloat, dy: CGFloat) -> Bool {
@@ -1917,6 +1923,7 @@ final class PeekController: ObservableObject {
 
     private func show(_ newTarget: PeekTarget, pinned: Bool) {
         self.pinned = pinned
+        self.clearing = hoverClearing
         self.lastDismissStyle = .fadeOut
         if target == newTarget {
             if pinned {
@@ -2168,6 +2175,7 @@ struct PeekOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { peek.area = $0 }
         .allowsHitTesting(isOpen)
         .animation(animation, value: isOpen)
     }
@@ -2243,10 +2251,13 @@ struct PeekOverlay: View {
                 }
             }
             .onHover { peek.overlayHoverChanged($0) }
-            .padding(.horizontal, drawer ? 0 : sideInset)
-            .padding(.vertical, drawer ? PeekPlacement.drawerInset : Self.cardVerticalInset)
-            .padding(.trailing, drawer ? 0 : placement.trailingReserve)
-            .frame(maxWidth: .infinity, alignment: drawer ? .leading : .center)
+            .overlay(alignment: .topTrailing) {
+                if drawer, ForkTreeBesidePeek.fits(placement) {
+                    ForkTreeBesidePeek(workspace: workspace, sessionID: peek.target?.sessionID)
+                }
+            }
+            .padding(placement.insets(clearing: peek.clearing, side: sideInset))
+            .frame(maxWidth: .infinity, alignment: drawer ? .leading : peek.clearing?.alignment ?? .center)
     }
 
     private func livePeekView(target: PeekTarget, pane: SessionPane) -> some View {

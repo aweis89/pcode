@@ -85,6 +85,27 @@ final class ForkTreePresenter {
         cleanUp()
     }
 
+    /// Peek at a session the pointer rests on, as a sidebar row does.
+    func rowHovered(_ id: String, _ hovering: Bool) {
+        let pane = workspace.panes.first { $0.sessionID == id }
+        // On screen already.
+        if let pane, workspace.hasSessionPlace(pane.id) { return holdPeek(hovering) }
+        guard let target = pane.map(workspace.peekTarget(for:))
+            ?? workspace.resources.sessionHistory.historyByID[id].map(workspace.peekTarget(for:)) else { return holdPeek(hovering) }
+        guard let window = workspace.window, let content = window.contentView, let card = controller.cardFrame else {
+            return workspace.peek.rowHoverChanged(target, hovering: hovering)
+        }
+        var frame = content.convert(window.convertFromScreen(card), from: nil)
+        if !content.isFlipped { frame.origin.y = content.bounds.maxY - frame.maxY }
+        workspace.peek.rowHoverChanged(target, hovering: hovering, in: frame)
+    }
+
+    /// The pointer is on a part of the tree beside Peek that has nothing else to show.
+    func holdPeek(_ hovering: Bool) {
+        guard !isOpen, let target = workspace.peek.target else { return }
+        workspace.peek.rowHoverChanged(target, hovering: hovering)
+    }
+
     private func dismissed() {
         if let family, let event = NSApp.currentEvent, event.type == .leftMouseDown {
             closing = (event.eventNumber, family)
@@ -97,6 +118,7 @@ final class ForkTreePresenter {
         anchor = nil
         guard family != nil else { return }
         family = nil
+        workspace.peek.rowsClosed()
         // Closed because the user went to another window or app.
         if workspace.window?.isKeyWindow != true { workspace.windowStoppedViewing() }
     }
@@ -191,12 +213,16 @@ struct ForkTreeCard: View {
     @ObservedObject var paneTitles: PaneTitleSignal
     /// The one it was opened for.
     let sessionID: String
-    let changed: (ForkFamily) -> Void
-    let close: () -> Void
+    /// The session Peek shows, for the tree beside it. That one leaves the keyboard alone.
+    var peeked: String?
+    var changed: (ForkFamily) -> Void = { _ in }
+    var close: () -> Void = {}
 
     /// By session, since a new fork moves the rows.
     @State private var focused: String?
     @State private var pointer = CardPointer()
+    @State private var hovered: String?
+    @State private var pointerInside = false
 
     static let width: CGFloat = 340
     private static let rowHeight: CGFloat = 26
@@ -207,7 +233,7 @@ struct ForkTreeCard: View {
         let members = family?.members ?? []
         let choices = members.filter { $0.presence != .deleted }
         let current = workspace.selectedPane?.sessionID
-        VStack(alignment: .leading, spacing: 6) {
+        let list = VStack(alignment: .leading, spacing: 6) {
             CardHeader(icon: ForkTree.symbol, title: ForkTree.name) { EmptyView() }
             CardDivider()
             ScrollViewReader { scroll in
@@ -216,11 +242,20 @@ struct ForkTreeCard: View {
                         ForEach(members) { member in
                             Row(
                                 workspace: workspace, member: member, isCurrent: member.id == current,
-                                highlighted: focused == member.id, open: { open(member) })
+                                highlighted: (focused ?? peeked) == member.id, open: { open(member) })
                                 .frame(height: Self.rowHeight)
                                 .id(member.id)
                                 .onContinuousHover { phase in
-                                    if case .active = phase, pointer.moved(to: NSEvent.mouseLocation) { focused = member.id }
+                                    switch phase {
+                                    case .active:
+                                        guard pointer.moved(to: NSEvent.mouseLocation) else { return }
+                                        focused = member.id
+                                        hover(member.id)
+                                    case .ended:
+                                        guard hovered == member.id else { return }
+                                        if peeked != nil { focused = nil }
+                                        hover(nil)
+                                    }
                                 }
                         }
                     }
@@ -234,19 +269,28 @@ struct ForkTreeCard: View {
         }
         .padding(FloatingCard.padding)
         .frame(width: Self.width)
-        .cardMenuKeyboard(
-            count: choices.count,
-            focused: Binding(
-                get: { choices.firstIndex { $0.id == focused } },
-                set: { focused = $0.map { choices[$0].id } }),
-            start: choices.firstIndex { $0.id == current },
-            onAccept: { index in
-                if let info = workspace.rowFacts.savedForks.archived[choices[index].id] {
-                    workspace.restore(info: info)
-                } else {
-                    open(choices[index])
+        Group {
+            if peeked != nil {
+                list.onHover { inside in
+                    pointerInside = inside
+                    if hovered == nil { workspace.forkTree.holdPeek(inside) }
                 }
-            })
+            } else {
+                list.cardMenuKeyboard(
+                    count: choices.count,
+                    focused: Binding(
+                        get: { choices.firstIndex { $0.id == focused } },
+                        set: { focused = $0.map { choices[$0].id } }),
+                    start: choices.firstIndex { $0.id == current },
+                    onAccept: { index in
+                        if let info = workspace.rowFacts.savedForks.archived[choices[index].id] {
+                            workspace.restore(info: info)
+                        } else {
+                            open(choices[index])
+                        }
+                    })
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ForkTree.name)
         .onAppear { pointer.reset(to: NSEvent.mouseLocation) }
@@ -260,8 +304,20 @@ struct ForkTreeCard: View {
         }
     }
 
+    private func hover(_ id: String?) {
+        guard hovered != id else { return }
+        if let hovered { workspace.forkTree.rowHovered(hovered, false) }
+        hovered = id
+        if let id {
+            workspace.forkTree.rowHovered(id, true)
+        } else if pointerInside {
+            workspace.forkTree.holdPeek(true)
+        }
+    }
+
     private func open(_ member: ForkFamily.Member) {
         guard member.canOpen else { return }
+        workspace.peek.dismiss(restoreFocus: false)
         let row = workspace.panes.first { $0.sessionID == member.id }.map(SidebarRow.pane)
             ?? resources.sessionHistory.historyByID[member.id].map(SidebarRow.recent)
         if NSEvent.modifierFlags.contains(.command), let row {
@@ -377,5 +433,30 @@ struct ForkMarkButton: View {
         .help([mark.parentTitle.map { "Forked from \($0)" }, "Show fork family"]
             .compactMap { $0 }.joined(separator: "\n"))
         .accessibilityLabel("Show Fork Family")
+    }
+}
+
+/// The tree to the right of the sidebar's Peek drawer, for a session with relatives. After Peek
+/// rather than before it, so Peek stays put from row to row and nothing lies on the way to it.
+struct ForkTreeBesidePeek: View {
+    let workspace: Workspace
+    let sessionID: String?
+    @Environment(\.pcodePalette) private var palette
+
+    static func fits(_ placement: PeekPlacement) -> Bool {
+        placement.roomAfterDrawer >= PeekClearing.gap + ForkTreeCard.width + PeekPlacement.drawerInset
+    }
+
+    var body: some View {
+        if let sessionID, let family = ForkFamilies(workspace.rowFacts).family(of: sessionID) {
+            ForkTreeCard(
+                workspace: workspace, resources: workspace.resources, paneTitles: workspace.paneTitles,
+                sessionID: sessionID, peeked: sessionID)
+                // One tree while Peek goes from session to session of the family.
+                .id(family.members.first?.id)
+                .pcodeCardSurface(.appOrDefault(in: palette))
+                .fixedSize()
+                .offset(x: ForkTreeCard.width + PeekClearing.gap)
+        }
     }
 }

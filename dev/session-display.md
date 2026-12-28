@@ -67,6 +67,8 @@ The plan is not part of the result. It is how the work was done, it is the model
 A session with fork relatives has a button beside its name that opens the whole family as a tree (`ForkTreeCard.swift`, `ForkFamily.swift`). It is about the session, so it can't depend on the sidebar's view, filter or folds: it reads every saved session, archived ones included.
 
 - **It stays open while you switch sessions with it**, and in one place, since the title's button moves with the length of the name. That is why one presenter per window owns it and not the button.
+- **Resting on a session peeks at it**, beside the tree and not in the sidebar's drawer, which the tree would cover (`PeekClearing.swift`). Moving on to that card keeps it when the tree closes.
+- **The sidebar's Peek has it on its right**, where there is room. Left of Peek was considered: Peek would shift between rows with and without forks, and the tree would lie on the way to it.
 - **Typing goes to the session** and closes it. Arrows and Return stay in the tree.
 - **The number is the size of the family** and doesn't change with status. A dot over the corner says a relative is running or needs you, and takes no width.
 

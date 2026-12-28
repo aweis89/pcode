@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// Compute from the unsplit conversation width, never the resized transcript. Changing
 /// Peek targets or pinning the card must not feed a new width back into this decision.
@@ -9,6 +9,8 @@ struct PeekPlacement: Equatable {
     /// How far the active conversation moves over to sit clear of the drawer. Zero when they
     /// don't both fit: moving it only part of the way is motion that still leaves it covered.
     var leadingReserve: CGFloat = 0
+    /// Beside the drawer, over the conversation.
+    var roomAfterDrawer: CGFloat = 0
 
     /// Peek's share of the room beside other panels: enough for a comfortable column of
     /// text, with the active conversation still plainly the main one.
@@ -20,6 +22,16 @@ struct PeekPlacement: Equatable {
 
     /// The drawer is clear of the conversation, so both can be read and used at once.
     var isBeside: Bool { leadingReserve > 0 }
+
+    /// Around the card.
+    func insets(clearing: PeekClearing?, side: CGFloat) -> EdgeInsets {
+        if drawerWidth != nil {
+            return EdgeInsets(top: Self.drawerInset, leading: 0, bottom: Self.drawerInset, trailing: 0)
+        }
+        let vertical = PeekOverlay.cardVerticalInset
+        return clearing?.insets
+            ?? EdgeInsets(top: vertical, leading: side, bottom: vertical, trailing: side + trailingReserve)
+    }
 
     /// - Parameter canCover: the drawer may lie over the conversation when it doesn't fit beside it.
     @MainActor static func sidebar(
@@ -50,6 +62,23 @@ struct PeekPlacement: Equatable {
             placement.drawerWidth = max(
                 readable, min(comfortableDrawerWidth, available - drawerInset - PeekOverlay.cardSideInset))
         }
+        placement.roomAfterDrawer = placement.drawerWidth.map { available - drawerInset - $0 } ?? 0
         return placement
+    }
+}
+
+/// Captures the visual handoff when a peeked session is clicked/opened into the active scrollback.
+struct PeekPromotion: Equatable {
+    let token: UUID
+    let paneID: UUID?
+    let sessionID: String?
+    let wasLiveCard: Bool
+    /// Preserve the card's position even if the promoted session has a different Inspector.
+    var placement = PeekPlacement()
+
+    func matches(pane: SessionPane) -> Bool {
+        if let paneID, paneID == pane.id { return true }
+        if let sessionID, !sessionID.isEmpty, pane.sessionID == sessionID { return true }
+        return false
     }
 }

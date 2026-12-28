@@ -280,12 +280,14 @@ In a git repository with commits, the fork automatically starts in a new git wor
 
 A session with forks, or forked from another, has a **fork button** beside its name in the title bar, with the number of sessions in its family. Click it, or press `⌃⌘B`, to see them all as a tree with what each one is doing: archived ones too, whatever the sidebar is showing. A dot on the button means another session in the family is running, or needs you if it is orange.
 
-Click a session in the tree to go to it. The tree stays open, so you can step through several forks and compare them; `↑`, `↓` and `Return` do the same from the keyboard. `⌘`-click opens one alongside. Start typing, click elsewhere or press `Esc` to close it.
+Rest the pointer on a session in the tree to [peek](#peek-and-quick-reply-without-switching-sessions) at it, or click it to go there. The tree stays open, so you can step through several forks and compare them; `↑`, `↓` and `Return` do the same from the keyboard. `⌘`-click opens one alongside. Start typing, click elsewhere or press `Esc` to close it.
 
 In the sidebar:
 
 - **Projects** draws forks as a tree, directly under the session they came from, and collapses idle ones to keep the list short.
 - Every other view keeps its own order, by status or by time. A fork icon on a row opens the same tree, as does **Show Fork Family** in its right-click menu.
+
+Rest the pointer on any session with forks and the tree appears beside its Peek card, in a window with room for both. Move over the tree to peek at the others.
 
 A fork starts out with its parent's title, and gets one of its own from the first message you send it.
 

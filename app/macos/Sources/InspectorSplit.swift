@@ -594,7 +594,8 @@ struct InspectorSplit<MainContent: View>: View {
                 : (btwIsSplit ? BtwSideChatLayout.reservedSplitWidth(cardWidth: btwCardWidth) : 0)
             let placement = PeekPlacement.sidebar(
                 target: peekTarget.target, totalWidth: totalWidth, trailingReserve: trailingReserve,
-                canSplit: !searching && !covered && sidebarPeek?.hasSessionCard == true,
+                canSplit: !searching && !covered && sidebarPeek?.hasSessionCard == true
+                    && sidebarPeek?.peek.clearing == nil,
                 canCover: sidebarPeek?.joinsSidebar == true,
                 typography: typography.snapshot)
             let transcriptCovered = covered || (peekTarget.target != nil && !placement.isBeside)
