@@ -1,8 +1,10 @@
 import AppKit
+import Combine
 
 /// Workspace Terminal commands, independent of the selected session's shell drawer.
 final class TerminalMenu: NSObject, NSMenuItemValidation {
     static let shared = TerminalMenu()
+    private var extensions: AnyCancellable?
 
     static func showTerminalState(for layout: SpaceLayout) -> NSControl.StateValue {
         layout.visible.contains(.terminal) ? .on : .off
@@ -27,6 +29,12 @@ final class TerminalMenu: NSObject, NSMenuItemValidation {
             item.target = self
             menu.insertItem(item, at: offset)
         }
+        MainActor.assumeIsolated {
+            let items = menu.items.filter { $0.target === self }
+            extensions = ExtensionStore.shared.$added.sink { added in
+                items.forEach { $0.isHidden = !added.contains(.terminal) }
+            }
+        }
     }
 
     @objc private func showTerminal(_ sender: Any?) {
@@ -43,6 +51,7 @@ final class TerminalMenu: NSObject, NSMenuItemValidation {
                 item.state = .off
                 return false
             }
+            guard workspace.canPerform(.showTerminal) else { return false }
             if item.action == #selector(splitTerminal(_:)) {
                 let validation = Self.splitTerminalValidation(for: workspace.spaceLayout)
                 item.state = validation.state

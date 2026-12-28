@@ -1,5 +1,7 @@
 # Development notes
 
+**Leave the code better than you found it.** As you work, use your judgment to clean up surrounding code and fix the bugs you come across rather than working around them, even if they weren't part of the request. Take the initiative on everyday decisions; when the work points toward a major architectural change or another big decision with real trade-offs that the user hasn't already settled, use `ask_user` with concrete options before committing to a direction.
+
 ## Hard rules
 
 - **Always commit and merge to `master` when done.** The global `pcode` is an editable install pointing at the mainline `src/`, so a merged change is live on the next start with no reinstall. Unless the user asks to hold off, merge once checks pass and install app changes even when `master` has pre-existing staged, unstaged or untracked files. Leave them untouched and out of your commits. Don't ask about a dirty checkout; notify the user only if it actually blocks the merge.

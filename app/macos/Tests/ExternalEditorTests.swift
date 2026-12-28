@@ -314,22 +314,6 @@ struct ExternalEditorTests {
 
     // MARK: - Composer insertion & bracketed paste
 
-    @Test func formattedInsertionHandlesLeadingSpaceAndTrimming() {
-        #expect(
-            ComposerInsertion.formattedInsertion(reference: "@src/auth.swift:L42-L58") ==
-                " @src/auth.swift:L42-L58 "
-        )
-        #expect(
-            ComposerInsertion.formattedInsertion(reference: "@src/auth.swift:L42", leadingSpace: false) ==
-                "@src/auth.swift:L42 "
-        )
-        #expect(
-            ComposerInsertion.formattedInsertion(reference: "  @src/auth.swift:L42 \n") ==
-                " @src/auth.swift:L42 "
-        )
-        #expect(ComposerInsertion.formattedInsertion(reference: "   ") == "")
-    }
-
     @Test func bracketedPasteBytesWrapsUTF8AndSanitizesBreakoutSequences() {
         let empty = ComposerInsertion.bracketedPasteBytes(for: "")
         #expect(empty.isEmpty)

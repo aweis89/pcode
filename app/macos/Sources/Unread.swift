@@ -36,6 +36,15 @@ enum SidebarRow: Identifiable {
         }
     }
 
+    /// The model it last ran on (`provider:name`), else empty. A pane's is live: `PaneRow` reads it.
+    var savedModel: String {
+        switch self {
+        case .pane: return ""
+        case .dormant(let info), .recent(let info): return info.model ?? ""
+        case .hosted(let hosted): return hosted.info.model ?? ""
+        }
+    }
+
     /// The backlog task an open pane is gliding in from (`SessionPane.launchGlideTaskID`).
     var launchGlideTaskID: String? {
         if case .pane(let pane) = self { return pane.launchGlideTaskID }
@@ -122,6 +131,17 @@ enum Unread {
             if unread.contains(order[index]) { return order[index] }
         }
         return nil
+    }
+
+    /// `order` with `current` where it was in `before`, the order when it was selected: ahead of
+    /// the first row that followed it then, or at the end. Read since, it has moved away, and
+    /// stepping on would start over. Nil if `before` doesn't have it.
+    static func order(_ order: [String], placing current: String, asIn before: [String]) -> [String]? {
+        guard let was = before.firstIndex(of: current) else { return nil }
+        var result = order.filter { $0 != current }
+        let next = before[(was + 1)...].lazy.compactMap(result.firstIndex(of:)).first
+        result.insert(current, at: next ?? result.endIndex)
+        return result
     }
 
     /// Whether a session viewed continuously since `viewedSince` has been read.

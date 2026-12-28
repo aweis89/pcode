@@ -933,17 +933,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return ({ [weak self] in self?.rowPeek.cancel(); onInspectCommand(rawCallID, call.command) }, "Show in Activity")
     }
 
-    func diffInspectAction(payload: DiffPayload) -> (() -> Void)? {
-        onInspectDiff.map { handler in
-            { [weak self] in self?.rowPeek.cancel(); handler(payload.callID, payload.path) }
-        }
-    }
-
-    func diffOpenFileAction(payload: DiffPayload) -> (() -> Void)? {
-        guard !payload.path.isEmpty, let onInspectFile else { return nil }
-        return { [weak self] in self?.rowPeek.cancel(); onInspectFile(payload.path, nil, nil) }
-    }
-
     /// The row's hover-only controls as accessibility custom actions, so VoiceOver and
     /// keyboard users reach them without a pointer: inspect, open file, copy.
     func rowAccessibilityActions(at index: Int) -> [NSAccessibilityCustomAction] {
@@ -988,8 +977,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     WorkspacePreview.showChart(chart, theme: theme, from: self)
                 })
             }
+        case .prompt:
+            actions += (mountedViews[item.id] as? PromptRowView)?.lineCards.namedActions.map(action) ?? []
         case .codeBlock where item.figure != nil:
-            actions += (mountedViews[item.id] as? FigureRowView)?.comparison?.namedActions.map(action) ?? []
+            actions += (mountedViews[item.id] as? FigureRowView)?.namedActions.map(action) ?? []
         case .tool(let call, _):
             if let inspect = toolInspectAction(itemID: item.id, call: call) {
                 let name = call.isDelegate
@@ -5257,8 +5248,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 bandColumn: bandColumn,
                 promptText: item.promptSource == "event_group" ? "" : text,
                 images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
+                lines: item.promptSource.isEmpty ? SentLines.shown(in: text, row: item.id) : [],
                 rowID: item.id,
                 showsImages: !attributedCache.isMeasuringOffscreen,
+                onOpenLines: openLines,
                 onAskAbout: onAskAbout,
                 turnActions: actions,
                 siblingActions: siblings,
@@ -6257,7 +6250,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let point = convert(event.locationInWindow, from: nil)
         var click = TranscriptMenus.Click()
         click.canAskAboutSelection = onAskAbout != nil && selectedQuote() != nil
-        if let url = linkURL(at: point), ["http", "https"].contains(url.scheme?.lowercased()) { click.link = url }
+        if let url = linkURL(at: point), TranscriptMenus.hasLinkItems(url) { click.link = url }
         click.toolGroup = mountedViews.values.compactMap({ $0 as? ToolGroupCardView })
             .first(where: { $0.hasInspectAction && $0.frame.contains(point) })
         click.quote = quoteCopyText(at: point)
@@ -6403,6 +6396,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             if !ExternalEditor.open(fileURL: url) {
                 NSSound.beep()
             }
+        } else if SystemURLHandler.isSessionLink(url) {
+            // Not through macOS, which would hand it to the installed app from a test build.
+            SystemURLHandler.shared.open(url)
         } else {
             NSWorkspace.shared.open(url)
         }
@@ -6564,6 +6560,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     baseWeight: baseWeight,
                     inlineCodeFill: codePillFill))
                 PromptImages.label(out, of: trimmedText, color: theme.accent)
+                LineReference.label(out, of: trimmedText, color: theme.accent)
             }
         }
         attributedCache.store(out, for: id)

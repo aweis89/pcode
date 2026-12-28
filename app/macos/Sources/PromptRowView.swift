@@ -59,6 +59,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     let itemKind: TranscriptItem.Kind = .prompt
     let textView = TextKit2BlockView()
     let imageGrid = ThumbnailGrid()
+    let lineCards = LineCardStack()
     private let surfaceLayer = CALayer()
     let topDivider = CALayer()
     let bottomDivider = CALayer()
@@ -140,6 +141,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
         addSubview(textView)
         addSubview(imageGrid)
+        addSubview(lineCards)
         for button in [eventDisclosure, eventAction] {
             button.isBordered = false
             button.isHidden = true
@@ -247,6 +249,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         turnActions = nil
         siblingActions = nil
         imageGrid.show([], row: "", width: 0, ask: nil)
+        lineCards.cards.forEach { $0.open = nil }
         needsOpaqueActionBackdrop = false
         copyButton.cancelCopiedFlash()
         actionBarView.isHidden = true
@@ -367,8 +370,10 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
         promptText: String? = nil,
         images: [URL] = [],
+        lines: [ReferencedLines] = [],
         rowID: String = "",
         showsImages: Bool = true,
+        onOpenLines: ((LineReference) -> Void)? = nil,
         onAskAbout: ((ComposerQuote) -> Void)? = nil,
         turnActions: TurnRowActions? = nil,
         siblingActions: PromptSiblingActions? = nil,
@@ -390,15 +395,31 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         self.turnActions = turnActions
         self.siblingActions = siblingActions
 
-        /// Place the pictures under the text; how much taller they make it.
-        func placeImages(x: CGFloat, below y: CGFloat, width: CGFloat) -> CGFloat {
-            guard !images.isEmpty else { return 0 }
-            let size = ThumbnailGrid.size(images, row: rowID, width: width)
-            imageGrid.frame = CGRect(origin: CGPoint(x: x, y: y + ThumbnailGrid.gap), size: size)
-            // Measuring offscreen needs the space, not the pictures.
-            if showsImages { imageGrid.show(images, row: rowID, width: width, ask: onAskAbout) }
-            return ThumbnailGrid.gap + size.height
+        /// The widest thing under the text.
+        func widestAttachment(in width: CGFloat) -> CGFloat {
+            max(ThumbnailGrid.size(images, row: rowID, width: width).width, LineCardStack.size(lines, width: width).width)
         }
+
+        /// Place the referenced lines, then the pictures, under the text; how much taller they make it.
+        func placeAttachments(x: CGFloat, below y: CGFloat, width: CGFloat) -> CGFloat {
+            var height: CGFloat = 0
+            if !lines.isEmpty {
+                let size = LineCardStack.size(lines, width: width)
+                lineCards.frame = CGRect(origin: CGPoint(x: x, y: y + LineCardView.gap), size: size)
+                lineCards.show(lines, theme: theme, open: onOpenLines)
+                height += LineCardView.gap + size.height
+            }
+            if !images.isEmpty {
+                let size = ThumbnailGrid.size(images, row: rowID, width: width)
+                imageGrid.frame = CGRect(origin: CGPoint(x: x, y: y + height + ThumbnailGrid.gap), size: size)
+                // Measuring offscreen needs the space, not the pictures.
+                if showsImages { imageGrid.show(images, row: rowID, width: width, ask: onAskAbout) }
+                height += ThumbnailGrid.gap + size.height
+            }
+            return height
+        }
+        lineCards.isHidden = lines.isEmpty
+        if lines.isEmpty { lineCards.show([], theme: theme, open: nil) }
         imageGrid.isHidden = images.isEmpty
         if images.isEmpty { imageGrid.show([], row: "", width: 0, ask: nil) }
 
@@ -422,16 +443,16 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange
-            let imagesWidth = ThumbnailGrid.size(images, row: rowID, width: maxTextWidth).width
+            let attachmentsWidth = widestAttachment(in: maxTextWidth)
             // Hug the text as laid out, not the measured width with its slack, so both sides
             // get the same padding. Indented blocks (fenced code) fill the width they were given.
             let hugWidth = indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX))
-            let pillWidth = min(width, max(hugWidth, imagesWidth) + padX * 2)
+            let pillWidth = min(width, max(hugWidth, attachmentsWidth) + padX * 2)
             let pillX = max(0, width - pillWidth)
             // Line spacing sits above the glyphs, so even padding reads a point low.
             textView.frame = CGRect(x: pillX + padX, y: padY - 1, width: textWidth, height: textHeight)
             promptHeight = textHeight + padY * 2
-                + placeImages(x: pillX + padX, below: padY + textHeight, width: maxTextWidth)
+                + placeAttachments(x: pillX + padX, below: padY + textHeight, width: maxTextWidth)
             accentBar.isHidden = true
             accentBar.frame = .zero
             surfaceRect = CGRect(x: pillX, y: 0, width: pillWidth, height: promptHeight)
@@ -446,15 +467,15 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
-            let imagesWidth = ThumbnailGrid.size(images, row: rowID, width: maxTextWidth).width
-            let pillWidth = min(width, max(textWidth, imagesWidth) + padX * 2)
+            let attachmentsWidth = widestAttachment(in: maxTextWidth)
+            let pillWidth = min(width, max(textWidth, attachmentsWidth) + padX * 2)
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: padX, y: padY, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
             promptHeight = textHeight + padY * 2
-                + placeImages(x: padX, below: padY + textHeight, width: maxTextWidth)
+                + placeAttachments(x: padX, below: padY + textHeight, width: maxTextWidth)
             surfaceRect = CGRect(x: 0, y: 0, width: pillWidth, height: promptHeight)
             contentMinX = 0
             contentMaxX = width
@@ -473,7 +494,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             accentBar.isHidden = true
             accentBar.frame = .zero
             promptHeight = textHeight + topPad + bottomPad
-                + placeImages(x: columnX, below: topPad + textHeight, width: textWidth)
+                + placeAttachments(x: columnX, below: topPad + textHeight, width: textWidth)
             lastBandSize = CGSize(width: width, height: promptHeight)
             surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
             let scale = max(1.0, DisplayScale.of(self))
@@ -529,9 +550,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: textX, y: topPad, width: textWidth, height: textHeight)
             accentBar.isHidden = false
-            let imagesHeight = placeImages(x: textX, below: topPad + textHeight, width: textWidth)
-            accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, textHeight + imagesHeight - 2))
-            promptHeight = textHeight + imagesHeight + topPad + bottomPad
+            let attachmentsHeight = placeAttachments(x: textX, below: topPad + textHeight, width: textWidth)
+            accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, textHeight + attachmentsHeight - 2))
+            promptHeight = textHeight + attachmentsHeight + topPad + bottomPad
             contentMinX = textX
             contentMaxX = width - 4
         }

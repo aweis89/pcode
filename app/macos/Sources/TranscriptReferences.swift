@@ -80,3 +80,26 @@ extension TranscriptDocumentView {
         }
     }
 }
+
+extension TranscriptDocumentView {
+    /// Shows referenced lines in their file, where the transcript can show one.
+    var openLines: ((LineReference) -> Void)? {
+        onInspectFile.map { [weak self] inspect in
+            { reference in
+                guard let directory = self?.pathLinkBaseDirectories.first else { return }
+                inspect(reference.file(in: directory).path, reference.lines.lowerBound, reference.lines.upperBound)
+            }
+        }
+    }
+
+    func diffInspectAction(payload: DiffPayload) -> (() -> Void)? {
+        onInspectDiff.map { handler in
+            { [weak self] in self?.rowPeek.cancel(); handler(payload.callID, payload.path) }
+        }
+    }
+
+    func diffOpenFileAction(payload: DiffPayload) -> (() -> Void)? {
+        guard !payload.path.isEmpty, let onInspectFile else { return nil }
+        return { [weak self] in self?.rowPeek.cancel(); onInspectFile(payload.path, nil, nil) }
+    }
+}

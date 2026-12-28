@@ -465,6 +465,25 @@ struct TaskStoreTests {
         ])
     }
 
+    /// The open row goes to Read once read, and the next one slides under the resting pointer.
+    @Test @MainActor func aRowMovedUnderAStillPointerOpensNoPeek() async throws {
+        let first = PeekTarget.task(BoardTask(id: "aaaa1111", title: "A", body: "A"), projectPath: "/tmp/proj")
+        let second = PeekTarget.task(BoardTask(id: "bbbb2222", title: "B", body: "B"), projectPath: "/tmp/proj")
+        let controller = PeekController()
+        var pointer = CGPoint(x: 100, y: 100)
+        controller.pointerLocation = { pointer }
+        controller.rowsMoveUnderPointer()
+        controller.rowHoverChanged(first, hovering: true)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        #expect(controller.target == nil)
+        // Pointing at a row oneself still opens it.
+        pointer.y += 40
+        controller.rowHoverChanged(first, hovering: false)
+        controller.rowHoverChanged(second, hovering: true)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        #expect(controller.target == second)
+    }
+
     @Test @MainActor func scrollingClosesHoverPeekAndWaitsForADwellOnTheRestingRow() async throws {
         let taskA = BoardTask(id: "aaaa1111", title: "Task A", body: "Body A")
         let taskB = BoardTask(id: "bbbb2222", title: "Task B", body: "Body B")

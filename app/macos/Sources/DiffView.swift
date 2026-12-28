@@ -545,9 +545,8 @@ struct DiffViewer: View {
 
     private func referenceCurrentSelection() {
         guard let selection else { return }
-        actions.insertIntoComposer(
-            ComposerInsertion.formattedInsertion(reference: selection.promptReference)
-        )
+        let diff = diffs.first { $0.path == selection.path }
+        actions.referenceLines(selection.reference, diff.flatMap { LineSnippet(selection, in: $0) })
     }
 
     private func openFocusedOrSelectedInEditor() {

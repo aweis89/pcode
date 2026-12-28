@@ -432,18 +432,25 @@ struct InspectorSplit<MainContent: View>: View {
             if isOverlay { closePanel() }
             pane.showActiveAgent(id)
         }
+        let showComposer: @MainActor () -> Void = {
+            if pane.agentsStore.overview.mode == .expanded { pane.agentsStore.overview.toggleExpanded() }
+            if state.isExpanded {
+                state.isExpanded = false
+            }
+            if isOverlay {
+                closePanel()
+            }
+            pane.showActivityForReveal()
+        }
         return InspectorActions(
             insertIntoComposer: { text in
                 guard !text.isEmpty else { return }
-                if pane.agentsStore.overview.mode == .expanded { pane.agentsStore.overview.toggleExpanded() }
-                if state.isExpanded {
-                    state.isExpanded = false
-                }
-                if isOverlay {
-                    closePanel()
-                }
-                pane.showActivityForReveal()
+                showComposer()
                 composer.insert(text)
+            },
+            referenceLines: { reference, snippet in
+                showComposer()
+                composer.addLines(reference, snippet: snippet)
             },
             openInEditor: { path, line in
                 let resolved = Self.resolvePath(path, relativeTo: directory)
@@ -594,7 +601,8 @@ struct InspectorSplit<MainContent: View>: View {
                 : (btwIsSplit ? BtwSideChatLayout.reservedSplitWidth(cardWidth: btwCardWidth) : 0)
             let placement = PeekPlacement.sidebar(
                 target: peekTarget.target, totalWidth: totalWidth, trailingReserve: trailingReserve,
-                canSplit: !searching && !covered && sidebarPeek?.hasSessionCard == true,
+                canSplit: !searching && !covered && sidebarPeek?.hasSessionCard == true
+                    && sidebarPeek?.peek.clearing == nil,
                 canCover: sidebarPeek?.joinsSidebar == true,
                 typography: typography.snapshot)
             let transcriptCovered = covered || (peekTarget.target != nil && !placement.isBeside)

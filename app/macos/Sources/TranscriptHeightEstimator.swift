@@ -99,7 +99,9 @@ struct TranscriptHeightEstimator {
                 : 0
             let images = item.promptSource.isEmpty ? PromptImages.files(in: text).count : 0
             let imageExtra = images == 0 ? 0 : ThumbnailGrid.gap + ThumbnailGrid.estimatedHeight
-            return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight() + siblingExtra + imageExtra
+            let linesExtra = item.promptSource.isEmpty
+                ? SentLines.shown(in: text, row: item.id).reduce(0) { $0 + LineCardView.gap + LineCardView.height($1) } : 0
+            return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight() + siblingExtra + imageExtra + linesExtra
         case .prose(let markdown, let definitions, _, _, _, _):
             let lines = Self.wrappedLineCount(of: markdown, charsPerLine: charsPerLine(), cap: 40)
             let images = TranscriptMarkdown.localImageCount(markdown, referenceDefinitions: definitions)

@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// The pictures a prompt names by path, as `pcode.prompt_images` finds them. The path stays in
 /// the text, so drafts, history, forks and the host see what they always did; the editor and
@@ -21,12 +20,12 @@ enum PromptImages {
     /// `pcode.prompt_images._TOKEN`, `_FENCE` and `_QUOTE`.
     private static let token = try! NSRegularExpression(
         pattern: #"(?<!\S)"([^"\n]+)"(?=[\s.,;:!?)\]]|$)|(?<!\S)'([^'\n]+)'(?=[\s.,;:!?)\]]|$)|((?:\\.|\S)+)"#)
-    private static let unread = try! NSRegularExpression(
+    static let unread = try! NSRegularExpression(
         pattern: #"^(```|~~~)[\s\S]*?^\1|^ {0,3}>.*$"#, options: .anchorsMatchLines)
     private static let wrapping = CharacterSet(charactersIn: "`<([{*_\"'")
     private static let trailing = CharacterSet(charactersIn: "`>)]}.,;:!?*_\"'")
     /// Longer than anyone types: a pasted log is not worth searching on every key.
-    private static let maxLength = 20_000
+    static let maxLength = 20_000
 
     /// Pictures named by a whole path (`/…`, `~/…`), as a paste or a drop writes them. A path in
     /// the workspace was typed to be read, so it stays as it is.
@@ -106,12 +105,16 @@ enum PromptImages {
 
     private static func wasSent(_ file: URL) -> Bool { sentPaths.contains(file.path) }
 
-    /// `text` with each picture's path as its label, where only words can be shown.
+    /// `text` with each picture's path and each line reference as its label, where only words can
+    /// be shown.
     static func displayText(_ text: String) -> String {
-        let found = references(in: text, sent: true)
+        let found = references(in: text, sent: true).map { ($0.range, $0.label) }
+            + LineReference.mentions(in: text).map { ($0.range, $0.reference.label) }
         guard !found.isEmpty else { return text }
         let out = NSMutableString(string: text)
-        for reference in found.reversed() { out.replaceCharacters(in: reference.range, with: reference.label) }
+        for (range, label) in found.sorted(by: { $0.0.location > $1.0.location }) {
+            out.replaceCharacters(in: range, with: label)
+        }
         return out as String
     }
 
@@ -142,14 +145,21 @@ enum PromptImages {
 
     // MARK: Pill in the editor
 
+    static let imageSymbol = "photo"
+    static let linesSymbol = "chevron.left.forwardslash.chevron.right"
+
+    static func symbol(_ name: String, size: CGFloat, color: NSColor) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .medium)
+                .applying(.init(paletteColors: [color])))
+    }
+
     /// The label standing in for a path in the editor.
-    static func pill(_ label: String, font: NSFont, accent: NSColor) -> NSTextAttachment {
+    static func pill(_ label: String, symbol name: String, font: NSFont, accent: NSColor) -> NSTextAttachment {
         let words = NSAttributedString(string: label, attributes: [
             .font: NSFont.systemFont(ofSize: max(10, font.pointSize - 1.5), weight: .medium), .foregroundColor: accent,
         ])
-        let symbol = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: max(9, font.pointSize - 3.5), weight: .medium)
-                .applying(.init(paletteColors: [accent])))
+        let symbol = symbol(name, size: max(9, font.pointSize - 3.5), color: accent)
         let text = words.size(), icon = symbol?.size ?? .zero
         let height = ceil(font.ascender - font.descender)
         let size = CGSize(width: ceil(6 + icon.width + 4 + text.width + 7), height: height)
@@ -163,90 +173,5 @@ enum PromptImages {
         }
         attachment.bounds = CGRect(x: 0, y: floor(font.descender), width: size.width, height: height)
         return attachment
-    }
-}
-
-// MARK: - Above the editor
-
-private struct Thumbnail: NSViewRepresentable {
-    let file: URL
-    let files: [URL]
-    let label: String
-    let ask: (ComposerQuote) -> Void
-
-    func makeNSView(context: Context) -> ThumbnailView { ThumbnailView(file: file, label: label) }
-    func updateNSView(_ view: ThumbnailView, context: Context) {
-        view.files = files
-        view.ask = ask
-    }
-}
-
-/// The pictures the draft names, above the editor.
-struct ComposerImageStrip: View {
-    @ObservedObject var session: ComposerSession
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    private static let height: CGFloat = 60
-    private static let maxWidth: CGFloat = 160
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            let shown = shown
-            HStack(spacing: 8) {
-                ForEach(shown, id: \.file) { tile($0, among: shown.map(\.file)) }
-            }
-            // Room for the × that overlaps a corner.
-            .padding(.top, 6)
-            .padding(.trailing, 6)
-        }
-        .frame(height: Self.height + 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var shown: [PromptImages.Reference] {
-        var seen: Set<Int> = []
-        return session.draftImages.filter { seen.insert($0.number).inserted }
-    }
-
-    /// A file rewritten since it was last attached has a new shape.
-    private static func version(_ file: URL) -> String {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
-        return "draft \((attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
-    }
-
-    private func tile(_ reference: PromptImages.Reference, among files: [URL]) -> some View {
-        Thumbnail(
-            file: reference.file, files: files, label: reference.label,
-            ask: { session.addQuote($0) })
-            .frame(
-                width: ThumbnailSize.fitting(
-                    [reference.file], of: Self.version(reference.file),
-                    in: CGSize(width: Self.maxWidth, height: Self.height))[0].width,
-                height: Self.height)
-            .overlay(alignment: .bottomLeading) {
-                Text("\(reference.number)")
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(.black.opacity(0.55)))
-                    .padding(4)
-                    .allowsHitTesting(false)
-            }
-            .overlay(alignment: .topTrailing) {
-                Button { session.removeDraftImage(reference.file) } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(surfaceColors.background)
-                        .frame(width: 16, height: 16)
-                        .background(Circle().fill(surfaceColors.foreground.opacity(0.75)))
-                        // Cut out of the picture, so it stands clear of whatever is there.
-                        .background(Circle().fill(surfaceColors.background).padding(-1.5))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .offset(x: 5, y: -5)
-                .help("Remove \(reference.label)")
-                .accessibilityLabel("Remove \(reference.label)")
-            }
     }
 }

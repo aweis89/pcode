@@ -52,7 +52,15 @@ enum DictationHoldKey: String, CaseIterable, Identifiable {
 
     /// How long the key must be held alone before it counts. ⌃ and friends start most
     /// shortcuts, so sharing one takes a more deliberate hold.
-    nonisolated var threshold: TimeInterval { self == .quickKeys ? 0.4 : 0.25 }
+    nonisolated var threshold: TimeInterval { self == .quickKeys ? ModifierTap.longestTap : 0.25 }
+
+    /// The longest press of the Quick Keys key that is a tap: shorter when this is that same
+    /// key under its own name, which talks sooner.
+    nonisolated func longestTap(trigger: QuickTrigger) -> TimeInterval {
+        guard let held = modifier(trigger: trigger), !held.keyCodes.isDisjoint(with: trigger.keyCodes)
+        else { return ModifierTap.longestTap }
+        return min(ModifierTap.longestTap, threshold)
+    }
 
     /// How long after engaging another key or click still makes it a (slow) shortcut.
     nonisolated var chordGrace: TimeInterval { self == .quickKeys ? 1 : 0.4 }
@@ -351,6 +359,7 @@ final class DictationHoldKeyMonitor: ObservableObject {
     private func apply() {
         let key = prefs.holdKey
         let wanted = HoldKeyTracker(key: key, trigger: quickKeys.trigger)
+        QuickKeys.shared.longestTap = key.longestTap(trigger: quickKeys.trigger)
         if tracker.key != key || tracker.modifier != wanted.modifier {
             letGo()
             tracker = wanted
@@ -488,13 +497,15 @@ final class DictationHoldKeyMonitor: ObservableObject {
             // A tap just before may have opened the panel, which would take the next keys.
             QuickKeys.shared.end()
         }
+        // Without access the start would ask for it or open System Settings, too much for a key
+        // held this often, and by people who never meant to talk. The microphone button and the
+        // Dictate shortcut ask; from then on the hold works.
+        if tracker.key == .quickKeys, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { return }
         // The microphone prompt would outlast the hold: ask now, dictate on the next hold.
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { _ in }
             return
         }
-        // Without access the start would open System Settings, too much for a key held this often.
-        if tracker.key == .quickKeys, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { return }
         startedByHold = true
         focusBefore = global ? nil : NSApp.keyWindow?.firstResponder
         if !global, let composer = Self.focusedComposer() {

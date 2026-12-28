@@ -136,6 +136,8 @@ and put it in its answer. Click the video to play it, or see
 - **You can follow along:** each click, key press and scroll is marked on the
   video, since the agent has no visible pointer. Keys and typed text are named in
   a strip under the app, so they never cover it.
+- **Smooth when it matters:** for an animation, the agent can record at 60 frames a second
+  instead of 15, and show it [before and after](transcript.md#before-and-after) side by side.
 - **It keeps up:** the picture follows a window that moves. If the app opens more
   than fits, it zooms out to show all of it, and back in afterwards.
 - **No waiting:** stretches where nothing on screen changes are cut.

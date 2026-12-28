@@ -126,7 +126,8 @@ back when it returns (`strays`).
 
 `GUISandboxRecording.swift`. `GUIRecorder` owns one `SCStream`, filtered like a
 screenshot to the session's processes (the sweep updates the filter as apps come
-and go), feeding `GUIRecordingWriter` on one queue. A 15 fps timer writes the
+and go), feeding `GUIRecordingWriter` on one queue. A 15 fps timer (60 with
+`smooth`, since a 0.3 s animation is over in four frames at 15) writes the
 newest frame only when it changed or a mark is animating, and `GUIRecordingClock`
 stops video time after 1.5 s of stillness. A blinking caret counts as a change, so
 a focused text field isn't cut.
@@ -222,7 +223,7 @@ window onto the virtual display brings it to a Space that shows.
 | `status` | `{}` | `enabled, paused` (the user is using or has taken the apps), `held` (taken), `uncollected` (a recording the agent hasn't collected), `accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
 | `launch` | `target: str, args: [str]` | `pid, name, windows: int, message` |
 | `screenshot` | `close_up?: bool` (only the session's own windows are captured; a close-up is cropped to them at up to 2000 px, so its pixels are not agent pixels) | `png_base64, width, height, message` |
-| `record` | `on: bool` (false collects the recording, even one that already ended) | `message`; when off also `path, seconds` |
+| `record` | `on: bool` (false collects the recording, even one that already ended), `smooth?: bool` (60 fps) | `message`; when off also `path, seconds` |
 | `tree` | `query?: str, max_nodes: int` | `tree: str, count: int, truncated: bool, message` |
 | `click` | `ref?` or `x, y`; `button: left/right/middle, clicks: 1-3` | `message` |
 | `type` | `text, ref?, submit: bool`; a ref to a single-line field replaces its text | `message` |

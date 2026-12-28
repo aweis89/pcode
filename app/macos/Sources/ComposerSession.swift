@@ -2,81 +2,6 @@ import AppKit
 import Combine
 import Foundation
 
-/// pcode's user preferences file, found as `pcode.preferences.config_dir` finds it.
-enum Preferences {
-    static func url(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
-        if let dir = environment["PCODE_CONFIG_DIR"], !dir.isEmpty {
-            return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath).appendingPathComponent("preferences.json")
-        }
-        let base = environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
-            ?? (NSHomeDirectory() as NSString).appendingPathComponent(".config")
-        return URL(fileURLWithPath: base).appendingPathComponent("pcode/preferences.json")
-    }
-
-    static func load(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: Any] {
-        guard let data = try? Data(contentsOf: url(environment: environment)),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-        return obj
-    }
-
-    static func set(
-        _ key: String,
-        value: Any?,
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) {
-        let target = url(environment: environment)
-        let dir = target.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let lockPath = target.path + ".lock"
-        let lockFD = open(lockPath, O_CREAT | O_RDWR, 0o600)
-        guard lockFD >= 0 else { return }
-        defer { close(lockFD) }
-        guard flock(lockFD, LOCK_EX) == 0 else { return }
-        defer { flock(lockFD, LOCK_UN) }
-
-        var prefs: [String: Any] = [:]
-        if FileManager.default.fileExists(atPath: target.path) {
-            // Abort if an existing file cannot be read or parsed so we never wipe user prefs.
-            guard let existing = try? Data(contentsOf: target),
-                  let parsed = try? JSONSerialization.jsonObject(with: existing) as? [String: Any]
-            else { return }
-            prefs = parsed
-        }
-        if let value {
-            prefs[key] = value
-        } else {
-            prefs.removeValue(forKey: key)
-        }
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: prefs,
-            options: [.prettyPrinted, .sortedKeys]
-        ) else { return }
-        var payload = data
-        payload.append(0x0A)
-        let tempURL = dir.appendingPathComponent(".preferences.\(UUID().uuidString).tmp")
-        let tempFD = open(tempURL.path, O_CREAT | O_WRONLY | O_TRUNC, 0o600)
-        guard tempFD >= 0 else { return }
-        let written: Bool = payload.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return false }
-            var remaining = raw.count
-            var offset = 0
-            while remaining > 0 {
-                let n = Darwin.write(tempFD, base.advanced(by: offset), remaining)
-                if n <= 0 { return false }
-                offset += n
-                remaining -= n
-            }
-            return true
-        }
-        close(tempFD)
-        if written {
-            _ = rename(tempURL.path, target.path)
-        } else {
-            try? FileManager.default.removeItem(at: tempURL)
-        }
-    }
-}
-
 /// Scope for `/allow-writes` grants from the sandbox popover.
 enum SandboxGrantScope: String, CaseIterable, Identifiable {
     case session
@@ -298,6 +223,12 @@ final class ComposerSession: ObservableObject {
     @Published var quotes: [ComposerQuote] = []
     /// The pictures the draft names, shown above the editor.
     @Published var draftImages: [PromptImages.Reference] = []
+    /// The lines the draft names and their code, shown above it. Each once.
+    @Published var draftLines: [ReferencedLines] = []
+    /// What a diff showed of the lines picked in it, for as long as this draft lasts.
+    var pickedSnippets: [LineReference: LineSnippet] = [:]
+    /// Where the paths in a line reference start from.
+    var referenceDirectory: () -> String = { "" }
     /// The sent prompt being changed in the editor, if any (`PromptEdit.swift`).
     @Published var promptEdit: PromptEdit?
     /// The user has sent something from this composer: a prompt, a `!command`, or a
@@ -545,6 +476,7 @@ final class ComposerSession: ObservableObject {
         self.directory = directory
         self.projectPath = projectPath
         self.isConductor = isConductor
+        self.referenceDirectory = { directory }
         self.conductorProfileID = conductorProfileID
         self.comparisonID = comparisonID
         self.loadDiskTeams = loadDiskTeams ?? { ModelTeamInfo.loadTeamsFromDiskIfPresent() }
@@ -2399,6 +2331,8 @@ final class ComposerSession: ObservableObject {
         let message = carriesQuotes ? ComposerQuote.prompt(text, about: quotes) : text
         // Before it shows in the transcript, which asks which pictures came with it.
         PromptImages.noteSent(text)
+        // Read again: the file may have changed since the lines were picked.
+        SentLines.note(draftLines.map { readLines($0.reference) }, with: message)
         let edit = promptEdit
         let sent = edit.map { submitEdit(message, $0, interrupt: interrupt) } ?? submit(message, interrupt: interrupt)
         isSubmitting = false
@@ -2413,19 +2347,6 @@ final class ComposerSession: ObservableObject {
     /// Show or hide the plan's drawer (Cmd+Shift+K or meter click).
     func togglePlan() {
         if !state.plan.isEmpty { planToggleToken &+= 1 }
-    }
-
-    /// Empty the composer. `undoable` (Ctrl+C) goes through the text system, so ⌘Z
-    /// brings the text back; a send just resets it.
-    func clearDraft(undoable: Bool = false) {
-        editor.clearText(undoable: undoable)
-    }
-
-    /// Put `text` into the draft at the caret (the inspector's "insert into composer").
-    func insert(_ text: String) {
-        let textView = editor.textView
-        textView.insertText(text, replacementRange: textView.selectedRange())
-        focus()
     }
 }
 

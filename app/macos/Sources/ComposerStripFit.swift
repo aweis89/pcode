@@ -7,14 +7,17 @@ import SwiftUI
 ///
 /// - `full`: every control with its label.
 /// - `compact`: access, agents, jobs, Side, Thinking and effort shrink to a symbol and a count.
-/// - `tight`: Thinking, an idle Side and healthy MCP servers move into the overflow menu,
-///   and the model keeps only the logo of its provider and drops its paired worker.
-/// - `minimal`: jobs and context go there too, unless they need attention, and the model's
+/// - `tight`: Thinking and healthy MCP servers move into the overflow menu, and the model
+///   keeps only the logo of its provider and drops its paired worker.
+/// - `snug`: an idle Side and a context window with room left go there too, and Stop drops
+///   its clock, which the transcript's live line has.
+/// - `minimal`: jobs go there too, unless one failed, Stop is only its symbol, and the model's
 ///   logo goes and its name may truncate. Model, effort, access, agents, plan and Stop always stay.
 enum ComposerStripDensity: Int, CaseIterable, Comparable {
     case full
     case compact
     case tight
+    case snug
     case minimal
 
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
@@ -28,19 +31,21 @@ enum ComposerStripDensity: Int, CaseIterable, Comparable {
     var showsThinking: Bool { !hasOverflow }
 
     func showsMCP(needsAttention: Bool) -> Bool { !hasOverflow || needsAttention }
-    /// This row is where Side lives, so it goes only when nothing else can.
-    func showsSide(active: Bool) -> Bool { self < .minimal || active }
+    func showsSide(active: Bool) -> Bool { self < .snug || active }
     func showsJobs(failed: Bool) -> Bool { self < .minimal || failed }
 
     /// A window filling up is worth its room; a quiet one is a detail.
-    func showsContext(fill: Double?) -> Bool { self < .minimal || (fill ?? 0) >= 0.75 }
+    func showsContext(fill: Double?) -> Bool { self < .snug || (fill ?? 0) >= 0.75 }
+
+    var showsStopWord: Bool { self < .minimal }
+    var showsStopClock: Bool { self < .snug }
 
     /// The widest the model's name asks for before the row gives up something else.
     var modelNameCap: CGFloat {
         switch self {
         case .full: 320
         case .compact: 220
-        case .tight: 170
+        case .tight, .snug: 170
         case .minimal: 120
         }
     }
@@ -110,6 +115,7 @@ struct ComposerStripFit<Row: View>: View {
                         candidate(.full)
                         candidate(.compact)
                         candidate(.tight)
+                        candidate(.snug)
                         candidate(.minimal)
                     }
                     .environment(\.pcodeStripMeasuring, true)

@@ -181,8 +181,8 @@ struct SidebarStoreTests {
         #expect(workspace.selected == pane.id)
     }
 
-    /// An opened reply stays in Unread once read, and is seen leaving for Read on the next selection.
-    @Test func leavingAReadReplyShowsItMovingToRead() throws {
+    /// An opened reply stays in Unread until it is read, then is seen leaving for Read while still open.
+    @Test func readingAnOpenReplyShowsItMovingToRead() throws {
         let fixture = try Fixture(mode: .status)
         defer { fixture.tearDown() }
         let (workspace, list) = (fixture.workspace, fixture.list)
@@ -198,17 +198,66 @@ struct SidebarStoreTests {
 
         list.willSelect(pane)
         workspace.selected = pane.id
-        pane.unseen = false
-        readState.forgetUnread(id)
         move.sync(list.flatSections())
         #expect(list.flatSections().first { $0.kind == .unread }?.entries.map(\.row.sessionID) == [id])
         #expect(move.arrivals == 0)
 
+        pane.unseen = false
+        readState.forgetUnread(id)
+        move.sync(list.flatSections())
+        let key = Unread.key(sessionID: id, paneID: pane.id)
+        #expect(move.key == key)
+        #expect(move.arrivals == 1)
+        func folded() -> String? {
+            let read = list.flatSections().first { $0.kind == .read }?.entries ?? []
+            return move.foldedRow(of: read, open: list.selectedRowKey)?.row.key
+        }
+        #expect(folded() == key)
+
+        // Stepping through the rest goes on from where it was, not from the top.
+        #expect(list.orderAroundReadSelection(["x", "y"])?.contains(key) == true)
+        let old = list.groupMode
+        list.groupMode = .none
+        #expect(list.orderAroundReadSelection(["x", "y"]) == nil)
+        list.groupMode = old
+
+        // Left, it is still where it was.
+        move.note(key)
         list.willSelect(other)
         workspace.selected = other.id
         move.sync(list.flatSections())
-        #expect(move.key == Unread.key(sessionID: id, paneID: pane.id))
         #expect(move.arrivals == 1)
+    }
+
+    /// Folded Read keeps the way back to the last session read, and only that one.
+    @Test func foldedReadShowsTheLastSessionRead() throws {
+        let fixture = try Fixture(mode: .status)
+        defer { fixture.tearDown() }
+        let list = fixture.list, move = SidebarReadMove()
+        let read = try #require(list.flatSections().first { $0.kind == .read }).entries
+        let keys = read.map(\.row.key)
+        try #require(keys.count >= 3)
+        // Nothing read yet since launch: the newest.
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[0])
+        // One leaves Unread, then the next takes its place.
+        move.sync(unread: [keys[1], keys[2]], read: [keys[0]])
+        move.sync(unread: [keys[2]], read: [keys[0], keys[1]])
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[1])
+        #expect(move.arriving == keys[1])
+        move.sync(unread: [], read: Set(keys))
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[2])
+        // Drawn again while it is still dropping in.
+        #expect(move.foldedRow(of: read, open: nil)?.row.key == keys[2])
+        #expect(move.arriving == keys[2])
+        // An open one shows itself, and stays when another session is selected. That is no arrival.
+        #expect(move.foldedRow(of: read, open: keys[0])?.row.key == keys[0])
+        #expect(move.arriving == nil)
+        move.note(keys[0])
+        #expect(move.foldedRow(of: read, open: "elsewhere")?.row.key == keys[0])
+        // Archived or unread again: the one read before it.
+        #expect(move.foldedRow(of: Array(read.dropFirst()), open: nil)?.row.key == keys[2])
+        #expect(move.arriving == nil)
+        #expect(move.foldedRow(of: [], open: nil) == nil)
     }
 
     /// Long unused is done without a mark; a prompt brings it back before its turn starts.

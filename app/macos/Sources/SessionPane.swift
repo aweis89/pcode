@@ -708,6 +708,9 @@ final class SessionPane: ObservableObject, Identifiable {
         }
         self.changesStore = inspectorBundle.1
         self.filesStore = inspectorBundle.2
+        composer.referenceDirectory = { [weak filesStore, directory] in
+            MainActor.assumeIsolated { filesStore?.sessionDirectory ?? directory }
+        }
         self.agentsStore = inspectorBundle.3
         self.commandsStore = inspectorBundle.4
         self.treeStore = inspectorBundle.5
@@ -1080,6 +1083,21 @@ final class SessionPane: ObservableObject, Identifiable {
         if composer.btwDrawer.isOpen { composer.closeBtw() }
         activeAgentsUI.select(agentID)
         if agentID == ActiveAgents.mainID { composer.focus() }
+    }
+
+    /// Main and every worker of this turn, finished or not, as the composer's switcher lists them.
+    @MainActor
+    var switchableAgents: ActiveAgents {
+        ActiveAgents.build(
+            agents: agentsStore.agents, currentTurnIndex: agentsStore.currentTurnIndex,
+            selection: activeAgentsUI.selectedAgentID, finishedExpanded: true, includeHistoricalSelection: true)
+    }
+
+    @MainActor
+    func stepAgent(forward: Bool) {
+        let agents = switchableAgents
+        guard agents.isVisible else { return NSSound.beep() }
+        showActiveAgent(agents.adjacentID(forward: forward))
     }
 
     @MainActor

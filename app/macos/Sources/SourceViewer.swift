@@ -453,7 +453,12 @@ struct SourceViewer: View {
     @MainActor
     static func referenceActiveFile(in store: InspectorFilesStore, actions: InspectorActions) {
         guard let buffer = store.activeBuffer else { return }
-        actions.insertIntoComposer(buffer.composerReference())
+        if let lines = buffer.lineReference {
+            // Unsaved edits are what the user sees, though not yet what is in the file.
+            actions.referenceLines(lines, buffer.isDirty ? LineSnippet(lines.lines, of: buffer.text) : nil)
+        } else {
+            actions.insertIntoComposer("@\(buffer.displayPath) ")
+        }
     }
 
     /// `⌘O`: the open file in the external editor, at the caret's line. Markdown with
@@ -715,6 +720,8 @@ struct MarkdownReaderView: View {
     var emptyMessage: String = "Empty Markdown file"
     let onCopyCode: (String) -> Void
     var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
+    /// Runs after a link opened another session, so a sheet can get out of its way.
+    var onOpenedSession: () -> Void = {}
     /// Directories that relative paths written as text resolve against, in order.
     var pathBaseDirectories: [String] = []
     var previewsAnswerImages = false
@@ -808,6 +815,10 @@ struct MarkdownReaderView: View {
                 NSSound.beep()
             }
             return
+        }
+        if SystemURLHandler.isSessionLink(url) {
+            SystemURLHandler.shared.open(url)
+            return onOpenedSession()
         }
         openURL(url)
     }

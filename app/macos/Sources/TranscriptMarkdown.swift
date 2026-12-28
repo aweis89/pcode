@@ -138,8 +138,8 @@ enum MarkdownBlock: Equatable {
 enum TranscriptMarkdown {
     static let maxCodeLinesPerItem = 200
 
-    /// Returns `true` for link schemes permitted in rendered transcripts (`http`, `https`,
-    /// and local `file` URLs without a remote host).
+    /// Returns `true` for links permitted in rendered transcripts: `http`, `https`, local `file`
+    /// URLs without a remote host, and `pcode://session/<id>`.
     static func isAllowedLinkURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
         if scheme == "http" || scheme == "https" {
@@ -148,7 +148,7 @@ enum TranscriptMarkdown {
         if scheme == "file" {
             return ExternalEditor.fileTarget(for: url, fileExists: { _ in true }) != nil
         }
-        return false
+        return SystemURLHandler.isSessionLink(url)
     }
 
     /// Estimate only the rare rows with image syntax, using the same parser so code

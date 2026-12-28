@@ -251,7 +251,7 @@ enum SettingsSearch {
             let shortcutWords = ["shortcut", "keyboard", "hotkey", "key binding", "rebind", "chord"]
             // “Show Terminal” and the other spaces have identical local and global titles.
             // Prefer in-app actions on a tie; “global” or “any app” still finds the hotkey.
-            var rows = ShortcutAction.allCases.map { action in
+            var rows = ShortcutAction.allCases.filter(\.isOffered).map { action in
                 Entry(.shortcuts, Anchor.shortcut(action), action.title, in: action.group.rawValue,
                       shortcutWords + [action.defaultShortcut.label])
             }
@@ -265,7 +265,7 @@ enum SettingsSearch {
             ]
             // Global hotkeys open workspace spaces, so the pane lists them only in workspace mode.
             if WorkspaceMode.enabled {
-                rows += GlobalAction.allCases.map { action in
+                rows += GlobalAction.allCases.filter(\.isOffered).map { action in
                     Entry(.shortcuts, Anchor.globalShortcut(action), action.title, in: "Global",
                           shortcutWords + ["global", "system-wide", "any app"])
                 }

@@ -936,6 +936,11 @@ final class FloatingCardController: ObservableObject {
     /// The side chosen when the card opened, kept while it stays open.
     private var placedEdge: FloatingPlacement.Edge?
     private(set) var isOpen = false
+    /// The open card without the transparent rim around it, in screen coordinates.
+    var cardFrame: CGRect? {
+        guard isOpen, let panel, panel.isVisible else { return nil }
+        return panel.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)
+    }
     /// Whether the SwiftUI owner currently wants this card shown.
     private var wantOpen = false
     /// Whether `show()` is waiting for SwiftUI's first non-zero geometry report.

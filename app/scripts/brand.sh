@@ -37,8 +37,8 @@ fi
 # Appended (not replaced) so Pcode-Info.plist's entries survive; skipped when already
 # present so rerunning on the same bundle is harmless.
 array_count() { plutil -extract "$1" raw "$plist" 2>/dev/null || echo; }
-# pcode://space/<name> (SystemURLHandler) lets global hotkey tools open a
-# workspace space. Only the release bundle ID claims it: LaunchServices picks
+# pcode://space/<name> and pcode://session/<id> (SystemURLHandler) let other
+# apps open a workspace space or a session. Only the release bundle ID claims it: LaunchServices picks
 # an arbitrary claimant, so a dev or test build would otherwise steal it.
 # Searched within the URL types only: the bundle name is often "pcode" too.
 if [ "$bundle_id" = com.pcode.terminal ] &&

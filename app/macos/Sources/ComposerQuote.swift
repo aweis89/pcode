@@ -60,7 +60,7 @@ struct ComposerQuote: Identifiable, Equatable {
 
     /// Where it came from, for the row above the editor.
     var label: String {
-        let of = turnPrompt.isEmpty ? "" : ": \(turnPrompt)"
+        let of = turnPrompt.isEmpty ? "" : ": \(PromptImages.displayText(turnPrompt))"
         switch origin {
         case .reply: return "From the reply to" + (turnPrompt.isEmpty ? " an earlier message" : of)
         case .prompt: return "From your message" + of

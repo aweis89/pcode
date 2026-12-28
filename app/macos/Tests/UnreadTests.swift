@@ -79,6 +79,17 @@ struct UnreadTests {
         #expect(Unread.neighbour(in: order, unread: unread, current: nil, forward: false) == "s:4")
     }
 
+    /// The open reply left once read; Next and Previous go on from where it was.
+    @Test func steppingGoesOnFromWhereAReadRowWas() {
+        let before = ["s:1", "s:2", "s:3", "s:4", "s:old"]
+        #expect(Unread.order(["s:1", "s:3", "s:4"], placing: "s:2", asIn: before) == ["s:1", "s:2", "s:3", "s:4"])
+        #expect(Unread.order(["s:1", "s:3", "s:2"], placing: "s:2", asIn: before) == ["s:1", "s:2", "s:3"])
+        // The one after it is gone too, or it was the last.
+        #expect(Unread.order(["s:1", "s:4"], placing: "s:2", asIn: before) == ["s:1", "s:2", "s:4"])
+        #expect(Unread.order(["s:1", "s:2"], placing: "s:4", asIn: before) == ["s:1", "s:2", "s:4"])
+        #expect(Unread.order(["s:1"], placing: "s:new", asIn: before) == nil)
+    }
+
     @Test func dwellAndFinishedResponseRules() {
         let start = Date(timeIntervalSince1970: 500)
         #expect(!Unread.dwellElapsed(viewedSince: nil, now: start))
