@@ -146,9 +146,11 @@ Numbers with a shape, such as timings before and after a change, can come as a b
 
 A table of numbers has a small chart button beside its header. Click it, or right-click the table and choose **View as Chart**, to see the same numbers drawn.
 
-Charts and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
+Diagrams are drawn in the answer too, in your theme's colors: flows, states, decision trees, message sequences, database schemas, system pictures and mockups. Double-click one for a larger view. In the terminal, a flow or a tree appears as its words and what leads where.
 
-The iPhone app draws charts and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share. Comparisons show as their text there, because the pictures are on your Mac.
+Charts, diagrams and comparisons are text underneath, so copying the answer copies their source, and the terminal shows a chart as a table.
+
+The iPhone app draws charts, diagrams and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share. Comparisons show as their text there, because the pictures are on your Mac.
 
 ### Working on a video with the agent
 

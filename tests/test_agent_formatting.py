@@ -1,8 +1,19 @@
 """Formatting guidance reaches the model alongside repository instructions."""
 
+import re
+
 from pydantic_ai.models.function import FunctionModel
 
+from pcode import drawing_block
 from pcode.agent import _FORMAT_INSTRUCTIONS, create_agent
+
+
+def test_the_drawings_it_describes_are_ones_the_apps_draw():
+    names = set(re.findall(r"\{\{(\w+)\}\}", _FORMAT_INSTRUCTIONS))
+    assert names == drawing_block.COLOR_NAMES
+    [example] = re.findall(r"```svg\n(.*?)```", _FORMAT_INSTRUCTIONS, re.DOTALL)
+    drawing = drawing_block.parse(example)
+    assert drawing and drawing.links == ["Clients → Relay: dials out", "Relay → Disk"]
 
 
 def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
@@ -29,7 +40,7 @@ def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
         assert "Name states or options instead" in instructions
         assert "a user flow as one MP4" in instructions
         assert "never invented numbers, in a `chart` fence" in instructions
-        assert "never ASCII art" in instructions
+        assert "never as ASCII art" in instructions
         assert "Prefer edit_file and write_file for file changes over shell tools." in instructions
         assert "GPT-6" not in instructions  # The rationale stays in the code comment.
         assert "Repository-specific guidance marker" in instructions
