@@ -73,7 +73,24 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                 UnreadDot()
             }
         } controls: {
-            EmptyView()
+            if section.kind == .unread, section.entries.contains(where: { facts.canMarkCompletedRead($0.row) }) {
+                Button {
+                    let current = workspace.rowFacts
+                    for entry in section.entries where current.canMarkCompletedRead(entry.row) {
+                        workspace.setUnread(false, row: entry.row)
+                    }
+                } label: {
+                    Image(systemName: "envelope.open.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.pcodeSuccess)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .help("Mark Completed as Read · Only verified changes in Unread")
+                .accessibilityLabel("Mark Completed as Read")
+            }
         }
     }
 

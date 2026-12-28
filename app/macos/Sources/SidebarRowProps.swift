@@ -85,7 +85,8 @@ struct SidebarRowProps: Equatable {
         var isWarning: Bool { status == .blocked }
 
         init?(_ work: WorkSnapshot, activity: SessionPane.Activity) {
-            guard work.status.needsAction || (work.source == .pullRequest && work.status == .waiting) else {
+            guard work.status.needsAction || (work.source == .pullRequest && work.status == .waiting)
+                || (work.isDeliveredChange && activity == .idle) else {
                 return nil
             }
             let source: String

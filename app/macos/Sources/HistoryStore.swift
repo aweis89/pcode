@@ -614,7 +614,7 @@ final class HistoryStore: ObservableObject {
             }
         }
         let marksDelivered = UserDefaults.standard.bool(forKey: Self.doneWhenDeliveredKey)
-        for item in items where item.snapshot.status == .done && item.snapshot.source != .session {
+        for item in items where item.snapshot.isDeliveredChange {
             // Not loaded yet: the next check tries again.
             guard historyByID[item.id] != nil, marks[item.id]?.delivery != item.changeKey else { continue }
             guard marksDelivered else {
