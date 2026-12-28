@@ -9,10 +9,10 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from mobile_phone import phone_connected
 from test_session_host import Script, start_host, stop_host, until
 from test_session_host import host_dir as host_dir
-from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import ConnectionClosed
 
 from pcode import mobile, mobile_uploads
 from pcode.host_protocol import HostEntry, remember_stopped
@@ -136,13 +136,6 @@ def test_a_job_ending_after_its_row_was_trimmed_sends_nothing():
     assert [row["text"] for row in transcript.take_changed()] == ["new"]
 
 
-def test_token_is_private_and_stays_the_same(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    token = mobile.load_token()
-    assert len(token) >= 32 and mobile.load_token() == token
-    assert stat.S_IMODE(mobile.token_path().stat().st_mode) == 0o600
-
-
 async def receive(socket, kind: str) -> dict:
     async with asyncio.timeout(10):
         while (message := json.loads(await socket.recv()))["type"] != kind:
@@ -150,36 +143,12 @@ async def receive(socket, kind: str) -> dict:
     return message
 
 
-def test_only_an_app_with_the_token_gets_in():
-    async def run():
-        async with mobile.listen("secret", 0) as server:
-            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-            good = {"Authorization": "Bearer secret"}
-            with pytest.raises(InvalidStatus) as refused:
-                await connect(url)
-            assert refused.value.response.status_code == 401
-            with pytest.raises(InvalidStatus) as refused:
-                await connect(url, additional_headers={"Authorization": "Bearer nope"})
-            assert refused.value.response.status_code == 401
-            # A web page, even one that somehow knew the token.
-            with pytest.raises(InvalidStatus) as refused:
-                await connect(url, additional_headers=good, origin="https://example.com")
-            assert refused.value.response.status_code == 403
-            async with connect(url, additional_headers=good) as socket:
-                assert (await receive(socket, "hello"))["version"] == mobile.VERSION
-
-    asyncio.run(run())
-
-
 def test_a_phone_sends_a_message_and_stops_the_turn(tmp_path, host_dir):
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
-            async with mobile.listen("secret", 0) as server:
-                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                async with connect(
-                    url, additional_headers={"Authorization": "Bearer secret"}
-                ) as socket:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
                     seen: list[dict] = []
 
                     async def read() -> None:
@@ -232,10 +201,8 @@ def test_a_phone_attaches_files_in_pieces(tmp_path, monkeypatch):
     png = b"\x89PNG\r\n\x1a\n" + b"0" * 40
 
     async def run():
-        async with mobile.listen("secret", 0) as server:
-            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-            headers = {"Authorization": "Bearer secret"}
-            async with connect(url, additional_headers=headers) as socket:
+        async with mobile.listen(0) as server:
+            async with phone_connected(server) as socket:
                 assert (await receive(socket, "hello"))["upload_limit"] > 0
 
                 async def upload(file: str, data: bytes, **fields) -> dict:
@@ -275,11 +242,8 @@ def test_a_session_busy_outside_a_turn_can_be_stopped_and_one_that_never_started
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
-            async with mobile.listen("secret", 0) as server:
-                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                async with connect(
-                    url, additional_headers={"Authorization": "Bearer secret"}
-                ) as socket:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
                     # Waiting for MCP servers, say: busy, though no turn has begun.
                     host.controller.holds.take(HoldKind.MCP)
                     send = {"type": "send", "session": "aaaa1111", "tag": "t", "text": "held"}
@@ -335,15 +299,13 @@ def test_a_failure_is_told_to_the_phone_instead_of_leaving_it_stale(
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
-            async with mobile.listen("secret", 0) as server:
-                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                headers = {"Authorization": "Bearer secret"}
+            async with mobile.listen(0) as server:
                 monkeypatch.setattr(mobile._Connection, "_observe", broken)
-                async with connect(url, additional_headers=headers) as socket:
+                async with phone_connected(server) as socket:
                     await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
                     assert "could not show" in (await receive(socket, "ended"))["message"]
                 monkeypatch.setattr(mobile._Connection, "_watch_sessions", broken)
-                async with connect(url, additional_headers=headers) as socket:
+                async with phone_connected(server) as socket:
                     with pytest.raises(ConnectionClosed):
                         await receive(socket, "sessions")
         finally:
@@ -356,11 +318,8 @@ def test_a_phone_lists_sessions_and_follows_one_without_attaching(tmp_path, host
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
-            async with mobile.listen("secret", 0) as server:
-                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                async with connect(
-                    url, additional_headers={"Authorization": "Bearer secret"}
-                ) as socket:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
                     [session] = (await receive(socket, "sessions"))["sessions"]
                     assert (session["id"], session["project"]) == ("aaaa1111", tmp_path.name)
                     await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
@@ -412,10 +371,8 @@ def test_a_phone_starts_a_session_which_stays_up_with_no_terminal(tmp_path, host
         monkeypatch.setattr(mobile, "_spawn_host", spawn)
         monkeypatch.setattr(mobile, "list_projects", lambda: [{"path": project, "name": "p"}])
         try:
-            async with mobile.listen("secret", 0) as server:
-                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                headers = {"Authorization": "Bearer secret"}
-                async with connect(url, additional_headers=headers) as socket:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
                     assert (await receive(socket, "projects"))["projects"][0]["path"] == project
                     start = {"type": "start", "tag": "t", "project": "/etc", "text": "hang on"}
                     await socket.send(json.dumps(start))
@@ -499,10 +456,8 @@ def test_a_phone_sees_and_changes_the_model(tmp_path, host_dir, monkeypatch):
 
         monkeypatch.setattr(host.controller.session_model, "switch", switch)
         try:
-            async with mobile.listen("secret", 0) as server:
-                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                headers = {"Authorization": "Bearer secret"}
-                async with connect(url, additional_headers=headers) as socket:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
                     listed = await receive(socket, "models")
                     assert listed["models"] == models and "high" in listed["efforts"]
                     await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
@@ -609,10 +564,8 @@ def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host
 
         monkeypatch.setattr(mobile, "_spawn_host", spawn)
         try:
-            async with mobile.listen("secret", 0) as server:
-                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                headers = {"Authorization": "Bearer secret"}
-                async with connect(url, additional_headers=headers) as socket:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
                     [row] = (await receive(socket, "sessions"))["sessions"]
                     assert (row["id"], row["host"], row["state"]) == (identity, "", "idle")
                     await socket.send(json.dumps({"type": "open", "session": identity}))
@@ -666,11 +619,9 @@ def test_a_message_to_a_stopped_session_is_sent_once_though_the_phone_goes_away(
     monkeypatch.setattr("pcode.gateway.send_nowait", send)
 
     async def run():
-        async with mobile.listen("secret", 0) as server:
-            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-            headers = {"Authorization": "Bearer secret"}
+        async with mobile.listen(0) as server:
             for text in ("one", "two"):
-                async with connect(url, additional_headers=headers) as socket:
+                async with phone_connected(server) as socket:
                     message = {"type": "send", "session": saved.info.id, "tag": "t", "text": text}
                     await socket.send(json.dumps(message))
                     await receive(socket, "models")

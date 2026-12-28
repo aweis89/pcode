@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Observation
 
@@ -129,8 +128,8 @@ final class Machines {
 
     // MARK: Asking
 
-    /// Asks without the token. The answer proves the computer knows it (`proof` in
-    /// `src/pcode/mobile_network.py`), and starts nothing there.
+    /// Asks without saying who this is. The answer proves which computer it is, and starts
+    /// nothing there (`_screen` in `src/pcode/mobile.py`).
     private static func ask(_ server: Server) async -> (Check, Int) {
         let start = ContinuousClock.now
         let challenge = UUID().uuidString
@@ -140,27 +139,30 @@ final class Machines {
         parts.scheme = server.url.scheme == "wss" ? "https" : "http"
         guard let url = parts.url else { return (.failed(NoAnswer.other), 0) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        request.setValue(challenge, forHTTPHeaderField: "X-Pcode-Challenge")
+        request.setValue(challenge, forHTTPHeaderField: header(server.access))
         do {
             let (data, _) = try await URLSession.shared.data(for: request)
             let answer = String(decoding: data.prefix(200), as: UTF8.self)
-            return (read(answer, to: challenge, token: server.token), milliseconds(since: start))
+            return (read(answer, to: challenge, access: server.access), milliseconds(since: start))
         } catch {
             return (.failed(NoAnswer.reason(for: error)), 0)
         }
     }
 
-    nonisolated static func read(_ answer: String, to challenge: String, token: String) -> Check {
+    nonisolated static func read(_ answer: String, to challenge: String, access: Access) -> Check {
         let refusal = "Wrong or missing token."
         guard answer.hasPrefix(refusal) else { return .failed(NoAnswer.notPcode) }
         let given = answer.dropFirst(refusal.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        return given == proof(of: token, for: challenge) ? .answered : .refused
+        let isRight = switch access {
+        case .token(let token): given == PhoneKey.proof(of: token, for: Data("pcode mobile \(challenge)".utf8))
+        case .key(let computer, _):
+            PhoneKey.isSigned(Data("pcode mobile check\n\(challenge)".utf8), given, by: computer)
+        }
+        return isRight ? .answered : .refused
     }
 
-    nonisolated static func proof(of token: String, for challenge: String) -> String {
-        HMAC<SHA256>.authenticationCode(
-            for: Data("pcode mobile \(challenge)".utf8), using: SymmetricKey(data: Data(token.utf8))
-        ).map { String(format: "%02x", $0) }.joined()
+    private nonisolated static func header(_ access: Access) -> String {
+        if case .token = access { "X-Pcode-Challenge" } else { "X-Pcode-Identity" }
     }
 
     nonisolated static func milliseconds(since start: ContinuousClock.Instant) -> Int {

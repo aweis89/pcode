@@ -20,6 +20,8 @@ classifiers = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    # Ed25519, for the keys phones prove themselves with (mobile_access.py).
+    "cryptography>=45",
     "filelock>=4,<5",
     "genai-prices>=0.4.0,<0.5",
     "httpx2>=2.13.1,<3",

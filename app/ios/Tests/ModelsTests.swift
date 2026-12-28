@@ -214,10 +214,9 @@ struct ModelsTests {
     }
 
     @Test func aServerNeedsAWebSocketAddressAndAToken() {
-        #expect(Server(address: " ws://127.0.0.1:8790 ", token: "t\n")?.token == "t")
-        #expect(Server(address: "http://127.0.0.1", token: "t") == nil)
-        #expect(Server(address: "ws://127.0.0.1", token: " ") == nil)
-        #expect(Server(name: " ", address: "ws://a.example.ts.net:8790", token: "t")?.name
+        #expect(Server(address: " ws://127.0.0.1:8790 ", access: .token("t"))?.url.port == 8790)
+        #expect(Server(address: "http://127.0.0.1", access: .token("t")) == nil)
+        #expect(Server(name: " ", address: "ws://a.example.ts.net:8790", access: .token("t"))?.name
             == "a.example.ts.net")
     }
 
@@ -257,28 +256,6 @@ struct ModelsTests {
         #expect(ModelName.provider("auto") == "")
     }
 
-    @Test func aScannedCodeIsAComputer() throws {
-        let link = "pcode://connect?name=Aaron%27s%20Mac%2B&url=ws%3A%2F%2Fa.example.ts.net%3A8790&token=a-_b"
-        let url = try #require(URL(string: link))
-        let server = try #require(Server(link: url))
-        #expect(server.name == "Aaron's Mac+" && server.token == "a-_b")
-        #expect(server.url.absoluteString == "ws://a.example.ts.net:8790")
-        for bad in ["pcode://other?url=ws%3A%2F%2Fa&token=t", "pcode://connect?url=http%3A%2F%2Fa&token=t"] {
-            let url = try #require(URL(string: bad))
-            #expect(Server(link: url) == nil)
-        }
-    }
-
-    @Test func onlyAComputerThatKnowsTheTokenIsAvailable() {
-        // As `proof("secret", "abc")` in mobile_network.py says it.
-        let proof = "523892e247254cf47848b5be211c0df1944fb4fbfec87c46524a723ba144cbd2"
-        #expect(Machines.proof(of: "secret", for: "abc") == proof)
-        let refusal = "Wrong or missing token."
-        #expect(Machines.read("\(refusal) \(proof)\n", to: "abc", token: "secret") == .answered)
-        #expect(Machines.read("\(refusal) \(proof)\n", to: "abc", token: "old") == .refused)
-        #expect(Machines.read("<html>", to: "abc", token: "secret") == .failed(NoAnswer.notPcode))
-    }
-
     @MainActor @Test func whenAComputerWasSeenIsRemembered() throws {
         let suite = "test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -313,7 +290,7 @@ struct ModelsTests {
             state == .unreachable(NoAnswer.notPcode) || state == .unreachable(NoAnswer.silent)
         }
         let gateway = Gateway(machines: Machines(defaults: defaults))
-        let gone = try #require(Server(address: "ws://127.0.0.1:9", token: "t"))
+        let gone = try #require(Server(address: "ws://127.0.0.1:9", access: .token("t")))
         gateway.connect(to: gone)
         #expect(gateway.state(of: gone) == .connecting)
         while gateway.status == .connecting || gateway.status == .disconnected {
@@ -324,7 +301,7 @@ struct ModelsTests {
         #expect(isUnreachable(gateway.state(of: gone)))
         gateway.disconnect()
         // One it is not connected to is only ever checked.
-        let other = try #require(Server(address: "ws://127.0.0.1:9", token: "t"))
+        let other = try #require(Server(address: "ws://127.0.0.1:9", access: .token("t")))
         await gateway.ping(other)
         #expect(isUnreachable(gateway.state(of: other)))
         #expect(gateway.machines.lastSeen.isEmpty)
@@ -343,11 +320,11 @@ struct ModelsTests {
         let suite = "test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        func open() -> ServerStore { ServerStore(defaults: defaults, keychainService: suite) }
+        func open() -> ServerStore { ServerStore(defaults: defaults, keychain: Keychain(service: suite)) }
 
         let store = open()
-        let home = try #require(Server(name: "Home", address: "ws://home", token: "h"))
-        let work = try #require(Server(name: "Work", address: "ws://work", token: "w"))
+        let home = try #require(Server(name: "Home", address: "ws://home", access: .token("h")))
+        let work = try #require(Server(name: "Work", address: "ws://work", access: .token("w")))
         #expect(store.selected == nil)
         #expect(store.add(home) && store.add(work))
         #expect(store.selected == work)
@@ -355,7 +332,7 @@ struct ModelsTests {
         #expect(open().servers == [home, work] && open().selected == home)
 
         // The same address again is the same computer, with a new token.
-        let renewed = try #require(Server(name: "Home", address: "ws://home", token: "new"))
+        let renewed = try #require(Server(name: "Home", address: "ws://home", access: .token("new")))
         #expect(store.add(renewed))
         #expect(open().servers == [renewed, work] && open().selected == renewed)
 

@@ -19,6 +19,30 @@ struct PhoneAccess: Decodable, Equatable {
         }
     }
 
+    /// A phone that may connect. Without a name it stands for all that use the token phones
+    /// shared before each had a key.
+    struct Device: Decodable, Equatable, Identifiable {
+        let id: String
+        let name: String
+        let added: Double
+        let lastSeen: Double
+        let connected: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case id, name, added, connected
+            case lastSeen = "last_seen"
+        }
+
+        var title: String { name.isEmpty ? "Phones connected before this update" : name }
+
+        func detail(now: Date = .now) -> String {
+            let seen = connected ? "Connected now" : PhoneAccess.seen(lastSeen, now: now)
+            guard added > 0 else { return "\(seen). They share a key until their app is updated." }
+            let day = Date(timeIntervalSince1970: added).formatted(date: .abbreviated, time: .omitted)
+            return "\(seen) · Added \(day)"
+        }
+    }
+
     var enabled = false
     var running = false
     var network = ""
@@ -27,17 +51,26 @@ struct PhoneAccess: Decodable, Equatable {
     /// pcode that doesn't say.
     var phones: Int?
     var phoneLastSeen: Double?
+    /// The phones that may connect, and the IDs of codes nobody has used yet. Nil from a pcode
+    /// whose phones share a token.
+    var devices: [Device]?
+    var codes: [String]?
     var error = ""
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, running, network, reach, phones, error
+        case enabled, running, network, reach, phones, devices, codes, error
         case phoneLastSeen = "phone_last_seen"
     }
 
     func phonesDetail(now: Date = .now) -> String {
         if let phones, phones > 0 { return phones == 1 ? "1 connected now" : "\(phones) connected now" }
         guard let phoneLastSeen, phoneLastSeen > 0 else { return "None has connected yet" }
-        let seen = Date(timeIntervalSince1970: phoneLastSeen)
+        return Self.seen(phoneLastSeen, now: now)
+    }
+
+    static func seen(_ time: Double, now: Date) -> String {
+        guard time > 0 else { return "Not connected yet" }
+        let seen = Date(timeIntervalSince1970: time)
         guard now.timeIntervalSince(seen) >= 60 else { return "Last seen just now" }
         return "Last seen \(RelativeDateTimeFormatter().localizedString(for: seen, relativeTo: now))"
     }
@@ -51,8 +84,14 @@ final class PhoneAccessStore: ObservableObject {
     /// The `pcode mobile` action running, to show and to keep a second one from starting.
     @Published private(set) var running: String?
     @Published private(set) var failure: String?
-    /// The code's text, while it is shown. It has the token in it.
+    /// What the code holds, while it is shown.
     @Published private(set) var link: String?
+    /// A phone used the code that was shown.
+    @Published private(set) var didConnect = false
+    /// The code that is shown, as `PhoneAccess.codes` has it, and when it stops working.
+    private var code: (id: String, expires: Date)?
+    /// The phones there were when it was first shown.
+    private var known: Set<String> = []
 
     /// Whether to hold the controls: not for a look at a state that is already on screen.
     var isBusy: Bool { running != nil && !(running == "status" && access != nil) }
@@ -82,6 +121,21 @@ final class PhoneAccessStore: ObservableObject {
             now.reach = access.reach
         }
         access = now
+        await renewCode()
+    }
+
+    /// Once a phone used the code it is of no use to another, and goes. One that is about to
+    /// expire is replaced, so what is on screen always works.
+    private func renewCode(now: Date = .now) async {
+        guard link != nil, let code, let waiting = access?.codes else { return }
+        let isNew = access?.devices?.contains { !known.contains($0.id) } ?? false
+        if !waiting.contains(code.id), isNew || now < code.expires {
+            hideCode()
+            // Else it was a phone that is known, or the code was reset.
+            didConnect = isNew
+        } else if now >= code.expires.addingTimeInterval(-30) {
+            await showCode()
+        }
     }
 
     func setEnabled(_ on: Bool) async {
@@ -96,18 +150,31 @@ final class PhoneAccessStore: ObservableObject {
         read(output)
     }
 
+    func remove(_ device: PhoneAccess.Device) async {
+        guard let output = await perform("remove", device.id) else { return }
+        read(output)
+    }
+
     func showCode() async {
-        struct Reply: Decodable { let link: String?; let error: String? }
+        struct Reply: Decodable { let link, code, error: String?; let expires: Double? }
+        if link == nil { known = Set(access?.devices?.map(\.id) ?? []) }
         wantsCode = true
+        didConnect = false
         guard let output = await perform("link"), wantsCode else { return }
         let reply = Self.decode(Reply.self, from: output)
         link = reply?.link.flatMap { $0.isEmpty ? nil : $0 }
+        code = nil
+        if let id = reply?.code, let expires = reply?.expires {
+            code = (id, Date(timeIntervalSince1970: expires))
+        }
         failure = link == nil ? reply?.error ?? output.errorMessage ?? "pcode did not answer." : nil
     }
 
     func hideCode() {
         wantsCode = false
         link = nil
+        code = nil
+        didConnect = false
     }
 
     private func read(_ output: CLIOutput) {
@@ -122,7 +189,7 @@ final class PhoneAccessStore: ObservableObject {
     }
 
     /// Run `action` once the one before is done: a click is never dropped.
-    private func perform(_ action: String) async -> CLIOutput? {
+    private func perform(_ action: String, _ argument: String? = nil) async -> CLIOutput? {
         while running != nil {
             try? await Task.sleep(for: .milliseconds(100))
             if Task.isCancelled { return nil }
@@ -130,7 +197,7 @@ final class PhoneAccessStore: ObservableObject {
         running = action
         defer { running = nil }
         let run = run
-        return await Task.detached { run(["mobile", action]) }.value
+        return await Task.detached { run(["mobile", action] + (argument.map { [$0] } ?? [])) }.value
     }
 
     /// The last line of stdout: a login shell may print above it.
@@ -144,6 +211,7 @@ final class PhoneAccessStore: ObservableObject {
 struct PhoneSettingsPane: View {
     @ObservedObject var store = PhoneAccessStore.shared
     @State private var confirmsReset = false
+    @State private var removing: PhoneAccess.Device?
 
     private var access: PhoneAccess { store.access ?? PhoneAccess() }
 
@@ -164,7 +232,10 @@ struct PhoneSettingsPane: View {
                     check("Running on this Mac", isDone: access.running,
                           detail: access.running ? "Starts again when you log in." : "It isn't answering.")
                     check(access.network, isDone: access.reach.ready, detail: access.reach.detail)
-                    if access.running, let phones = access.phones { phonesRow(phones) }
+                    // Listed one by one below, by a pcode that knows them apart.
+                    if access.running, access.devices == nil, let phones = access.phones {
+                        phonesRow(phones, title: "Phones", detail: access.phonesDetail())
+                    }
                 }
                 if let failure = store.failure {
                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
@@ -175,6 +246,7 @@ struct PhoneSettingsPane: View {
                     .settingsFooter()
             }
             if access.reach.ready { codeSection }
+            if let devices = access.devices, !devices.isEmpty { devicesSection(devices) }
             if access.enabled { resetSection }
         }
         .formStyle(.grouped)
@@ -182,7 +254,8 @@ struct PhoneSettingsPane: View {
             // Phones come and go while it is open.
             await store.refresh()
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
+                // Someone is waiting for a code to be taken.
+                try? await Task.sleep(for: .seconds(store.link == nil ? 5 : 2))
                 // A closed Settings window is only hidden, and this goes on.
                 if SettingsController.shared.window?.isVisible == true {
                     await store.poll()
@@ -209,14 +282,17 @@ struct PhoneSettingsPane: View {
                         .padding(12)
                         .background(.white, in: .rect(cornerRadius: 10))
                         .accessibilityLabel("QR code that connects the iPhone app")
-                    Text("Point your iPhone's camera at it, then tap the link.")
+                    Text("Scan it in the Pcode app, or with your iPhone's camera.")
                         .foregroundStyle(.secondary)
                     Button("Hide Code") { store.hideCode() }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             } else {
-                LabeledContent("Connect a phone") {
+                if store.didConnect {
+                    Label("Phone connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                LabeledContent(store.didConnect ? "Connect another phone" : "Connect a phone") {
                     Button("Show QR Code") { Task { await store.showCode() } }
                         .disabled(store.isBusy)
                 }
@@ -224,9 +300,36 @@ struct PhoneSettingsPane: View {
         } header: {
             Text("Connect").settingsAnchor("phone.connect")
         } footer: {
-            Text("The code lets any phone that scans it in, so don't share a picture of it. "
+            Text("Each code connects one phone, within 10 minutes. "
                 + "Your iPhone needs the Pcode app, and \(access.network) on the same account.")
                 .settingsFooter()
+        }
+    }
+
+    private func devicesSection(_ devices: [PhoneAccess.Device]) -> some View {
+        Section {
+            ForEach(devices) { device in
+                HStack {
+                    phonesRow(device.connected ? 1 : 0, title: device.title, detail: device.detail())
+                    Spacer()
+                    Button("Remove…") { removing = device }
+                        .disabled(store.isBusy)
+                        .accessibilityLabel("Remove \(device.title)")
+                }
+            }
+        } header: {
+            Text("Phones").settingsAnchor("phone.devices")
+        } footer: {
+            Text("Each phone has a key of its own. Removing one leaves the others connected.").settingsFooter()
+        }
+        .confirmationDialog(
+            "Remove \(removing?.title ?? "")?",
+            isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } },
+            presenting: removing
+        ) { device in
+            Button("Remove", role: .destructive) { Task { await store.remove(device) } }
+        } message: { _ in
+            Text("It is disconnected now, and has to scan a new code to get back in.")
         }
     }
 
@@ -244,14 +347,14 @@ struct PhoneSettingsPane: View {
         }
     }
 
-    private func phonesRow(_ phones: Int) -> some View {
+    private func phonesRow(_ phones: Int, title: String, detail: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: phones > 0 ? "circle.fill" : "circle")
                 .foregroundStyle(phones > 0 ? .green : .secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Phones")
-                Text(access.phonesDetail()).font(.callout).foregroundStyle(.secondary)
+                Text(title)
+                Text(detail).font(.callout).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)

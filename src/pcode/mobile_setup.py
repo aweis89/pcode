@@ -1,8 +1,8 @@
-"""`pcode mobile status|on|off|link|reset`: phone access, as Pcode.app's Settings show it.
+"""`pcode mobile status|on|off|link|remove|reset`: phone access, as Pcode.app's Settings show it.
 
 Each prints one JSON line. `on` hands `pcode mobile` to launchd, which keeps it running and
-starts it again at login. `link` prints what the QR code holds: the address, this Mac's
-name and the token, for the iPhone app to open.
+starts it again at login. `link` prints what the QR code holds, for the iPhone app to open:
+the address, this Mac's name and public key, and a code that lets in one phone.
 """
 
 from __future__ import annotations
@@ -10,17 +10,17 @@ from __future__ import annotations
 import json
 import os
 import plistlib
-import secrets
 import shlex
 import shutil
 import subprocess
 import sys
 import time
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from pcode import mobile_network
-from pcode.mobile import DEFAULT_PORT, computer_name, load_token, phones, token_path
+from pcode import mobile_access, mobile_network
+from pcode.mobile import DEFAULT_PORT, computer_name, seen_phones
 
 LABEL = "com.pcode.mobile"
 # How long `on` waits for the service to answer.
@@ -41,11 +41,15 @@ def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
+def _log_path() -> Path:
+    return mobile_access.state_dir() / "mobile.log"
+
+
 def service() -> dict:
     """The launchd job. Through a login shell, so sessions it starts find what a terminal's do."""
     pcode = shutil.which("pcode") or str(Path(sys.argv[0]).resolve())
     shell = os.environ.get("SHELL") or "/bin/zsh"
-    log = str(token_path().with_name("mobile.log"))
+    log = str(_log_path())
     return {
         "Label": LABEL,
         "ProgramArguments": [shell, "-l", "-c", f"exec {shlex.quote(pcode)} mobile --service"],
@@ -64,16 +68,42 @@ def _local() -> str:
     return f"ws://127.0.0.1:{DEFAULT_PORT}"
 
 
+def _phones(running: bool) -> list[dict]:
+    """The phones that may connect, in the order they were added."""
+    seen = seen_phones()
+    known = [asdict(phone) for phone in mobile_access.phones()]
+    if mobile_access.old_token():
+        # Any number of them, which nothing tells apart.
+        known.insert(0, {"id": mobile_access.OLD_PHONES, "name": "", "added": 0.0})
+    return [
+        {
+            "id": phone["id"],
+            "name": phone["name"],
+            "added": phone["added"],
+            "last_seen": seen["last_seen"].get(phone["id"], 0.0),
+            "connected": running and seen["connected"].get(phone["id"], 0) > 0,
+        }
+        for phone in known
+    ]
+
+
 def _state(running: bool) -> dict:
-    seen = phones()
+    phones, codes, error = [], [], ""
+    try:
+        phones, codes = _phones(running), mobile_access.codes()
+    except ValueError as problem:  # Reset Access has to stay in reach.
+        error = str(problem)
     return {
         "enabled": _plist_path().exists(),
         "running": running,
         "network": mobile_network.current().name,
         "reach": mobile_network.Reach().as_dict(),
-        "phones": seen["connected"] if running else 0,
-        "phone_last_seen": seen["last_seen"],
-        "error": "",
+        # For a Pcode.app from before phones were listed.
+        "phones": sum(phone["connected"] for phone in phones),
+        "phone_last_seen": max((phone["last_seen"] for phone in phones), default=0.0),
+        "devices": phones,
+        "codes": codes,
+        "error": error,
     }
 
 
@@ -86,7 +116,7 @@ def status() -> dict:
 
 
 def turn_on() -> dict:
-    load_token()  # Made here, so a problem with it is told and not only logged.
+    mobile_access.public_key()  # Made here, so a problem with it is told and not only logged.
     path, wanted = _plist_path(), plistlib.dumps(service())
     running = mobile_network.answers(_local())
     if running and path.exists() and path.read_bytes() == wanted:
@@ -109,9 +139,8 @@ def turn_on() -> dict:
         path.unlink(missing_ok=True)
         return {**status(), "error": f"macOS could not start it: {result.stderr.strip()}"}
     if not _wait_until_running():
-        log = token_path().with_name("mobile.log")
         turn_off()  # Or launchd goes on trying.
-        return {**status(), "error": f"It did not start. See {log}"}
+        return {**status(), "error": f"It did not start. See {_log_path()}"}
     return _connect()
 
 
@@ -127,33 +156,39 @@ def turn_off() -> dict:
     return status()
 
 
-def link() -> dict:
-    now = status()
-    if not now["reach"]["ready"]:
-        return {"link": "", "error": now["reach"]["detail"] or "Phone access is off."}
+def link(url: str | None = None) -> dict:
+    """What connects one phone. `code` is in the status until it is used or expires."""
+    if not url:
+        reach = status()["reach"]
+        if not reach["ready"]:
+            return {"link": "", "error": reach["detail"] or "Phone access is off."}
+        url = reach["url"]
+    code = mobile_access.new_code()
     query = urlencode(
-        {"name": computer_name(), "url": now["reach"]["url"], "token": load_token()},
+        {
+            "name": computer_name(),
+            "url": url,
+            "key": mobile_access.public_key(),
+            "code": code.secret,
+        },
         quote_via=quote,
     )
-    return {"link": f"pcode://connect?{query}", "error": ""}
+    return {
+        "link": f"pcode://connect?{query}",
+        "code": code.id,
+        "expires": code.expires,
+        "error": "",
+    }
+
+
+def remove(phone: str) -> dict:
+    mobile_access.remove(phone)  # Whoever serves sees it, and drops the phone.
+    return status()
 
 
 def reset() -> dict:
-    """A new token: no phone connected before gets in again until it scans the new code."""
-    was_running = mobile_network.answers(_local())
-    path = token_path()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Replaced whole: the server may read it at any moment.
-    new = path.with_name(f"{path.name}.new")
-    new.unlink(missing_ok=True)
-    descriptor = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as file:
-        file.write(secrets.token_urlsafe(32))
-    new.replace(path)
-    # Whoever serves reads the new token by itself, and drops the phones that had the old one.
-    if was_running and not _wait_until_running():
-        message = "The new code is not in use yet. Stop every `pcode mobile` and turn it on again."
-        return {**status(), "error": message}
+    """No phone connected before gets in again until it scans a new code."""
+    mobile_access.remove_all()
     return status()
 
 
@@ -167,8 +202,15 @@ def _wait_until_running() -> bool:
     return False
 
 
-def run(action: str) -> int:
-    actions = {"status": status, "on": turn_on, "off": turn_off, "link": link, "reset": reset}
+def run(action: str, *, phone: str | None = None, url: str | None = None) -> int:
+    actions = {
+        "status": status,
+        "on": turn_on,
+        "off": turn_off,
+        "link": lambda: link(url),
+        "remove": lambda: remove(phone or ""),
+        "reset": reset,
+    }
     try:
         result = actions[action]()
     except (OSError, ValueError) as error:

@@ -10,10 +10,13 @@ no terminal. So a phone never counts as one: nothing is marked seen, and no
 approval is routed to it. What it does do is keep a session it used running for a
 while (`_Keeper`), since a host with no terminal stops seconds after its answer.
 
-It listens on loopback and every connection needs the token in `token_path()`.
+It listens on loopback and every connection first proves which phone it is, with a key of
+that phone's own (`pcode.mobile_access`).
 Messages are one JSON object per frame. From the server:
 
-    {"type": "hello", "version": 2, "upload_limit": int}   # bytes in one attached file
+    {"type": "hello", "version": 2, "upload_limit": int}   # bytes in one attached file;
+                                                        # "key": this Mac's, when the app
+                                                        # used the old shared token
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
@@ -50,6 +53,8 @@ From the app:
     {"type": "upload", "file": id, "tag": str, "data": base64}    # its pieces in order;
                                                         # "name" on the last one saves it
     {"type": "diff", "session": id, "tag": str, "file": id}       # one of its `changes`
+    {"type": "enroll", "tag": str, "key": base64, "name": str}    # its own key, in place of
+                                                        # the shared token from now on
     {"type": "file", "session": id, "tag": str, "path": str, "offset": int, "stamp": str}
                                                         # a piece of one of its `media`
 
@@ -79,23 +84,22 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import hmac
+import functools
 import json
 import logging
-import os
 import platform
-import secrets
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
 from http import HTTPStatus
 from pathlib import Path
 
 from websockets.exceptions import ConnectionClosed
 
-from pcode import mac_privacy
+from pcode import mac_privacy, mobile_access
 from pcode.host_protocol import (
     LINE_LIMIT,
     HostEntry,
@@ -108,7 +112,7 @@ from pcode.host_protocol import (
 from pcode.host_protocol import _alive as alive
 from pcode.mobile_changes import SessionChanges, follow
 from pcode.mobile_files import AnswerFiles, describe
-from pcode.mobile_network import CHALLENGE, REFUSAL, proof
+from pcode.mobile_network import CHALLENGE, OLD_CHALLENGE, REFUSAL
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
@@ -132,8 +136,10 @@ KEEP_SECONDS = 3600.0
 KEEP_CHECK_SECONDS = 30.0
 # How often the background service looks for a newer pcode.
 UPDATE_SECONDS = 60.0
-# How soon phones are cut off once the token is reset.
-TOKEN_SECONDS = 1.0
+# How soon a phone that was removed is cut off.
+ACCESS_SECONDS = 1.0
+# How many connections may be about to say who they are.
+MAX_STRANGERS = 16
 # Making a worktree and running its setup script can take minutes.
 START_SECONDS = 300.0
 # Switching to a model builds its agent, which can mean a first import of its SDK.
@@ -148,51 +154,82 @@ READ_SECONDS = 20.0
 PONG_SECONDS = 60.0
 
 
-def token_path() -> Path:
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return state / "pcode" / "mobile-token"
+def _seen_path() -> Path:
+    return mobile_access.state_dir() / "mobile-phones.json"
 
 
-def load_token() -> str:
-    """The token the app must present, made on first use and readable by this user alone."""
-    path = token_path()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+def seen_phones() -> dict:
+    """By phone ID, how many connections it has now and when it last had one. The counts are
+    only right while a server runs."""
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        token = path.read_text().strip()
-        if not token:
-            raise ValueError(f"{path} is empty; delete it to make a new token.") from None
-        return token
-    token = secrets.token_urlsafe(32)
-    with os.fdopen(descriptor, "w") as file:
-        file.write(token)
-    return token
+        saved = json.loads(_seen_path().read_text())
+        return {
+            "connected": {str(phone): int(n) for phone, n in saved["connected"].items()},
+            "last_seen": {str(phone): float(at) for phone, at in saved["last_seen"].items()},
+        }
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
+        return {"connected": {}, "last_seen": {}}
 
 
-def _phones_path() -> Path:
-    return token_path().with_name("mobile-phones.json")
+class _Phones:
+    """The phones connected to one server. With `noted`, Settings shows them."""
 
+    def __init__(self, noted: bool) -> None:
+        self._noted = noted
+        self._connections: dict = {}  # Phone IDs by socket.
+        self._handlers: dict[object, asyncio.Task] = {}
+        self.note()  # A server that was killed left its count behind.
 
-def phones() -> dict:
-    """How many connections phones have now, and when one last did (0 for never). The count
-    is only right while a server runs."""
-    try:
-        saved = json.loads(_phones_path().read_text())
-        return {"connected": int(saved["connected"]), "last_seen": float(saved["last_seen"])}
-    except OSError, ValueError, KeyError, TypeError:
-        return {"connected": 0, "last_seen": 0.0}
+    @contextlib.contextmanager
+    def connected(self, socket, phone: str) -> Iterator[None]:
+        self._handlers[socket] = asyncio.current_task()
+        self.identify(socket, phone)
+        try:
+            yield
+        finally:
+            del self._handlers[socket]
+            self.note(left=self._connections.pop(socket))
 
+    def identify(self, socket, phone: str) -> None:
+        self._connections[socket] = phone
+        self.note()
 
-def record_phones(connected: int, *, seen: bool = True) -> None:
-    last_seen = time.time() if seen else phones()["last_seen"]
-    path = _phones_path()
-    new = path.with_name(f"{path.name}.new")
-    try:
-        new.write_text(json.dumps({"connected": connected, "last_seen": last_seen}))
-        new.replace(path)  # Whole: the Mac's Settings may be reading it.
-    except OSError:
-        logger.exception("Could not note the connected phones")
+    def note(self, left: str = "") -> None:
+        if not self._noted:
+            return
+        connected = Counter(self._connections.values())
+        seen = {phone: time.time() for phone in (*connected, left) if phone}
+        path = _seen_path()
+        new = path.with_name(f"{path.name}.new")
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            last_seen = seen_phones()["last_seen"] | seen
+            new.write_text(json.dumps({"connected": connected, "last_seen": last_seen}))
+            new.replace(path)  # Whole: the Mac's Settings may be reading it.
+        except OSError:
+            logger.exception("Could not note the connected phones")
+
+    async def watch(self) -> None:
+        """Cut off phones as they are removed, and keep the times right for when this is
+        killed with one connected."""
+        noted = time.monotonic()
+        while True:
+            await asyncio.sleep(ACCESS_SECONDS)
+            if self._connections and time.monotonic() - noted >= SEEN_SECONDS:
+                noted = time.monotonic()
+                self.note()
+            try:
+                if self._noted:
+                    last_used = seen_phones()["last_seen"].get(mobile_access.OLD_PHONES, 0.0)
+                    mobile_access.retire_old_token(last_used)
+                allowed = mobile_access.allowed()
+            except OSError, ValueError:
+                continue
+            for socket, phone in self._connections.items():
+                if phone not in allowed:
+                    # Not `close`, which waits for the phone to agree and takes messages meanwhile.
+                    self._handlers[socket].cancel()
+                    socket.transport.abort()
 
 
 def list_projects() -> list[dict]:
@@ -200,7 +237,7 @@ def list_projects() -> list[dict]:
     from pcode.sessions import list_sessions
 
     # Scratch folders, and pcode's own (the Conductor's), are not projects.
-    folders = SCRATCH, Path(tempfile.gettempdir()), token_path().parent
+    folders = SCRATCH, Path(tempfile.gettempdir()), mobile_access.state_dir()
     skipped = [folder.resolve() for folder in folders]
     found: dict[str, dict] = {}
     for info in list_sessions():
@@ -507,8 +544,10 @@ class _Keeper:
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
-    def __init__(self, socket, keeper: _Keeper, index: SessionIndex) -> None:
+    def __init__(self, socket, keeper: _Keeper, index: SessionIndex, on_enroll=None) -> None:
         self.socket = socket
+        # For one that came in with the shared token, until it handed in a key of its own.
+        self._on_enroll: Callable[[str], None] | None = on_enroll
         self._index = index
         self._keeper = keeper
         self._following: asyncio.Task | None = None
@@ -542,7 +581,8 @@ class _Connection:
         return asyncio.create_task(supervised())
 
     async def run(self) -> None:
-        await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES)
+        key = {"key": mobile_access.public_key()} if self._on_enroll else {}
+        await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, **key)
         try:
             projects = await asyncio.to_thread(list_projects)
         except Exception:
@@ -571,6 +611,8 @@ class _Connection:
                     self._spawn(self._send_diff(message))
                 elif message.get("type") == "file":
                     self._spawn(self._send_file(message))
+                elif message.get("type") == "enroll" and self._on_enroll:
+                    await self._enroll(message)
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") in ("send", "stop", "tune"):
@@ -592,6 +634,18 @@ class _Connection:
             logger.exception("Could not list the models")
             return  # Sessions keep the one they have.
         await self.send(type="models", models=models, efforts=EFFORTS)
+
+    async def _enroll(self, message: dict) -> None:
+        error = ""
+        try:
+            key, name = str(message.get("key", "")), str(message.get("name", ""))
+            phone = await asyncio.to_thread(mobile_access.enroll, key, name)
+            self._on_enroll(phone.id)
+            self._on_enroll = None
+        except OSError, ValueError:
+            logger.exception("Could not take the phone's key")
+            error = "Your Mac could not save this phone's key."
+        await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
     async def _receive_file(self, message: dict) -> None:
         file, error = "", ""
@@ -933,77 +987,66 @@ class _Connection:
                 checked = time.monotonic()
 
 
+def _screen(connection, request):
+    """Refuse what can't be a phone before there is a connection."""
+    if given := request.headers.get_all("Authorization"):  # An app with the shared token.
+        if len(given) == 1 and mobile_access.is_old_token(given[0]):
+            return None
+        answer = REFUSAL
+    elif request.headers.get("Upgrade", "").lower() == "websocket":
+        return None  # It says who it is in its first message.
+    elif challenge := request.headers.get(CHALLENGE):
+        answer = f"{REFUSAL} {mobile_access.sign_check(challenge)}"
+    elif (challenge := request.headers.get(OLD_CHALLENGE)) and mobile_access.old_token():
+        answer = f"{REFUSAL} {mobile_access.old_proof(challenge)}"
+    else:
+        answer = REFUSAL
+    return connection.respond(HTTPStatus.UNAUTHORIZED, f"{answer}\n")
+
+
 @contextlib.asynccontextmanager
-async def listen(
-    token: str | Callable[[], str],
-    port: int = DEFAULT_PORT,
-    keeper: _Keeper | None = None,
-    on_phones: Callable[[int], None] = lambda connected: None,
-):
-    """The server, as an async context manager. A `token` that can change is a function.
-    `on_phones` is told how many connections there are whenever that changes."""
+async def listen(port: int = DEFAULT_PORT, keeper: _Keeper | None = None, *, noted: bool = False):
+    """The server, as an async context manager. `noted` when Settings shows its phones."""
     from websockets.asyncio.server import serve
 
-    def current() -> str:
-        return token if isinstance(token, str) else token()
+    keeper, index, phones = keeper or _Keeper(), SessionIndex(), _Phones(noted)
+    strangers: list = []  # Connections that have not said who they are, the oldest first.
 
-    def authorize(connection, request):
-        now = current()
-        given = request.headers.get_all("Authorization")
-        if len(given) == 1 and hmac.compare_digest(given[0].encode(), f"Bearer {now}".encode()):
-            return None
-        challenge = request.headers.get(CHALLENGE, "")
-        answer = f"{REFUSAL} {proof(now, challenge)}" if challenge else REFUSAL
-        return connection.respond(HTTPStatus.UNAUTHORIZED, f"{answer}\n")
-
-    keeper, index = keeper or _Keeper(), SessionIndex()
-
-    connected = 0
+    async def identify(socket) -> str:
+        """The ID of the phone at the other end, or "" when it may not come in."""
+        if len(strangers) >= MAX_STRANGERS:
+            # Not the new one: a phone answers at once, and the others must not keep it out.
+            strangers.pop(0).transport.abort()
+        strangers.append(socket)
+        try:
+            phone = await mobile_access.shake_hands(socket)
+        finally:
+            if socket in strangers:
+                strangers.remove(socket)
+        return phone.id if phone else ""
 
     async def handle(socket) -> None:
-        nonlocal connected
-        connected += 1
-        on_phones(connected)
-        try:
-            with contextlib.suppress(ConnectionClosed):
-                await _Connection(socket, keeper, index).run()
-        finally:
-            connected -= 1
-            on_phones(connected)
+        with contextlib.suppress(ConnectionClosed):
+            if "Authorization" in socket.request.headers:
+                identity = mobile_access.OLD_PHONES
+                on_enroll = functools.partial(phones.identify, socket)
+            else:
+                identity, on_enroll = await identify(socket), None
+            if identity:
+                with phones.connected(socket, identity):
+                    await _Connection(socket, keeper, index, on_enroll).run()
 
     # `origins=[None]` refuses web pages: a browser always says where it is from.
-    options = {"process_request": authorize, "origins": [None], "ping_timeout": PONG_SECONDS}
+    options = {"process_request": _screen, "origins": [None], "ping_timeout": PONG_SECONDS}
     try:
         async with serve(handle, "127.0.0.1", port, **options) as server:
-            watching = asyncio.create_task(_drop_old_phones(server, current))
+            watching = asyncio.create_task(phones.watch())
             try:
                 yield server
             finally:
                 watching.cancel()
     finally:
         await keeper.close()
-
-
-async def _drop_old_phones(server, token: Callable[[], str]) -> None:
-    """Close every connection once the token changes: it was reset to cut them off."""
-    known = token()
-    while True:
-        await asyncio.sleep(TOKEN_SECONDS)
-        try:
-            now = token()
-        except OSError, ValueError:
-            continue
-        if now != known:
-            known = now
-            await asyncio.gather(*(phone.close() for phone in server.connections))
-
-
-async def _note_phones(server) -> None:
-    """Keep the time right for when this is killed with a phone connected."""
-    while True:
-        await asyncio.sleep(SEEN_SECONDS)
-        if server.connections:
-            record_phones(len(server.connections))
 
 
 def computer_name() -> str:
@@ -1020,16 +1063,11 @@ def computer_name() -> str:
 
 async def _serve(port: int, service: bool = False) -> None:
     keeper = _Keeper()
-    load_token()
+    mobile_access.public_key()  # Made here, so a problem with it is told at once.
     # Settings shows the service's phones, not those of one run beside it on another port.
-    note = record_phones if port == DEFAULT_PORT else lambda connected: None
-    async with listen(load_token, port, keeper, note) as server:
-        if port == DEFAULT_PORT:
-            # A server that was killed left its count behind.
-            record_phones(0, seen=False)
-            noting = asyncio.create_task(_note_phones(server))  # noqa: F841 (kept alive)
+    async with listen(port, keeper, noted=port == DEFAULT_PORT) as server:
         print(f"Serving pcode sessions on ws://127.0.0.1:{port}")
-        print(f"The app's token is in {token_path()}", flush=True)
+        print("`pcode mobile link` prints what connects a phone.", flush=True)
         if not service:
             await server.serve_forever()
         # launchd starts it again, on the pcode that is installed now.
@@ -1046,18 +1084,23 @@ def main(argv: list[str]) -> int:
         prog="pcode mobile", description="Let the iPhone app follow and drive the running sessions."
     )
     parser.add_argument(
-        "action", nargs="?", choices=("status", "on", "off", "link", "reset"),
+        "action", nargs="?", choices=("status", "on", "off", "link", "remove", "reset"),
         help="on keeps it running in the background, also after a restart; off stops that; "
-        "link prints what connects a phone (keep it private); reset disconnects every phone. "
+        "link prints what connects one phone, once and within 10 minutes; remove disconnects "
+        "the PHONE that status lists, and reset every phone. "
         "Without one it serves until you stop it.",
     )  # fmt: skip
+    parser.add_argument("phone", nargs="?", help="the id of the phone to remove")
+    parser.add_argument("--url", help="for link: the address to put in it, unchecked")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--service", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if (args.action == "remove") != bool(args.phone):
+        parser.error("remove takes the id of a phone, and nothing else does")
     if args.action:
         from pcode.mobile_setup import run
 
-        return run(args.action)
+        return run(args.action, phone=args.phone, url=args.url)
     try:
         asyncio.run(_serve(args.port, args.service))
     except KeyboardInterrupt:

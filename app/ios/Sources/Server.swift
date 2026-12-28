@@ -4,30 +4,26 @@ import Security
 
 /// A computer running `pcode mobile`.
 struct Server: Equatable, Identifiable {
-    static let defaultAddress = "ws://127.0.0.1:8790"
-
     let id: UUID
     let name: String
     let url: URL
-    let token: String
+    var access: Access
 
-    /// Nil unless `address` is a WebSocket URL and there is a token. Without a name it
-    /// goes by its host.
-    init?(id: UUID = UUID(), name: String = "", address: String, token: String) {
-        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Nil unless `address` is a WebSocket URL. Without a name it goes by its host.
+    init?(id: UUID = UUID(), name: String = "", address: String, access: Access) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-              ["ws", "wss"].contains(url.scheme), let host = url.host(), !token.isEmpty
+              ["ws", "wss"].contains(url.scheme), let host = url.host()
         else { return nil }
         self.id = id
         self.name = name.isEmpty ? host : name
         self.url = url
-        self.token = token
+        self.access = access
     }
 }
 
 extension Server {
-    /// What Pcode.app's QR code holds: `pcode://connect?name=…&url=…&token=…`.
+    /// What Pcode.app's QR code holds: `pcode://connect?name=…&url=…&key=…&code=…`.
     init?(link: URL) {
         guard link.scheme == "pcode", link.host() == "connect",
               let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems
@@ -35,12 +31,15 @@ extension Server {
         func value(_ name: String) -> String {
             items.first { $0.name == name }?.value ?? ""
         }
-        self.init(name: value("name"), address: value("url"), token: value("token"))
+        guard PhoneKey.publicKey(value("key")) != nil, !value("code").isEmpty else { return nil }
+        self.init(
+            name: value("name"), address: value("url"),
+            access: .key(computer: value("key"), code: value("code")))
     }
 }
 
 /// The computers this phone knows, and the one it is connected to. Names and addresses
-/// are preferences; tokens are in the keychain.
+/// are preferences; what lets it in is in the keychain.
 @MainActor @Observable
 final class ServerStore {
     private struct Saved: Codable {
@@ -58,21 +57,21 @@ final class ServerStore {
     var isAdding = false
     /// Whether the sheet that lists the computers is open.
     var isShowingComputers = false
-    /// Computers whose token the keychain would not give now, kept for the next launch.
+    /// Computers whose access the keychain would not give now, kept for the next launch.
     private var unreadable: [Saved] = []
     private let defaults: UserDefaults
     private let tokens: Keychain
 
-    init(defaults: UserDefaults = .standard, keychainService: String = "com.pcode.mobile.tokens") {
+    init(defaults: UserDefaults = .standard, keychain: Keychain = Keychain()) {
         self.defaults = defaults
-        tokens = Keychain(service: keychainService)
+        tokens = keychain
         if let data = defaults.data(forKey: Self.serversKey),
            let saved = try? JSONDecoder().decode([Saved].self, from: data) {
             for item in saved {
                 switch tokens.read(item.id.uuidString) {
-                case .found(let token):
-                    if let server = Server(
-                        id: item.id, name: item.name, address: item.address, token: token) {
+                case .found(let saved):
+                    if let access = Access(saved: saved), let server = Server(
+                        id: item.id, name: item.name, address: item.address, access: access) {
                         servers.append(server)
                     }
                 case .missing: break
@@ -89,11 +88,8 @@ final class ServerStore {
     static func launched() -> ServerStore {
         let store = ServerStore()
         #if DEBUG
-        let environment = ProcessInfo.processInfo.environment
-        if let token = environment["PCODE_MOBILE_TOKEN"],
-           let server = Server(
-               name: environment["PCODE_MOBILE_NAME"] ?? "",
-               address: environment["PCODE_MOBILE_URL"] ?? Server.defaultAddress, token: token) {
+        if let link = ProcessInfo.processInfo.environment["PCODE_MOBILE_LINK"],
+           let server = URL(string: link).flatMap(Server.init(link:)) {
             #if targetEnvironment(simulator)
             // Only for this launch: a test's server is gone by the next one.
             store.servers = [server]
@@ -108,9 +104,9 @@ final class ServerStore {
     }
 
     /// Save `server` and switch to it, in place of one with the same address. False when
-    /// the keychain refused the token.
+    /// the keychain refused it.
     func add(_ server: Server) -> Bool {
-        guard tokens.write(server.token, for: server.id.uuidString) else { return false }
+        guard tokens.write(server.access.saved, for: server.id.uuidString) else { return false }
         if let index = servers.firstIndex(where: { $0.url == server.url }) {
             tokens.delete(servers[index].id.uuidString)
             servers[index] = server
@@ -119,6 +115,15 @@ final class ServerStore {
         }
         selected = server
         save()
+        return true
+    }
+
+    /// Remember what lets this phone in from now on, for a computer that is still here.
+    func update(_ server: Server) -> Bool {
+        guard let index = servers.firstIndex(where: { $0.id == server.id }),
+              tokens.write(server.access.saved, for: server.id.uuidString) else { return false }
+        servers[index] = server
+        if selected?.id == server.id { selected = server }
         return true
     }
 
@@ -143,8 +148,8 @@ final class ServerStore {
     }
 }
 
-private struct Keychain {
-    let service: String
+struct Keychain {
+    var service = "com.pcode.mobile.tokens"
 
     private func item(_ account: String) -> [CFString: Any] {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
@@ -170,9 +175,12 @@ private struct Keychain {
     }
 
     func write(_ token: String, for account: String) -> Bool {
-        delete(account)
+        let data = Data(token.utf8)
+        // In place, so a failure doesn't lose the one before.
+        let changed = SecItemUpdate(item(account) as CFDictionary, [kSecValueData: data] as CFDictionary)
+        guard changed == errSecItemNotFound else { return changed == errSecSuccess }
         var query = item(account)
-        query[kSecValueData] = Data(token.utf8)
+        query[kSecValueData] = data
         // Not in backups, and not carried to another phone.
         query[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(query as CFDictionary, nil) == errSecSuccess

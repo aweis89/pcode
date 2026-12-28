@@ -5,7 +5,7 @@ live, changes its model and effort, sends it messages with pictures and files, s
 about, in the simulator or on an iPhone.
 
 ```
-app/ios (SwiftUI) ── WebSocket, bearer token ── pcode mobile (src/pcode/mobile.py) ── session hosts
+app/ios (SwiftUI) ── WebSocket, a key per phone ── pcode mobile (src/pcode/mobile.py) ── session hosts
 ```
 
 ## Run it
@@ -25,7 +25,7 @@ yet, which is not a crash.
 `app/scripts/ios.sh ui-test` taps and types its way through the app: it connects,
 switches between two computers, starts a session, sends a message, and stops a long
 reply. It starts sessions in the first project and uses the first session listed on
-`PCODE_MOBILE_URL` (with `PCODE_MOBILE_TOKEN`), so point it at a `pcode mobile
+`PCODE_MOBILE_URL`, so point it at a `pcode mobile
 --port N` with its own `PCODE_HOST_DIR`, `PCODE_SESSION_DIR` and `XDG_STATE_HOME`,
 and a saved session in a throwaway project. Record it with `xcrun simctl io <device>
 recordVideo`. `make ios-test` leaves these tests out.
@@ -41,14 +41,15 @@ Pcode.app's Settings > Phone (or run `pcode mobile on`), and:
 make ios-device
 ```
 
-It hands the app the address and token, which the app keeps, so it opens from the
-Home Screen afterwards. The first launch may need approving in Settings > General >
+It hands the app a link like the QR code's, and the app keeps what it needs, so it opens
+from the Home Screen afterwards. The first launch may need approving in Settings > General >
 VPN & Device Management. An app signed with a free account stops opening after 7
 days: run it again.
 
 Keep Tailscale on while using the app. Traffic is `ws://` inside Tailscale's
-encryption: with the VPN off, a hostile network could answer for the Mac's name and
-be sent the token (using it still takes access to the tailnet).
+encryption. The phone checks the Mac's key before it believes or sends anything, but that
+only proves who answers: with the VPN off, a network in between could still pass the
+handshake along and read or change what follows. A relay needs encryption on top.
 
 If the phone stays `unsupported` in `xcrun devicectl list devices` after Trust, the
 CoreDeviceService process is stale: kill it by PID and it comes back on its own.
@@ -56,16 +57,27 @@ CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 ## Connecting a phone
 
 `src/pcode/mobile_setup.py` does it all, for Pcode.app's Settings > Phone and for the
-command line alike: `pcode mobile status|on|off|link|reset`, one JSON line each. `on` is a
+command line alike: `pcode mobile status|on|off|link|remove|reset`, one JSON line each. `on` is a
 LaunchAgent, `com.pcode.mobile`, which restarts itself within a minute of a pcode update.
-`link` is what the QR code holds, `pcode://connect?name=&url=&token=`, which the iPhone's
-own camera opens in the app.
+`link` is what the QR code holds, `pcode://connect?name=&url=&key=&code=`, which the app
+scans itself and the iPhone's own camera opens in it. `key` is the Mac's public key and
+`code` lets in one phone, once, for 10 minutes.
+
+**Who may connect** is `src/pcode/mobile_access.py` (it says what is sent) and `PhoneKey.swift`.
+Phone and Mac each have an Ed25519 key and sign a fresh nonce from the other. The Mac keeps
+phones' public keys and unused codes in `mobile-access.json`, its own key in `mobile-key`. It
+is all in the first messages of the socket, not in HTTP headers, so a relay can pass it on.
+
+**The token phones shared before** (`mobile-token`) still lets in an app from then. Updated, the
+app hands in its key over that connection (`enroll`). Another phone may not be updated yet, so
+the token stays until nobody used it for two weeks, or someone removes it in Settings. All of this can go once no such app
+is left: `old_*`, `enroll` and `OLD_CHALLENGE` in Python, `Access.token` in Swift, and
+the older proof in `mobile_network.answers`.
 
 **To replace Tailscale** (with a relay, say), write a class with `name`, `check` and
 `connect` in `src/pcode/mobile_network.py` and return it from `current`. The tab, the
 code and the iPhone app only see its name, its address and what it says is wrong. A
-relay that needs more than the bearer token also needs a change to the link and to
-`Server` in the iPhone app.
+relay also needs encryption between phone and Mac, which the keys above can vouch for.
 
 ## Decisions and why
 
@@ -180,25 +192,24 @@ relay that needs more than the bearer token also needs a change to the link and 
   open when the Mac goes to sleep. So the app pings every 10 seconds, gives up after 15,
   and is green only once this connection has also sent its session list. Other computers
   are asked, only while the Computers sheet is open, for the proof `mobile_network.answers`
-  uses, which needs no connection and doesn't send the token. They are blue, not green:
+  uses, which needs no connection and doesn't say who asks. They are blue, not green:
   they can be reached, but are not the one being controlled. "Last seen" is the last
   such proof.
 - **No Wake button.** Wake on LAN is a broadcast on the local network, which Tailscale
   doesn't carry and iOS allows only with an entitlement. Another awake Mac on the same
   network could send it one day. Until then the app says to keep the Mac awake.
-- **The Mac counts connections, not phones by name:** they share one token
-  (`mobile-phones.json`, shown in Settings > Phone).
-- **The token can run commands on the Mac,** since a message can ask for one.
+- **iOS doesn't tell an app the phone's own name,** only "iPhone", so the Mac numbers them.
+  When each was last connected is in `mobile-phones.json`.
+- **A phone can run commands on the Mac,** since a message can ask for one.
 - **Loopback only.** Reaching it from a phone is Tailscale's job (`tailscale
-  serve` in front of it), not a port opened here. The token is required anyway,
+  serve` in front of it), not a port opened here. A key is required anyway,
   and requests from web pages are refused.
 
 ## Next
 
 1. Approvals and questions, asked of every device at once with the first answer
    winning.
-2. One token per device in place of the shared one, and `wss://` (`tailscale serve --tls-terminated-tcp`), which needs
-   HTTPS certificates turned on for the tailnet. Before then: send a streaming
+2. End-to-end encryption between phone and Mac, then a relay in place of Tailscale. Before then: send a streaming
    answer's new text only (each flush now repeats the whole row, which is fine on
    loopback but not on cellular).
 3. Push notifications (needs a paid developer account).

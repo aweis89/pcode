@@ -9,9 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mobile_phone import phone_connected
 from test_session_host import Script, start_host, stop_host
 from test_session_host import host_dir as host_dir
-from websockets.asyncio.client import connect
 
 from pcode import mac_privacy, mobile, mobile_files
 from pcode.mobile_files import AnswerFiles, describe, picture_size, shown_files
@@ -199,10 +199,8 @@ def test_a_phone_fetches_a_picture_in_pieces(tmp_path, host_dir, monkeypatch):
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
-            async with mobile.listen("secret", 0) as server:
-                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-                headers = {"Authorization": "Bearer secret"}
-                async with connect(url, additional_headers=headers) as socket:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
 
                     async def fetch(path: Path, stamp: str) -> bytes:
                         whole = b""

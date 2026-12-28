@@ -8,8 +8,6 @@ same two functions and being named in `current`.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
 import secrets
@@ -21,9 +19,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
 
+from pcode.mobile_access import is_signed_check, old_proof, old_token
+
+# As apps from before phones had keys know it.
 REFUSAL = "Wrong or missing token."
-# A request with this header gets proof that whoever answers knows the token.
-CHALLENGE = "X-Pcode-Challenge"
+# A request with this header has it signed with this Mac's key.
+CHALLENGE = "X-Pcode-Identity"
+# The same for those older apps, with the token they shared.
+OLD_CHALLENGE = "X-Pcode-Challenge"
 
 
 @dataclass(frozen=True)
@@ -52,27 +55,25 @@ class Network(Protocol):
     def connect(self, port: int) -> Reach: ...
 
 
-def proof(token: str, challenge: str) -> str:
-    message = f"pcode mobile {challenge}".encode()
-    return hmac.new(token.encode(), message, hashlib.sha256).hexdigest()
-
-
 def answers(url: str, timeout: float = 3.0) -> bool:
-    """Whether this Mac's `pcode mobile` is behind `url`, with the token phones use now."""
-    from pcode.mobile import load_token
-
+    """Whether this Mac's `pcode mobile` is behind `url`, which its key proves."""
     challenge = secrets.token_hex(16)
     http = "http" + url.removeprefix("ws")
     # Not through a proxy the environment names: this is where the phone goes directly.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        request = urllib.request.Request(http, headers={CHALLENGE: challenge})
+        # The service may still be the one from before phones had keys, until it isn't busy.
+        headers = {CHALLENGE: challenge, OLD_CHALLENGE: challenge}
+        request = urllib.request.Request(http, headers=headers)
         opener.open(request, timeout=timeout).close()
     except urllib.error.HTTPError as error:
         with error:
             given = error.read(200).decode(errors="replace").strip()
-            wanted = f"{REFUSAL} {proof(load_token(), challenge)}"
-            return error.code == 401 and hmac.compare_digest(given.encode(), wanted.encode())
+            proof = given.removeprefix(REFUSAL).strip()
+            if error.code != 401:
+                return False
+            is_older = bool(old_token()) and proof == old_proof(challenge)
+            return is_older or is_signed_check(proof, challenge)
     except OSError, ValueError:
         pass
     return False
