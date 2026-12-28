@@ -46,7 +46,11 @@ enum DebugSnapshot {
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: srgb,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { throw Failure("could not make a \(width)x\(height) bitmap") }
-        ctx.setFillColor(window.backgroundColor.cgColor)
+        // A dynamic color resolves for whatever appearance is current, which outside
+        // drawing is the app's or the system's, not this window's.
+        window.effectiveAppearance.performAsCurrentDrawingAppearance {
+            ctx.setFillColor(window.backgroundColor.cgColor)
+        }
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         ctx.scaleBy(x: scale, y: scale)
         var drawn = 0
@@ -94,6 +98,15 @@ enum DebugSnapshot {
         }
         defer { if layer.opacity < 1 { ctx.endTransparencyLayer() } }
 
+        // A layer's geometry flip turns its own content as well as its sublayers,
+        // and `render(in:)` leaves the flip of the layer it is called on to us.
+        var flipped = flipped
+        if layer.isGeometryFlipped {
+            ctx.translateBy(x: 0, y: bounds.minY + bounds.maxY)
+            ctx.scaleBy(x: 1, y: -1)
+            flipped.toggle()
+        }
+
         // The layer's own content. `render(in:)` draws it right way up in
         // flipped coordinates by itself; a terminal's image needs the flip undone.
         ctx.saveGState()
@@ -112,6 +125,8 @@ enum DebugSnapshot {
                                            width: size.width, height: size.height))
                 terminals += 1
             }
+        } else if let plain = undrawnCopy(of: layer) {
+            plain.render(in: ctx)
         } else {
             let sublayers = layer.sublayers ?? []
             let wasHidden = sublayers.map(\.isHidden)
@@ -127,23 +142,17 @@ enum DebugSnapshot {
                                cornerHeight: layer.cornerRadius, transform: nil))
             ctx.clip()
         }
-        var childFlipped = flipped
-        if layer.isGeometryFlipped {
-            ctx.translateBy(x: 0, y: bounds.minY + bounds.maxY)
-            ctx.scaleBy(x: 1, y: -1)
-            childFlipped.toggle()
-        }
         if let mask = layer.mask {
-            if let image = maskImage(mask, flipped: childFlipped) {
+            if let image = maskImage(mask, flipped: flipped) {
                 // The image's first row is the mask's visual top; in y-down space
                 // that edge is the rect's minY, so flip around the clip.
                 let frame = mask.frame
-                if childFlipped {
+                if flipped {
                     ctx.translateBy(x: 0, y: frame.minY + frame.maxY)
                     ctx.scaleBy(x: 1, y: -1)
                 }
                 ctx.clip(to: frame, mask: image)
-                if childFlipped {
+                if flipped {
                     ctx.scaleBy(x: 1, y: -1)
                     ctx.translateBy(x: 0, y: -(frame.minY + frame.maxY))
                 }
@@ -186,9 +195,39 @@ enum DebugSnapshot {
             let anchor = sub.anchorPoint
             ctx.translateBy(x: -anchor.x * sub.bounds.width - sub.bounds.minX,
                             y: -anchor.y * sub.bounds.height - sub.bounds.minY)
-            draw(sub, in: ctx, flipped: childFlipped, terminals: &terminals)
+            draw(sub, in: ctx, flipped: flipped, terminals: &terminals)
             ctx.restoreGState()
         }
+    }
+
+    /// The class of the layers AppKit makes for views that don't bring their own.
+    private static let viewLayerClass: AnyClass = type(of: NSView().makeBackingLayer())
+
+    /// A plain layer that looks like `layer` does on screen, if its view only
+    /// updates its layer and gave it no contents. `render(in:)` can run such a
+    /// view's `draw(_:)`, which the screen never shows: a text field, whose text
+    /// is in a subview, would get a second copy of it. A masked layer is left to
+    /// `render(in:)`, which applies the mask.
+    private static func undrawnCopy(of layer: CALayer) -> CALayer? {
+        guard layer.contents == nil, layer.mask == nil, type(of: layer) == viewLayerClass,
+              let view = layer.delegate as? NSView, view.wantsUpdateLayer else { return nil }
+        let copy = CALayer()
+        copy.bounds = layer.bounds
+        copy.contentsScale = layer.contentsScale
+        copy.isGeometryFlipped = layer.isGeometryFlipped
+        copy.backgroundColor = layer.backgroundColor
+        copy.cornerRadius = layer.cornerRadius
+        copy.cornerCurve = layer.cornerCurve
+        copy.maskedCorners = layer.maskedCorners
+        copy.borderWidth = layer.borderWidth
+        copy.borderColor = layer.borderColor
+        copy.masksToBounds = layer.masksToBounds
+        copy.shadowColor = layer.shadowColor
+        copy.shadowOpacity = layer.shadowOpacity
+        copy.shadowOffset = layer.shadowOffset
+        copy.shadowRadius = layer.shadowRadius
+        copy.shadowPath = layer.shadowPath
+        return copy
     }
 
     /// `mask` drawn as a grayscale clip mask (its alpha as gray, first row at the

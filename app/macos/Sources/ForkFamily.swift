@@ -182,3 +182,25 @@ struct ForkFamilies {
             status: status, lastActive: facts.recentActivityDate(for: row), layout: layout)
     }
 }
+
+/// Where a fork's copied conversation ends and its own begins (the journal's `forked` record).
+struct ForkOrigin: Equatable {
+    let sourceID: String
+    /// What the original was called when it was forked.
+    let title: String
+
+    static let lead = "Forked from "
+    /// A fork of this fork copies the mark too, so it must stay true there.
+    static let trail = ". Nothing below is in the original."
+
+    /// The original's name in the row, which links to it.
+    var sourceName: String {
+        title.isEmpty ? "session \(sourceID.prefix(8))" : ConversationTurnNode.singleLineExcerpt(title, limit: 60)
+    }
+
+    var label: String { Self.lead + sourceName + Self.trail }
+
+    var sourceURL: URL? {
+        PCode.valid(sourceID, length: 1...64) ? URL(string: "pcode://session/\(sourceID)") : nil
+    }
+}

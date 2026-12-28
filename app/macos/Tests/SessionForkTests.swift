@@ -731,4 +731,69 @@ struct SessionForkTests {
         #expect(pinnedOption.title == "Try sqlite")
         #expect(!pinnedOption.isLatest)
     }
+
+    // MARK: - Fork Mark and Toast
+
+    @Test @MainActor func aForksCopiedConversationEndsInAMarkLinkedToItsOriginal() throws {
+        let doc = TranscriptScrollView(
+            typography: .shared,
+            theme: TranscriptTheme.make(background: .black, foreground: .white)).transcriptDocumentView
+        let reducer = TranscriptEventReducer(documentView: doc)
+        let events = HostEventDecoder.decodeJournal([
+            ["kind": "turn_started", "prompt": "Copied question", "run_id": "t1"],
+            ["kind": "Message", "markdown": "Copied answer", "run_id": "t1"],
+            ["kind": "turn_completed", "run_id": "t1"],
+            ["kind": "forked", "source": "original-1", "title": "Fix the parser", "run_id": "t1"],
+            ["kind": "turn_started", "prompt": "New question", "run_id": "t2"],
+        ])
+        for event in events { reducer.apply(event, reveal: false) }
+
+        let mark = try #require(doc.items.firstIndex { $0.kind == .fork })
+        let answer = try #require(doc.items.firstIndex { $0.kind == .prose })
+        let asked = try #require(doc.items.lastIndex { $0.kind == .prompt })
+        #expect(answer < mark && mark < asked)
+        #expect(doc.items[mark].plainText == "Forked from Fix the parser. Nothing below is in the original.")
+
+        let text = ContinuationRowView.attributedText(
+            for: ForkOrigin(sourceID: "original-1", title: "Fix the parser"),
+            typography: Typography.shared.snapshot, theme: .make(background: .black, foreground: .white))
+        var linked = NSRange()
+        let url = text.attribute(.link, at: 12, effectiveRange: &linked) as? URL
+        #expect(url.map(SystemURLHandler.isSessionLink) == true)
+        #expect((text.string as NSString).substring(with: linked) == "Fix the parser")
+    }
+
+    @Test @MainActor func aTurnCopiedWhileItRanEndsAboveTheMark() throws {
+        let doc = TranscriptScrollView(
+            typography: .shared,
+            theme: TranscriptTheme.make(background: .black, foreground: .white)).transcriptDocumentView
+        let reducer = TranscriptEventReducer(documentView: doc)
+        for event in HostEventDecoder.decodeJournal([
+            ["kind": "turn_started", "prompt": "Copied question", "run_id": "t1"],
+            ["kind": "Message", "markdown": "Copied half", "run_id": "t1"],
+            ["kind": "forked", "source": "original-1", "title": "Fix the parser", "run_id": "t1"],
+        ]) { reducer.apply(event, reveal: false) }
+        #expect(!reducer.hasOpenMainTurn)
+        let badge = try #require(doc.items.firstIndex { $0.kind == .status })
+        let mark = try #require(doc.items.firstIndex { $0.kind == .fork })
+        #expect(badge < mark)
+    }
+
+    @Test func aMarkWithoutATitleNamesTheSession() {
+        #expect(ForkOrigin(sourceID: "f9ad9a27-8e54", title: "").sourceName == "session f9ad9a27")
+        #expect(HostEventDecoder.decodeJournalRecord(["kind": "forked"]) == nil)
+    }
+
+    @Test @MainActor func aToastsButtonActsOnceAndTheNextToastHasNone() {
+        let session = ComposerSession(directory: "/tmp", resumeSessionID: nil, launchHostID: "f0f0f0f0")
+        defer { session.stop() }
+        var opened = 0
+        session.showToast("Your prompt is running in a new fork.", action: .init(title: "Open Fork") { opened += 1 })
+        session.performToastAction()
+        session.performToastAction()
+        #expect(opened == 1 && session.toast == nil)
+        session.showToast("Forked.", action: .init(title: "Open Fork") { opened += 1 })
+        session.showToast("Something else.")
+        #expect(session.toastAction == nil)
+    }
 }

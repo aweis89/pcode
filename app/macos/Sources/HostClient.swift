@@ -187,6 +187,7 @@ enum HostEvent: Equatable {
     case note(String)
     case warning(String)
     case error(String)
+    case forked(ForkOrigin)
     case conversationReset
     /// The whole settled conversation, replacing what is shown (`history`: the host loaded a
     /// resumed session, switched to another, or moved to another branch).
@@ -551,6 +552,10 @@ enum HostEvent: Equatable {
             guard case .error(let r) = other else { return false }
             return Self.fastStringEqual(l, r)
 
+        case .forked(let l):
+            guard case .forked(let r) = other else { return false }
+            return l == r
+
         case .conversationReset:
             guard case .conversationReset = other else { return false }
             return true
@@ -833,6 +838,9 @@ enum HostEventDecoder {
             return .turnEnded(
                 status: .failed,
                 error: journalErrorText(from: record["error"] ?? record["side_error"]))
+        case "forked":
+            guard let source = record["source"] as? String, !source.isEmpty else { return nil }
+            return .forked(ForkOrigin(sourceID: source, title: (record["title"] as? String) ?? ""))
         default:
             return decodeRuntimeEvent(kind: kind, fields: record)
         }
@@ -2627,6 +2635,13 @@ final class TranscriptEventReducer {
 
         case .error(let text):
             appendNote(text, tone: .error, reveal: reveal, in: doc)
+
+        case .forked(let mark):
+            // A turn copied while it was running has no ending of its own: end it above the mark.
+            finalizeInterruptedTurn(reveal: reveal)
+            noteCounter += 1
+            let row = TranscriptItem(id: "fork-mark-\(noteCounter)", payload: .fork(mark), spacingAfter: 14)
+            doc.upsertItem(row, reveal: reveal)
 
         case .sessionState(let delta):
             if let outcome = delta.turnOutcome {
