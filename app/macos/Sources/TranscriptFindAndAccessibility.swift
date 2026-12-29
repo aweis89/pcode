@@ -187,8 +187,208 @@ extension TranscriptDocumentView: NSTextFinderClient {
         return rects.isEmpty ? nil : rects
     }
 
+    var activeTextFinder: NSTextFinder? {
+        (enclosingScrollView as? TranscriptScrollView)?.textFinder
+    }
+
+    /// Whether the transcript currently has a selection that can seed Find (`⌘E`).
+    var canUseSelectionForFind: Bool {
+        find.validates(tag: NSTextFinder.Action.setSearchString.rawValue) || !selectedPlainText().isEmpty
+    }
+
+    func validatesFindAction(_ action: NSTextFinder.Action) -> Bool {
+        find.validates(tag: action.rawValue)
+    }
+
+    func performFindAction(_ action: NSTextFinder.Action) {
+        guard let textFinder = activeTextFinder, textFinder.validateAction(action) else { return }
+        textFinder.performAction(action)
+    }
+
+    /// Validate `Edit > Find > *` menu actions (both Ghostty-named selectors from `MainMenu.xib`
+    /// and standard `performFindPanelAction:`). Returns `nil` for unrelated actions.
+    func validateFindMenuItem(_ item: any NSValidatedUserInterfaceItem) -> Bool? {
+        switch item.action {
+        case #selector(performFindPanelAction(_:)):
+            return find.validates(tag: item.tag)
+        case #selector(find(_:)):
+            return validatesFindAction(.showFindInterface)
+        case #selector(findNext(_:)):
+            return validatesFindAction(.nextMatch)
+        case #selector(findPrevious(_:)):
+            return validatesFindAction(.previousMatch)
+        case #selector(findHide(_:)):
+            guard let scrollView = enclosingScrollView as? TranscriptScrollView,
+                  scrollView.isFindBarVisible else { return false }
+            return validatesFindAction(.hideFindInterface)
+        case #selector(selectionForFind(_:)):
+            return canUseSelectionForFind
+        case #selector(scrollToSelection(_:)):
+            return textSelection.hasSelectedText
+        default:
+            return nil
+        }
+    }
+
     @objc func performFindPanelAction(_ sender: Any?) {
         find.perform(from: sender)
+    }
+
+    @objc func find(_ sender: Any?) {
+        performFindAction(.showFindInterface)
+    }
+
+    @objc func findNext(_ sender: Any?) {
+        performFindAction(.nextMatch)
+    }
+
+    @objc func findPrevious(_ sender: Any?) {
+        performFindAction(.previousMatch)
+    }
+
+    @objc func findHide(_ sender: Any?) {
+        performFindAction(.hideFindInterface)
+    }
+
+    @objc func selectionForFind(_ sender: Any?) {
+        if validatesFindAction(.setSearchString) {
+            performFindAction(.setSearchString)
+            return
+        }
+        // Fallback when the selection sits inside a row outside the current `findScope`
+        // (e.g. a tool row while scope is `.conversation`), where `firstSelectedRange` has length 0.
+        let text = selectedPlainText()
+        guard !text.isEmpty else { return }
+        let pb = NSPasteboard(name: .find)
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        (enclosingScrollView as? TranscriptScrollView)?.syncFindBarSearchStringIfVisible(text)
+    }
+
+    @objc func scrollToSelection(_ sender: Any?) {
+        guard let sel = textSelection.selection, !sel.isEmpty else { return }
+        let idx = sel.lower.itemIndex
+        guard items.indices.contains(idx) else { return }
+        let localRange = sel.localRange(forItem: idx, utf16Length: copyTextLength(at: idx))
+        scrollItemToVisible(at: idx, localRange: localRange)
+    }
+}
+
+// MARK: - Find Menu Actions on TranscriptScrollView & WorkspaceController
+
+extension TranscriptScrollView: NSUserInterfaceValidations {
+    @objc func performFindPanelAction(_ sender: Any?) {
+        transcriptDocumentView.performFindPanelAction(sender)
+    }
+
+    @objc func find(_ sender: Any?) {
+        transcriptDocumentView.find(sender)
+    }
+
+    @objc func findNext(_ sender: Any?) {
+        transcriptDocumentView.findNext(sender)
+    }
+
+    @objc func findPrevious(_ sender: Any?) {
+        transcriptDocumentView.findPrevious(sender)
+    }
+
+    @objc func findHide(_ sender: Any?) {
+        transcriptDocumentView.findHide(sender)
+    }
+
+    @objc func selectionForFind(_ sender: Any?) {
+        transcriptDocumentView.selectionForFind(sender)
+    }
+
+    @objc func scrollToSelection(_ sender: Any?) {
+        transcriptDocumentView.scrollToSelection(sender)
+    }
+
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if let valid = transcriptDocumentView.validateFindMenuItem(item) {
+            return valid
+        }
+        return false
+    }
+}
+
+extension WorkspaceController: NSUserInterfaceValidations {
+    /// The visible native transcript in this window that currently owns Find (either directly
+    /// focused or paired with the focused composer in the same pane). Ghostty surfaces handle
+    /// these selectors themselves earlier in the responder chain.
+    fileprivate var activeFindTranscript: TranscriptScrollView? {
+        guard let window else { return nil }
+        if let selected = workspace.selectedPane?.transcriptScrollView,
+           selected.window === window,
+           selected.canHandleFindShortcut?() == true
+        {
+            return selected
+        }
+        return workspace.panes.compactMap(\.transcriptScrollView).first {
+            $0.window === window && $0.canHandleFindShortcut?() == true
+        }
+    }
+
+    private func composerSelectionForFind(relativeTo scroll: TranscriptScrollView) -> String? {
+        guard let textView = window?.firstResponder as? NSTextView,
+              !textView.isDescendant(of: scroll)
+        else { return nil }
+        let range = textView.selectedRange()
+        let content = textView.string as NSString
+        guard range.length > 0, NSMaxRange(range) <= content.length else { return nil }
+        let selected = content.substring(with: range)
+        return selected.isEmpty ? nil : selected
+    }
+
+    @IBAction func find(_ sender: Any?) {
+        activeFindTranscript?.find(sender)
+    }
+
+    @IBAction func findNext(_ sender: Any?) {
+        activeFindTranscript?.findNext(sender)
+    }
+
+    @IBAction func findPrevious(_ sender: Any?) {
+        activeFindTranscript?.findPrevious(sender)
+    }
+
+    @IBAction func findHide(_ sender: Any?) {
+        activeFindTranscript?.findHide(sender)
+    }
+
+    @IBAction func selectionForFind(_ sender: Any?) {
+        guard let scroll = activeFindTranscript else { return }
+        if let text = composerSelectionForFind(relativeTo: scroll) {
+            let pb = NSPasteboard(name: .find)
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+            scroll.syncFindBarSearchStringIfVisible(text)
+            return
+        }
+        scroll.selectionForFind(sender)
+    }
+
+    @IBAction func scrollToSelection(_ sender: Any?) {
+        activeFindTranscript?.scrollToSelection(sender)
+    }
+
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(find(_:)),
+             #selector(findNext(_:)),
+             #selector(findPrevious(_:)),
+             #selector(findHide(_:)),
+             #selector(scrollToSelection(_:)):
+            guard let scroll = activeFindTranscript else { return false }
+            return scroll.validateUserInterfaceItem(item)
+        case #selector(selectionForFind(_:)):
+            guard let scroll = activeFindTranscript else { return false }
+            if composerSelectionForFind(relativeTo: scroll) != nil { return true }
+            return scroll.validateUserInterfaceItem(item)
+        default:
+            return true
+        }
     }
 }
 
