@@ -56,6 +56,7 @@ final class Gateway {
     private(set) var sessions: [Session] = []
     /// Where a session can start. Empty for a pcode too old to start one from here.
     private(set) var projects: [Project] = []
+    private(set) var areProjectsCurrent = false
     /// What sessions can run on, and at which efforts.
     private(set) var models: [Model] = []
     private(set) var efforts: [String] = []
@@ -471,6 +472,7 @@ final class Gateway {
 
     private func dropped() {
         isListCurrent = false
+        areProjectsCurrent = false
         isTranscriptCurrent = false
         let dropped = waiting.values
         waiting = [:]
@@ -625,6 +627,7 @@ final class Gateway {
             if let open = transcript?.session { markRead(open) }
         case .projects(let projects):
             self.projects = projects
+            areProjectsCurrent = true
         case .models(let models, let efforts):
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }

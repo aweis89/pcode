@@ -1,8 +1,9 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    @Entry var addToMessage: (@MainActor (MessageQuote) -> Void)?
+    @Entry var quoteSelection: Binding<MessageQuote?>?
     @Entry var quoteSource: MessageQuote.Source = .reply
+    @Entry var isBlockQuote = false
 }
 
 /// SwiftUI Text doesn't expose the selected range or its edit menu on iOS.
@@ -28,12 +29,14 @@ struct TranscriptText: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        context.coordinator.add = context.environment.addToMessage
+        context.coordinator.picked = context.environment.quoteSelection
         context.coordinator.source = context.environment.quoteSource
         let limit = context.environment.lineLimit ?? 0
         view.textContainer.maximumNumberOfLines = limit
         view.textContainer.lineBreakMode = limit == 0 ? .byWordWrapping : .byTruncatingTail
-        let content = styled(for: view.traitCollection)
+        let isStep = context.environment.quoteSource == .activity
+        let content = styled(
+            for: view.traitCollection, isStep: isStep, subdued: secondary || isStep || context.environment.isBlockQuote)
         // Reassigning the string drops a selection, even when the words haven't changed.
         if !content.isEqual(to: view.attributedText) { view.attributedText = content }
     }
@@ -46,10 +49,8 @@ struct TranscriptText: UIViewRepresentable {
     }
 
     /// Keep the Markdown links and presentation intents, but resolve fonts for UIKit.
-    private func styled(for traits: UITraitCollection) -> NSAttributedString {
-        let base = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = spacing
+    private func styled(for traits: UITraitCollection, isStep: Bool, subdued: Bool) -> NSAttributedString {
+        let base = UIFont.preferredFont(forTextStyle: isStep && style == .body ? .subheadline : style, compatibleWith: traits)
         var result = text
         for run in text.runs {
             let intent = run.inlinePresentationIntent ?? []
@@ -65,27 +66,32 @@ struct TranscriptText: UIViewRepresentable {
                 font = UIFont(descriptor: descriptor, size: font.pointSize)
             }
             result[run.range].uiKit.font = font
-            result[run.range].uiKit.foregroundColor = secondary ? .secondaryLabel : .label
-            result[run.range].uiKit.paragraphStyle = paragraph
+            result[run.range].uiKit.foregroundColor = subdued ? .secondaryLabel : .label
             if intent.contains(.code) { result[run.range].uiKit.backgroundColor = .tertiarySystemFill }
             if intent.contains(.strikethrough) { result[run.range].uiKit.strikethroughStyle = .single }
         }
-        return NSAttributedString(result)
+        let content = NSMutableAttributedString(attributedString: NSAttributedString(result))
+        if spacing > 0 {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = spacing
+            content.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: content.length))
+        }
+        return content
     }
 
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
-        var add: ((MessageQuote) -> Void)?
+        var picked: Binding<MessageQuote?>?
         var source = MessageQuote.Source.reply
 
         func textView(
             _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            guard let add, let selection = Range(range, in: textView.text),
+            guard let picked, let selection = Range(range, in: textView.text),
                   let quote = MessageQuote(String(textView.text[selection]), from: source) else { return nil }
             let action = UIAction(title: "Add to Message", image: UIImage(systemName: "text.quote")) {
                 [weak textView] _ in
                 textView?.resignFirstResponder()
-                add(quote)
+                picked.wrappedValue = quote
             }
             return UIMenu(children: [action] + suggestedActions)
         }

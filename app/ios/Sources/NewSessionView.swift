@@ -18,7 +18,8 @@ struct NewSessionView: View {
     @State private var problem: String?
 
     private var canStart: Bool {
-        guard gateway.status == .connected, !project.isEmpty, !isStarting, !isAttaching else { return false }
+        guard gateway.areProjectsCurrent, gateway.projects.contains(where: { $0.path == project }),
+              !isStarting, !isAttaching else { return false }
         if voice.active { return voice.listening }
         return !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -26,16 +27,17 @@ struct NewSessionView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if gateway.projects.isEmpty {
-                    if case .failed = gateway.status {
-                        Button("Reconnect to Mac") { gateway.retry() }
-                    } else if gateway.isListCurrent {
-                        Text("Open a project in Pcode on your Mac first.")
-                    } else {
-                        ProgressView("Connecting")
-                    }
+                if case .failed = gateway.status {
+                    Button("Reconnect to Mac") { gateway.retry() }
+                } else if !gateway.areProjectsCurrent {
+                    ProgressView("Connecting")
+                } else if gateway.projects.isEmpty {
+                    Text("Open a project in Pcode on your Mac first.")
                 } else {
                     Picker("Project", selection: $project) {
+                        if !gateway.projects.contains(where: { $0.path == project }) {
+                            Text("Choose a project").tag("")
+                        }
                         ForEach(gateway.projects) { project in
                             VStack(alignment: .leading) {
                                 Text(project.name)
@@ -104,7 +106,11 @@ struct NewSessionView: View {
         .interactiveDismissDisabled(voice.active || isStarting || !text.isEmpty || !files.isEmpty)
         // A Home Screen shortcut can open this before the Mac has sent the projects.
         .onChange(of: gateway.projects, initial: true) { _, projects in
-            if project.isEmpty { project = projects.first?.path ?? "" }
+            if project.isEmpty {
+                project = projects.first?.path ?? ""
+            } else if !projects.contains(where: { $0.path == project }) {
+                project = ""
+            }
         }
     }
 

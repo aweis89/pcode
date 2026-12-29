@@ -20,6 +20,7 @@ struct TranscriptView: View {
     @FocusState private var isTyping: Bool
     @State private var isPicking = false
     @State private var opened: Work?
+    @State private var picked: MessageQuote?
     @State private var isShowingChanges = false
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     /// Whether new text scrolls into view: only while the reader is at the end.
@@ -75,7 +76,6 @@ struct TranscriptView: View {
             // Full width even with no rows, or the overlay below is squeezed into none.
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
-            .environment(\.addToMessage, transcript?.ended == nil ? addQuote : nil)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -192,7 +192,15 @@ struct TranscriptView: View {
                 if case .work(let now) = item, now.id == work.id { now } else { nil }
             }.first ?? work)
             .environment(\.quoteSource, .activity)
-            .environment(\.addToMessage, transcript?.ended == nil ? addQuote : nil)
+        }
+        .environment(\.quoteSelection, transcript?.ended == nil ? $picked : nil)
+        .onChange(of: picked) { _, quote in
+            guard let quote else { return }
+            picked = nil
+            guard let transcript, transcript.ended == nil else { return }
+            gateway.addQuote(quote, to: session)
+            opened = nil
+            isTyping = true
         }
         .onAppear { gateway.open(session) }
         .onDisappear { gateway.close(session) }
@@ -200,13 +208,6 @@ struct TranscriptView: View {
 
     private var title: String {
         gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session"
-    }
-
-    private func addQuote(_ quote: MessageQuote) {
-        guard let transcript, transcript.ended == nil else { return }
-        gateway.addQuote(quote, to: session)
-        opened = nil
-        isTyping = true
     }
 
     private var staleNotice: some View {

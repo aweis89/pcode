@@ -101,6 +101,7 @@ private struct QuoteBlock: View {
                 Text(callout.title).font(.subheadline.weight(.semibold)).foregroundStyle(callout.color)
             }
             BlockStack(blocks: blocks, isStreaming: isStreaming)
+                .environment(\.isBlockQuote, callout == nil)
                 .foregroundStyle(callout == nil ? .secondary : .primary)
         }
         .padding(.leading, 12)
