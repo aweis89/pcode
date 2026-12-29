@@ -1,6 +1,6 @@
 # Relay for the iPhone app
 
-A prototype. It lets a phone reach a Mac with no VPN on either: both connect out to a small
+It lets a phone reach a Mac with no VPN on either: both connect out to a small
 Cloudflare Worker (`relay/worker.js`), which passes on what each says. All of it is encrypted
 between phone and Mac ([ios.md](ios.md#connecting-a-phone)), so the relay can't read or change it. It
 sees when messages are sent, how long they are, and the addresses they come from.
@@ -24,12 +24,49 @@ relay, or that there is none any more, without a new code.
 In Pcode.app, Settings > Phone > Relay, or:
 
 ```sh
-pcode mobile relay wss://pcode-relay.NAME.workers.dev   # the service picks it up by itself
+pcode mobile sign-in          # a code to enter at GitHub, for the public relay
+pcode mobile sign-in check    # after that
+pcode mobile sign-out         # or `sign-out delete`, for the account with all its Macs
+pcode mobile relay wss://pcode-relay.NAME.workers.dev   # another relay; the service picks it up
 pcode mobile relay off
 ```
 
 `pcode mobile status` says how it is, from what the service notes in `mobile-relay-state.json`. The
 QR code holds both ways to the Mac (`url` and `relay`), or the relay as `url` when it is the only one.
+
+## Accounts
+
+A Mac gets a room when its owner signed in with GitHub (`relay/accounts.js`), or when it is in the
+secret `MACS`, which has no limits. The phone has no account: the Mac decides which phones it takes.
+
+The Mac asks the relay for a code, the user enters it at GitHub, and the Mac asks again until that is
+done (GitHub's device flow, `src/pcode/mobile_sign_in.py`). Each request is signed with the Mac's key,
+which is what the account is tied to. The relay talks to GitHub, so it takes no token that was made
+for another app; it asks for no rights and forgets the token once it knows who the user is. It needs
+the app's client ID, and no secret.
+
+As with every device flow, someone can talk another person into entering a code, and then their own
+Mac is on that person's account. That uses up the person's limits and opens nothing else.
+
+A D1 database keeps the account (GitHub's number and login), the public keys of its Macs, and how many
+messages and bytes passed on each of the last 35 days. Deleting the account removes that, but for the
+usage of the same day, which goes with the old ones, and the number of an account that is blocked.
+
+| Limit (`vars` in `wrangler.jsonc`) | | |
+| --- | --- | --- |
+| `MAX_ACCOUNTS` | 25 | More can't sign up. This bounds what the relay can cost. |
+| `MAX_MACS` | 5 | For each account. One more signs out the one that signed in longest ago. |
+| `DAY_MESSAGES`, `DAY_BYTES` | 50,000 and 2 GB | For each account and day (UTC). Then its Macs are cut off until midnight. |
+
+A room notes what passed after every 200 messages from one side, and when that side leaves, so an
+account can go over by a few hundred. If the database can't be written, messages still pass.
+
+```sh
+npx wrangler d1 execute pcode-relay --remote --command "SELECT * FROM accounts"
+npx wrangler d1 execute pcode-relay --remote --command "UPDATE accounts SET blocked = 1 WHERE login = 'NAME'"
+```
+
+One that is blocked can't connect again, and is cut off when its usage is noted next.
 
 ## Deploy it
 
@@ -38,11 +75,14 @@ login sees several. Deploy from a copy: `wrangler dev` and `deploy` leave a `.wr
 
 ```sh
 cp -R relay /tmp/pcode-relay && cd /tmp/pcode-relay
-npx wrangler deploy
-npx wrangler secret put MACS      # the Macs that may use it, with commas between
+npx wrangler deploy               # makes the database too
+npx wrangler d1 migrations apply pcode-relay --remote
+npx wrangler secret put MACS      # the Macs that may use it without an account, with commas between
 ```
 
-Without `MACS` nobody gets in. Settings and `pcode mobile status` name a Mac that the relay doesn't
+For accounts register an [OAuth app](https://github.com/settings/applications/new) with Device Flow
+enabled, and put its client ID into `GITHUB_CLIENT_ID`. A relay without one needs no database: only
+`MACS` get in, and without those nobody. Settings and `pcode mobile status` name a Mac that the relay doesn't
 know. `*` lets in any Mac, which is for tests: on a public address it makes
 the relay free for anyone.
 
@@ -54,6 +94,7 @@ against that too, as CI doesn't:
 ```sh
 npx wrangler dev --port 8787 --var 'MACS:*'     # in the copy
 PCODE_TEST_RELAY=ws://127.0.0.1:8787 uv run pytest -n0 tests/test_mobile_relay.py
+PCODE_TEST_WRANGLER=1 uv run pytest -n0 tests/test_mobile_sign_in.py   # accounts; starts its own
 ```
 
 Neither is Cloudflare's network, which also turns away requests that call themselves
@@ -80,7 +121,7 @@ A round trip took about 120 ms, against 1.4 ms on the Mac itself, and connecting
 
 ## Before anyone else uses it
 
-- Accounts or another way to let in Macs, in place of the `MACS` list, and limits for each.
+- A domain of its own, and a privacy policy.
 - Places kept for phones the Mac knows. Whoever has a Mac's public key, which is in its QR code, can
   still hold all 8 places by connecting again every 15 seconds. They get no further than that.
 - Two Macs with the same key (a copied home folder) keep taking the place from each other.

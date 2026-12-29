@@ -1,4 +1,4 @@
-"""`pcode mobile status|on|off|link|remove|reset|relay`: phone access, as Settings show it.
+"""`pcode mobile status`, `on`, `off` and the like: phone access, as Settings show it.
 
 Each prints one JSON line. `on` hands `pcode mobile` to launchd, which keeps it running and
 starts it again at login. `link` prints what the QR code holds, for the iPhone app to open:
@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from pcode import mobile_access, mobile_network, mobile_relay
+from pcode import mobile_access, mobile_network, mobile_relay, mobile_sign_in
 from pcode.mobile import DEFAULT_PORT, computer_name, seen_phones
 
 LABEL = "com.pcode.mobile"
@@ -94,6 +94,8 @@ def _state(running: bool) -> dict:
         "network": mobile_network.current().name,
         "reach": mobile_network.Reach().as_dict(),
         "relay": mobile_relay.state(running),
+        # What to enter at GitHub, while a sign-in to a relay is under way.
+        "sign_in": mobile_sign_in.pending(),
         "devices": phones,
         "codes": codes,
         "error": error,
@@ -186,13 +188,40 @@ def relay(change: str) -> dict:
     if not change:  # An unset variable, say.
         raise ValueError("Say which relay, or off.")
     mobile_relay.save("" if change == "off" else change)
+    return _when_relay_is_settled()
+
+
+def _when_relay_is_settled() -> dict:
     # The service sees the change within seconds, and then has to get there.
     deadline = time.monotonic() + START_SECONDS
     while (now := status())["running"] and time.monotonic() < deadline:
-        if not now["relay"]["address"] or now["relay"]["ready"]:
+        relay = now["relay"]
+        # It says that at first after signing in too, from before.
+        needs_sign_in = relay["needs_sign_in"] and not relay["account"]
+        if not relay["address"] or relay["ready"] or needs_sign_in:
             break
         time.sleep(0.5)
     return now
+
+
+def sign_in(step: str) -> dict:
+    """Begin to sign in to a relay (at `step`, if that is an address), `check` whether the user
+    has entered the code since, or `cancel` it."""
+    if step == "check":
+        return _when_relay_is_settled() if mobile_sign_in.check() else status()
+    if step == "cancel":
+        mobile_sign_in.cancel()
+    else:
+        mobile_sign_in.start(step)
+    return status()
+
+
+def sign_out(what: str) -> dict:
+    """Sign this Mac out of its relay, or with `delete` give up the account there."""
+    if what not in ("", "delete"):
+        raise ValueError("sign-out takes nothing more, or delete.")
+    mobile_sign_in.leave(delete=what == "delete")
+    return _when_relay_is_settled()
 
 
 def remove(phone: str) -> dict:
@@ -224,6 +253,8 @@ def run(action: str, *, target: str | None = None, url: str | None = None) -> in
         "link": lambda: link(url),
         "remove": lambda: remove(target or ""),
         "relay": lambda: relay(target or ""),
+        "sign-in": lambda: sign_in(target or ""),
+        "sign-out": lambda: sign_out(target or ""),
         "reset": reset,
     }
     try:

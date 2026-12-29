@@ -158,6 +158,11 @@ def _written(path: Path, text: str) -> Iterator[Path]:
         temporary.unlink(missing_ok=True)
 
 
+def write_private(path: Path, text: str) -> None:
+    with _written(path, text) as temporary:
+        temporary.replace(path)
+
+
 def _read() -> tuple[list[Phone], list[Code]]:
     path = _phones_path()
     try:

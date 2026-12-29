@@ -265,7 +265,8 @@ def test_one_link_has_every_way_there_is(ways, capsys):
         values = parse_qs(urlsplit(said("link")["link"]).query)
         return {name: value for name, [value] in values.items() if name in ("url", "relay")}
 
-    assert said("status")["relay"] == {"address": "", "ready": False, "detail": ""}
+    none = {"address": "", "ready": False, "detail": "", "account": "", "needs_sign_in": False}
+    assert said("status")["relay"] == none
     assert linked() == {"url": ways["url"]}
     waiting = said("relay", "https://relay.example.com")["relay"]
     assert waiting["address"] == "wss://relay.example.com" and not waiting["ready"]
@@ -296,8 +297,12 @@ def test_settings_say_how_the_relay_is_and_what_to_do():
         async with reachable():
             assert mobile_relay.state(running=True)["ready"]
         async with relay() as (url, stand_in):
-            for status, words in ((404, mobile_relay._room()), (401, "clock"), (503, "503")):
-                error = InvalidStatus(SimpleNamespace(status_code=status))
+            for status, words in ((404, mobile_relay.room()), (401, "clock"), (503, "503")):
+                error = InvalidStatus(SimpleNamespace(status_code=status, headers={}))
+                assert words in mobile_relay._why(error)
+            for reason, words in (("sign-in", "Sign in"), ("limit", "midnight"), ("?", "clock")):
+                headers = {"X-Pcode-Relay": reason}
+                error = InvalidStatus(SimpleNamespace(status_code=401, headers=headers))
                 assert words in mobile_relay._why(error)
             assert "reached" in mobile_relay._why(OSError())
 

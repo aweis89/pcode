@@ -7,8 +7,27 @@
   "preview_urls": false,
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
-  // How often one address may knock at a Mac's room: 60 times a minute.
-  "ratelimits": [{ "name": "PHONES", "namespace_id": "8790", "simple": { "limit": 60, "period": 60 } }],
+  // Made on the first deploy. Its ID is the account's, and stays out of here.
+  "d1_databases": [{ "binding": "DB", "database_name": "pcode-relay", "migrations_dir": "migrations" }],
+  "ratelimits": [
+    // How often one address may knock at a Mac's room: 60 times a minute.
+    { "name": "PHONES", "namespace_id": "8790", "simple": { "limit": 60, "period": 60 } },
+    // And ask for anything about accounts. Waiting for one sign-in takes 12.
+    { "name": "SIGN_INS", "namespace_id": "8791", "simple": { "limit": 40, "period": 60 } }
+  ],
+  "vars": {
+    // Of the GitHub OAuth app that people sign in to. Without one only `MACS` get in.
+    "GITHUB_CLIENT_ID": "",
+    "GITHUB": "https://github.com",
+    "GITHUB_API": "https://api.github.com",
+    // All together this stays within the Workers Free plan (dev/relay.md).
+    "MAX_ACCOUNTS": 25,
+    "MAX_MACS": 5,
+    "DAY_MESSAGES": 50000,
+    "DAY_BYTES": 2000000000
+  },
+  // Forgets old usage.
+  "triggers": { "crons": ["17 4 * * *"] },
   // Its logs would keep the names of Macs and the addresses of phones.
   "observability": { "enabled": false }
 }

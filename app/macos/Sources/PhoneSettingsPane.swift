@@ -24,8 +24,24 @@ struct PhoneAccess: Decodable, Equatable {
         var address = ""
         var ready = false
         var detail = ""
+        /// The GitHub login this Mac is signed in to it as, or empty. Nil, like the next, from a
+        /// pcode without accounts.
+        var account: String?
+        var needsSignIn: Bool?
 
         var host: String { URL(string: address)?.host() ?? address }
+
+        private enum CodingKeys: String, CodingKey {
+            case address, ready, detail, account
+            case needsSignIn = "needs_sign_in"
+        }
+    }
+
+    /// What to enter at GitHub, while a sign-in to a relay is under way.
+    struct SignIn: Decodable, Equatable {
+        let code: String
+        let url: URL
+        let expires: Double
     }
 
     /// A phone that may connect.
@@ -54,6 +70,7 @@ struct PhoneAccess: Decodable, Equatable {
     var reach = Reach()
     /// Nil from a pcode without relays.
     var relay: Relay?
+    var signIn: SignIn?
     /// The phones that may connect, and the IDs of codes nobody has used yet.
     var devices: [Device] = []
     var codes: [String] = []
@@ -61,6 +78,7 @@ struct PhoneAccess: Decodable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case enabled, running, network, reach, relay, devices, codes, error
+        case signIn = "sign_in"
     }
 
     static func seen(_ time: Double, now: Date) -> String {
@@ -91,7 +109,11 @@ final class PhoneAccessStore: ObservableObject {
     private var known: Set<String> = []
 
     /// Whether to hold the controls: not for a look at a state that is already on screen.
-    var isBusy: Bool { running != nil && !(running == "status" && access != nil) }
+    var isBusy: Bool {
+        guard let running else { return false }
+        // Nor while it asks again and again whether the user has signed in.
+        return !(running == "status" && access != nil || running == "sign-in" && access?.signIn != nil)
+    }
 
     /// False once the pane closed, so a late answer doesn't leave the code up.
     private var wantsCode = false
@@ -151,9 +173,33 @@ final class PhoneAccessStore: ObservableObject {
     /// Through the relay at `address`, or none. True when it was taken.
     func setRelay(_ address: String?) async -> Bool {
         hideCode()
+        return await changeRelay("relay", address ?? "off")
+    }
+
+    /// Get a code to enter at GitHub, for the chosen relay or else the public one.
+    func signIn() async { _ = await changeRelay("sign-in") }
+
+    func cancelSignIn() async { _ = await changeRelay("sign-in", "cancel") }
+
+    /// Whether the code was entered since. `access.signIn` is nil when that is over, either way.
+    func checkSignIn() async {
+        guard access?.signIn != nil else { return }
+        if await !changeRelay("sign-in", "check") {
+            let problem = relayFailure
+            await refresh()
+            relayFailure = problem
+        }
+    }
+
+    func signOut(deletingAccount: Bool = false) async {
+        hideCode()
+        _ = await changeRelay("sign-out", deletingAccount ? "delete" : nil)
+    }
+
+    private func changeRelay(_ action: String, _ argument: String? = nil) async -> Bool {
         struct Reply: Decodable { let error: String }
         relayFailure = nil
-        guard let output = await perform("relay", address ?? "off") else { return false }
+        guard let output = await perform(action, argument) else { return false }
         guard Self.decode(PhoneAccess.self, from: output) != nil else {
             relayFailure = Self.decode(Reply.self, from: output)?.error ?? output.errorMessage
                 ?? "pcode did not answer."
@@ -232,6 +278,8 @@ struct PhoneSettingsPane: View {
     @State private var confirmsReset = false
     @State private var removing: PhoneAccess.Device?
     @State private var relayAddress = ""
+    @State private var usesOtherRelay = false
+    @State private var deletesAccount = false
     @State private var isAppeared = false
     @State private var activationTask: Task<Void, Never>?
 
@@ -320,35 +368,19 @@ struct PhoneSettingsPane: View {
 
     private func relaySection(_ relay: PhoneAccess.Relay) -> some View {
         Section {
-            if relay.address.isEmpty {
-                LabeledContent("Address") {
-                    HStack {
-                        TextField("Address", text: $relayAddress, prompt: Text("wss://relay.example.com"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .autocorrectionDisabled()
-                            .onSubmit(connectRelay)
-                        Button("Connect", action: connectRelay)
-                            .disabled(store.isBusy || relayAddress.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+            if let signIn = access.signIn {
+                signInRow(signIn)
+            } else if relay.address.isEmpty {
+                LabeledContent("Reach this Mac from anywhere") {
+                    Button("Sign in with GitHub", action: signIn).disabled(store.isBusy)
                 }
-                if let failure = store.relayFailure {
-                    Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                }
+                DisclosureGroup("Use another relay", isExpanded: $usesOtherRelay) { addressRow }
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: relay.ready ? "checkmark.circle.fill" : "circle.dashed")
-                        .foregroundStyle(relay.ready ? .green : .secondary)
-                        .accessibilityLabel(relay.ready ? "Done" : "Not done")
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(relay.host)
-                        Text(relay.detail).font(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
-                    Spacer()
-                    Button("Turn Off") { Task { _ = await store.setRelay(nil) } }.disabled(store.isBusy)
-                }
+                relayRow(relay)
+                if let login = relay.account, !login.isEmpty { accountRow(login) }
+            }
+            if let failure = store.relayFailure {
+                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
         } header: {
             Text("Relay").settingsAnchor("phone.relay")
@@ -356,7 +388,8 @@ struct PhoneSettingsPane: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("""
                     Lets your iPhone in from anywhere without \(access.network), which it still uses when it can. \
-                    The relay passes on what the two say, encrypted, and can't read it.
+                    The relay passes on what the two say, encrypted, and can't read it. Signing in keeps your \
+                    GitHub name there, and how much passes through.
                     """)
                     .settingsFooter()
                 Link("Run your own", destination: URL(string: "https://github.com/aweis89/pcode/blob/master/dev/relay.md")!)
@@ -364,6 +397,83 @@ struct PhoneSettingsPane: View {
             }
         }
     }
+
+    private var addressRow: some View {
+        LabeledContent("Address") {
+            HStack {
+                TextField("Address", text: $relayAddress, prompt: Text("wss://relay.example.com"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .onSubmit(connectRelay)
+                Button("Connect", action: connectRelay)
+                    .disabled(store.isBusy || relayAddress.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    private func relayRow(_ relay: PhoneAccess.Relay) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: relay.ready ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundStyle(relay.ready ? .green : .secondary)
+                .accessibilityLabel(relay.ready ? "Done" : "Not done")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(relay.host)
+                Text(relay.detail).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Spacer()
+            if relay.needsSignIn == true {
+                Button("Sign in with GitHub", action: signIn).disabled(store.isBusy)
+            }
+            Button("Turn Off") { Task { _ = await store.setRelay(nil) } }.disabled(store.isBusy)
+        }
+    }
+
+    private func accountRow(_ login: String) -> some View {
+        LabeledContent("Signed in as \(login)") {
+            HStack {
+                Button("Sign Out") { Task { await store.signOut() } }
+                Button("Delete Account…") { deletesAccount = true }
+            }
+            .disabled(store.isBusy)
+        }
+        .confirmationDialog("Delete your relay account?", isPresented: $deletesAccount) {
+            Button("Delete Account", role: .destructive) {
+                Task { await store.signOut(deletingAccount: true) }
+            }
+        } message: {
+            Text("It signs out every Mac of \(login). Your GitHub account stays as it is.")
+        }
+    }
+
+    private func signInRow(_ signIn: PhoneAccess.SignIn) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            ProgressView().controlSize(.mini)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(signIn.code).font(.title2.monospaced().bold()).textSelection(.enabled)
+                Text("Enter this code at GitHub to sign in.").font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Copy and Open GitHub") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(signIn.code, forType: .string)
+                NSWorkspace.shared.open(signIn.url)
+            }
+            Button("Cancel") { Task { await store.cancelSignIn() } }
+        }
+        .task(id: signIn) {
+            // GitHub refuses whoever asks more often than every 5 seconds.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled else { break }
+                await store.checkSignIn()
+            }
+        }
+    }
+
+    private func signIn() { Task { await store.signIn() } }
 
     private func connectRelay() {
         let address = relayAddress.trimmingCharacters(in: .whitespaces)

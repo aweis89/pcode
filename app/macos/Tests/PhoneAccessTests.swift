@@ -221,4 +221,38 @@ struct PhoneAccessTests {
             ["relay", "wss://relay.example.com"], ["relay", "nonsense"], ["mobile", "status"], ["relay", "off"],
         ])
     }
+
+    @Test func signingInToTheRelayIsAskedForUntilItIsDone() async {
+        let ran = OSAllocatedUnfairLock(initialState: [[String]]())
+        let checks = OSAllocatedUnfairLock(initialState: [#"{"error": "Too often."}"#])
+        @Sendable func state(signIn: String, relay: String = "") -> String {
+            """
+            {"enabled": true, "running": true, "network": "N", "error": "", "codes": [], "devices": [], \
+            "reach": {"ready": false, "detail": "", "fix_title": "", "fix_target": ""}, "sign_in": \(signIn), \
+            "relay": {"address": "\(relay)", "ready": false, "detail": "", "needs_sign_in": false, \
+            "account": "\(relay.isEmpty ? "" : "octo")"}}
+            """
+        }
+        let code = #"{"code": "ABCD-1234", "url": "https://github.com/login/device", "expires": 1}"#
+        let store = PhoneAccessStore { arguments in
+            ran.withLock { $0.append(Array(arguments.dropFirst())) }
+            guard arguments.last == "check" else {
+                return Self.output(state(signIn: arguments.last == "delete" ? "null" : code))
+            }
+            let problem = checks.withLock { $0.popLast() }
+            return Self.output(problem ?? state(signIn: "null", relay: "wss://r"), status: problem == nil ? 0 : 1)
+        }
+        await store.checkSignIn()  // Nothing to ask about yet.
+        await store.signIn()
+        #expect(store.access?.signIn?.code == "ABCD-1234" && store.access?.relay?.account == "")
+        await store.checkSignIn()
+        #expect(store.relayFailure == "Too often." && store.access?.signIn != nil)
+        await store.checkSignIn()
+        #expect(store.relayFailure == nil && store.access?.signIn == nil && store.access?.relay?.account == "octo")
+        await store.checkSignIn()
+        await store.signOut(deletingAccount: true)
+        #expect(ran.withLock { $0 } == [
+            ["sign-in"], ["sign-in", "check"], ["status"], ["sign-in", "check"], ["sign-out", "delete"],
+        ])
+    }
 }

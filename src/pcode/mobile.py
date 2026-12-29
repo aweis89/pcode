@@ -1193,15 +1193,21 @@ def main(argv: list[str]) -> int:
         prog="pcode mobile", description="Let the iPhone app follow and drive the running sessions."
     )
     parser.add_argument(
-        "action", nargs="?", choices=("status", "on", "off", "link", "remove", "reset", "relay"),
+        "action", nargs="?",
+        choices=("status", "on", "off", "link", "remove", "reset", "relay", "sign-in", "sign-out"),
         help="on keeps it running in the background, also after a restart; off stops that; "
         "link prints what connects one phone, once and within 10 minutes; remove disconnects "
         "the PHONE that status lists, and reset every phone; relay URL also lets phones in "
-        "that can't reach this Mac, through a relay you run, and relay off stops that. "
+        "that can't reach this Mac, through a relay, and relay off stops that; sign-in gives a "
+        "code to enter at GitHub, which the public relay asks for, and sign-in check then "
+        "finishes it; sign-out leaves the relay, and sign-out delete deletes the account there. "
         "Without one it serves until you stop it.",
     )  # fmt: skip
     parser.add_argument(
-        "target", nargs="?", help="the id of the phone to remove; the relay's address, or off"
+        "target",
+        nargs="?",
+        help="the id of the phone to remove; the relay's address, or off; check or cancel "
+        "for sign-in; delete for sign-out",
     )
     parser.add_argument("--url", help="for link: the address to put in it, unchecked")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -1209,7 +1215,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.action in ("remove", "relay") and args.target is None:
         parser.error("remove takes the id of a phone, and relay an address or off")
-    if args.target and args.action not in ("remove", "relay"):
+    if args.target and args.action not in ("remove", "relay", "sign-in", "sign-out"):
         parser.error(f"{args.action} takes nothing more")
     if args.action:
         from pcode.mobile_setup import run

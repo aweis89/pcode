@@ -13,11 +13,14 @@
 //   GET /phone/KEY            whether the Mac is there, as `mobile_network.answers` asks.
 //
 // The Mac signs each request. A phone doesn't have to say who it is: the Mac finds out in the
-// encrypted channel. Only the Macs in the secret `MACS` have a room ("*" is any, for tests).
+// encrypted channel. A Mac has a room when its owner signed in (`accounts.js`), or when it is in
+// the secret `MACS`, which knows no limits ("*" is any, for tests). One that is turned away reads
+// why in `X-Pcode-Relay`: sign-in, blocked or limit.
 //
 // A room sleeps while nothing is said, and then costs nothing. So nothing here may keep it
 // awake: no lasting timers, and no pings of its own. Cloudflare answers the WebSocket's pings.
 import { DurableObject } from "cloudflare:workers";
+import { admit, change, forgetOldUsage, text, use } from "./accounts.js";
 
 const CLOCK_SECONDS = 300;
 // How long the Mac has to take a phone in.
@@ -26,17 +29,17 @@ const MAX_PHONES = 8;
 const MAX_CHECKS = 4;
 const MAX_CHALLENGE = 128;
 const ABSENT = "That Mac isn't connected.";
-
-const text = (status, message) => new Response(`${message}\n`, { status });
+// What one side may send before it is noted, which takes a write to the database.
+const NOTE_MESSAGES = 200;
+const NOTE_BYTES = 10_000_000;
 
 const bytes = (encoded) =>
   Uint8Array.from(atob(encoded.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 
-async function isFromMac(request, url, key) {
+async function isFromMac(request, url, key, about) {
   const time = request.headers.get("X-Pcode-Time") ?? "";
   if (!/^\d{1,12}$/.test(time) || Math.abs(Date.now() / 1000 - Number(time)) > CLOCK_SECONDS) return false;
-  const phone = url.searchParams.get("phone") ?? "";
-  const signed = ["pcode mobile relay 1", url.host, key, phone, time].join("\n");
+  const signed = ["pcode mobile relay 1", url.host, key, about, time].join("\n");
   try {
     const mac = await crypto.subtle.importKey("raw", bytes(key), { name: "Ed25519" }, false, ["verify"]);
     const signature = bytes(request.headers.get("X-Pcode-Signature") ?? "");
@@ -49,18 +52,40 @@ async function isFromMac(request, url, key) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const [, side, key] = url.pathname.match(/^\/(mac|phone)\/([\w-]{43})$/) ?? [];
-    const macs = (env.MACS ?? "").split(/[\s,]+/);
-    if (!key || !(macs.includes(key) || macs.includes("*"))) return text(404, "Not found.");
+    const [, side, key] = url.pathname.match(/^\/(mac|phone|account)\/([\w-]{43})$/) ?? [];
+    if (!key) return text(404, "Not found.");
     // A browser always says where it is from, and no page has business here.
     if (request.headers.has("Origin")) return text(403, "Not for web pages.");
-    if (side === "mac" && !(await isFromMac(request, url, key))) return text(401, "Not that Mac.");
-    if (side === "phone") {
-      const from = request.headers.get("CF-Connecting-IP") ?? "";
-      const { success } = await env.PHONES.limit({ key: `${key} ${from}` });
-      if (!success) return text(429, "Too often.");
+    const from = request.headers.get("CF-Connecting-IP") ?? "";
+    const action = url.searchParams.get("do") ?? "";
+    if (side !== "phone") {
+      const about = side === "account" ? `account ${action}` : url.searchParams.get("phone") ?? "";
+      if (!(await isFromMac(request, url, key, about))) return text(401, "Not that Mac.");
     }
-    return env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(request);
+    if (side === "account") {
+      if (!env.GITHUB_CLIENT_ID) return text(404, "This relay has no accounts.");
+      if (!(await env.SIGN_INS.limit({ key: from })).success) return text(429, "Too often. Wait a minute.");
+      return change(request, env, key, action);
+    }
+    if (side === "phone" && !(await env.PHONES.limit({ key: `${key} ${from}` })).success) {
+      return text(429, "Too often.");
+    }
+    const macs = (env.MACS ?? "").split(/[\s,]+/);
+    let account;
+    if (!macs.includes(key) && !macs.includes("*")) {
+      if (!env.GITHUB_CLIENT_ID) return text(404, "Not found.");
+      const admitted = await admit(env, key);
+      // Whoever comes as a phone only learns that it can't get through.
+      if (admitted.refused) return side === "mac" ? admitted.refused : text(503, ABSENT);
+      account = admitted.account;
+    }
+    const inside = new Request(request);
+    inside.headers.set("X-Pcode-Account", account ?? "");
+    return env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(inside);
+  },
+
+  async scheduled(_, env) {
+    if (env.GITHUB_CLIENT_ID) await forgetOldUsage(env);
   },
 };
 
@@ -82,24 +107,48 @@ export class Room extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     const isSocket = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
-    if (url.pathname.startsWith("/phone/")) return isSocket ? this.phone() : this.check(request);
+    const account = Number(request.headers.get("X-Pcode-Account"));
+    if (url.pathname.startsWith("/phone/")) return isSocket ? this.phone(account) : this.check(request);
     if (!isSocket) return text(426, "Only for WebSockets.");
     const phone = url.searchParams.get("phone");
     if (!phone) {
       for (const old of this.ctx.getWebSockets("mac")) close(old, 4000, "Replaced by a newer one.");
-      return this.accept("mac");
+      return this.accept("mac", account);
     }
     const take = this.waiting.get(phone);
     if (!take) return text(410, "That phone is gone.");
-    const response = this.accept(`${phone} mac`);
+    const response = this.accept(`${phone} mac`, account);
     take(true);
     return response;
   }
 
-  accept(tag) {
+  accept(tag, account) {
     const [theirs, ours] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(ours, [tag]);
+    // What this side sent, kept with the socket as the room itself forgets when it sleeps.
+    ours.serializeAttachment({ account, messages: 0, bytes: 0 });
     return new Response(null, { status: 101, webSocket: theirs });
+  }
+
+  // Everyone out. The Mac comes back, and is told at the door why it can't stay.
+  shut() {
+    for (const socket of this.ctx.getWebSockets()) close(socket, 4003, "This Mac may not use the relay now.");
+  }
+
+  // Count one more message of `size` from `socket`, or none when it leaves.
+  async count(socket, size) {
+    const { account, messages, bytes } = socket.deserializeAttachment();
+    if (!account) return;
+    const sent = { messages: messages + (size === undefined ? 0 : 1), bytes: bytes + (size ?? 0) };
+    const isDue = size === undefined || sent.messages >= NOTE_MESSAGES || sent.bytes >= NOTE_BYTES;
+    socket.serializeAttachment({ account, ...(isDue ? { messages: 0, bytes: 0 } : sent) });
+    if (!isDue || !sent.messages) return;
+    try {
+      if (!(await use(this.env, account, sent.messages, sent.bytes))) this.shut();
+    } catch (error) {
+      // Better a few that aren't counted than nobody gets through.
+      console.error(error);
+    }
   }
 
   open(tag) {
@@ -136,12 +185,12 @@ export class Room extends DurableObject {
     return phones.length + this.waiting.size - this.checks >= MAX_PHONES;
   }
 
-  async phone() {
+  async phone(account) {
     if (this.isFull()) return text(429, "Too many phones.");
     const id = crypto.randomUUID();
     // The Mac can have left again already.
     if (!(await this.ask(id, { phone: id })) || !this.open(`${id} mac`)) return text(503, ABSENT);
-    return this.accept(`${id} phone`);
+    return this.accept(`${id} phone`, account);
   }
 
   async check(request) {
@@ -169,8 +218,9 @@ export class Room extends DurableObject {
         this.other(tag).send(message);
       } catch {
         close(socket, 4001, "The other side is gone.");
+        return;
       }
-      return;
+      return this.count(socket, message.byteLength ?? message.length);
     }
     try {
       const { check, answer } = JSON.parse(message);
@@ -185,9 +235,10 @@ export class Room extends DurableObject {
     close(socket, code, reason);
     const other = tag !== "mac" && this.other(tag);
     if (other) close(other, code, reason);
+    return this.count(socket);
   }
 
   webSocketError(socket) {
-    this.webSocketClose(socket, 1000, "");
+    return this.webSocketClose(socket, 1000, "");
   }
 }
