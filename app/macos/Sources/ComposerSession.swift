@@ -2031,23 +2031,27 @@ final class ComposerSession: ObservableObject {
         }
     }
 
-    /// Save the context limit new sessions start with, as `ContextLimitState.savedDefault`
-    /// has it; `shown` is what that comes to on this model.
-    func setContextLimitDefault(_ tokens: Int?, showing shown: Int? = nil) {
-        updateContextLimit("set_context_limit_default", tokens) {
-            $0.savedDefault = tokens
-            $0.defaultLimit = shown ?? tokens ?? $0.defaultLimit
+    /// Save the context limit new sessions start with.
+    func setContextLimitDefault(_ tokens: Int) {
+        updateContextLimit("set_context_limit_default", tokens) { $0.defaultLimit = tokens }
+    }
+
+    /// Undo `setContextLimitDefault`, back to the default `before` it.
+    func restoreContextLimitDefault(_ before: ContextLimitState) {
+        updateContextLimit("restore_context_limit_default", before.savedDefault) {
+            $0.savedDefault = before.savedDefault
+            $0.defaultLimit = before.defaultLimit
         }
     }
 
     /// Show a change at once, and send it; the host's next state has the last word.
-    private func updateContextLimit(_ method: String, _ tokens: Int?, _ change: (inout ContextLimitState) -> Void) {
+    private func updateContextLimit(_ method: String, _ value: Any?, _ change: (inout ContextLimitState) -> Void) {
         guard let client, connection == .attached, var limit = currentState.contextLimit else { return }
         change(&limit)
         var next = currentState
         next.contextLimit = limit
         setState(next)
-        client.notify(method, [tokens.map { $0 as Any } ?? NSNull()])
+        client.notify(method, [value ?? NSNull()])
     }
 
     /// Toggle the filesystem/credential sandbox for this session only.

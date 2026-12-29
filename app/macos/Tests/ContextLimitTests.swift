@@ -8,10 +8,11 @@ struct ContextLimitTests {
     @Test func decodesWhatTheHostSendsAndNothingFromAnOlderOne() {
         let raw: [String: Any] = [
             "limit": 250_000, "minimum": 50_000, "maximum": 1_000_000, "own": true,
-            "default": NSNull(), "default_limit": 400_000,
+            "saved_default": ["autocompact": "on"], "project_default": true, "default_limit": 400_000,
         ]
         #expect(ContextLimitState.decode(raw) == ContextLimitState(
-            limit: 250_000, minimum: 50_000, maximum: 1_000_000, own: true, defaultLimit: 400_000))
+            limit: 250_000, minimum: 50_000, maximum: 1_000_000, own: true,
+            savedDefault: ["autocompact": "on"], projectDefault: true, defaultLimit: 400_000))
         #expect(ContextLimitState.decode(nil) == nil)
         #expect(ContextLimitState.decode(["limit": 1, "minimum": 50_000, "maximum": 50_000]) == nil)
     }

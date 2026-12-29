@@ -9,8 +9,10 @@ struct ContextLimitState: Equatable {
     var maximum: Int
     /// The session has a limit of its own rather than the default.
     var own = false
-    /// The saved default as the host takes it back: nil is automatic, 0 never summarizes.
-    var savedDefault: Int?
+    /// The settings behind the user's default, which the host takes back to undo a change.
+    var savedDefault: [String: String] = [:]
+    /// The project's settings decide for new sessions here, so a default can't be saved.
+    var projectDefault = false
     /// What a new session on this model gets.
     var defaultLimit: Int
 
@@ -23,7 +25,8 @@ struct ContextLimitState: Equatable {
         return ContextLimitState(
             limit: limit, minimum: minimum, maximum: maximum,
             own: (dict["own"] as? Bool) ?? false,
-            savedDefault: dict["default"] as? Int,
+            savedDefault: (dict["saved_default"] as? [String: String]) ?? [:],
+            projectDefault: (dict["project_default"] as? Bool) ?? false,
             defaultLimit: (dict["default_limit"] as? Int) ?? limit)
     }
 
@@ -58,6 +61,13 @@ struct ContextLimitState: Equatable {
         let text = value.formatted(
             .number.precision(.fractionLength(0...digits)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
         return text + suffix
+    }
+}
+
+extension SessionMetadataDisplay {
+    /// The tokens used, from the pill's text (`"~42k/200k"` is 42,000).
+    static func contextTokensUsed(_ raw: String) -> Double? {
+        raw.split(separator: "/", maxSplits: 1).first.flatMap { parseCompactTokens(String($0)) }
     }
 }
 
@@ -177,7 +187,9 @@ struct ContextLimitPopover: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                Text("New sessions start at \(ContextLimitState.label(savesDefault ? value : state.defaultLimit)).")
+                .disabled(state.projectDefault)
+                Text("New sessions start at \(ContextLimitState.label(savesDefault ? value : state.defaultLimit))"
+                    + (state.projectDefault ? ", set by this project." : "."))
                     .cardFont(.detail)
                     .foregroundStyle(.secondary)
             }
@@ -188,7 +200,11 @@ struct ContextLimitPopover: View {
         .onAppear { text = ContextLimitState.label(value) }
         .onChange(of: value) { _, value in text = ContextLimitState.label(value) }
         .onChange(of: fieldFocused) { _, focused in if !focused { commitText(state) } }
-        .onDisappear { commitDraft() }
+        .onDisappear {
+            // A number typed without Return counts too, as every other control applies at once.
+            commitText(session.state.contextLimit ?? state)
+            commitDraft()
+        }
     }
 
     private func presetButton(_ preset: Int, state: ContextLimitState, selected: Bool) -> some View {
@@ -267,7 +283,9 @@ struct ContextLimitPopover: View {
             session.setContextLimit(limit)
             session.setContextLimitDefault(limit)
         } else if let replacedDefault {
-            session.setContextLimitDefault(replacedDefault.savedDefault, showing: replacedDefault.defaultLimit)
+            session.restoreContextLimitDefault(replacedDefault)
+            // It followed the default and still has the same limit: it follows it again.
+            if !replacedDefault.own, limit == replacedDefault.limit { session.setContextLimit(nil) }
             self.replacedDefault = nil
         }
     }

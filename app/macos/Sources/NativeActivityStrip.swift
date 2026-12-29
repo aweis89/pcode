@@ -115,7 +115,9 @@ struct NativeActivityStrip: View {
         let sideHidden = showsBtwPill && !sideShown
         let jobsHidden = hasJobs && !showsJobsPill
         let contextHidden = !context.isEmpty && !contextShown
-        if interactive, density.hasOverflow || mcpHidden,
+        // The menu stays while the context card hangs from it, however wide the row gets.
+        let anchorsContext = contextPopoverShown.wrappedValue && contextOpenedFromMenu
+        if interactive, density.hasOverflow || mcpHidden || anchorsContext,
            mcpHidden || sideHidden || jobsHidden || contextHidden || offersThinking {
             Menu {
                 if contextHidden {

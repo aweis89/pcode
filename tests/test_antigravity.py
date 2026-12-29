@@ -2679,6 +2679,7 @@ def test_usage_update_ignores_malformed_and_handles_idle_updates(monkeypatch):
 def test_the_compact_cap_applies_to_antigravity_too():
     from types import SimpleNamespace
 
+    from pcode.context_limit import ContextLimit
     from pcode.controller import SessionController
     from pcode.session_model import SessionModel
 
@@ -2697,8 +2698,9 @@ def test_the_compact_cap_applies_to_antigravity_too():
     controller.runtime = runtime
     controller.startup_pending = False
     controller.startup_error = None
-    assert controller.compact_cap() == 100_000
-    assert "100k" in controller.autocompact_state()
+    controller.context_limit = ContextLimit(controller)
+    assert controller.context_limit.cap() == 100_000
+    assert "100k" in controller.context_limit.describe()
 
 
 def test_session_info_update_titles_antigravity_session_end_to_end(fake_agy, tmp_path, monkeypatch):

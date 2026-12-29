@@ -61,6 +61,7 @@ from pcode.compaction import (
     compact_conversation,
     compact_native,
 )
+from pcode.context_limit import LimitedContext
 from pcode.conversation_ids import model_conversation
 from pcode.conversation_tree import ConversationTree
 from pcode.diagnostics import (
@@ -89,7 +90,7 @@ from pcode.openai_region import track
 from pcode.openai_region import wrong_host as wrong_openai_host
 from pcode.plan_preview import StreamingPlanPreview
 from pcode.planning import SizedPlanItem
-from pcode.preferences import SETTINGS, default_compact_limit, load_preferences
+from pcode.preferences import SETTINGS, load_preferences
 from pcode.profiling import activity as profiled_activity
 from pcode.prompt_content import BRIEFED_REQUEST, model_content
 from pcode.response_boundary import ResponseBoundary
@@ -273,7 +274,7 @@ def model_spec(model) -> str:
     return ""
 
 
-class AgentRuntime:
+class AgentRuntime(LimitedContext):
     def __init__(
         self,
         agent: Agent,
@@ -597,15 +598,6 @@ class AgentRuntime:
         info.output_tokens = self.totals.output
         info.cache_read_tokens = self.totals.cache_read
         info.cache_write_tokens = self.totals.cache_write
-
-    def set_context_limit(self, tokens: int | None) -> None:
-        """Compact at `tokens` in this session only; None follows the saved default."""
-        self.context_limit = tokens
-        default = default_compact_limit()
-        self.auto_compact = tokens is not None or default.enabled
-        # Tokens at which to compact even when the window has more room; None
-        # leaves the threshold to the model's window.
-        self.auto_compact_limit: int | None = default.tokens if tokens is None else tokens
 
     def reset(self) -> None:
         if self.context_limit is not None:
