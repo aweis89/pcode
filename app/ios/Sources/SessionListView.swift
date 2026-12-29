@@ -191,7 +191,9 @@ struct SessionListView: View {
         }
         // Measure outside the split: opening the inspector shrinks the detail itself.
         .onGeometryChange(for: Bool.self) { $0.size.width >= 1120 } action: { wide = $0 }
-        .onGeometryChange(for: Bool.self) { $0.size.width < max($0.size.height, 1000) } action: { overlays = $0 }
+        // Even the largest portrait iPad is under 1100 pt wide. The keyboard can
+        // shorten it below its width without making room for a sidebar.
+        .onGeometryChange(for: Bool.self) { $0.size.width < max($0.size.height, 1100) } action: { overlays = $0 }
         .onChange(of: overlays) {
             if overlays { makeWay() } else if madeWay { visibility = .all }
             if !overlays { madeWay = false }
