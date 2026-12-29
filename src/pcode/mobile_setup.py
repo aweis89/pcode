@@ -1,4 +1,4 @@
-"""`pcode mobile status|on|off|link|remove|reset`: phone access, as Pcode.app's Settings show it.
+"""`pcode mobile status|on|off|link|remove|reset|relay`: phone access, as Settings show it.
 
 Each prints one JSON line. `on` hands `pcode mobile` to launchd, which keeps it running and
 starts it again at login. `link` prints what the QR code holds, for the iPhone app to open:
@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from pcode import mobile_access, mobile_network
+from pcode import mobile_access, mobile_network, mobile_relay
 from pcode.mobile import DEFAULT_PORT, computer_name, seen_phones
 
 LABEL = "com.pcode.mobile"
@@ -148,8 +148,12 @@ def turn_off() -> dict:
     return status()
 
 
-def link(url: str | None = None) -> dict:
+def link(url: str | None = None, *, through_relay: bool = False) -> dict:
     """What connects one phone. `code` is in the status until it is used or expires."""
+    if through_relay and not url:
+        if not (now := relay())["reach"]:
+            return {"link": "", "error": now["error"] or "The relay is off."}
+        url = now["url"]
     if not url:
         reach = status()["reach"]
         if not reach["ready"]:
@@ -173,6 +177,21 @@ def link(url: str | None = None) -> dict:
     }
 
 
+def relay(change: str | None = None) -> dict:
+    """The relay phones can come through, after `change`: its address, or "off"."""
+    if change is not None:
+        mobile_relay.save("" if change == "off" else change)
+    if not (chosen := mobile_relay.saved()):
+        return {"relay": "", "url": "", "reach": False, "error": ""}
+    url = mobile_relay.phone_url(chosen)
+    # The service sees the change within seconds, and then has to get there.
+    deadline = time.monotonic() + (START_SECONDS if change else 0)
+    while not (reach := mobile_network.answers(url)) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    error = "" if reach else f"This Mac isn't there. Is Phone access on? See {_log_path()}"
+    return {"relay": chosen, "url": url, "reach": reach, "error": error}
+
+
 def remove(phone: str) -> dict:
     mobile_access.remove(phone)  # Whoever serves sees it, and drops the phone.
     return status()
@@ -194,13 +213,16 @@ def _wait_until_running() -> bool:
     return False
 
 
-def run(action: str, *, phone: str | None = None, url: str | None = None) -> int:
+def run(
+    action: str, *, target: str | None = None, url: str | None = None, through_relay: bool = False
+) -> int:
     actions = {
         "status": status,
         "on": turn_on,
         "off": turn_off,
-        "link": lambda: link(url),
-        "remove": lambda: remove(phone or ""),
+        "link": lambda: link(url, through_relay=through_relay),
+        "remove": lambda: remove(target or ""),
+        "relay": lambda: relay(target),
         "reset": reset,
     }
     try:

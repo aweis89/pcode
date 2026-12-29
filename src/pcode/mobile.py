@@ -99,7 +99,7 @@ from pathlib import Path
 
 from websockets.exceptions import ConnectionClosed
 
-from pcode import mac_privacy, mobile_access
+from pcode import mac_privacy, mobile_access, mobile_relay
 from pcode.host_protocol import (
     LINE_LIMIT,
     HostEntry,
@@ -113,7 +113,7 @@ from pcode.host_protocol import _alive as alive
 from pcode.mobile_changes import SessionChanges, follow
 from pcode.mobile_channel import Broken, Channel
 from pcode.mobile_files import AnswerFiles, describe
-from pcode.mobile_network import CHALLENGE, REFUSAL
+from pcode.mobile_network import CHALLENGE, MAX_CHALLENGE, REFUSAL
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
@@ -139,8 +139,6 @@ KEEP_CHECK_SECONDS = 30.0
 UPDATE_SECONDS = 60.0
 # How soon a phone that was removed is cut off.
 ACCESS_SECONDS = 1.0
-# The longest question about who this Mac is that gets an answer.
-MAX_CHALLENGE = 128
 # How many connections may be about to say who they are.
 MAX_STRANGERS = 16
 # Making a worktree and running its setup script can take minutes.
@@ -1114,6 +1112,8 @@ async def _serve(port: int, service: bool = False) -> None:
     async with listen(port, keeper, noted=port == DEFAULT_PORT) as server:
         print(f"Serving pcode sessions on ws://127.0.0.1:{port}")
         print("`pcode mobile link` prints what connects a phone.", flush=True)
+        if port == DEFAULT_PORT:  # A relay has one place for this Mac.
+            relaying = asyncio.create_task(mobile_relay.follow(port))  # noqa: F841 (kept alive)
         if not service:
             await server.serve_forever()
         # launchd starts it again, on the pcode that is installed now.
@@ -1130,23 +1130,29 @@ def main(argv: list[str]) -> int:
         prog="pcode mobile", description="Let the iPhone app follow and drive the running sessions."
     )
     parser.add_argument(
-        "action", nargs="?", choices=("status", "on", "off", "link", "remove", "reset"),
+        "action", nargs="?", choices=("status", "on", "off", "link", "remove", "reset", "relay"),
         help="on keeps it running in the background, also after a restart; off stops that; "
         "link prints what connects one phone, once and within 10 minutes; remove disconnects "
-        "the PHONE that status lists, and reset every phone. "
+        "the PHONE that status lists, and reset every phone; relay URL also lets phones in "
+        "that can't reach this Mac, through a relay you run, and relay off stops that. "
         "Without one it serves until you stop it.",
     )  # fmt: skip
-    parser.add_argument("phone", nargs="?", help="the id of the phone to remove")
+    parser.add_argument(
+        "target", nargs="?", help="the id of the phone to remove; the relay's address, or off"
+    )
+    parser.add_argument("--relay", action="store_true", help="for link: through the relay")
     parser.add_argument("--url", help="for link: the address to put in it, unchecked")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--service", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if (args.action == "remove") != bool(args.phone):
-        parser.error("remove takes the id of a phone, and nothing else does")
+    if args.action == "remove" and not args.target:
+        parser.error("remove takes the id of a phone")
+    if args.target and args.action not in ("remove", "relay"):
+        parser.error(f"{args.action} takes nothing more")
     if args.action:
         from pcode.mobile_setup import run
 
-        return run(args.action, phone=args.phone, url=args.url)
+        return run(args.action, target=args.target, url=args.url, through_relay=args.relay)
     try:
         asyncio.run(_serve(args.port, args.service))
     except KeyboardInterrupt:

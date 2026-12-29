@@ -25,6 +25,8 @@ from pcode.mobile_access import is_signed_check
 REFUSAL = "This phone isn't connected to pcode here."
 # A request with this header has it signed with this Mac's key.
 CHALLENGE = "X-Pcode-Identity"
+# The longest question that gets an answer.
+MAX_CHALLENGE = 128
 
 
 @dataclass(frozen=True)

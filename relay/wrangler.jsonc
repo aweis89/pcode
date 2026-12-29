@@ -1,0 +1,12 @@
+// How to deploy it: dev/relay.md.
+{
+  "name": "pcode-relay",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  // Its logs would keep the names of Macs and the addresses of phones.
+  "observability": { "enabled": false }
+}

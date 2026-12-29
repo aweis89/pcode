@@ -1,0 +1,254 @@
+"""Phones that come through a relay. With PCODE_TEST_RELAY=ws://127.0.0.1:8787 against the real
+one, run by `wrangler dev --var 'MACS:*'` (dev/relay.md), else against a stand-in for it."""
+
+import asyncio
+import contextlib
+import json
+import os
+from types import SimpleNamespace
+
+import pytest
+from mobile_phone import Phone, Refused, address
+from relay_stand_in import StandIn
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from pcode import mobile, mobile_access, mobile_network, mobile_relay, mobile_setup
+
+REAL = os.environ.get("PCODE_TEST_RELAY", "")
+
+
+@pytest.fixture(autouse=True)
+def state(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setattr(mobile, "list_models", lambda: [])
+    monkeypatch.setattr(mobile, "ACCESS_SECONDS", 0.01)
+    monkeypatch.setattr(mobile_relay, "CONFIG_SECONDS", 0.05)
+    monkeypatch.setattr(mobile_relay, "MAX_WAIT_SECONDS", 0.2)
+
+
+@contextlib.asynccontextmanager
+async def relay():
+    if REAL:
+        yield REAL, None
+    else:
+        async with StandIn().running() as stand_in:
+            yield stand_in.url, stand_in
+
+
+async def until(condition) -> None:
+    async with asyncio.timeout(15):
+        while not await condition():
+            await asyncio.sleep(0.05)
+
+
+@contextlib.asynccontextmanager
+async def reachable():
+    """`pcode mobile` with its relay: where phones find it, and the stand-in."""
+    async with relay() as (url, stand_in), mobile.listen(0) as server:
+        mobile_relay.save(url)
+        port = server.sockets[0].getsockname()[1]
+        following = asyncio.create_task(mobile_relay.follow(port))
+        found = mobile_relay.phone_url(url)
+        try:
+            await until(lambda: asyncio.to_thread(mobile_network.answers, found))
+            yield found, stand_in, server
+        finally:
+            following.cancel()
+            await asyncio.gather(following, return_exceptions=True)
+
+
+def scanned(url: str) -> Phone:
+    phone = Phone()
+    phone.scan(mobile_setup.link(url)["link"])
+    return phone
+
+
+async def ask(channel, tag: str) -> None:
+    await channel.send(json.dumps({"type": "ping", "tag": tag}))
+    async with asyncio.timeout(10):
+        while json.loads(await channel.recv()).get("tag") != tag:
+            pass
+
+
+async def cut_off(channel) -> None:
+    async with asyncio.timeout(10):
+        with pytest.raises(ConnectionClosed):
+            while True:
+                await channel.recv()
+
+
+def test_phones_come_through_a_relay_as_they_would_directly():
+    async def run():
+        async with reachable() as (url, _, server):
+            first, second = scanned(url), scanned(url)
+            async with first.connected(url) as one, second.connected(url) as two:
+                await ask(one, "a")
+                await ask(two, "b")
+                await ask(one, "c")
+                # Too long for one buffer on the way.
+                await one._send(json.dumps({"type": "nothing", "text": "x" * 900_000}).encode())
+                await ask(one, "d")
+                # The same phone, with the same key, on the network the Mac is in.
+                async with first.connected(address(server)) as direct:
+                    await ask(direct, "e")
+            stranger = Phone()
+            stranger.mac = first.mac
+            with pytest.raises(Refused, match="phone"):
+                async with stranger.connected(url):
+                    pass
+            async with first.connected(url) as again:
+                await ask(again, "f")
+            assert len(mobile_access.phones()) == 2
+
+    asyncio.run(run())
+
+
+def test_a_phone_that_is_removed_is_cut_off_through_a_relay_too():
+    async def run():
+        async with reachable() as (url, _, _), scanned(url).connected(url) as phone:
+            mobile_access.remove_all()
+            await cut_off(phone)
+
+    asyncio.run(run())
+
+
+def test_the_mac_sees_a_phone_leave_and_one_that_says_nothing_is_let_go(monkeypatch):
+    async def run():
+        async with reachable() as (url, _, server):
+
+            async def nobody() -> bool:
+                return not server.connections
+
+            async with scanned(url).connected(url) as phone:
+                await ask(phone, "a")
+                assert server.connections
+            await until(nobody)
+            monkeypatch.setattr(mobile_relay, "QUIET_SECONDS", 0.3)
+            async with scanned(url).connected(url) as phone:
+                await cut_off(phone)
+
+    asyncio.run(run())
+
+
+def test_only_the_mac_itself_gets_its_place(monkeypatch):
+    async def run():
+        async with reachable() as (url, _, _):
+            relay = mobile_relay.saved()
+            for change in (
+                {"sign_for_relay": lambda statement: mobile_access.sign_check(statement)},
+                {"sign_for_relay": lambda statement: "AAAA"},
+            ):
+                with monkeypatch.context() as patch:
+                    for name, value in change.items():
+                        patch.setattr(mobile_access, name, value)
+                    with pytest.raises(InvalidStatus) as refused:
+                        await mobile_relay._dial(relay)
+                    assert refused.value.response.status_code == 401
+            with monkeypatch.context() as patch:
+                patch.setattr(mobile_relay, "time", SimpleNamespace(time=lambda: 1_000_000_000))
+                with pytest.raises(InvalidStatus):
+                    await mobile_relay._dial(relay)
+            # Nor can it take a phone that isn't there.
+            with pytest.raises(InvalidStatus) as refused:
+                await mobile_relay._dial(relay, "0-0")
+            assert refused.value.response.status_code == 410
+            async with scanned(url).connected(url) as phone:
+                await ask(phone, "a")
+
+    asyncio.run(run())
+
+
+def test_a_mac_that_is_not_there_is_said_to_be_absent():
+    async def run():
+        async with relay() as (url, _):
+            found = mobile_relay.phone_url(url)
+            assert not await asyncio.to_thread(mobile_network.answers, found)
+            with pytest.raises(InvalidStatus) as refused:
+                await connect(found)
+            assert refused.value.response.status_code == 503
+
+    asyncio.run(run())
+
+
+def test_it_comes_back_after_losing_the_relay_and_phones_stay():
+    async def run():
+        async with reachable() as (url, stand_in, _), scanned(url).connected(url) as phone:
+            if stand_in is None:
+                pytest.skip("Only the stand-in drops a Mac when told to.")
+            [waiting] = stand_in.macs.values()
+            waiting.transport.abort()
+
+            async def is_back() -> bool:
+                return [*stand_in.macs.values()] not in ([], [waiting])
+
+            await until(is_back)
+            await ask(phone, "a")
+            async with scanned(url).connected(url) as other:
+                await ask(other, "b")
+
+    asyncio.run(run())
+
+
+def test_turning_it_off_lets_go_of_the_relay():
+    async def run():
+        async with reachable() as (url, _, _), scanned(url).connected(url) as phone:
+            mobile_relay.save("")
+            await cut_off(phone)
+            assert not await asyncio.to_thread(mobile_network.answers, url)
+
+    asyncio.run(run())
+
+
+def test_a_newer_one_takes_the_place_and_this_one_does_not_fight_for_it(monkeypatch, caplog):
+    async def run():
+        async with reachable():
+            monkeypatch.setattr(mobile_relay, "MAX_WAIT_SECONDS", 60)
+            async with mobile_relay._dial(mobile_relay.saved()) as newer:
+
+                async def is_told() -> bool:
+                    return "took this one's place" in caplog.text
+
+                await until(is_told)
+                await asyncio.sleep(0.3)
+                assert newer.close_code is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("https://relay.example.com/", "wss://relay.example.com"),
+        ("wss://relay.example.com", "wss://relay.example.com"),
+        ("ws://127.0.0.1:8787", "ws://127.0.0.1:8787"),
+        ("ws://relay.example.com", None),
+        ("wss://relay.example.com/path", None),
+        ("relay.example.com", None),
+    ],
+)
+def test_only_a_relays_address_is_taken(given, kept):
+    assert mobile_relay.saved() == ""
+    if kept is None:
+        with pytest.raises(ValueError):
+            mobile_relay.save(given)
+    else:
+        mobile_relay.save(given)
+    assert mobile_relay.saved() == (kept or "")
+
+
+def test_the_relay_is_set_and_linked_to_from_the_command_line(monkeypatch, capsys):
+    monkeypatch.setattr(mobile_network, "answers", lambda url, timeout=3: "/phone/" in url)
+
+    def said(*arguments) -> dict:
+        mobile.main([*arguments])
+        return json.loads(capsys.readouterr().out)
+
+    assert said("link", "--relay")["error"] == "The relay is off."
+    on = said("relay", "https://relay.example.com")
+    assert on["reach"] and on["url"].startswith("wss://relay.example.com/phone/")
+    assert "relay.example.com%2Fphone%2F" in said("link", "--relay")["link"]
+    assert "looks like" in said("relay", "http://relay.example.com")["error"]
+    assert said("relay")["relay"] == "wss://relay.example.com"
+    assert said("relay", "off")["relay"] == "" and mobile_relay.saved() == ""
