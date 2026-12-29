@@ -4576,7 +4576,7 @@ extension Workspace {
     /// Presentations read and mutate these same collections, never copies.
     final class Resources: ObservableObject {
         let taskBoard = TaskBoardStore()
-        let readState = ReadStateStore()
+        let readState = ReadStateStore(sharedUnread: ReadStateStore.sharedUnreadURL())
         let attention = SessionAttentionStore()
         let sessionHistory = HistoryStore()
         let terminals = TerminalStore()

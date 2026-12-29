@@ -16,6 +16,8 @@ final class ReadStateStore: ObservableObject {
     private static let archivedFailuresSeededKey = "PCodeWorkspaceArchivedFailuresSeeded"
 
     private let defaults: UserDefaults
+    /// Where `pcode mobile` reads what is unread here, for the phone's list.
+    private let sharedUnread: URL?
 
     /// Reading a session settles its finished and failed alerts: called with its ID, before
     /// `unseenChanged`.
@@ -31,6 +33,7 @@ final class ReadStateStore: ObservableObject {
             if unseenIDs != oldValue {
                 for id in oldValue.subtracting(unseenIDs) { sessionRead(id) }
                 defaults.set(Array(unseenIDs), forKey: Self.unseenKey)
+                shareUnseen()
                 unseenChanged()
             }
         }
@@ -112,8 +115,9 @@ final class ReadStateStore: ObservableObject {
         }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, sharedUnread: URL? = nil) {
         self.defaults = defaults
+        self.sharedUnread = sharedUnread
         func saved<Value>(_ key: String) -> [String: Value] { defaults.dictionary(forKey: key) as? [String: Value] ?? [:] }
         unseenIDs = Set(defaults.stringArray(forKey: Self.unseenKey) ?? [])
         acknowledgedFailures = saved(Self.acknowledgedFailuresKey)
@@ -125,6 +129,43 @@ final class ReadStateStore: ObservableObject {
         stoppedUnseenAbsorbed = saved(Self.stoppedUnseenAbsorbedKey)
         lastSeenPositions = saved(Self.lastSeenKey)
         hostUnseenDismissed = saved(Self.hostUnseenDismissedKey)
+        // Left alone when it says the same: its time is when something was last read here.
+        if let sharedUnread, SharedUnread.read(sharedUnread).map({ Set($0.sessions) }) != unseenIDs { shareUnseen() }
+    }
+
+    // MARK: Sharing with the phone
+
+    /// `src/pcode/mobile_sessions.py` reads it. A response that finished after `updated` may
+    /// not have been noticed here yet, so there the host's own flag still counts.
+    struct SharedUnread: Codable, Equatable {
+        let updated: Double
+        let sessions: [String]
+
+        static func read(_ url: URL) -> Self? {
+            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+        }
+    }
+
+    /// Nil in tests and in any other build of the app, whose read state is its own.
+    static func sharedUnreadURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> URL? {
+        guard environment["XCTestConfigurationFilePath"] == nil,
+              AppIdentity.sanitizedBundleSuffix(bundleIdentifier) == nil else { return nil }
+        return SessionInfo.root.deletingLastPathComponent().appendingPathComponent("app-unread.json")
+    }
+
+    private func shareUnseen() {
+        guard let sharedUnread else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: sharedUnread.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(SharedUnread(updated: Date().timeIntervalSince1970, sessions: unseenIDs.sorted()))
+                .write(to: sharedUnread, options: .atomic)
+        } catch {
+            NSLog("pcode: could not share unread sessions: %@", error.localizedDescription)
+        }
     }
 
     // MARK: Unread responses
