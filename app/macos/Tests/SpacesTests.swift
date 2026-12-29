@@ -68,4 +68,9 @@ struct SpacesTests {
         scope.directories = []
         #expect(scope.includesProject(project) { _ in nil })
     }
+
+    @Test func spaceEditorUsesConsistentUSEnglishAndSessionCopy() {
+        #expect(SpaceEditor.colorLabel == "Color")
+        #expect(SpaceEditor.profileLabel == "Profile for new sessions")
+    }
 }

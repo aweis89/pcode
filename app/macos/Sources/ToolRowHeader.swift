@@ -425,6 +425,7 @@ final class RowDisclosureGlyph: NSView {
     /// Whether the chevron (rather than a status) is showing (tests and accessibility).
     private(set) var showsChevron = false
     private(set) var status: Status = .none
+    private(set) var isExpanded = false
 
     override var isFlipped: Bool { true }
 
@@ -467,6 +468,51 @@ final class RowDisclosureGlyph: NSView {
         }
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        updateChevronRotation(isExpanded: isExpanded, animated: false)
+    }
+
+    override func layout() {
+        super.layout()
+        layoutGlyphSubviews()
+        updateChevronRotation(isExpanded: isExpanded, animated: false)
+    }
+
+    private func chevronRect(in box: CGRect) -> CGRect {
+        let chevSize = ToolRowHeader.chevronSize
+        return CGRect(
+            x: -ToolRowHeader.chevronOutset, y: floor((box.height - chevSize) * 0.5),
+            width: chevSize, height: chevSize)
+    }
+
+    private func layoutGlyphSubviews() {
+        let box = bounds
+        let chevRect = chevronRect(in: box)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let chevLayer = chevronContainer.layer
+        let expectedCenter = CGPoint(x: chevRect.midX, y: chevRect.midY)
+        let needsChevronFrame: Bool
+        if chevronContainer.bounds.size != chevRect.size {
+            needsChevronFrame = true
+        } else if let chevLayer, chevLayer.anchorPoint == CGPoint(x: 0.5, y: 0.5) {
+            needsChevronFrame = chevLayer.position != expectedCenter
+        } else {
+            needsChevronFrame = chevronContainer.frame != chevRect
+        }
+        if needsChevronFrame {
+            chevLayer?.transform = CATransform3DIdentity
+            chevLayer?.anchorPoint = .zero
+            chevronContainer.frame = chevRect
+        }
+        chevronView.frame = chevronContainer.bounds
+        statusView.frame = box
+        runningDot.frame = CGRect(x: 0, y: floor((box.height - 12) * 0.5), width: 12, height: 12)
+        CATransaction.commit()
+    }
+
     func configure(
         status: Status,
         canExpand: Bool,
@@ -477,21 +523,12 @@ final class RowDisclosureGlyph: NSView {
         animated: Bool = false
     ) {
         self.status = status
+        self.isExpanded = isExpanded
         let chevron = Self.showsChevron(status: status, canExpand: canExpand, isExpanded: isExpanded, hovered: hovered)
         let fade = animated && showsChevron != chevron && window != nil
         showsChevron = chevron
 
-        let box = bounds
-        let chevSize = ToolRowHeader.chevronSize
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        chevronContainer.frame = CGRect(
-            x: -ToolRowHeader.chevronOutset, y: floor((box.height - chevSize) * 0.5),
-            width: chevSize, height: chevSize)
-        chevronView.frame = chevronContainer.bounds
-        statusView.frame = box
-        runningDot.frame = CGRect(x: 0, y: floor((box.height - 12) * 0.5), width: 12, height: 12)
-        CATransaction.commit()
+        layoutGlyphSubviews()
 
         chevronView.contentTintColor = theme.secondaryForeground.withAlphaComponent(hovered ? 0.85 : 0.6)
         if let symbol = Self.statusSymbol(status) {
@@ -530,6 +567,7 @@ final class RowDisclosureGlyph: NSView {
     }
 
     func reset() {
+        isExpanded = false
         lastIsExpanded = nil
         lastStatus = .none
         status = .none
@@ -542,16 +580,24 @@ final class RowDisclosureGlyph: NSView {
 
     private func updateChevronRotation(isExpanded: Bool, animated: Bool) {
         guard let chevLayer = chevronContainer.layer else { return }
+        let chevRect = chevronRect(in: bounds)
         // Clockwise a quarter turn in this flipped view: the chevron points down.
         let targetAngle: CGFloat = isExpanded ? (.pi / 2) : 0
-        let oldFrame = chevLayer.frame
-        if chevLayer.anchorPoint != CGPoint(x: 0.5, y: 0.5) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            chevLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            chevLayer.frame = oldFrame
-            CATransaction.commit()
+        let targetAnchor = CGPoint(x: 0.5, y: 0.5)
+        let targetPosition = CGPoint(x: chevRect.midX, y: chevRect.midY)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if chevLayer.bounds.size != chevRect.size {
+            chevLayer.bounds = CGRect(origin: .zero, size: chevRect.size)
         }
+        if chevLayer.anchorPoint != targetAnchor {
+            chevLayer.anchorPoint = targetAnchor
+        }
+        if chevLayer.position != targetPosition {
+            chevLayer.position = targetPosition
+        }
+        chevLayer.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
+        CATransaction.commit()
         if animated && !Motion.appKitReduceMotion && window != nil {
             let anim = CABasicAnimation(keyPath: "transform.rotation.z")
             anim.fromValue = isExpanded ? 0 : (CGFloat.pi / 2)
@@ -559,11 +605,9 @@ final class RowDisclosureGlyph: NSView {
             anim.duration = Motion.scaled(Motion.chevronDuration)
             anim.timingFunction = Motion.easeOutCubic
             chevLayer.add(anim, forKey: "pcode.row.chevron")
+        } else {
+            chevLayer.removeAnimation(forKey: "pcode.row.chevron")
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        chevLayer.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
-        CATransaction.commit()
     }
 }
 
