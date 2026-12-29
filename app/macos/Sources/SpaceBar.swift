@@ -128,7 +128,7 @@ struct SpaceBar: View {
         alert.informativeText = "Its projects and sessions are not deleted."
         alert.addButton(withTitle: "Delete Space")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.runModalOnUserScreen() == .alertFirstButtonReturn else { return }
         workspace.deleteSpace(space.id)
     }
 }

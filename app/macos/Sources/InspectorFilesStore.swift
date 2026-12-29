@@ -702,7 +702,7 @@ final class InspectorFilesStore: ObservableObject {
                 }
             }
         } else {
-            completion(dirtyCloseChoice(for: alert.runModal()))
+            completion(dirtyCloseChoice(for: alert.runModalOnUserScreen()))
         }
     }
 

@@ -224,7 +224,7 @@ extension ComposerSession {
         alert.addButton(withTitle: "Cancel")
         alert.showsSuppressionButton = true
         alert.suppressionButton?.title = "Don't ask again"
-        let response = alert.runModal()
+        let response = alert.runModalOnUserScreen()
         if alert.suppressionButton?.state == .on { defaults.set(true, forKey: screenRecordingNoticeOffKey) }
         switch response {
         case .alertFirstButtonReturn:
