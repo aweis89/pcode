@@ -25,6 +25,8 @@ from pcode.mobile_access import is_signed_check
 REFUSAL = "This phone isn't connected to pcode here."
 # A request with this header has it signed with this Mac's key.
 CHALLENGE = "X-Pcode-Identity"
+# The longest question that gets an answer.
+MAX_CHALLENGE = 128
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,9 @@ def answers(url: str, timeout: float = 3.0) -> bool:
     # Not through a proxy the environment names: this is where the phone goes directly.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        request = urllib.request.Request(http, headers={CHALLENGE: challenge})
+        # Cloudflare, where a relay may be, turns Python's own name away.
+        headers = {CHALLENGE: challenge, "User-Agent": "pcode"}
+        request = urllib.request.Request(http, headers=headers)
         opener.open(request, timeout=timeout).close()
     except urllib.error.HTTPError as error:
         with error:
