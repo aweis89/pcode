@@ -66,6 +66,8 @@ final class Gateway {
     private(set) var plans: [UsagePlan] = []
     /// Whether this Mac's pcode is new enough to say.
     private(set) var hasUsage = false
+    /// Whether this Mac syncs read/unread state both ways.
+    private(set) var syncsRead = false
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
     /// What is attached to them.
@@ -85,7 +87,14 @@ final class Gateway {
 
     /// The turn last seen on this phone (`Session.mark`), by session.
     private var seen: [String: String]
+    /// Optimistic read/unread changes sent to the Mac and waiting for its updated list.
+    private var pendingUnread: [String: PendingUnread] = [:]
     private let defaults: UserDefaults
+
+    private struct PendingUnread: Equatable {
+        let unread: Bool
+        let tag: UUID
+    }
 
     private var connection: Task<Void, Never>?
     private var dialer: Dialer?
@@ -234,6 +243,8 @@ final class Gateway {
         models = []
         plans = []
         hasUsage = false
+        syncsRead = false
+        pendingUnread = [:]
         uploadLimit = nil
         transcript = nil
         media.leave()
@@ -252,10 +263,13 @@ final class Gateway {
     /// Which group `session` is in, given what was read here.
     func group(of session: Session) -> SessionGroup {
         let isSeen = session.mark != nil && seen[session.id] == session.mark
+        if let pending = pendingUnread[session.id], session.group == "unread" || session.group == "read" {
+            return pending.unread ? .unread : .read
+        }
         switch session.group {
         case "needs": return session.state == "failed" && isSeen ? .read : .needs
         case "running": return .running
-        case "unread": return isSeen ? .read : .unread
+        case "unread": return (!syncsRead && isSeen) ? .read : .unread
         case "read": return .read
         default:
             if session.state == "waiting" { return .needs }
@@ -268,10 +282,36 @@ final class Gateway {
     func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
 
     func markRead(_ session: Session) {
-        guard let mark = session.mark, seen[session.id] != mark else { return }
-        seen[session.id] = mark
-        if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
-        defaults.set(seen, forKey: "seenTurns")
+        // Older Macs (without `read_sync`) and failed sessions remember reads on this phone.
+        if !syncsRead || session.state == "failed" {
+            if let mark = session.mark, seen[session.id] != mark {
+                seen[session.id] = mark
+                if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
+                defaults.set(seen, forKey: "seenTurns")
+            }
+        }
+        guard syncsRead else { return }
+        let isUnread = pendingUnread[session.id]?.unread ?? (session.group == "unread" || session.unseen)
+        guard isUnread else { return }
+        sendUnread(false, for: session.id)
+    }
+
+    func markUnread(_ session: Session) {
+        guard syncsRead else { return }
+        let isUnread = pendingUnread[session.id]?.unread ?? (session.group == "unread")
+        guard !isUnread else { return }
+        sendUnread(true, for: session.id)
+    }
+
+    private func sendUnread(_ unread: Bool, for sessionID: String) {
+        let tag = UUID()
+        pendingUnread[sessionID] = PendingUnread(unread: unread, tag: tag)
+        Task {
+            _ = await request(["type": "read", "session": sessionID, "unread": unread])
+            if pendingUnread[sessionID]?.tag == tag {
+                pendingUnread.removeValue(forKey: sessionID)
+            }
+        }
     }
 
     private func markRead(_ name: String) {
@@ -672,7 +712,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let readSync, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -681,6 +721,7 @@ final class Gateway {
             self.uploadLimit = uploadLimit
             answersPings = pings
             hasUsage = usage
+            syncsRead = readSync
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }

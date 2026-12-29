@@ -529,6 +529,102 @@ extension UnreadTests {
         #expect(ReadStateStore.sharedUnreadURL(environment: [:], bundleIdentifier: "com.pcode.terminal") != nil)
     }
 
+    @Test func readStateAbsorbsMobileUnreadAndPublishesMobileApplied() throws {
+        let suite = "PCodeReadStateMobile.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let appURL = folder.appendingPathComponent("app-unread.json")
+        let mobileURL = folder.appendingPathComponent("mobile-unread.json")
+
+        let mobile = ReadStateStore.MobileUnread(sessions: [
+            "b": .init(unread: true, updated: 101, turns: 1),
+            "a": .init(unread: false, updated: 100, turns: 2),
+        ])
+        try JSONEncoder().encode(mobile).write(to: mobileURL, options: .atomic)
+
+        let store = ReadStateStore(defaults: defaults, sharedUnread: appURL)
+        store.responseUnseen("a")
+        let pending = store.pendingMobileMarks()
+        #expect(pending.map(\.id) == ["a", "b"])
+
+        // Staleness rules: read marks are skipped when a newer turn or unseen response arrived.
+        let readMark = ReadStateStore.MobileUnread.Entry(unread: false, updated: 100, turns: 2)
+        #expect(ReadStateStore.shouldApplyMobileMark(
+            readMark, diskTurns: 2, savedTurns: 2, liveHost: nil, stoppedEntry: nil))
+        #expect(!ReadStateStore.shouldApplyMobileMark(
+            readMark, diskTurns: 3, savedTurns: 2, liveHost: nil, stoppedEntry: nil))
+        #expect(!ReadStateStore.shouldApplyMobileMark(
+            readMark, diskTurns: nil, savedTurns: 3, liveHost: nil, stoppedEntry: nil))
+        let newerHost = HostStatus(
+            hostID: "h1", pid: 1, sessionID: "a", state: "idle", title: "", outcome: "done",
+            turns: 2, unseen: true, updated: 105)
+        #expect(!ReadStateStore.shouldApplyMobileMark(
+            readMark, diskTurns: 2, savedTurns: 2, liveHost: newerHost, stoppedEntry: nil))
+        let newerStopped = HostStatus.StoppedUnseenEntry(hostID: "h1", updated: 105, turns: 2)
+        #expect(!ReadStateStore.shouldApplyMobileMark(
+            readMark, diskTurns: 2, savedTurns: 2, liveHost: nil, stoppedEntry: newerStopped))
+        let unreadMark = ReadStateStore.MobileUnread.Entry(unread: true, updated: 101, turns: 1)
+        #expect(ReadStateStore.shouldApplyMobileMark(
+            unreadMark, diskTurns: 5, savedTurns: 5, liveHost: newerHost, stoppedEntry: newerStopped))
+
+        // Applying before startSharing batches into one publish with mobile_applied.
+        store.batchMobileApply(101) {
+            store.markRead("a", savedTurns: 2, liveHost: nil, rowTurns: 2)
+            store.markUnread("b")
+        }
+        #expect(ReadStateStore.SharedUnread.read(appURL) == nil)
+        #expect(store.mobileApplied == 101)
+        #expect(store.pendingMobileMarks().isEmpty)
+
+        store.startSharing()
+        let first = try #require(ReadStateStore.SharedUnread.read(appURL))
+        #expect(first.sessions == ["b"])
+        #expect(first.mobileApplied == 101)
+
+        // Restarting with the same state leaves app-unread.json untouched.
+        let reloaded = ReadStateStore(defaults: defaults, sharedUnread: appURL)
+        #expect(reloaded.mobileApplied == 101)
+        #expect(reloaded.pendingMobileMarks().isEmpty)
+        reloaded.startSharing()
+        #expect(ReadStateStore.SharedUnread.read(appURL) == first)
+
+        // Live mobile apply while sharing publishes the new mobile_applied even if unseenIDs didn't change.
+        reloaded.batchMobileApply(102) {}
+        let second = try #require(ReadStateStore.SharedUnread.read(appURL))
+        #expect(second.sessions == ["b"])
+        #expect(second.mobileApplied == 102)
+    }
+
+    @Test func readStateWatchesMobileUnreadChanges() async throws {
+        let suite = "PCodeReadStateWatch.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let appURL = folder.appendingPathComponent("app-unread.json")
+        let mobileURL = folder.appendingPathComponent("mobile-unread.json")
+
+        let store = ReadStateStore(defaults: defaults, sharedUnread: appURL)
+        var fired = false
+        store.startWatchingMobileUnread { fired = true }
+        try await Task.sleep(for: .milliseconds(80))
+
+        let mobile = ReadStateStore.MobileUnread(sessions: ["x": .init(unread: true, updated: 200, turns: 1)])
+        try JSONEncoder().encode(mobile).write(to: mobileURL, options: .atomic)
+        for _ in 0..<100 where !fired {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(fired)
+    }
+
     @Test @MainActor func attentionReloadKeepsLiveFlagsAndDropsDismissedOnes() async throws {
         func flag(_ session: String, _ id: String) -> SessionAttention {
             SessionAttention(

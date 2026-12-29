@@ -587,6 +587,9 @@ class _Connection:
         self._following_changes: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
+        self._reading: asyncio.Task | None = None
+        self._sessions_lock = asyncio.Lock()
+        self._sent_sessions: list[dict] | None = None
         self._uploads = Uploads()
         # What the open session's answers show, which is all the phone may ask for.
         self._files = AnswerFiles("")
@@ -617,7 +620,7 @@ class _Connection:
     async def run(self) -> None:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
-            usage=True, addresses=self._addresses,
+            usage=True, read_sync=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -651,6 +654,8 @@ class _Connection:
                     self._spawn(self._send_file(message))
                 elif message.get("type") == "usage":
                     self._spawn(self._send_usage(message))
+                elif message.get("type") == "read":
+                    self._reading = self._spawn(self._set_unread(message, self._reading))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") in ("send", "stop", "tune"):
@@ -787,14 +792,34 @@ class _Connection:
         for look in self._looks:
             look.cancel()
 
-    async def _watch_sessions(self) -> None:
-        sent = None
-        while True:
+    async def _push_sessions(self) -> None:
+        async with self._sessions_lock:
             rows = await asyncio.to_thread(self._index.rows)
-            if rows != sent:
+            if rows != self._sent_sessions:
                 await self.send(type="sessions", sessions=rows)
-                sent = rows
+                self._sent_sessions = rows
+
+    async def _watch_sessions(self) -> None:
+        while True:
+            await self._push_sessions()
             await asyncio.sleep(SESSION_POLL_SECONDS)
+
+    async def _set_unread(self, message: dict, previous: asyncio.Task | None) -> None:
+        """Apply a phone's read/unread choice in order, push the updated list, then reply."""
+        if previous is not None:
+            await asyncio.wait([previous])
+        error = ""
+        try:
+            identity = str(message.get("session", ""))
+            unread = message.get("unread") is True
+            await asyncio.to_thread(self._index.set_unread, identity, unread)
+            await self._push_sessions()
+        except ConnectionClosed:
+            raise
+        except Exception:
+            logger.exception("Could not update unread state for %s", message.get("session"))
+            error = "Your Mac could not update unread state."
+        await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
     async def _follow(self, identity: str) -> None:
         """Send session `identity`'s transcript, then what changes, for as long as it is
