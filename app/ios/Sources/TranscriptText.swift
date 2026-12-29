@@ -14,6 +14,7 @@ struct TranscriptText: UIViewRepresentable {
     var monospaced = false
     var spacing: CGFloat = 0
     var secondary = false
+    var isGrowing = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -37,7 +38,11 @@ struct TranscriptText: UIViewRepresentable {
         let isStep = context.environment.quoteSource == .activity
         let content = styled(
             for: view.traitCollection, isStep: isStep, subdued: secondary || isStep || context.environment.isBlockQuote)
-        context.coordinator.apply(content, to: view)
+        context.coordinator.apply(content, to: view, reveal: isGrowing && !context.environment.accessibilityReduceMotion)
+    }
+
+    static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
+        coordinator.reveal?.stop()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
@@ -83,9 +88,20 @@ struct TranscriptText: UIViewRepresentable {
         var source = MessageQuote.Source.reply
         private var naturalWidth: CGFloat?
 
-        func apply(_ content: NSAttributedString, to view: UITextView) {
+        private(set) var reveal: TextReveal?
+
+        func apply(_ content: NSAttributedString, to view: UITextView, reveal shouldReveal: Bool = false) {
+            if !shouldReveal { reveal?.stop() }
             // Reassigning unchanged text drops the selection. Font changes count, too.
             guard !content.isEqual(to: view.attributedText) else { return }
+            let old = view.text ?? ""
+            if shouldReveal, !old.isEmpty, content.length > old.utf16.count,
+               content.string.utf8.starts(with: old.utf8), content.string.hasPrefix(old) {
+                if reveal == nil { reveal = TextReveal() }
+                reveal?.append(to: view, from: old.utf16.count)
+            } else {
+                reveal?.stop()
+            }
             view.attributedText = content
             naturalWidth = nil
         }

@@ -16,6 +16,7 @@ struct TranscriptView: View {
     let session: String
     var onOpen: (String) -> Void = { _ in }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
     @FocusState private var isTyping: Bool
@@ -99,12 +100,16 @@ struct TranscriptView: View {
                 room: geometry.containerSize.height, left: Self.left(geometry))
         } action: { old, new in
             guard isFollowing, hasLanded else { return }
-            if old.text != new.text || old.room != new.room {
-                // The text grew, or the keyboard took some of the room.
+            if new.text > old.text, new.room == old.room, transcript?.isWorking == true, !reduceMotion {
+                // Follow incoming lines at the reveal's pace, not in network-sized jumps.
+                withAnimation(.linear(duration: RevealQueue.openCatchUpSeconds)) {
+                    position.scrollTo(edge: .bottom)
+                }
+            } else if old.text != new.text || old.room != new.room {
                 position.scrollTo(edge: .bottom)
-            } else if new.offset < old.offset, new.left > Self.nearEnd {
-                // Up and away from the end: a tap on the status bar. When text goes, it
-                // moves up too, but stays at the end.
+            } else if new.offset <= 0, new.offset < old.offset, new.left > Self.nearEnd {
+                // A tap on the status bar takes us to the top. Rotation can also
+                // decrease the offset mid-layout; don't mistake it for a reader.
                 isFollowing = false
                 isScrolling = true
             }

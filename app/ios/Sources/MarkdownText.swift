@@ -9,9 +9,18 @@ struct MarkdownText: View, Equatable {
     var isStreaming = false
     /// What the Mac says of the files it shows (`Row.media`).
     var media: [MediaFile]?
+    @State private var stream: AnswerStream?
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.isStreaming == b.isStreaming && a.markdown == b.markdown && a.media == b.media
+    }
 
     var body: some View {
-        BlockStack(blocks: MarkdownBlock.parse(markdown, isStreaming: isStreaming), isStreaming: isStreaming)
+        let blocks = isStreaming ? stream?.blocks(for: markdown) : nil
+        BlockStack(blocks: blocks ?? MarkdownBlock.parse(markdown, isStreaming: isStreaming), isStreaming: isStreaming)
+            .onChange(of: isStreaming, initial: true) { _, running in
+                if running != (stream != nil) { stream = running ? AnswerStream() : nil }
+            }
             .textSelection(.enabled)
             .environment(\.answerFiles, AnswerFiles(media, isStreaming: isStreaming))
     }
@@ -57,13 +66,13 @@ struct RenderedBlock: View, Equatable {
     var body: some View {
         switch block {
         case .text(let text):
-            TranscriptText(text: MarkdownText.inline(text), spacing: 2)
+            TranscriptText(text: MarkdownText.inline(text), spacing: 2, isGrowing: isGrowing)
         case .heading(let level, let text):
             TranscriptText(text: MarkdownText.inline(text), style: level < 3 ? .title3 : .headline, weight: .semibold)
                 .padding(.top, isFirst ? 0 : 7)
                 .accessibilityAddTraits(.isHeader)
         case .list(let items):
-            ListBlock(items: items)
+            ListBlock(items: items, isGrowing: isGrowing)
         case .table(let table):
             TableBlock(table: table, isGrowing: isGrowing).equatable()
         case .code(let language, let code, let isOpen):
@@ -154,11 +163,12 @@ private extension MarkdownCallout {
 
 private struct ListBlock: View {
     let items: [MarkdownBlock.Item]
+    let isGrowing: Bool
     @Environment(\.answerFiles) private var files
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 let (text, shown) = split(item.text)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -166,7 +176,7 @@ private struct ListBlock: View {
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 12, alignment: .trailing)
-                        TranscriptText(text: MarkdownText.inline(text), spacing: 2)
+                        TranscriptText(text: MarkdownText.inline(text), spacing: 2, isGrowing: isGrowing && index == items.count - 1)
                     }
                     .accessibilityElement(children: .combine)
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, file in
@@ -261,7 +271,10 @@ enum MarkdownBlock: Equatable {
     /// While `isStreaming`, what can't be told yet (a table's header, a fence's language, half
     /// a row, a link to a picture) waits, instead of showing as something else first.
     /// Within a quote (`isQuoted`), another quote is never a callout, as on the Mac.
-    static func parse(_ markdown: String, isStreaming: Bool = false, isQuoted: Bool = false) -> [MarkdownBlock] {
+    static func parse(
+        _ markdown: String, isStreaming: Bool = false, isQuoted: Bool = false,
+        settled: ((_ lines: Int, _ blocks: Int) -> Void)? = nil
+    ) -> [MarkdownBlock] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var text: [String] = []
@@ -335,7 +348,11 @@ enum MarkdownBlock: Equatable {
                 blocks.append(.code(String(language), code.joined(separator: "\n"), isOpen: isOpen))
             } else if trimmed.isEmpty {
                 flush()
+                // A real blank line outside a fence ends the block. Lists are the
+                // exception: another item or indented continuation still joins them.
                 isAfterBlank = true
+                if case .list = blocks.last { continue }
+                if index < lines.count { settled?(index, blocks.count) }
                 continue
             } else if let heading = trimmed.firstMatch(of: /^(#{1,6})\s+(.+?)(?:\s+#+)?$/) {
                 flush()
