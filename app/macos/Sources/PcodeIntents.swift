@@ -44,7 +44,7 @@ enum PcodeIntentSupport {
                 if workspace.resources.hostsKnown,
                    workspace.resources.sessionHistory.hasLoaded,
                    workspace.hasRestored, !workspace.resources.restoring { return workspace }
-            } else if WorkspaceMode.enabled, NSApp.isRunning,
+            } else if WorkspaceMode.enabled, NSApp.isRunning, !OtherCopies.isAsking,
                       let ghostty = (NSApp.delegate as? AppDelegate)?.ghostty {
                 _ = WorkspaceController.windowless(ghostty)
             }

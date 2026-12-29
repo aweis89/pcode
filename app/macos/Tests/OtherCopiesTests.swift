@@ -9,6 +9,7 @@ import Testing
         #expect(OtherCopies.question(count: 1).keep == "Keep Both")
         #expect(OtherCopies.question(count: 3).keep == "Keep All")
         #expect(OtherCopies.question(count: 3).details.contains("the other copies close"))
+        #expect(OtherCopies.question(count: 1).details.contains("unsaved file edits there are lost"))
     }
 
     @Test func waitsForAProcessToExit() throws {

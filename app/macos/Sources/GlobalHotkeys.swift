@@ -156,6 +156,9 @@ final class GlobalHotkeys: ObservableObject {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.apply() } }
     }
 
+    /// Try again for chords another copy of Pcode held until it quit.
+    func retry() { apply() }
+
     /// Re-register everything: simpler than diffing a handful of hotkeys.
     private func apply() {
         guard live, handler != nil else { return }

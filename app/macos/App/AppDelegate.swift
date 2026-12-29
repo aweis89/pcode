@@ -110,9 +110,6 @@ class AppDelegate: NSObject,
     /// This is only true before application has become active.
     private var applicationHasBecomeActive: Bool = false
 
-    /// The question runs its own event loop, in which the app can become active again.
-    private var isAskingAboutOtherCopies = false
-
 
     /// AppKit treats positional command-line arguments as documents to open. This
     /// filter consumes the corresponding open-file events for arguments following
@@ -336,10 +333,8 @@ class AppDelegate: NSObject,
         self.hiddenState = nil
 
         // The first activation opens the workspace window.
-        if !applicationHasBecomeActive, !isAskingAboutOtherCopies {
-            isAskingAboutOtherCopies = true
+        if !applicationHasBecomeActive, !OtherCopies.isAsking {
             OtherCopies.offerToReplace()
-            isAskingAboutOtherCopies = false
             applicationHasBecomeActive = true
             Hooks.shared.showWorkspace(ghostty)
         }
@@ -449,7 +444,7 @@ class AppDelegate: NSObject,
 
         // If we have a main window then we don't process any of the keys
         // because we let it capture and propagate.
-        guard NSApp.mainWindow == nil else { return event }
+        guard NSApp.mainWindow == nil, !OtherCopies.isAsking else { return event }
 
         // If this event as-is would result in a key binding then we send it.
         if let app = ghostty.app, let config = ghostty.config.config {

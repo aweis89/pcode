@@ -50,7 +50,7 @@ attaches the window to it.
 | Close a session (`⌘W`) | Its process stops; the saved conversation stays in the sidebar |
 | Close a window | Running turns continue in the background |
 | **Pcode > Restart Pcode…** | Moves sessions (including running turns) to the background, restarts the app after an update, and reattaches them; only open bottom shells and empty drafts are dropped |
-| Open Pcode while another copy is running, such as after an update | Pcode offers to replace the other copy. Choose **Replace** and sessions keep running and reopen in the new one; shells open in the old one close |
+| Open Pcode while another copy is running, such as after an update | Pcode offers to replace the other copy. Choose **Replace** and sessions keep running and reopen in the new one; shells and sandboxed apps in the old one close, and unsaved file edits there are lost |
 
 ## Layout at a glance
 
