@@ -170,7 +170,7 @@ struct ComposerStripFitTests {
     /// screen, would open the same card twice.
     @Test @MainActor func onlyTheChosenDensityMountsPopoverAnchors() {
         #expect(layOut(1100).anchors.count == 2)  // model and effort, MCP
-        #expect(layOut(360).anchors.count == 2)
+        #expect(layOut(360).anchors.count == 3)  // and the overflow menu's two: MCP, context limit
     }
 
     /// An open popover hangs from its anchor view: replacing it closes the card and loses
