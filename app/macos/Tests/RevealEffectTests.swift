@@ -128,6 +128,34 @@ struct RevealEffectTests {
         #expect(names().isEmpty)
     }
 
+    @Test @MainActor func oneLineRowsRevealWithoutTintOrBlur() {
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: ToolRowHeader.height))
+        view.wantsLayer = true
+        let layer = view.layer!
+        for effect in RevealEffect.allCases {
+            CurtainEdge.update(
+                in: view, layer: layer, effect: effect, params: RevealEffectParams(), solidEndY: 8, leadY: 20)
+            #expect(CurtainEdge.layers(in: layer).isEmpty)
+        }
+        #expect(!view.layerUsesCoreImageFilters)
+    }
+
+    @Test @MainActor func curtainTintFadesOutBeforeTheRevealEnds() throws {
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        view.wantsLayer = true
+        let layer = view.layer!
+        func opacity(solidEndY: CGFloat) throws -> Float {
+            CurtainEdge.update(
+                in: view, layer: layer, effect: .edgeTint, params: RevealEffectParams(),
+                solidEndY: solidEndY, leadY: 200)
+            return try #require(CurtainEdge.layers(in: layer).first).opacity
+        }
+        #expect(try opacity(solidEndY: 50) == 1)
+        let late = try opacity(solidEndY: 195)
+        #expect(late > 0 && late < 1)
+        #expect(try opacity(solidEndY: 200) == 0)
+    }
+
     @Test func settleWidthRespectsMinimumAndExtendsForEdgeTint() {
         var params = RevealEffectParams()
         params.featherWidth = 48

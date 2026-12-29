@@ -148,6 +148,10 @@ extension CurtainEdge {
         (layer.sublayers ?? []).filter { $0.name == blurName || $0.name == tintName }
     }
 
+    /// Rows shorter than this get the plain soft edge. The tint is meant to ride the edge of a
+    /// block; on a one-line row, such as a tool call, it covers the row and reads as a flash.
+    static let minimumDecoratedHeight: CGFloat = 60
+
     /// Remove every decoration and hand the row back to out-of-process compositing.
     static func removeAll(in view: NSView, layer: CALayer) {
         guard layer.value(forKey: decoratedKey) != nil else { return }
@@ -161,8 +165,10 @@ extension CurtainEdge {
         in view: NSView, layer: CALayer, effect: RevealEffect, params: RevealEffectParams,
         solidEndY: CGFloat, leadY: CGFloat
     ) {
-        let wantsBlur = (effect == .blurRise || effect == .blurRiseTint) && params.blurRadius > 0
-        let wantsTint = effect.usesTint && params.tintStrength > 0
+        let height = view.bounds.height
+        let isTallEnough = height >= minimumDecoratedHeight
+        let wantsBlur = isTallEnough && (effect == .blurRise || effect == .blurRiseTint) && params.blurRadius > 0
+        let wantsTint = isTallEnough && effect.usesTint && params.tintStrength > 0
         guard wantsBlur || wantsTint else {
             removeAll(in: view, layer: layer)
             return
@@ -211,6 +217,10 @@ extension CurtainEdge {
         if let tintLayer {
             let tintHeight = max(1, leadY - solidEndY) + 18
             tintLayer.frame = band(top: max(0, leadY - tintHeight), height: tintHeight)
+            // Once the edge reaches the foot of the row the tint fades with what is left to
+            // show, rather than vanishing at full strength when the reveal ends.
+            let feather = featherFraction(rowHeight: height) * height
+            tintLayer.opacity = Float(min(1, max(0, (height - solidEndY) / max(1, feather))))
             let applied = "\(params.tintStrength)|\(params.tintColor)"
             if tintLayer.value(forKey: appliedKey) as? String != applied {
                 let peak = min(1, max(0, params.tintStrength)) * 0.32
@@ -234,7 +244,7 @@ extension CurtainEdge {
         let created: CALayer = name == tintName ? CAGradientLayer() : CALayer()
         created.name = name
         created.zPosition = 100
-        created.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "colors": NSNull()]
+        created.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "colors": NSNull(), "opacity": NSNull()]
         layer.addSublayer(created)
         return created
     }
