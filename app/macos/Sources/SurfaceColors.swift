@@ -38,7 +38,7 @@ struct SurfaceColors: Equatable {
             foreground: config.foregroundColor,
             divider: config.splitDividerColor,
             backgroundOpacity: config.backgroundOpacity,
-            recessesFrame: Typography.shared.canvases?.dark.tone.recessesFrame ?? false)
+            recessesFrame: Typography.shared.darkCanvas.recessesFrame)
     }
 
     /// Outside `pcodeGhostty(_:)` (tests, previews): system colours.

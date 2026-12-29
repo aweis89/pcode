@@ -51,7 +51,7 @@ struct PaletteSettings: View {
 
     /// The Appearance setting picks the dark canvas itself, except on System.
     @ViewBuilder private func shade(for side: AppTheme.Appearance) -> some View {
-        if side == .dark, typography.fixedAppearance == nil, !typography.usesGhosttyThemes {
+        if side == .dark, typography.fixedAppearance == nil {
             Picker("Dark background", selection: $typography.darkCanvas) {
                 ForEach(AppCanvas.Tone.allCases.filter { !$0.isLight }, id: \.self) { tone in
                     Text(Typography.CanvasMode(tone).label).tag(tone)
@@ -79,12 +79,8 @@ extension Typography {
     func usage(of side: AppTheme.Appearance, current: AppTheme.Appearance) -> String {
         let name = side == .light ? "light" : "dark"
         if side == current { return "In use now" }
-        return switch canvasMode {
-        case .system: "Used when macOS is in \(name) mode"
-        case let mode?: "Not used while Appearance is \(mode.label)"
-        // The user's Ghostty config may keep the window in one appearance.
-        case nil: "Not in use now: your Ghostty config picks light or dark"
-        }
+        if canvasMode == .system { return "Used when macOS is in \(name) mode" }
+        return "Not used while Appearance is \(canvasMode.label)"
     }
 }
 
@@ -92,7 +88,6 @@ extension Typography {
 private struct PalettePicker: View {
     @ObservedObject var typography: Typography
     let appearance: AppTheme.Appearance
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 10)], spacing: 12) {
@@ -107,18 +102,14 @@ private struct PalettePicker: View {
         .accessibilityLabel(appearance == .light ? "Light color palette" : "Dark color palette")
     }
 
-    private func canvas(_ palette: AppPalette) -> AppCanvas? {
-        let tone = appearance == .light ? .light : typography.darkCanvas
-        guard typography.usesGhosttyThemes else { return AppCanvas(palette: palette, tone: tone) }
-        // Only the Ghostty theme on screen has its colours loaded; the other side gets a grey canvas.
-        return (colorScheme == .light) == (appearance == .light) ? nil : AppCanvas(palette: .graphite, tone: tone)
+    private func canvas(_ palette: AppPalette) -> AppCanvas {
+        AppCanvas(palette: palette, tone: appearance == .light ? .light : typography.darkCanvas)
     }
 }
 
 private struct PaletteCard: View {
     let palette: AppPalette
-    /// Nil for the Ghostty theme on screen, which every palette then shares.
-    let canvas: AppCanvas?
+    let canvas: AppCanvas
     let isSelected: Bool
     let select: () -> Void
 
@@ -127,17 +118,11 @@ private struct PaletteCard: View {
     var body: some View {
         Button(action: select) {
             VStack(spacing: 6) {
-                Group {
-                    if let canvas {
-                        SettingsPreviewChrome(
-                            theme: .make(background: canvas.background.nsColor, foreground: canvas.foreground.nsColor),
-                            frame: Color(nsColor: ChromeStyle.frameNSColor(
-                                for: canvas.background.nsColor, recessed: canvas.tone.recessesFrame)),
-                            content: sample)
-                    } else {
-                        SettingsPreviewCard(accessibilityLabel: palette.detail, content: sample)
-                    }
-                }
+                SettingsPreviewChrome(
+                    theme: .make(background: canvas.background.nsColor, foreground: canvas.foreground.nsColor),
+                    frame: Color(nsColor: ChromeStyle.frameNSColor(
+                        for: canvas.background.nsColor, recessed: canvas.tone.recessesFrame)),
+                    content: sample)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(color(.accent), lineWidth: 2)

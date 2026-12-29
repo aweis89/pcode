@@ -22,16 +22,14 @@ struct TypographyTests {
         }
     }
 
-    @Test func windowAppearancePersistsAndResetsIndependentlyOfThemeSelection() {
+    @Test func windowAppearancePersistsAndResets() {
         withFreshDefaults { defaults in
             let typo = Typography(defaults: defaults, codeFamilyAvailable: true)
             #expect(typo.windowAppearance == nil)
-            typo.lightTheme = "Xcode Light"
             for appearance in [AppTheme.WindowAppearance.light, .system, .dark] {
                 typo.windowAppearance = appearance
                 let restored = Typography(defaults: defaults, codeFamilyAvailable: true)
                 #expect(restored.windowAppearance == appearance)
-                #expect(restored.lightTheme == "Xcode Light")
             }
             typo.reset()
             #expect(Typography(defaults: defaults, codeFamilyAvailable: true).windowAppearance == nil)

@@ -153,15 +153,12 @@ enum SettingsChanges {
         // Any value will do for the font check: it only decides how text is drawn.
         let now = Typography(defaults: saved.defaults, codeFamilyAvailable: true)
         let base = Typography(defaults: untouched, codeFamilyAvailable: true)
-        // Nil leaves the appearance to the user's Ghostty config, which Use Ghostty themes already says.
-        if let mode = now.canvasMode, let standard = base.canvasMode {
-            list.add("appearance.windowAppearance", mode.label, default: standard.label)
-            // System picks its dark canvas beside the dark colors.
-            if mode == .system, !now.usesGhosttyThemes {
-                list.add(
-                    "appearance.darkColors", Typography.CanvasMode(now.darkCanvas).label,
-                    default: Typography.CanvasMode(base.darkCanvas).label, title: "Dark background")
-            }
+        list.add("appearance.windowAppearance", now.canvasMode.label, default: base.canvasMode.label)
+        // System picks its dark canvas beside the dark colors.
+        if now.canvasMode == .system {
+            list.add(
+                "appearance.darkColors", Typography.CanvasMode(now.darkCanvas).label,
+                default: Typography.CanvasMode(base.darkCanvas).label, title: "Dark background")
         }
         list.add("appearance.lightColors", now.lightPalette.name, default: base.lightPalette.name)
         list.add("appearance.darkColors", now.darkPalette.name, default: base.darkPalette.name)
@@ -176,9 +173,6 @@ enum SettingsChanges {
         list.add("appearance.weight", now.weight.label, default: base.weight.label)
         list.add("appearance.size", "\(Int(now.size)) pt", default: "\(Int(base.size)) pt")
         list.add("appearance.lineWidth", "\(Int(now.proseWidth)) ch", default: "\(Int(base.proseWidth)) ch")
-        list.add("appearance.usesGhosttyThemes", now.usesGhosttyThemes, default: base.usesGhosttyThemes)
-        list.add("appearance.lightTheme", now.lightTheme ?? "Ghostty config", default: "Ghostty config")
-        list.add("appearance.darkTheme", now.darkTheme ?? "Ghostty config", default: "Ghostty config")
     }
 
     private static func addTranscript(_ list: inout Builder, _ saved: Saved) {

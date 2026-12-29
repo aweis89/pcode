@@ -177,7 +177,7 @@ enum SettingsSearch {
                 Entry(.appearance, "appearance.lineWidth", "Line width", in: "Text",
                       ["column", "wrap", "measure", "characters", "prose width"]),
                 Entry(.appearance, "appearance.windowAppearance", "Appearance", in: "Theme",
-                      ["dark mode", "light mode", "system appearance", "theme", "soft dark", "hard dark", "black", "oled", "dim"]),
+                      ["dark mode", "light mode", "system appearance", "theme", "terminal theme", "soft dark", "hard dark", "black", "oled", "dim"]),
                 Entry(.appearance, "appearance.lightColors", "Light colors", in: "Theme",
                       ["colours", "palette", "accent", "ember", "highlight", "buttons", "spinner"]),
                 Entry(.appearance, "appearance.darkColors", "Dark colors", in: "Theme",
@@ -187,12 +187,8 @@ enum SettingsSearch {
                       ["claude", "gpt", "gemini", "grok", "per model", "palette", "colors", "automatic", "logo"]),
                 Entry(.appearance, "appearance.proseColor", "Agent prose", in: "Theme",
                       ["prose color", "text color", "answer color", "contrast", "foreground"]),
-                Entry(.appearance, "appearance.usesGhosttyThemes", "Use Ghostty themes", in: "Ghostty Themes",
-                      ["custom theme", "terminal theme", "background"]),
-                Entry(.appearance, "appearance.lightTheme", "Light theme", in: "Ghostty Themes",
-                      ["colors", "colours", "color scheme", "palette"]),
-                Entry(.appearance, "appearance.darkTheme", "Dark theme", in: "Ghostty Themes",
-                      ["colors", "colours", "color scheme", "palette", "dark mode"]),
+                Entry(.appearance, "appearance.ghosttyConfig", "Open Ghostty Config…", in: "Terminal",
+                      ["terminal", "keybindings", "scrollback", "cursor style"]),
             ]
         case .transcript:
             var rows: [Entry] = [
@@ -401,7 +397,7 @@ extension SettingsPane {
     var searchKeywords: [String] {
         switch self {
         case .general: ["sessions", "conductor", "automation", "power"]
-        case .appearance: ["fonts", "theme", "colors", "colours", "typography", "dark mode"]
+        case .appearance: ["fonts", "theme", "colors", "colours", "typography"]
         case .transcript: ["tool calls", "streaming", "layout", "reveal"]
         case .editor: ["vi", "vim", "emacs", "key bindings", "composer"]
         case .speech: ["dictation", "voice", "microphone", "transcription", "vocabulary"]
