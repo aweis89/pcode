@@ -5,7 +5,7 @@ import Testing
 @testable import PcodeMobile
 
 /// A Mac's side of `pcode mobile`, over a real socket, up to its first message.
-private final class FakeMac: @unchecked Sendable {
+final class FakeMac: @unchecked Sendable {
     let key: Curve25519.Signing.PrivateKey
     /// It takes connections and says nothing, as one that is asleep.
     var isMute = false
@@ -24,6 +24,11 @@ private final class FakeMac: @unchecked Sendable {
     var saysPinSync = false
     var saysReports = false
     var initialSessions: [[String: Any]] = []
+    /// The conversation of whichever session is opened.
+    var rows: [[String: Any]] = []
+    var isWorking = false
+    /// Sends the phone a message, once it is in.
+    private(set) var push: ([String: Any]) -> Void = { _ in }
     var isAsleep = false
     /// What phones sent once they were in.
     private var asked: [String] = []
@@ -98,6 +103,12 @@ private final class FakeMac: @unchecked Sendable {
                     if spoils, message["version"] != nil { sealed[0] ^= 1 }
                     send(sealed, over: connection)
                 }
+                push = { [self] message in
+                    let text = try? JSONSerialization.data(withJSONObject: message)
+                    queue.async {
+                        if let text, let sealed = try? saying.seal(text) { self.send(sealed, over: connection) }
+                    }
+                }
                 func listen() {
                     connection.receiveMessage { [self] data, _, _, _ in
                         guard let data, let text = try? hearing.open(data) else { return }
@@ -108,6 +119,9 @@ private final class FakeMac: @unchecked Sendable {
                         var replies: [[String: Any]] = []
                         if type == "ping" && !isAsleep || type == "upload" || type == "report" {
                             replies.append(["type": "done", "tag": tag, "error": ""])
+                        } else if type == "open", !rows.isEmpty, let id = object["session"] as? String {
+                            replies.append(["type": "transcript", "session": id, "rows": rows, "truncated": false])
+                            replies.append(["type": "status", "session": id, "working": isWorking, "queued": []])
                         } else if type == "read", let id = object["session"] as? String {
                             let unread = object["unread"] as? Bool ?? false
                             let updated = lock.withLock { () -> [[String: Any]] in

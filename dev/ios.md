@@ -141,6 +141,12 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   them fold into the line, which opens a sheet. Never inline: a turn can have hundreds
   of steps, and opening them would lose the reader's place. Only failures, warnings and
   Stopped are shown unfolded.
+- **A long conversation is laid out from its end.** All at once took about two seconds, most of
+  it measuring text. The turns where reading starts show first, and older ones come in above in
+  batches of a few screens (`layOutOlder`), with the page scrolled by as much in the same frame.
+  Not while a finger moves it, nor while following an answer. `TranscriptText` keeps the sizes it
+  measured, as stacks ask for the same ones again. Hand `ForEach` an array, not a slice: with a
+  slice every text on screen was updated again for each batch.
 - **Answers have no bubble,** which would squeeze code and tables. A table is a
   grid when each row fits on one line, or when wrapping its one long column makes it fit.
   Else one that is mostly figures scrolls sideways with its first column staying put, since

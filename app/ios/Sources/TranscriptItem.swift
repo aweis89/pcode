@@ -103,6 +103,26 @@ enum TranscriptItem: Identifiable, Equatable {
         return Reading(answer: answer.id, start: answer.id)
     }
 
+    /// About how much there is to lay out, in letters.
+    private var size: Int {
+        switch self {
+        // A long one is folded.
+        case .prompt(let row): 40 + min(row.text.utf8.count, 320)
+        case .answer(let row), .note(let row): 40 + row.text.utf8.count
+        case .work: 60
+        }
+    }
+
+    /// Where the turns before `end` begin that make up a few screens, or the first item.
+    static func turns(before end: Int, of items: [TranscriptItem]) -> Int {
+        var size = 0
+        for index in items[..<end].indices.reversed() {
+            size += items[index].size
+            if size >= 4000, case .prompt = items[index] { return index }
+        }
+        return 0
+    }
+
     /// The rows with each turn's work folded together. `isWaiting` when a message is still
     /// to be taken: what is thought about it comes after it, so nothing is shown yet.
     static func items(_ rows: [Row], isWorking: Bool, isWaiting: Bool = false) -> [TranscriptItem] {

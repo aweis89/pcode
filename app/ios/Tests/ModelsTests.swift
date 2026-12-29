@@ -179,6 +179,21 @@ struct ModelsTests {
         Row(id: id, kind: kind, text: id, state: state, label: kind == "tool" ? id : nil, final: final)
     }
 
+    @Test func aLongConversationIsLaidOutFromItsLatestTurns() {
+        func turn(_ id: String, _ size: Int) -> [TranscriptItem] {
+            [.prompt(Row(id: "ask \(id)", kind: "prompt", text: "?")),
+             .answer(Row(id: id, kind: "answer", text: String(repeating: "x", count: size)))]
+        }
+        let items = turn("a", 9000) + turn("b", 100) + turn("c", 3000) + turn("d", 2000)
+        let latest = TranscriptItem.turns(before: items.count, of: items)
+        #expect(items[latest].id == "ask c")
+        // Whole turns only, and all of it in the end.
+        let older = TranscriptItem.turns(before: latest, of: items)
+        #expect(older == 0)
+        #expect(TranscriptItem.turns(before: 0, of: items) == 0 && TranscriptItem.turns(before: 0, of: []) == 0)
+        #expect(TranscriptItem.turns(before: 2, of: turn("a", 10)) == 0)
+    }
+
     @Test func aFinishedTurnIsItsPromptOneLineAndItsAnswer() throws {
         var answer = row("done", "answer", final: true)
         answer.seconds = 65

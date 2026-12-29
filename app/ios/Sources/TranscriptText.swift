@@ -33,7 +33,10 @@ struct TranscriptText: UIViewRepresentable {
         context.coordinator.picked = context.environment.quoteSelection
         context.coordinator.source = context.environment.quoteSource
         let limit = context.environment.lineLimit ?? 0
-        view.textContainer.maximumNumberOfLines = limit
+        if view.textContainer.maximumNumberOfLines != limit {
+            view.textContainer.maximumNumberOfLines = limit
+            context.coordinator.forgetSizes()
+        }
         view.textContainer.lineBreakMode = limit == 0 ? .byWordWrapping : .byTruncatingTail
         let isStep = context.environment.quoteSource == .activity
         let content = styled(
@@ -46,10 +49,7 @@ struct TranscriptText: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let ideal = context.coordinator.idealWidth(of: uiView)
-        let width = min(proposal.width ?? ideal, ideal)
-        let fit = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: fit.height)
+        context.coordinator.size(of: uiView, proposed: proposal.width)
     }
 
     /// Keep the Markdown links and presentation intents, but resolve fonts for UIKit.
@@ -86,7 +86,9 @@ struct TranscriptText: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var picked: Binding<MessageQuote?>?
         var source = MessageQuote.Source.reply
-        private var naturalWidth: CGFloat?
+        private var naturalSize: CGSize?
+        /// Heights by width, for the text there is now.
+        private var heights: [CGFloat: CGFloat] = [:]
 
         private(set) var reveal: TextReveal?
 
@@ -103,15 +105,35 @@ struct TranscriptText: UIViewRepresentable {
                 reveal?.stop()
             }
             view.attributedText = content
-            naturalWidth = nil
+            forgetSizes()
         }
 
-        /// As on Mac, measure once per styled revision, not once per proposed width.
-        func idealWidth(of view: UITextView) -> CGFloat {
-            if let naturalWidth { return naturalWidth }
-            let width = ceil(view.attributedText.size().width)
-            naturalWidth = width
-            return width
+        func forgetSizes() {
+            naturalSize = nil
+            heights = [:]
+        }
+
+        /// Laying text out is most of the work of opening a conversation, and stacks ask for a
+        /// size over and over: at no width and at any, to see how far a view gives, then at theirs.
+        func size(of view: UITextView, proposed: CGFloat?) -> CGSize {
+            // Nothing is shown at this width, where each letter would get a line of its own.
+            if let proposed, proposed <= 0 { return CGSize(width: 0, height: view.font?.lineHeight ?? 0) }
+            let natural = naturalSize(of: view)
+            if proposed == .infinity, view.textContainer.maximumNumberOfLines == 0 { return natural }
+            let width = min(proposed ?? natural.width, natural.width)
+            if let height = heights[width] { return CGSize(width: width, height: height) }
+            let height = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            heights[width] = height
+            return CGSize(width: width, height: height)
+        }
+
+        /// With no line wrapped. As on Mac, measured once per styled revision.
+        func naturalSize(of view: UITextView) -> CGSize {
+            if let naturalSize { return naturalSize }
+            let size = view.attributedText.size()
+            let rounded = CGSize(width: ceil(size.width), height: ceil(size.height))
+            naturalSize = rounded
+            return rounded
         }
 
         func textView(

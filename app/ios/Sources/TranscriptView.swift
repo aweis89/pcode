@@ -12,6 +12,21 @@ struct TranscriptView: View {
         var top: CGFloat
     }
 
+    /// Not observed: it changes with every frame of a scroll.
+    private final class Place {
+        /// As it is now.
+        var extent: Extent?
+        /// The reader asked for the very top, with older turns still to come.
+        var wantsTop = false
+        /// `below`, from when older turns are to come in above it until the page is scrolled to
+        /// match. The next ones wait for that, or they would go by where it was before.
+        var awaited: String?
+        /// Where that scroll goes.
+        var target: CGFloat?
+
+        func wait(for id: String?) { (awaited, target) = (id, nil) }
+    }
+
     /// How far down the content an item begins.
     private struct Mark: Equatable {
         var id: String
@@ -49,10 +64,22 @@ struct TranscriptView: View {
     /// The reader's finger moved it, and it has not come to rest.
     @State private var isScrolling = false
     @State private var hasLanded = false
+    @State private var landing: Task<Void, Never>?
+    /// Laying out a long conversation takes seconds, so the turns where reading starts come
+    /// first, and the older ones after that.
+    private enum LaidOut: Equatable { case latest, from(String), all }
+    @State private var laidOut = LaidOut.latest
+    /// The item that older turns came in above last. It stays where it is on screen.
+    @State private var below: String?
+    @State private var place = Place()
+    /// By the reader or by us.
+    @State private var isMoving = false
     /// Where the last answer is read from (`TranscriptItem.Reading.start`).
     @State private var start: Mark?
     /// The answer that following has stopped at or been sent past. Each stops it once.
     @State private var passed: String?
+    /// On the way to where `held` begins, which older turns coming in above would throw off.
+    @State private var isStopping = false
     /// The answer the view rests at since following stopped there, until the reader moves it.
     @State private var held: String?
     @State private var lastResize: ContinuousClock.Instant?
@@ -66,18 +93,19 @@ struct TranscriptView: View {
             transcript?.rows ?? [], isWorking: transcript?.isWorking == true,
             isWaiting: transcript?.queued.isEmpty == false)
         let reading = TranscriptItem.reading(of: items)
+        let first = firstLaidOut(of: items)
         ScrollView {
             // Not lazy: guessed row heights make the end jump. The Mac sends 400 rows at
             // most to begin with, and most of those fold into a line per turn.
             VStack(alignment: .leading, spacing: 0) {
-                if transcript?.truncated == true {
+                if transcript?.truncated == true, first == 0 {
                     Text("Earlier messages are on your Mac.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.bottom, 12)
                 }
-                ForEach(items) { item in
+                ForEach(Array(items[first...])) { item in
                     ItemView(
                         item: item,
                         canFork: gateway.canFork && gateway.status == .connected && transcript?.ended == nil,
@@ -103,6 +131,12 @@ struct TranscriptView: View {
                                 isTyping = true
                             }
                         })
+                        .onGeometryChange(for: Mark?.self) { geometry in
+                            item.id == below || item.id == items[first].id
+                                ? Mark(id: item.id, y: geometry.frame(in: .named(Self.content)).minY) : nil
+                        } action: { old, new in
+                            if item.id == below, let old, let new { keepPlace(movedBy: new.y - old.y) }
+                        }
                         .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id))
                         .onGeometryChange(for: Mark?.self) { geometry in
                             item.id == reading?.start
@@ -137,6 +171,8 @@ struct TranscriptView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
             .coordinateSpace(.named(Self.content))
+            // Not before it is where reading starts, or it is seen to jump there.
+            .opacity(isLanding ? 0 : 1)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -155,6 +191,12 @@ struct TranscriptView: View {
                 top: geometry.visibleRect.minY + geometry.contentInsets.top)
         } action: { old, new in
             if new.room != old.room { lastResize = .now }
+            place.extent = new
+            // `keepPlace` sees to it.
+            if place.awaited != nil {
+                if let target = place.target, abs(new.top - target) < 1 { place.wait(for: nil) }
+                return
+            }
             // A tap on the status bar: stopping only ever moved it down. More room (a keyboard
             // put away, a rotation) moves it up too, but leaves less below.
             if held != nil, let start, new.room == old.room, new.offset < old.offset, new.left > old.left,
@@ -175,13 +217,16 @@ struct TranscriptView: View {
                 // A status-bar tap can race a bottom animation already in flight.
                 // Let the reader win even if another line arrives on this frame.
                 isFollowing = false
+                place.wantsTop = true
                 withAnimation(reduceMotion ? nil : .default) { position.scrollTo(edge: .top) }
             }
         }
         .onScrollPhaseChange { _, phase in
+            isMoving = phase != .idle
             switch phase {
             case .tracking, .interacting:
                 isFollowing = false
+                place.wantsTop = false
                 held = nil
                 isScrolling = true
             case .idle:
@@ -192,14 +237,20 @@ struct TranscriptView: View {
             }
         }
         .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
-            if isLoaded, !hasLanded { land(on: items) }
+            guard isLoaded, !hasLanded else { return }
+            laidOut = tail(of: items)
+            land(on: items)
+        }
+        .onChange(of: isTailGone(from: items)) { _, isGone in
+            // Another conversation took its place, or its rows have other names now.
+            if isGone { laidOut = tail(of: items) }
         }
         .onChange(of: isHeldFolded(in: items)) { _, isFolded in
             // It was progress after all: go on with the work.
             if isFolded { scrollToEnd() }
         }
         .overlay {
-            if let transcript, transcript.isLoaded || transcript.ended != nil {
+            if let transcript, transcript.isLoaded || transcript.ended != nil, !isLanding {
                 if transcript.rows.isEmpty, transcript.ended == nil, !transcript.isWorking,
                    transcript.queued.isEmpty, gateway.outgoing(to: session).isEmpty {
                     ContentUnavailableView("No messages yet", systemImage: "text.bubble")
@@ -210,23 +261,26 @@ struct TranscriptView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if !isAtEnd, !isFollowing, hasLanded {
-                Button("Latest", systemImage: "arrow.down", action: followToEnd)
-                    .font(.footnote.weight(.medium))
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 36)
-                    .background(.regularMaterial, in: .capsule)
-                    .overlay(Capsule().strokeBorder(Color(.separator), lineWidth: 0.5))
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 10)
-                    .transition(.opacity)
+            // Animated here alone: on the page it would also animate `keepPlace`.
+            ZStack {
+                if !isAtEnd, !isFollowing, hasLanded {
+                    Button("Latest", systemImage: "arrow.down", action: followToEnd)
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(.regularMaterial, in: .capsule)
+                        .overlay(Capsule().strokeBorder(Color(.separator), lineWidth: 0.5))
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 10)
+                        .transition(.opacity)
+                }
             }
+            .animation(.easeOut(duration: 0.15), value: isAtEnd)
         }
         .overlay(alignment: .top) {
             // Over the text, not above it: the reader's place must not move.
             if transcript?.isLoaded == true, !gateway.isTranscriptCurrent { staleNotice }
         }
-        .animation(.easeOut(duration: 0.15), value: isAtEnd)
         // A bar, so text fades out behind it.
         .safeAreaBar(edge: .bottom) {
             if let transcript, transcript.isLoaded {
@@ -294,9 +348,16 @@ struct TranscriptView: View {
             panel = nil
             isTyping = true
         }
+        .task(id: canLayOutOlder) { await layOutOlder() }
         .onAppear { gateway.open(session) }
         .onDisappear {
+            landing?.cancel()
             hasLanded = false
+            laidOut = .latest
+            below = nil
+            isStopping = false
+            place.wait(for: nil)
+            place.wantsTop = false
             gateway.close(session)
         }
     }
@@ -387,6 +448,7 @@ struct TranscriptView: View {
         isFollowing = false
         passed = reading.answer
         held = reading.answer
+        isStopping = true
         withAnimation(reduceMotion ? nil : .linear(duration: RevealQueue.openCatchUpSeconds)) {
             position.scrollTo(id: reading.start, anchor: .top)
         }
@@ -394,26 +456,104 @@ struct TranscriptView: View {
             // A scroll to the end already under way can carry on a line or two past it.
             try? await Task.sleep(for: .seconds(RevealQueue.openCatchUpSeconds + 0.1))
             if held == reading.answer { position.scrollTo(id: reading.start, anchor: .top) }
+            isStopping = false
         }
     }
 
     /// Where to start reading: a finished answer, under its line of work, else what is
     /// happening now.
     private func land(on items: [TranscriptItem]) {
-        Task {
+        landing?.cancel()
+        landing = Task {
             // Once it is laid out: scrolling to what has no place yet does nothing.
-            try? await Task.sleep(for: .milliseconds(50))
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+            // A screenful at least, or what shows would move down as older turns come in.
+            while laidOut != .all, let extent = place.extent, extent.text < extent.room {
+                addOlder()
+                guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+            }
             if transcript?.isWorking != true, let reading = TranscriptItem.reading(of: items) {
                 isFollowing = false
                 position.scrollTo(id: reading.start, anchor: .top)
             } else {
                 position.scrollTo(edge: .bottom)
             }
-            try? await Task.sleep(for: .milliseconds(100))
+            guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
             hasLanded = true
-            isFollowing = isAtEnd
+            // An answer coming in can have grown past the end meanwhile.
+            if !isScrolling { isFollowing = isAtEnd || transcript?.isWorking == true }
             gateway.shown(session)
         }
+    }
+
+    private var isLanding: Bool { transcript?.isLoaded == true && !hasLanded }
+
+    /// Named, as where it begins would change while an answer grows.
+    private func tail(of items: [TranscriptItem]) -> LaidOut {
+        let first = TranscriptItem.turns(before: items.count, of: items)
+        return first == 0 ? .all : .from(items[first].id)
+    }
+
+    private func isTailGone(from items: [TranscriptItem]) -> Bool {
+        guard case .from(let id) = laidOut else { return false }
+        return !items.contains { $0.id == id }
+    }
+
+    private func firstLaidOut(of items: [TranscriptItem]) -> Int {
+        switch laidOut {
+        case .latest: TranscriptItem.turns(before: items.count, of: items)
+        case .from(let id):
+            items.firstIndex { $0.id == id } ?? TranscriptItem.turns(before: items.count, of: items)
+        case .all: 0
+        }
+    }
+
+    /// Not under a moving finger. Nor while following an answer still coming in, which scrolls
+    /// by itself all the time, at the end and far from what is missing.
+    private var canLayOutOlder: Bool {
+        hasLanded && laidOut != .all && !isMoving && !isStopping && !(isFollowing && transcript?.isWorking == true)
+    }
+
+    /// Cancelled when `canLayOutOlder` no longer holds, and run again once it does.
+    private func layOutOlder() async {
+        while canLayOutOlder {
+            // Until the last ones are in place, then with room for a tap in between.
+            for step in 0..<50 where place.awaited != nil || step < 2 {
+                guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return }
+            }
+            // With `.all` this task is cancelled, before they are in place.
+            guard let id = addOlder() else { return }
+            place.wait(for: id)
+            below = id
+            Task {
+                // In case they take no room, or are gone again.
+                try? await Task.sleep(for: .seconds(1))
+                guard place.awaited == id else { return }
+                place.wait(for: nil)
+                if isFollowing { position.scrollTo(edge: .bottom) }
+            }
+        }
+    }
+
+    /// Lay out the batch of turns before those there are. Returns the item they come in above.
+    @discardableResult private func addOlder() -> String? {
+        let items = TranscriptItem.items(transcript?.rows ?? [], isWorking: transcript?.isWorking == true)
+        let now = firstLaidOut(of: items)
+        let first = TranscriptItem.turns(before: now, of: items)
+        laidOut = first == 0 ? .all : .from(items[first].id)
+        return now > 0 ? items[now].id : nil
+    }
+
+    /// Older turns came in above what the reader sees. Scroll by as much in the same frame, so
+    /// nothing is seen to move. Not by how much the whole grew: an answer may be growing too.
+    private func keepPlace(movedBy distance: CGFloat) {
+        guard distance > 0, place.awaited != nil, place.target == nil else { return }
+        guard !place.wantsTop, let extent = place.extent else { return place.wait(for: nil) }
+        let target = extent.top + distance
+        place.target = target
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { position.scrollTo(y: target) }
     }
 
     /// Whether the answer the view rests at has become a step of the work. One that is only

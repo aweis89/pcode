@@ -70,12 +70,36 @@ struct TranscriptRenderingTests {
         #expect(view.layer.mask == nil)
     }
 
+    @Test func aTextIsLaidOutOncePerWidthUntilItChanges() {
+        final class Counting: UITextView {
+            var fits = 0
+            override func sizeThatFits(_ size: CGSize) -> CGSize { fits += 1; return super.sizeThatFits(size) }
+        }
+        let coordinator = TranscriptText.Coordinator(), view = Counting()
+        view.isScrollEnabled = false
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        func set(_ text: String) {
+            coordinator.apply(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 17)]), to: view)
+        }
+        set("Some words that take more than one line at the width of a phone, and then some more.")
+        let wrapped = coordinator.size(of: view, proposed: 200)
+        #expect(wrapped.width == 200 && wrapped.height > 60)
+        let once = view.fits
+        #expect(coordinator.size(of: view, proposed: 200) == wrapped && view.fits == once)
+        // What a stack asks to see how far it gives: no layout, and never narrower than nothing.
+        #expect(coordinator.size(of: view, proposed: 0).width == 0 && view.fits == once)
+        #expect(coordinator.size(of: view, proposed: .infinity).width > 200 && view.fits == once)
+        set("Short")
+        #expect(coordinator.size(of: view, proposed: 200).height < wrapped.height && view.fits > once)
+    }
+
     @Test func naturalWidthTracksTextAndTypographyWithoutResettingSelection() {
         let coordinator = TranscriptText.Coordinator()
         let view = UITextView()
         func measure(_ text: String, size: CGFloat) -> CGFloat {
             coordinator.apply(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: size)]), to: view)
-            return coordinator.idealWidth(of: view)
+            return coordinator.naturalSize(of: view).width
         }
         let initial = measure("Hello", size: 14)
         view.selectedRange = NSRange(location: 0, length: 3)
