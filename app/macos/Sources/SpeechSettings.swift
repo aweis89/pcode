@@ -63,31 +63,8 @@ final class SpeechPreferences: ObservableObject {
         corrections.removeAll { $0 == correction }
     }
 
-    /// Whether every heard word is an ordinary dictionary word, so the fix must be
-    /// contextual (`SpeechCorrection.contextual`). Main thread: it asks the spell checker.
     static func isOrdinary(_ heard: String, locale: Locale = .current) -> Bool {
-        heard.replacingOccurrences(of: "’", with: "'").split(separator: " ").allSatisfy { word in
-            let letters = String(word.filter { $0.isLetter || $0 == "'" || $0 == "-" })
-            guard letters.count > 1 else { return true }
-            return isWord(letters, locale: locale)
-        }
-    }
-
-    /// Left to guess the language, the spell checker takes "gosti" for a word of another one,
-    /// so English is asked for by name. A name is only a word with its capital ("Monday",
-    /// "Paul"), and an acronym always counts: the checker knows few of them ("AWS").
-    /// Other languages keep the guess.
-    private static func isWord(_ word: String, locale: Locale) -> Bool {
-        let checker = NSSpellChecker.shared
-        guard locale.language.languageCode == .english else {
-            return checker.checkSpelling(of: word, startingAt: 0).location == NSNotFound
-        }
-        if word == word.uppercased() { return true }
-        return [word.lowercased(), word.capitalized].contains {
-            checker.checkSpelling(
-                of: $0, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil
-            ).location == NSNotFound
-        }
+        SpeechVocabulary.isOrdinary(heard, locale: locale)
     }
 
     /// Remembers a fix the user made to dictated text. A name that isn't listed yet also joins
@@ -129,13 +106,8 @@ final class SpeechPreferences: ObservableObject {
         }
     }
 
-    /// The keys of the words in `heard` that aren't in the dictionary, leaving out "2nd",
-    /// "and/or" and other tokens that aren't plain letters. Main thread.
     static func unknownWords(in heard: String, locale: Locale = .current) -> Set<String> {
-        Set(SpeechGuard.tokens(heard).filter {
-            $0.text.trimmingCharacters(in: .punctuationCharacters).allSatisfy { $0.isLetter || "'’".contains($0) }
-                && !isOrdinary($0.text, locale: locale)
-        }.map(\.key))
+        SpeechVocabulary.unknownWords(in: heard, locale: locale)
     }
 
     /// Adds `term` unless it is blank or already listed (case-insensitively). True when added.

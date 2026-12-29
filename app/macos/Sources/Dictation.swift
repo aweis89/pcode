@@ -46,28 +46,6 @@ extension ComposerSession: DictationTarget {
     var spokenCommands: CommandCatalog? { completion.catalog }
 }
 
-/// What turns the microphone into text: `SpeechEngine`, or a stand-in in tests.
-@MainActor
-protocol SpeechTranscribing: AnyObject {
-    /// Returns once transcription runs. The microphone may be listening well before that.
-    func start() async throws
-    /// Stops listening and returns all the text, waiting for `start` if it is still going.
-    func finish() async -> String
-    func cancel() async
-}
-
-/// What an engine reports while it runs. `level` comes from the audio thread.
-struct SpeechEvents {
-    /// The microphone opened, or closed again while the language model downloads.
-    let listening: @MainActor (Bool) -> Void
-    let text: @MainActor (_ finalized: String, _ volatile: String) -> Void
-    let level: @Sendable (Float) -> Void
-    /// The audio as the recogniser gets it, off the main thread. Nil unless it is being kept.
-    let audio: (@Sendable (AVAudioPCMBuffer) -> Void)?
-    /// The audio route changed and the microphone stopped.
-    let interrupted: @MainActor () -> Void
-}
-
 @MainActor
 final class Dictation: ObservableObject {
     static let shared = Dictation(log: .shared)
