@@ -26,107 +26,54 @@ struct SidebarView: View {
             if tabs.count > 1 {
                 SpaceSwitcher(workspace: workspace, spaces: tabs, compact: false)
             }
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
                 newConversationButton
                 searchButton
-            }
-            HStack(spacing: 2) {
-                if showsConductor {
-                    conductorButton
-                } else {
-                    NothingUnreadNotice(trigger: workspace.sidebarList.nothingUnreadSignal) {
-                        Text("Sessions")
-                            .font(SidebarActionRow.labelFont)
-                            .foregroundStyle(.secondary)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    .lineLimit(1)
-                    .padding(.leading, SidebarActionRow.horizontalPadding)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                ExtensionButton(workspace: workspace)
                 SidebarSessionControls(
                     workspace: workspace, list: workspace.sidebarList, resources: workspace.resources,
                     searching: workspace.sessionSearch.isActive)
             }
         }
         .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-    }
-
-    private var showsConductor: Bool { workspace.spaceLayout.visible.contains(.sessions) }
-
-    /// Fills the space the session controls leave. Too narrow for its name, it keeps the
-    /// icon and the running dot instead of truncating.
-    private var conductorButton: some View {
-        Button { workspace.toggleConductor() } label: {
-            HStack(spacing: 8) {
-                SidebarActionRow.icon(Conductor.systemImage)
-                NothingUnreadNotice(trigger: workspace.sidebarList.nothingUnreadSignal) {
-                    ViewThatFits(in: .horizontal) {
-                        Text("Conductor")
-                            .font(SidebarActionRow.labelFont)
-                            .foregroundStyle(Color.primary.opacity(0.9))
-                            .fixedSize()
-                            .quickBadge(.app(.toggleConductor), in: workspace)
-                        Color.clear.frame(width: 0, height: 0)
-                            .quickBadge(.app(.toggleConductor), in: workspace)
-                    }
-                }
-                if workspace.isConductorRunning {
-                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(SidebarActionRowStyle(
-            active: workspace.conductor.isShowing || workspace.conductor.isPoppedOut))
-        .help(ShortcutAction.toggleConductor.help("Conductor"))
-        .accessibilityLabel("Conductor")
-        .accessibilityValue(workspace.isConductorRunning ? "Running" : "")
+        .padding(.top, 5)
+        .padding(.bottom, 3)
     }
 
     private var newConversationButton: some View {
         Button { workspace.newSession() } label: {
             HStack(spacing: 6) {
                 Image(systemName: "square.and.pencil")
-                ViewThatFits(in: .horizontal) {
-                    Text("New Conversation").fixedSize()
-                    Text("New").fixedSize()
+                    .font(SidebarActionRow.iconFont)
+                    .frame(width: SidebarActionRow.iconWidth)
+                NothingUnreadNotice(trigger: workspace.sidebarList.nothingUnreadSignal) {
+                    ViewThatFits(in: .horizontal) {
+                        Text("New Conversation").fixedSize()
+                        Text("New").fixedSize()
+                    }
+                    .font(SidebarActionRow.labelFont)
+                    .quickBadge(.quick(.newSession), in: workspace)
                 }
             }
-            .font(SidebarActionRow.labelFont)
-            .frame(maxWidth: .infinity, minHeight: SidebarActionRow.height)
-            .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+            .foregroundStyle(Color.accentColor)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SidebarActionRowStyle())
         .help(newConversationHelp)
         .accessibilityLabel(newConversationLabel)
         .accessibilityHint("Command N")
-        .overlay(alignment: .topTrailing) {
-            QuickBadge(workspace: workspace, command: .quick(.newSession))
-                .fixedSize()
-                .offset(x: 3, y: -3)
-        }
     }
 
     private var searchButton: some View {
         let searching = workspace.sessionSearch.isActive
-        return Button {
+        return SidebarIconButton(
+            searching ? "xmark" : "magnifyingglass",
+            help: searching
+                ? "Close search and remember this query (Esc clears, then closes)"
+                : ShortcutAction.findSession.help("Search sessions and open tabs"),
+            active: searching
+        ) {
             if searching { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
-        } label: {
-            Label(searching ? "Close" : "Search", systemImage: searching ? "xmark" : "magnifyingglass")
-                .font(SidebarActionRow.labelFont)
-                .fixedSize()
-                .padding(.horizontal, 8)
-                .frame(height: SidebarActionRow.height)
-                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .help(searching ? "Close search and remember this query (Esc clears, then closes)" : ShortcutAction.findSession.help("Search sessions and open tabs"))
         .accessibilityLabel(searching ? "Close search" : "Search sessions and open tabs")
     }
 

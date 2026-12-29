@@ -121,11 +121,11 @@ struct ExtensionButton: View {
     @State private var choosing = false
 
     var body: some View {
-        SidebarIconButton("puzzlepiece.extension", help: "Add or remove extensions", active: choosing) {
+        TitleBarIconButton("puzzlepiece.extension", active: choosing, help: "Add or remove extensions") {
             choosing.toggle()
         }
         .accessibilityLabel("Add Extension")
-        .popover(isPresented: $choosing, arrowEdge: .trailing) {
+        .popover(isPresented: $choosing, arrowEdge: .bottom) {
             ExtensionPicker { choosing = false }
         }
         .onChange(of: choosing) { _, shown in workspace.sidebar.isShowingPopover = shown }

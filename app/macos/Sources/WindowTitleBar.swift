@@ -74,6 +74,14 @@ enum WindowTitleBarMetrics {
             + 3 * toggleWidth + 2 * toggleSpacing + 8
     }
 
+    /// Lines the last icon over the sidebar up with the one under it in the sidebar's header.
+    static let sidebarToolsInset: CGFloat = 8
+
+    /// Whether Extensions fits beside Conductor over a sidebar this wide, clear of Forward.
+    static func showsExtensions(leadingClearance: CGFloat, sidebarWidth: CGFloat) -> Bool {
+        leadingClearance + 2 * toggleWidth + toggleSpacing + sidebarToolsInset <= sidebarWidth
+    }
+
     /// The least the focused session's controls need: four icons, the panel switcher's, two
     /// gaps and the compact model and effort pair, which brings Side with it.
     static func minControlsWidth(modelInTitleBar: Bool) -> CGFloat {
@@ -216,17 +224,17 @@ struct WindowTitleBar: View {
                     TitleBarDivider()
                 }
                 HStack(spacing: Self.toggleSpacing) {
-                    titleBarToggle(
+                    TitleBarIconButton(
                         "sidebar.left",
                         active: sidebar.autoHide,
                         help: ShortcutAction.toggleSidebarAutoHide.help(
                             sidebar.autoHide ? "Keep sidebar visible" : "Auto-hide sidebar")
                     ) { sidebar.toggleAutoHide() }
                         .quickCornerBadge(.app(.toggleSidebarAutoHide), in: workspace, rise: -2)
-                    titleBarToggle("chevron.left", help: ShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
+                    TitleBarIconButton("chevron.left", help: ShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
                         .disabled(!workspace.canNavigateBack)
                         .quickCornerBadge(.app(.navigateBack), in: workspace.canNavigateBack ? workspace : nil, rise: -2)
-                    titleBarToggle("chevron.right", help: ShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
+                    TitleBarIconButton("chevron.right", help: ShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
                         .disabled(!workspace.canNavigateForward)
                         .quickCornerBadge(.app(.navigateForward), in: workspace.canNavigateForward ? workspace : nil, rise: -2)
                 }
@@ -234,14 +242,14 @@ struct WindowTitleBar: View {
                 Spacer(minLength: 0)
                 // Leftmost, so the bell stays put when leaving Sessions removes it.
                 if sessionVisible {
-                    titleBarToggle(
+                    TitleBarIconButton(
                         "terminal", active: workspace.isTerminalDrawerMounted,
                         help: ShortcutAction.toggleShell.help("Toggle terminal drawer")
                     ) { workspace.toggleShell() }
                         .quickCornerBadge(.app(.toggleShell), in: workspace, rise: -2)
                 }
                 if restoresSplit {
-                    titleBarToggle(
+                    TitleBarIconButton(
                         "arrow.down.right.and.arrow.up.left", help: ShortcutAction.zoomSplit.help("Restore split")
                     ) { workspace.toggleMaximize(workspace.focusedPane) }
                 }
@@ -255,6 +263,19 @@ struct WindowTitleBar: View {
             .padding(.trailing, Self.trailingInset - 4)
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
             .frame(maxHeight: .infinity)
+
+            if sidebarOpen {
+                SidebarTitleBarTools(
+                    workspace: workspace,
+                    showsExtensions: WindowTitleBarMetrics.showsExtensions(
+                        leadingClearance: WindowTitleBarMetrics.leadingClearance(
+                            windowInset: windowInset, sidebarVisible: true, tabCount: spaces.count),
+                        sidebarWidth: cardMinX))
+                    .padding(.trailing, WindowTitleBarMetrics.sidebarToolsInset)
+                    .frame(width: cardMinX, alignment: .trailing)
+                    .opacity(controlActiveState == .inactive ? 0.55 : 1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
             guard next.isFinite, abs(next - titleBarWidth) >= 1 else { return }
@@ -268,23 +289,6 @@ struct WindowTitleBar: View {
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
-    }
-
-    private func titleBarToggle(
-        _ systemName: String,
-        active: Bool = false,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(ChromeStyle.titleBarIconFont)
-                .frame(width: Self.toggleWidth, height: ChromeStyle.titleBarControlHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(TitleBarButtonStyle(active: active))
-        .help(help)
-        .accessibilityLabel(WorkspaceView.accessibilityLabel(fromHelp: help))
     }
 }
 

@@ -22,6 +22,19 @@ struct ChromeTests {
         }
     }
 
+    @Test func extensionsMakesWayForConductorOverANarrowSidebar() {
+        // Beside the traffic lights, as `WindowTitleBar.windowInset` places them.
+        let windowed = WindowTitleBarMetrics.leadingClearance(windowInset: 74, sidebarVisible: true, tabCount: 1)
+        #expect(WindowTitleBarMetrics.showsExtensions(
+            leadingClearance: windowed, sidebarWidth: SidebarLayout.defaultWidth))
+        #expect(!WindowTitleBarMetrics.showsExtensions(
+            leadingClearance: windowed, sidebarWidth: SidebarLayout.minWidth))
+        // Full screen has no traffic lights to clear.
+        let fullScreen = WindowTitleBarMetrics.leadingClearance(windowInset: 12, sidebarVisible: true, tabCount: 1)
+        #expect(WindowTitleBarMetrics.showsExtensions(
+            leadingClearance: fullScreen, sidebarWidth: SidebarLayout.minWidth))
+    }
+
     @Test func sidebarLabelsFitTheAvailableSegmentWidth() {
         typealias Layout = DestinationLayout
         // Sidebar header has 10 pt padding on either side.
