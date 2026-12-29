@@ -214,22 +214,9 @@ struct LiveBrowserDialog: View {
                     Spacer()
                     if dialog.kind != "alert" {
                         Button(leaving ? "Stay" : "Cancel") { answer(false) }
-                            .keyboardShortcut(.cancelAction)
                     }
                     Button(leaving ? "Leave" : "OK") { answer(true) }
                         .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                }
-                .background {
-                    if dialog.kind == "alert" {
-                        // A single SwiftUI button can hold only one shortcut; bind Esc too so alert
-                        // dismisses with either Return or Esc even when the web surface lacks focus.
-                        Button("") { answer(true) }
-                            .keyboardShortcut(.cancelAction)
-                            .opacity(0)
-                            .frame(width: 0, height: 0)
-                            .accessibilityHidden(true)
-                    }
                 }
             }
             .font(.callout)
@@ -238,6 +225,9 @@ struct LiveBrowserDialog: View {
             .background(surfaceColors.background, in: RoundedRectangle(cornerRadius: 10))
             .shadow(radius: 12)
             .padding(16)
+            .background {
+                LiveBrowserDialogKeyMonitor(dialog: dialog, answer: answer)
+            }
         }
         .onAppear {
             text = dialog.suggestion
@@ -256,6 +246,89 @@ struct LiveBrowserDialog: View {
         } else {
             browser.answerDialog(accept, text: promptText)
             browser.focusPage()
+        }
+    }
+}
+
+/// Scoped Return/Escape monitor for `LiveBrowserDialog`: answers the dialog when focus is
+/// not on an editable text field or another live/terminal surface, so inline dialogs never
+/// steal Return/Escape from the session composer, address bar, source editor, or terminal.
+struct LiveBrowserDialogKeyMonitor: NSViewRepresentable {
+    let dialog: LiveBrowser.Dialog
+    let answer: @MainActor (Bool) -> Void
+
+    static func acceptChoice(
+        for event: NSEvent,
+        in window: NSWindow,
+        firstResponder: NSResponder?,
+        dialogKind: String
+    ) -> Bool? {
+        guard event.window === window,
+              window.attachedSheet == nil,
+              !event.isARepeat,
+              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        else { return nil }
+        if let text = firstResponder as? NSTextInputClient, text.hasMarkedText() { return nil }
+        if firstResponder is NSTextView { return nil }
+        if firstResponder is LiveSurface { return nil }
+        if firstResponder is Ghostty.SurfaceView { return nil }
+        if event.keyCode == 53 { return dialogKind == "alert" }
+        if [36, 76].contains(event.keyCode) { return true }
+        return nil
+    }
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.dialog = dialog
+        view.answer = answer
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.dialog = dialog
+        view.answer = answer
+    }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+        view.tearDown()
+    }
+
+    final class MonitorView: NSView {
+        var dialog: LiveBrowser.Dialog?
+        var answer: (@MainActor (Bool) -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { install() } else { tearDown() }
+        }
+
+        private func install() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, let dialog = self.dialog else { return event }
+                if let accept = LiveBrowserDialogKeyMonitor.acceptChoice(
+                    for: event,
+                    in: window,
+                    firstResponder: window.firstResponder,
+                    dialogKind: dialog.kind
+                ) {
+                    self.answer?(accept)
+                    return nil
+                }
+                return event
+            }
+        }
+
+        func tearDown() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
         }
     }
 }

@@ -847,18 +847,9 @@ extension Workspace {
             let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
             let effective = effectiveConductorModel(trimmed, profileID: profileID, environment: environment)
             if !effective.isEmpty {
-                let previousGlobal = composer.isConductor ? Conductor.loadModel() : nil
-                composer.selectModel(effective)
-                if trimmed.isEmpty, Conductor.loadModel(environment: environment) != "" {
-                    // `ComposerSession.selectModel` persists `conductor_model` for Conductor sessions;
-                    // keep the cleared preference so Conductor continues following the default model.
-                    Conductor.saveModel("", environment: environment)
-                }
-                if let previousGlobal, environment != ProcessInfo.processInfo.environment,
-                   Conductor.loadModel() != previousGlobal
-                {
-                    Conductor.saveModel(previousGlobal)
-                }
+                // Keep `conductor_model` cleared when applying the default session model so
+                // preferences.json isn't rewritten twice or flashed non-empty.
+                composer.selectModel(effective, persistConductorModel: !trimmed.isEmpty && environment == ProcessInfo.processInfo.environment)
             }
         }
         if let effort, !effort.isEmpty {

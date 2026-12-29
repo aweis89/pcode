@@ -1829,7 +1829,7 @@ final class ComposerSession: ObservableObject {
 
     /// Apply a chosen model immediately (optimistically updating model + effort pills)
     /// and deliver `/model <choice>` now if attached, or ahead of `outbox` on attach.
-    func selectModel(_ rawModel: String) {
+    func selectModel(_ rawModel: String, persistConductorModel: Bool = true) {
         let choice = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !choice.isEmpty else { return }
         if isConductor && (choice.hasPrefix("team:") || choice == AutoPickInfo.spec) { return }
@@ -1856,7 +1856,9 @@ final class ComposerSession: ObservableObject {
         if isConductor {
             let ownEffort = Conductor.loadEffort()
             next.effort = SessionSeed.supportsEffort(model: next.model) ? ownEffort : "n/a"
-            Conductor.saveModel(choice)
+            if persistConductorModel {
+                Conductor.saveModel(choice)
+            }
         } else {
             next.effort = SessionSeed.effort(
                 forModel: next.model,
@@ -2077,15 +2079,46 @@ final class ComposerSession: ObservableObject {
         return URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    /// Candidate project keys for this session in `sandbox.json["projects"]`.
+    /// Candidate project keys for this session in `sandbox.json["projects"]`, matching
+    /// Python's `pcode.sandbox.project_key` (git main checkout root or session workspace).
     private func sandboxProjectKeys() -> Set<String> {
         var keys = Set<String>()
+        let fm = FileManager.default
         for raw in [projectPath, state.workspace, directory].compactMap({ $0 }) where !raw.isEmpty {
             let canonical = Self.canonicalSandboxPath(raw)
             keys.insert(canonical)
             if let range = canonical.range(of: "/.worktrees/") {
                 let mainCheckout = String(canonical[..<range.lowerBound])
                 if !mainCheckout.isEmpty { keys.insert(Self.canonicalSandboxPath(mainCheckout)) }
+            }
+            // Walk up to the enclosing git repo root (and resolve linked-worktree `.git` files)
+            // so sessions opened in subdirectories or external worktrees match `repo_scope`.
+            var probe = URL(fileURLWithPath: canonical)
+            for _ in 0..<12 {
+                let dotGit = probe.appendingPathComponent(".git")
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: dotGit.path, isDirectory: &isDir) {
+                    keys.insert(Self.canonicalSandboxPath(probe.path))
+                    if !isDir.boolValue,
+                       let text = try? String(contentsOf: dotGit, encoding: .utf8),
+                       let line = text.split(whereSeparator: \.isNewline).first,
+                       line.hasPrefix("gitdir:")
+                    {
+                        let rawGitDir = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+                        let gitDirURL = rawGitDir.hasPrefix("/")
+                            ? URL(fileURLWithPath: rawGitDir)
+                            : probe.appendingPathComponent(rawGitDir)
+                        let resolved = gitDirURL.resolvingSymlinksInPath().standardizedFileURL.path
+                        if let wtRange = resolved.range(of: "/.git/worktrees/") {
+                            let mainRoot = String(resolved[..<wtRange.lowerBound])
+                            if !mainRoot.isEmpty { keys.insert(Self.canonicalSandboxPath(mainRoot)) }
+                        }
+                    }
+                    break
+                }
+                let parent = probe.deletingLastPathComponent()
+                if parent.path == probe.path { break }
+                probe = parent
             }
         }
         return keys
@@ -2121,7 +2154,17 @@ final class ComposerSession: ObservableObject {
         let lockFD = Darwin.open(lockPath, O_CREAT | O_RDWR, 0o600)
         guard lockFD >= 0 else { return false }
         defer { Darwin.close(lockFD) }
-        guard flock(lockFD, LOCK_EX) == 0 else { return false }
+        var locked = flock(lockFD, LOCK_EX | LOCK_NB) == 0
+        if !locked {
+            for _ in 0..<15 {
+                usleep(10_000)
+                if flock(lockFD, LOCK_EX | LOCK_NB) == 0 {
+                    locked = true
+                    break
+                }
+            }
+        }
+        guard locked else { return false }
         defer { flock(lockFD, LOCK_UN) }
 
         guard FileManager.default.fileExists(atPath: targetURL.path),
@@ -2182,7 +2225,11 @@ final class ComposerSession: ObservableObject {
             var offset = 0
             while remaining > 0 {
                 let n = Darwin.write(tempFD, base.advanced(by: offset), remaining)
-                if n <= 0 { return false }
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if n == 0 { return false }
                 offset += n
                 remaining -= n
             }

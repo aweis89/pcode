@@ -576,6 +576,11 @@ enum SettingsChanges {
         list.add(
             "general.conductorEffort", effort(Conductor.loadEffort(environment: saved.environment)),
             default: effort("default"))
+        let defaultProfileName = saved.profiles.first(where: { $0.id == Profile.defaultID })?.name ?? "Default"
+        let conductorProfileID = Conductor.loadProfileID(environment: saved.environment)
+        let conductorProfileName = saved.profiles.first(where: { $0.id == conductorProfileID })?.name
+            ?? defaultProfileName
+        list.add("general.conductorProfile", conductorProfileName, default: defaultProfileName)
 
         list.add(
             "general.modelAccess", ModelAccess.savedMode(defaults).label, default: ModelAccess.savedMode(untouched).label)

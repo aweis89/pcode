@@ -632,6 +632,9 @@ final class InspectorFilesStore: ObservableObject {
         recheckFileOnDisk(path: path)
     }
 
+    /// Prevents stacking multiple dirty-close confirmation sheets on rapid clicks.
+    private var pendingDirtyClosePath: String?
+
     /// Closes `path` immediately when clean, or asks to Save & Close / Discard / Cancel when dirty.
     func requestCloseFile(path: String) {
         guard let buffer = openBuffers.first(where: { $0.path == path }) else { return }
@@ -639,8 +642,12 @@ final class InspectorFilesStore: ObservableObject {
             closeFile(path: path)
             return
         }
+        guard pendingDirtyClosePath == nil else { return }
+        pendingDirtyClosePath = path
         confirmCloseDirtyFile(buffer) { [weak self] choice in
-            self?.completeDirtyClose(path: path, choice: choice)
+            guard let self else { return }
+            self.pendingDirtyClosePath = nil
+            self.completeDirtyClose(path: path, choice: choice)
         }
     }
 
@@ -687,7 +694,7 @@ final class InspectorFilesStore: ObservableObject {
         let cancelButton = alert.addButton(withTitle: "Cancel")
         cancelButton.keyEquivalent = "\u{1b}"
 
-        if let window = NSApp?.keyWindow ?? NSApp?.mainWindow {
+        if let window = NSApp?.keyWindow ?? NSApp?.mainWindow, window.attachedSheet == nil {
             alert.beginSheetModal(for: window) { response in
                 let choice = dirtyCloseChoice(for: response)
                 Task { @MainActor in

@@ -474,10 +474,23 @@ final class TranscriptScrollView: VirtualizedScrollView {
         get { MainActor.assumeIsolated { super.isFindBarVisible } }
         set {
             MainActor.assumeIsolated {
-                if newValue, !super.isFindBarVisible { transcriptDocumentView.onWillJump?() }
+                let wasVisible = super.isFindBarVisible
+                let focusWasInFindBar: Bool = {
+                    guard wasVisible, !newValue, let window else { return false }
+                    if let bar = findBarView, let view = window.firstResponder as? NSView,
+                       view === bar || view.isDescendant(of: bar) {
+                        return true
+                    }
+                    return window.firstResponder === window
+                }()
+                if newValue, !wasVisible { transcriptDocumentView.onWillJump?() }
                 super.isFindBarVisible = newValue
                 tile()
                 transcriptDocumentView.isFinding = newValue
+                if focusWasInFindBar, let window,
+                   window.firstResponder === window || window.firstResponder == nil {
+                    window.makeFirstResponder(transcriptDocumentView)
+                }
                 onFindBarChange?(newValue)
             }
         }
@@ -596,6 +609,11 @@ final class TranscriptScrollView: VirtualizedScrollView {
 
         if let searchField = findBarSearchField(), searchField.stringValue.isEmpty {
             searchField.stringValue = query
+        }
+        let findPasteboard = NSPasteboard(name: .find)
+        if findPasteboard.string(forType: .string) != query {
+            findPasteboard.clearContents()
+            findPasteboard.setString(query, forType: .string)
         }
 
         if hasInScopeMatch(for: query), textFinder.validateAction(.nextMatch) {

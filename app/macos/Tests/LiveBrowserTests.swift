@@ -487,59 +487,47 @@ import Testing
 
     @Test func dialogShortcutsAnswerWithoutWebSurfaceFocus() throws {
         let browser = try browser()
-        func sendKey(_ chars: String, code: UInt16, to window: NSWindow) throws -> Bool {
-            let event = try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        func keyEvent(_ chars: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
                 windowNumber: window.windowNumber, context: nil,
                 characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
-            return window.performKeyEquivalent(with: event)
         }
 
-        final class AnswerBox {
-            var answers: [(Bool, String?)] = []
-        }
+        let nonTextResponder = NSView()
+        // Focus is NOT on browser.surface and NOT on an editable text field: Return/Esc answer the dialog.
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\r", code: 36), in: window, firstResponder: nonTextResponder, dialogKind: "alert") == true)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\u{1b}", code: 53), in: window, firstResponder: nonTextResponder, dialogKind: "alert") == true)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\r", code: 36), in: window, firstResponder: nonTextResponder, dialogKind: "confirm") == true)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\u{1b}", code: 53), in: window, firstResponder: nonTextResponder, dialogKind: "confirm") == false)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\r", code: 36), in: window, firstResponder: nonTextResponder, dialogKind: "beforeunload") == true)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\u{1b}", code: 53), in: window, firstResponder: nonTextResponder, dialogKind: "beforeunload") == false)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\r", code: 36), in: window, firstResponder: nonTextResponder, dialogKind: "prompt") == true)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\u{1b}", code: 53), in: window, firstResponder: nonTextResponder, dialogKind: "prompt") == false)
 
-        func exercise(_ dialog: LiveBrowser.Dialog, chars: String, code: UInt16) throws -> (handled: Bool, answers: [(Bool, String?)]) {
-            let box = AnswerBox()
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
-                styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            defer { window.close() }
-            window.contentView = NSHostingView(rootView: LiveBrowserDialog(browser: browser, dialog: dialog) { accept, text in
-                box.answers.append((accept, text))
-            }.frame(width: 420, height: 320))
-            window.contentView?.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            // Focus is NOT on browser.surface.
-            #expect(window.firstResponder !== browser.surface)
-            let handled = try sendKey(chars, code: code, to: window)
-            return (handled, box.answers)
-        }
-
-        let alert = LiveBrowser.Dialog(["type": "alert", "message": "Saved", "url": "https://example.com"])
-        let alertReturn = try exercise(alert, chars: "\r", code: 36)
-        #expect(alertReturn.handled && alertReturn.answers.count == 1 && alertReturn.answers[0].0 == true)
-        let alertEsc = try exercise(alert, chars: "\u{1b}", code: 53)
-        #expect(alertEsc.handled && alertEsc.answers.count == 1 && alertEsc.answers[0].0 == true)
-
-        let confirm = LiveBrowser.Dialog(["type": "confirm", "message": "Proceed?", "url": "https://example.com"])
-        let confirmReturn = try exercise(confirm, chars: "\r", code: 36)
-        #expect(confirmReturn.handled && confirmReturn.answers.count == 1 && confirmReturn.answers[0].0 == true)
-        let confirmEsc = try exercise(confirm, chars: "\u{1b}", code: 53)
-        #expect(confirmEsc.handled && confirmEsc.answers.count == 1 && confirmEsc.answers[0].0 == false)
-
-        let leave = LiveBrowser.Dialog(["type": "beforeunload", "message": "", "url": "https://example.com"])
-        let leaveReturn = try exercise(leave, chars: "\r", code: 36)
-        #expect(leaveReturn.handled && leaveReturn.answers.count == 1 && leaveReturn.answers[0].0 == true)
-        let leaveEsc = try exercise(leave, chars: "\u{1b}", code: 53)
-        #expect(leaveEsc.handled && leaveEsc.answers.count == 1 && leaveEsc.answers[0].0 == false)
-
-        let prompt = LiveBrowser.Dialog(["type": "prompt", "message": "Name?", "defaultPrompt": "alice", "url": "https://example.com"])
-        let promptReturn = try exercise(prompt, chars: "\r", code: 36)
-        #expect(promptReturn.handled && promptReturn.answers.count == 1 && promptReturn.answers[0].0 == true && promptReturn.answers[0].1 == "alice")
-        let promptEsc = try exercise(prompt, chars: "\u{1b}", code: 53)
-        #expect(promptEsc.handled && promptEsc.answers.count == 1 && promptEsc.answers[0].0 == false && promptEsc.answers[0].1 == "alice")
+        // When focus is in the session composer or another text view, the dialog MUST NOT steal Return or Esc.
+        let composerText = ComposerTextView(frame: .zero)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\r", code: 36), in: window, firstResponder: composerText, dialogKind: "confirm") == nil)
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\u{1b}", code: 53), in: window, firstResponder: composerText, dialogKind: "alert") == nil)
+        // When focus is on the web surface, LiveBrowserSurface.keyDown handles it directly.
+        #expect(LiveBrowserDialogKeyMonitor.acceptChoice(
+            for: try keyEvent("\r", code: 36), in: window, firstResponder: browser.surface, dialogKind: "confirm") == nil)
     }
 }
 

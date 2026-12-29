@@ -783,11 +783,13 @@ struct InspectorSplit<MainContent: View>: View {
                 if InspectorExpandedFocus.resignHiddenConversationFocus(for: pane) {
                     resignedFocusWhileExpanded = true
                 }
-            } else if oldExpanded {
+            } else if oldExpanded && !btwDrawer.isOpen {
                 InspectorExpandedFocus.restoreConversationFocusIfAppropriate(
                     for: pane,
                     previouslyResigned: resignedFocusWhileExpanded
                 )
+                resignedFocusWhileExpanded = false
+            } else if oldExpanded {
                 resignedFocusWhileExpanded = false
             }
         }

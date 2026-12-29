@@ -102,6 +102,19 @@ struct NotificationSettings: Sendable {
             && defaults.integer(forKey: durationKey) == 0
     }
 
+    /// Migrates the legacy `PCodeNotificationMode` key into explicit `nativeKey`/`backgroundOnlyKey`
+    /// booleans once so `@AppStorage` toggles can always use constant `true` defaults and Reset works.
+    static func migrateLegacyMode(in defaults: UserDefaults = .standard) {
+        guard let legacy = defaults.string(forKey: "PCodeNotificationMode") else { return }
+        if defaults.object(forKey: nativeKey) == nil {
+            defaults.set(legacy != "inAppOnly", forKey: nativeKey)
+        }
+        if defaults.object(forKey: backgroundOnlyKey) == nil {
+            defaults.set(legacy != "always", forKey: backgroundOnlyKey)
+        }
+        defaults.removeObject(forKey: "PCodeNotificationMode")
+    }
+
     static func resetDefaults(in defaults: UserDefaults = .standard) {
         for key in [
             inAppKey, nativeKey, questionPanelKey, questionsCenteredKey, backgroundOnlyKey,
@@ -143,10 +156,14 @@ struct NotificationSettingsPane: View {
     private typealias Settings = NotificationSettings
 
     @AppStorage(Settings.inAppKey) private var inApp = true
-    @AppStorage(Settings.nativeKey) private var native = Settings().native
+    @AppStorage(Settings.nativeKey) private var native = true
     @AppStorage(Settings.questionPanelKey) private var questionPanel = true
     @AppStorage(Settings.questionsCenteredKey) private var questionsCentered = false
-    @AppStorage(Settings.backgroundOnlyKey) private var backgroundOnly = Settings().backgroundOnly
+    @AppStorage(Settings.backgroundOnlyKey) private var backgroundOnly = true
+
+    init() {
+        Settings.migrateLegacyMode()
+    }
     @AppStorage(Settings.soundsKey) private var sounds = true
     @AppStorage(Settings.badgeKey) private var badge = true
     @AppStorage(Settings.previewsKey) private var previews = true

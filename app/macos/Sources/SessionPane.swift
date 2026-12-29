@@ -1271,8 +1271,13 @@ final class SessionPane: ObservableObject, Identifiable {
     }
 
     /// Give the keyboard to whatever takes this pane's typing: the selected worker's
-    /// editor or the composer.
+    /// editor or the composer. Skips focusing while the Inspector covers the conversation
+    /// full-width so async focus restorations cannot re-focus the hidden composer underneath.
     func focusInput() {
+        let coveredByExpandedInspector = MainActor.assumeIsolated {
+            inspectorState.isOpen && inspectorState.isExpanded && !composer.btwDrawer.isOpen
+        }
+        guard !coveredByExpandedInspector else { return }
         if activeAgentsUI.selectedAgentID != nil, let workerEditor, let window = workerEditor.window {
             window.makeFirstResponder(workerEditor)
         } else {

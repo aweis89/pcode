@@ -88,7 +88,9 @@ struct SourceViewer: View {
             syncJumpIfNeeded()
         }
         .onChange(of: store.effectiveSourceWrap) { _ in
-            clipCoordinator.syncOverflow()
+            DispatchQueue.main.async {
+                clipCoordinator.syncOverflow()
+            }
         }
         .onChange(of: store.reloadGeneration) { _ in
             LSPCompletionPopup.dismiss()
@@ -286,7 +288,7 @@ struct SourceViewer: View {
                 )
                 .id("\(buffer.path)#\(store.reloadGeneration)")
                 .overlay(alignment: .trailing) {
-                    if hasTrailingOverflow && !state.isExpanded {
+                    if hasTrailingOverflow {
                         LinearGradient(
                             colors: [surfaceBackground.opacity(0), surfaceBackground.opacity(0.92)],
                             startPoint: .leading,

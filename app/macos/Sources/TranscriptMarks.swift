@@ -287,19 +287,30 @@ final class TranscriptMarksView: NSView {
     /// The rows moved under the ticks or the transcript loaded new marks.
     func refresh() {
         let updated = ticks(bounds.height)
-        let changed = updated != shown
+        let marksChanged = updated.map(\.mark) != shown.map(\.mark)
+        let positionsChanged = updated != shown
         shown = updated
-        if changed {
+        if marksChanged {
             accessibilityElementsCache = []
-            if let pointed, !shown.contains(pointed) { self.pointed = nil }
             if let idx = focusedIndex, !shown.indices.contains(idx) { focusedIndex = nil }
-            needsDisplay = true
             NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+        if positionsChanged {
+            if let current = pointed {
+                // Keep hover/focus tooltip pinned to the same mark while streaming shifts `y`.
+                self.pointed = shown.first { $0.mark.rowID == current.mark.rowID }
+            }
+            needsDisplay = true
         }
         let targetAlpha: CGFloat = shown.isEmpty ? 0 : ((isHovered || focusedIndex != nil) ? Self.activeAlpha : Self.restingAlpha)
         if abs(alphaValue - targetAlpha) > 0.01 {
             alphaValue = targetAlpha
         }
+    }
+
+    override func layout() {
+        super.layout()
+        if pointed != nil { showLabel() }
     }
 
     private func fade(to alpha: CGFloat) {
@@ -412,7 +423,8 @@ extension TranscriptDocumentView {
         return marks.compactMap { mark in
             guard let index = indexOfItem(id: mark.rowID), layoutEngine.entries.indices.contains(index) else { return nil }
             let place = layoutEngine.entries[index].yOffset / layoutEngine.totalHeight
-            return .init(mark: mark, y: 4 + place * max(0, height - 8))
+            let rawY = 4 + place * max(0, height - 8)
+            return .init(mark: mark, y: (rawY * 2).rounded() / 2)
         }
     }
 

@@ -119,33 +119,45 @@ struct TranscriptSettingsPane: View {
                 }
             }
 
-            if streamingPace != .off && (transcriptPrefs.revealBlurRise || transcriptPrefs.revealEdgeTint) {
-                Section("Effect Tuning") {
-                    revealSlider("Edge width", \.featherWidth, RevealEffectParams.featherWidthRange, step: 4) {
-                        "\(Int($0)) pt"
-                    }
-                    .settingsAnchor("transcript.effectEdgeWidth")
-                    if transcriptPrefs.revealBlurRise {
-                        revealSlider("Blur", \.blurRadius, RevealEffectParams.blurRadiusRange, step: 0.5) {
-                            String(format: "%.1f pt", $0)
-                        }
-                        .settingsAnchor("transcript.effectBlur")
-                        revealSlider("Rise", \.rise, RevealEffectParams.riseRange, step: 0.5) {
-                            String(format: "%+.1f pt", $0)
-                        }
-                        .settingsAnchor("transcript.effectRise")
-                    }
-                    if transcriptPrefs.revealEdgeTint {
-                        revealSlider("Tint", \.tintStrength, RevealEffectParams.tintStrengthRange, step: 0.05) {
-                            "\(Int(($0 * 100).rounded()))%"
-                        }
-                        .settingsAnchor("transcript.effectTint")
-                    }
-                    HStack {
-                        Spacer()
-                        Button("Reset Tuning") { transcriptPrefs.revealParams = RevealEffectParams() }
-                            .disabled(transcriptPrefs.revealParams == RevealEffectParams())
-                    }
+            let tuningActive = streamingPace != .off && (transcriptPrefs.revealBlurRise || transcriptPrefs.revealEdgeTint)
+            let blurRiseActive = streamingPace != .off && transcriptPrefs.revealBlurRise
+            let tintActive = streamingPace != .off && transcriptPrefs.revealEdgeTint
+            Section {
+                revealSlider("Edge width", \.featherWidth, RevealEffectParams.featherWidthRange, step: 4) {
+                    "\(Int($0)) pt"
+                }
+                .disabled(!tuningActive)
+                .opacity(tuningActive ? 1 : SettingsToggleDimming.disabledOpacity)
+                .settingsAnchor("transcript.effectEdgeWidth")
+                revealSlider("Blur", \.blurRadius, RevealEffectParams.blurRadiusRange, step: 0.5) {
+                    String(format: "%.1f pt", $0)
+                }
+                .disabled(!blurRiseActive)
+                .opacity(blurRiseActive ? 1 : SettingsToggleDimming.disabledOpacity)
+                .settingsAnchor("transcript.effectBlur")
+                revealSlider("Rise", \.rise, RevealEffectParams.riseRange, step: 0.5) {
+                    String(format: "%+.1f pt", $0)
+                }
+                .disabled(!blurRiseActive)
+                .opacity(blurRiseActive ? 1 : SettingsToggleDimming.disabledOpacity)
+                .settingsAnchor("transcript.effectRise")
+                revealSlider("Tint", \.tintStrength, RevealEffectParams.tintStrengthRange, step: 0.05) {
+                    "\(Int(($0 * 100).rounded()))%"
+                }
+                .disabled(!tintActive)
+                .opacity(tintActive ? 1 : SettingsToggleDimming.disabledOpacity)
+                .settingsAnchor("transcript.effectTint")
+                HStack {
+                    Spacer()
+                    Button("Reset Tuning") { transcriptPrefs.revealParams = RevealEffectParams() }
+                        .disabled(transcriptPrefs.revealParams == RevealEffectParams())
+                }
+            } header: {
+                Text("Effect Tuning")
+            } footer: {
+                if !tuningActive {
+                    Text("Turn on Streaming pace and Blur and rise or Accent tint above to tune the effect.")
+                        .settingsFooter()
                 }
             }
 
@@ -161,6 +173,12 @@ struct TranscriptSettingsPane: View {
         }
         .formStyle(.grouped)
         .onAppear { streamingPace = StreamingPaceMode.loadDefaultFromPreferences() }
+        .onReceive(NotificationCenter.default.publisher(for: SettingsChanges.didReset)) { _ in
+            streamingPace = StreamingPaceMode.loadDefaultFromPreferences()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Preferences.didChange)) { _ in
+            streamingPace = StreamingPaceMode.loadDefaultFromPreferences()
+        }
     }
 
     private var isAtDefaults: Bool {

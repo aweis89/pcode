@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreText
 import SwiftUI
 
 /// Immutable snapshot of typography settings for AppKit layout, TextKit 2 rendering,
@@ -749,29 +750,40 @@ final class Typography: ObservableObject {
         private let lock = NSLock()
         private var cachedValue: DiscoveredFontFamilies?
         private var inFlightTask: Task<DiscoveredFontFamilies, Never>?
+        private var generation: UInt64 = 0
 
         var cached: DiscoveredFontFamilies? {
             lock.withLock { cachedValue }
         }
 
         func invalidate() {
-            lock.withLock {
+            let previous: Task<DiscoveredFontFamilies, Never>? = lock.withLock {
+                generation &+= 1
                 cachedValue = nil
+                let task = inFlightTask
                 inFlightTask = nil
+                return task
             }
+            previous?.cancel()
         }
 
         func discover(
             scanner: () -> (all: [String], monospace: [String])
         ) -> DiscoveredFontFamilies {
-            if let existing = lock.withLock({ cachedValue }) {
+            let capturedGeneration: UInt64
+            if let existing = lock.withLock({ () -> DiscoveredFontFamilies? in
+                cachedValue
+            }) {
                 return existing
             }
+            capturedGeneration = lock.withLock { generation }
             let scanned = scanner()
             let result = DiscoveredFontFamilies(all: scanned.all, monospace: scanned.monospace)
             return lock.withLock {
                 if let existing = cachedValue { return existing }
-                cachedValue = result
+                if generation == capturedGeneration {
+                    cachedValue = result
+                }
                 return result
             }
         }
@@ -784,11 +796,15 @@ final class Typography: ObservableObject {
             }
             let task: Task<DiscoveredFontFamilies, Never> = lock.withLock {
                 if let existing = inFlightTask { return existing }
+                let capturedGeneration = generation
                 let created = Task.detached(priority: .userInitiated) { [weak self] in
                     let scanned = scanner()
                     let result = DiscoveredFontFamilies(all: scanned.all, monospace: scanned.monospace)
                     guard let self else { return result }
                     return self.lock.withLock {
+                        if self.generation != capturedGeneration {
+                            return result
+                        }
                         if let existing = self.cachedValue {
                             self.inFlightTask = nil
                             return existing
@@ -831,18 +847,21 @@ final class Typography: ObservableObject {
     }
 
     private static func scanSystemFontFamilies() -> (all: [String], monospace: [String]) {
-        let manager = NSFontManager.shared
-        let fixedPitchMask = NSFontTraitMask.fixedPitchFontMask.rawValue
-        let all = manager.availableFontFamilies
-            .filter { !$0.hasPrefix(".") }
+        let cfNames = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
+        let all = Array(Set(cfNames.filter { !$0.hasPrefix(".") }))
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         let mono = all.filter { family in
             if family == defaultCodeFamily { return true }
-            guard let members = manager.availableMembers(ofFontFamily: family),
-                  !members.isEmpty
+            let attrs = [kCTFontFamilyNameAttribute: family] as CFDictionary
+            let descriptor = CTFontDescriptorCreateWithAttributes(attrs)
+            guard let matches = CTFontDescriptorCreateMatchingFontDescriptors(descriptor, nil) as? [CTFontDescriptor],
+                  !matches.isEmpty
             else { return false }
-            return members.contains { entry in
-                entry.count >= 4 && ((entry[3] as? UInt) ?? 0) & fixedPitchMask != 0
+            return matches.contains { match in
+                guard let traits = CTFontDescriptorCopyAttribute(match, kCTFontTraitsAttribute) as? [CFString: Any],
+                      let symbolic = (traits[kCTFontSymbolicTrait] as? NSNumber)?.uint32Value
+                else { return false }
+                return (symbolic & CTFontSymbolicTraits.traitMonoSpace.rawValue) != 0
             }
         }
         return (all: all, monospace: mono)

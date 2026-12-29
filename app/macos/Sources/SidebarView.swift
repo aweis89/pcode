@@ -464,6 +464,7 @@ private struct SidebarSessionList: View, Equatable {
 
     private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
         guard press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+              workspace.window?.isKeyWindow == true,
               !workspace.sessionSearch.isActive,
               workspace.window?.attachedSheet == nil,
               !(workspace.window?.firstResponder is NSTextView) else {
@@ -492,6 +493,9 @@ private struct SidebarSessionList: View, Equatable {
             from: currentKey,
             in: visibleKeys
         ) else { return false }
+        if workspace.peek.isShowing {
+            workspace.peek.dismiss()
+        }
         if nextKey != currentKey, let targetRow = rowsByKey[nextKey] {
             let previousSuppress = workspace.suppressNextSelectFocus
             workspace.suppressNextSelectFocus = true

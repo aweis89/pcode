@@ -210,6 +210,14 @@ struct EditorSettingsPane: View {
         }
         .formStyle(.grouped)
         .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: SettingsChanges.didReset)) { _ in
+            reload()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Preferences.didChange)) { _ in
+            if focused == nil, ViSettings.load() != saved {
+                reload()
+            }
+        }
         .onChange(of: enabled) { _, _ in save() }
         .onChange(of: leaderChoice) { _, _ in save() }
         .onChange(of: useSequence) { _, _ in save() }
@@ -223,12 +231,18 @@ struct EditorSettingsPane: View {
         saved = ViSettings.load()
         enabled = saved.enabled
         switch saved.leader {
-        case nil: leaderChoice = .off
-        case " ": leaderChoice = .space
-        case let key?: leaderChoice = .custom; customLeader = key
+        case nil:
+            leaderChoice = .off
+            customLeader = ""
+        case " ":
+            leaderChoice = .space
+            customLeader = ""
+        case let key?:
+            leaderChoice = .custom
+            customLeader = key
         }
         useSequence = saved.escapeSequence != nil
-        sequence = saved.escapeSequence ?? sequence
+        sequence = saved.escapeSequence ?? ""
         wrappedRows = saved.wrappedRows
     }
 

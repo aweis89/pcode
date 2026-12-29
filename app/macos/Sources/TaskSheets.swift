@@ -629,7 +629,7 @@ struct TaskDetailSheet: View {
             isDark: isDark,
             jira: activeJira,
             onAddDetails: { isEditing = true },
-            onOpenedSession: onDismiss,
+            onOpenedSession: requestClose,
             onCopyCode: { code in
                 SystemActions.copy(code)
                 flashNotice("Code copied")

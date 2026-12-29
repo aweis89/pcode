@@ -770,28 +770,28 @@ struct InspectorFilesTabView: View {
 
     @ViewBuilder
     private var viewer: some View {
-        switch viewerMode {
-        case .diff:
-            DiffViewer(
-                state: state,
-                diffs: viewerDiffs,
-                actions: actions,
-                followsBottom: isEditStream,
-                isLoading: isLoading,
-                notAGitRepo: isGitScope && branchState.isNotAGitRepo,
-                lacksBaseBranch: isGitScope && branchState.lacksBaseBranch,
-                emptyMessage: isGitScope ? branchState.gitError
-                    : commitHash != nil ? changesStore.commit?.result.error : nil,
-                codeFont: codeFont,
-                surfaceBackground: surfaceBackground,
-                foregroundColor: foregroundColor
-            )
-        case .source:
-            VStack(spacing: 0) {
-                if let saveError = filesStore.lastSaveError {
-                    saveErrorBanner(saveError)
-                    Divider().opacity(0.5)
-                }
+        VStack(spacing: 0) {
+            if let saveError = filesStore.lastSaveError {
+                saveErrorBanner(saveError)
+                Divider().opacity(0.5)
+            }
+            switch viewerMode {
+            case .diff:
+                DiffViewer(
+                    state: state,
+                    diffs: viewerDiffs,
+                    actions: actions,
+                    followsBottom: isEditStream,
+                    isLoading: isLoading,
+                    notAGitRepo: isGitScope && branchState.isNotAGitRepo,
+                    lacksBaseBranch: isGitScope && branchState.lacksBaseBranch,
+                    emptyMessage: isGitScope ? branchState.gitError
+                        : commitHash != nil ? changesStore.commit?.result.error : nil,
+                    codeFont: codeFont,
+                    surfaceBackground: surfaceBackground,
+                    foregroundColor: foregroundColor
+                )
+            case .source:
                 SourceViewer(
                     state: state,
                     store: filesStore,
