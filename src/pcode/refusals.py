@@ -10,16 +10,14 @@ from pcode.diagnostics import error_details, strip_controls
 def policy_rejection(error: ModelAPIError) -> bool:
     # Some providers reject the prompt before there's a response to filter.
     # Match specific signals, not a generic invalid prompt or a policy mention.
+    code = error.provider_error_code
+    message = error.message
     if isinstance(error, ModelHTTPError):
         detail = error_details(error)
-        if detail.get("provider_code", "").lower() in {
-            "content_filter",
-            "content_policy_violation",
-        }:
-            return True
+        code = code or detail.get("provider_code")
         message = detail.get("provider_message", "")
-    else:
-        message = error.message
+    if code and code.lower() in {"content_filter", "content_policy_violation"}:
+        return True
     return any(
         marker in message.lower()
         for marker in (

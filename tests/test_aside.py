@@ -1326,7 +1326,8 @@ def test_policy_rejections_share_the_content_filter_guidance():
         "anthropic",
         {"error": {"message": "This request was blocked by our content filtering policy."}},
     )
-    for error in (stream, azure, anthropic):
+    coded = ModelAPIError("m", "Request rejected", provider_error_code="content_policy_violation")
+    for error in (stream, coded, azure, anthropic):
         assert error_message(error) == expected
     invalid = ModelHTTPError(400, "m", {"message": "Invalid prompt: unknown content_filter option"})
     assert "HTTP 400" in error_message(invalid)
