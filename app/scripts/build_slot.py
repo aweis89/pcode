@@ -55,7 +55,9 @@ def owned(slot: Path) -> bool:
 def still_building(slot: Path) -> bool:
     """Whether an xcodebuild outlived the build that started it (which was stopped or killed)."""
     commands = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True).stdout
-    derived = f"-derivedDataPath {slot / 'derived'} ".encode()
+    ios = lines(slot / "ios-derived")
+    path = ios[0] if ios else slot / "derived"
+    derived = f"-derivedDataPath {path} ".encode()
     return any(b"xcodebuild " in line and derived in line for line in commands.splitlines())
 
 
@@ -114,6 +116,7 @@ def claim(root: Path, count: int, pid: str, checkout: str) -> tuple[int | None, 
         best = min(free, key=preference)
         slot = slots[best]
         slot.mkdir(exist_ok=True)
+        (slot / "ios-derived").unlink(missing_ok=True)
         (slot / "checkout").write_text(checkout + "\n")
         (slot / "owner").write_text(f"{pid}\n{started}\n")
         (queue / pid).unlink()

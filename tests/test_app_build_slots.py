@@ -93,13 +93,18 @@ def test_a_build_in_another_timezone_sees_the_same_owner(tmp_path, builds, monke
     assert claim(tmp_path, builds(), "/w/two", count=1) == "0 ahead; building: one"
 
 
-def test_a_slot_stays_taken_until_its_xcodebuild_exits(tmp_path, builds):
+@pytest.mark.parametrize("ios", [False, True])
+def test_a_slot_stays_taken_until_its_xcodebuild_exits(tmp_path, builds, ios):
     assert claim(tmp_path, builds(), "/w/one", count=1) == 1
+    derived = tmp_path / ("ios-build/abc" if ios else "1/derived")
+    marker = tmp_path / "1/ios-derived"
+    if ios:
+        marker.write_text(f"{derived}\n")
     release(tmp_path, 1)
     following = builds()
     xcodebuild = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)", "xcodebuild"]
-        + ["-derivedDataPath", tmp_path / "1/derived", "test"]
+        + ["-derivedDataPath", derived, "test"]
     )
     try:
         assert claim(tmp_path, following, "/w/two", count=1) == "0 ahead; building: one"
@@ -107,6 +112,7 @@ def test_a_slot_stays_taken_until_its_xcodebuild_exits(tmp_path, builds):
         xcodebuild.kill()
         xcodebuild.wait()
     assert claim(tmp_path, following, "/w/two", count=1) == 1
+    assert not marker.exists()
 
 
 FAKE_XCODEBUILD = """#!/bin/sh

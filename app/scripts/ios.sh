@@ -91,6 +91,8 @@ if [ "$command" = test ]; then
     trap 'rm -f "$slots_root/$slot/owner"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    # A surviving xcodebuild still owns this slot even if this shell dies.
+    printf '%s\n' "$derived" > "$slots_root/$slot/ios-derived"
 fi
 
 device=$(xcrun simctl list devices available --json | python3 -I -c '
