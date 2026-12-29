@@ -252,7 +252,7 @@ struct HandshakeTests {
             silent.isMute = true
             let server = try await ways(direct: isShut ? nil : silent, relay: relay)
             // Shut, the direct way uses up none of its head start.
-            let gateway = try gateway(answerSeconds: 60, headStart: isShut ? 60 : 1.5)
+            let gateway = try gateway(answerSeconds: 60, headStart: isShut ? 3600 : 1.5)
             gateway.connect(to: server)
             try await until { gateway.status == .connected }
             #expect(gateway.status == .connected && gateway.isRelayed)
