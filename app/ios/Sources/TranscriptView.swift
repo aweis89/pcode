@@ -32,6 +32,7 @@ struct TranscriptView: View {
     /// The reader's finger moved it, and it has not come to rest.
     @State private var isScrolling = false
     @State private var hasLanded = false
+    @State private var lastResize: ContinuousClock.Instant?
 
     private var transcript: Transcript? {
         gateway.transcript?.session == session ? gateway.transcript : nil
@@ -99,6 +100,7 @@ struct TranscriptView: View {
                 offset: geometry.contentOffset.y, text: geometry.contentSize.height,
                 room: geometry.containerSize.height, left: Self.left(geometry))
         } action: { old, new in
+            if new.room != old.room { lastResize = .now }
             guard isFollowing, hasLanded else { return }
             if new.text > old.text, new.room == old.room, transcript?.isWorking == true, !reduceMotion {
                 // Follow incoming lines at the reveal's pace, not in network-sized jumps.
@@ -107,11 +109,13 @@ struct TranscriptView: View {
                 }
             } else if old.text != new.text || old.room != new.room {
                 position.scrollTo(edge: .bottom)
-            } else if new.offset <= 0, new.offset < old.offset, new.left > Self.nearEnd {
-                // A tap on the status bar takes us to the top. Rotation can also
-                // decrease the offset mid-layout; don't mistake it for a reader.
+            } else if new.offset < old.offset, new.left > Self.nearEnd {
+                // Rotation moves the offset in the frames *after* the size changes.
+                if let lastResize, lastResize.duration(to: .now) < .milliseconds(250) { return }
+                // A status-bar tap can race a bottom animation already in flight.
+                // Let the reader win even if another line arrives on this frame.
                 isFollowing = false
-                isScrolling = true
+                withAnimation(reduceMotion ? nil : .default) { position.scrollTo(edge: .top) }
             }
         }
         .onScrollPhaseChange { _, phase in
