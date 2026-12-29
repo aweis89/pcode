@@ -1833,7 +1833,7 @@ class SessionHost:
         # Ahead of this reply, which names the journal the terminal reads.
         client.flush_mirror()
         session = getattr(self.controller.runtime, "session", None)
-        draft = self._fork_draft(clear=True)
+        draft = _fork_draft(self.controller, clear=True)
         return {
             "id": self.entry.id,
             "pid": os.getpid(),
@@ -1903,7 +1903,7 @@ class SessionHost:
             "unseen": self.entry.unseen,
             "held": self.entry.held,
             "busy_with": self.busy_with(),
-            "fork_draft": self._fork_draft(),
+            "fork_draft": _fork_draft(controller),
             "startup_pending": controller.startup_pending,
             "startup_error": (
                 error_message(controller.startup_error) if controller.startup_error else ""
@@ -2224,17 +2224,6 @@ class SessionHost:
         self.settled_end = session.journal_size() if session is not None else None
         self._calls = []
         self._fragments.clear()
-
-    def _fork_draft(self, *, clear: bool = False) -> str:
-        """Unanswered prompt from a fork; falls back to `_saved_session` before runtime boots."""
-        controller = self.controller
-        holder = getattr(controller.runtime, "session", None)
-        if holder is None and (controller.startup_pending or controller.startup_error is not None):
-            holder = getattr(controller, "_saved_session", None)
-        draft = getattr(holder, "fork_draft", "") or ""
-        if clear and draft:
-            holder.fork_draft = ""
-        return draft
 
     def aside_state(self, aside) -> dict:
         """A side question as a terminal needs it: everything but the reply it continues from."""
@@ -2807,6 +2796,19 @@ def remote_resume_workspace(info, workspace: Path, profile) -> Path:
     print(f"workspace: {info.workspace} is gone; continuing in a new worktree", file=sys.stderr)
     created, _ = _enter_worktree(workspace, True, always=True, base=profile.base, owner=info.id)
     return created.resolve()
+
+
+def _fork_draft(controller, *, clear: bool = False) -> str:
+    """Unanswered prompt from a fork; falls back to `_saved_session` before runtime boots."""
+    holder = getattr(controller.runtime, "session", None)
+    if holder is None and (
+        controller.startup_pending or getattr(controller, "startup_error", None) is not None
+    ):
+        holder = getattr(controller, "_saved_session", None)
+    draft = getattr(holder, "fork_draft", "") or ""
+    if clear and draft:
+        holder.fork_draft = ""
+    return draft
 
 
 from pcode.worktree_recovery import fork_worktree as fork_worktree  # noqa: E402
