@@ -135,6 +135,43 @@ struct MediaReferenceTests {
         #expect(done == .done(tag: "t", error: "", session: nil, piece: .init(data: Data("hi".utf8), total: 7)))
     }
 
+    @MainActor @Test func revealOnlyOverlaysMatchingScreenshots() {
+        let first = MediaFile(path: "/a.png", width: 800, height: 400)
+        var second = MediaFile(path: "/b.png", width: 800, height: 400)
+        #expect(ComparisonBlock.canReveal([first, second], layout: nil))
+        #expect(ComparisonBlock.canReveal([first, second], layout: .slider))
+        #expect(!ComparisonBlock.canReveal([first, second], layout: .stacked))
+        #expect(!ComparisonBlock.canReveal([first, second], layout: .sideBySide))
+        #expect(ComparisonBlock.isPaired([first, second], layout: .sideBySide))
+        #expect(!ComparisonBlock.canReveal([first, second, first], layout: nil))
+        second.height = 401
+        #expect(!ComparisonBlock.canReveal([first, second], layout: .slider))
+        second.height = 400
+        second.bytes = MediaStore.largestUnasked + 1
+        #expect(!ComparisonBlock.canReveal([first, second], layout: nil))
+        let clip = MediaFile(path: "/clip.mp4", width: 800, height: 400)
+        #expect(!ComparisonBlock.canReveal([clip, clip], layout: nil))
+    }
+
+    @MainActor @Test func onlySmallKnownVideosLoadOnSight() {
+        var clip = MediaFile(path: "/recording.mov")
+        #expect(!MediaStore.previewsVideo(clip))
+        clip.bytes = MediaStore.largestUnasked
+        #expect(MediaStore.previewsVideo(clip))
+        clip.bytes = MediaStore.largestUnasked + 1
+        #expect(!MediaStore.previewsVideo(clip))
+        #expect(!MediaStore.previewsVideo(MediaFile(path: "/a.pdf", bytes: 128)))
+    }
+
+    @Test func movieDurationRoundsUpWithoutShowingInvalidTimes() {
+        #expect(Thumbnail.duration(0.1) == "0:01")
+        #expect(Thumbnail.duration(59.2) == "1:00")
+        #expect(Thumbnail.duration(3599.9) == "1:00:00")
+        #expect(Thumbnail.duration(.nan) == nil)
+        #expect(Thumbnail.duration(.infinity) == nil)
+        #expect(Thumbnail.duration(0) == nil)
+    }
+
     @Test func picturesHaveTheirPlaceBeforeTheyLoad() {
         func size(_ width: Int?, _ height: Int?) -> CGSize {
             MediaSize.fitted(MediaFile(path: "/a.png", width: width, height: height))

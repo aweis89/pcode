@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import ImageIO
@@ -23,8 +24,14 @@ final class MediaStore {
         case refused(String, now: MediaFile? = nil)
     }
 
-    /// Pictures larger than this load when they are tapped, as anything but a picture does.
+    /// Larger pictures and movies wait for a tap.
     static let largestUnasked = 5_000_000
+
+    static func previewsVideo(_ file: MediaFile) -> Bool {
+        guard file.kind == .video, file.missing == nil, let bytes = file.bytes else { return false }
+        return (1...largestUnasked).contains(bytes)
+    }
+
     nonisolated static let stopped = "This stopped loading."
 
     /// Asks the Mac for the piece that starts at an offset.
@@ -228,6 +235,7 @@ enum Thumbnail {
         let image: CGImage
         /// `CGImage.inkLightness`
         let ink: CGFloat?
+        var duration: String?
     }
 
     private final class Box {
@@ -246,9 +254,33 @@ enum Thumbnail {
     static func of(_ file: URL, maxPixels: Int) async -> Picture? {
         let key = "\(maxPixels) \(file.path)" as NSString
         if let known = cache.object(forKey: key) { return known.picture }
-        let made = await Task.detached(priority: .userInitiated) { decode(file, maxPixels: maxPixels) }.value
+        let made: Picture?
+        if MediaKind(file) == .video {
+            made = await poster(file, maxPixels: maxPixels)
+        } else {
+            made = await Task.detached(priority: .userInitiated) { decode(file, maxPixels: maxPixels) }.value
+        }
         if let made { cache.setObject(Box(made), forKey: key, cost: made.image.bytesPerRow * made.image.height) }
         return made
+    }
+
+    private static func poster(_ file: URL, maxPixels: Int) async -> Picture? {
+        let asset = AVURLAsset(url: file)
+        let seconds = (try? await asset.load(.duration).seconds) ?? 0
+        guard !Task.isCancelled else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxPixels, height: maxPixels)
+        // Skip a black opening frame without missing the start of a short recording.
+        let offset = seconds.isFinite && seconds > 0 ? min(0.5, seconds / 10) : 0
+        let time = CMTime(seconds: offset, preferredTimescale: 600)
+        guard let frame = try? await generator.image(at: time) else { return nil }
+        return Picture(image: frame.image, ink: nil, duration: duration(seconds))
+    }
+
+    static func duration(_ seconds: Double) -> String? {
+        guard let whole = Int(exactly: seconds.rounded(.up)), whole > 0 else { return nil }
+        return Duration.seconds(whole).formatted(.time(pattern: whole >= 3600 ? .hourMinuteSecond : .minuteSecond))
     }
 
     static func decode(_ file: URL, maxPixels: Int) -> Picture? {

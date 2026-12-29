@@ -73,8 +73,40 @@ struct ComparisonBlock: View {
     @State private var opened: URL?
 
     var body: some View {
+        Group {
+            if Self.canReveal(files, layout: spec.layout), !typeSize.isAccessibilitySize,
+               !files.contains(where: hasFailed) {
+                PictureReveal(spec: spec, files: files) { opened = $0 }
+                    .id(files.map(\.id))
+            } else {
+                tiles
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .mediaCard()
+        .quickLookPreview($opened, in: files.compactMap { file in
+            if case .ready(let place) = gateway.media.state(of: file) { place } else { nil }
+        })
+    }
+
+    private func hasFailed(_ file: MediaFile) -> Bool {
+        if case .failed = gateway.media.state(of: file) { return true }
+        return false
+    }
+
+    /// Never crop or stretch unrelated frames, or hide a download button behind the other side.
+    static func canReveal(_ files: [MediaFile], layout: ComparisonLayout?) -> Bool {
+        guard files.count == 2, layout == nil || layout == .slider,
+              let width = files[0].width, let height = files[0].height, width > 0, height > 0 else { return false }
+        return files.allSatisfy {
+            $0.kind == .image && $0.width == width && $0.height == height && $0.missing == nil
+                && ($0.bytes ?? 0) <= MediaStore.largestUnasked
+        }
+    }
+
+    private var tiles: some View {
         let perRow = Self.isPaired(files, layout: spec.layout) && !typeSize.isAccessibilitySize ? 2 : 1
-        Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 8) {
+        return Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 8) {
             ForEach(Array(stride(from: 0, to: files.count, by: perRow)), id: \.self) { first in
                 let row = first..<min(first + perRow, files.count)
                 // Names share a row, so the pictures under them line up.
@@ -90,19 +122,70 @@ struct ComparisonBlock: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .mediaCard()
-        .quickLookPreview($opened, in: files.compactMap { file in
-            if case .ready(let place) = gateway.media.state(of: file) { place } else { nil }
-        })
     }
 
     /// Whether they are all portrait, so two fit side by side and are still large enough to read.
     nonisolated static func isPaired(_ files: [MediaFile], layout: ComparisonLayout?) -> Bool {
-        layout != .stacked && files.allSatisfy { file in
+        layout == .sideBySide || layout != .stacked && files.allSatisfy { file in
             guard let width = file.width, let height = file.height else { return false }
             return height > width
         }
+    }
+}
+
+private struct PictureReveal: View {
+    let spec: ComparisonSpec
+    let files: [MediaFile]
+    let open: (URL) -> Void
+    @State private var fraction: CGFloat = 0.5
+    @Namespace private var canvas
+
+    var body: some View {
+        let size = MediaSize.fitted(files[0])
+        VStack(spacing: 8) {
+            HStack(alignment: .top) {
+                ComparisonHeader(side: spec.before)
+                ComparisonHeader(side: spec.after)
+            }
+            Color.clear.aspectRatio(size, contentMode: .fit)
+                .overlay {
+                    GeometryReader { proxy in
+                        reveal(in: proxy.size)
+                    }
+                }
+                .frame(maxWidth: size.width)
+        }
+    }
+
+    private func reveal(in size: CGSize) -> some View {
+        let width = max(1, size.width)
+        let split = width * fraction
+        return ZStack {
+            ForEach(0..<2, id: \.self) { index in
+                let start = index == 0 ? 0 : split
+                let end = index == 0 ? split : width
+                let slice = Path(CGRect(x: start, y: 0, width: end - start, height: size.height))
+                PictureTile(file: files[index], caption: spec.sides[index].spoken, open: open)
+                    .clipShape(slice)
+                    .contentShape(slice)
+            }
+            Rectangle().fill(.white).frame(width: 2).shadow(radius: 2)
+                .position(x: split, y: size.height / 2)
+                .allowsHitTesting(false)
+            Image(systemName: "chevron.left.chevron.right")
+                .font(.caption.bold()).foregroundStyle(.black)
+                .frame(width: 32, height: 32).background(.white, in: .circle).shadow(radius: 3)
+                .frame(width: 44, height: 44).contentShape(.rect)
+                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(canvas))
+                    .onChanged { fraction = min(1, max(0, $0.location.x / width)) })
+                .accessibilityLabel("Compare pictures")
+                .accessibilityValue("\(spec.before.label) \(Int((fraction * 100).rounded()))%")
+                .accessibilityAdjustableAction { direction in
+                    fraction = min(1, max(0, fraction + (direction == .increment ? 0.25 : -0.25)))
+                }
+                .position(x: min(width - 16, max(16, split)), y: size.height / 2)
+        }
+        .coordinateSpace(name: canvas)
     }
 }
 
@@ -285,6 +368,14 @@ private struct FileCard: View {
     /// Tapped, so it opens as soon as it is here.
     @State private var isWanted = false
     @State private var page: Page?
+    @State private var visible = false
+    @State private var poster: Thumbnail.Picture?
+    @State private var stopped: String?
+
+    private var video: URL? {
+        if file.kind == .video, case .ready(let url) = state { return url }
+        return nil
+    }
 
     private struct Page: Identifiable {
         let id: URL
@@ -294,20 +385,12 @@ private struct FileCard: View {
 
     var body: some View {
         Button(action: act) {
-            HStack(spacing: 12) {
-                Image(systemName: MediaSize.symbol(file.kind))
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.subheadline.weight(.medium)).lineLimit(2)
-                    detail.font(.footnote).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                if file.kind == .video, file.missing == nil {
+                    preview
                 }
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                mark.frame(width: 28, height: 28).foregroundStyle(Color.accentColor)
+                summary
             }
-            .frame(minHeight: 40)
             .mediaCard()
             .contentShape(.rect)
         }
@@ -322,6 +405,61 @@ private struct FileCard: View {
         .fullScreenCover(item: $page) { PageSheet(title: title, file: $0.id) }
     }
 
+    private var preview: some View {
+        Color.black.opacity(0.86)
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .overlay {
+                if let poster, video != nil {
+                    Image(decorative: poster.image, scale: 1).resizable().scaledToFit()
+                }
+            }
+            .overlay {
+                Image(systemName: video == nil ? "film" : "play.fill")
+                    .font(.title3).foregroundStyle(.white)
+                    .frame(width: 48, height: 48).background(.black.opacity(0.6), in: .circle)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let duration = poster?.duration, video != nil {
+                    Text(duration).font(.caption.monospacedDigit().bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.black.opacity(0.7), in: .rect(cornerRadius: 5)).padding(6)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 8))
+            .accessibilityHidden(true)
+            .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+            .task(id: visible ? file.id : nil) {
+                guard visible, stopped != file.id, state == .waiting,
+                      MediaStore.previewsVideo(file) else { return }
+                gateway.media.load(file)
+            }
+            .task(id: visible ? video : nil) {
+                poster = nil
+                guard visible, let video else { return }
+                let frame = await Thumbnail.of(video, maxPixels: 1080)
+                if !Task.isCancelled { poster = frame }
+            }
+    }
+
+    private var summary: some View {
+        HStack(spacing: 12) {
+            Image(systemName: MediaSize.symbol(file.kind))
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.medium)).lineLimit(2)
+                detail.font(.footnote).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if video == nil {
+                mark.frame(width: 28, height: 28).foregroundStyle(Color.accentColor)
+            }
+        }
+        .frame(minHeight: 40)
+    }
+
     private var title: String {
         let named = file.kind == .page ? [file.title ?? "", caption] : [caption]
         return named.first { !$0.isEmpty } ?? file.name
@@ -332,7 +470,12 @@ private struct FileCard: View {
     private var detail: Text {
         let kind = MediaSize.name(file.kind)
         switch state {
-        case .waiting, .ready: return Text(file.bytes == nil ? kind : "\(kind) · \(MediaSize.text(file))")
+        case .waiting, .ready:
+            let info = file.bytes == nil ? kind : "\(kind) · \(MediaSize.text(file))"
+            if video != nil, let duration = poster?.duration {
+                return Text(info).accessibilityLabel("Play \(info), \(duration)")
+            }
+            return Text(info)
         case .loading(let part):
             let done = part.formatted(.percent.precision(.fractionLength(0)))
             return Text(file.bytes == nil ? "Loading" : "\(done) of \(MediaSize.text(file))").monospacedDigit()
@@ -367,6 +510,7 @@ private struct FileCard: View {
         switch state {
         case .ready(let place): show(place)
         case .loading:
+            stopped = file.id
             isWanted = false
             gateway.media.stop(file)
         case .failed where !canRetry: break

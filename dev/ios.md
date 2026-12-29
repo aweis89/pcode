@@ -114,12 +114,14 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   of the kinds an answer shows, judged by the real name behind any link. The Mac decides from its
   own copy of the conversation. A connected phone can already do more, so this is a second line.
 - **One piece is on its way at a time,** whatever the file, so a video holds up neither the
-  pictures nor a ping. Pictures up to 5 MB load once they are on screen; anything else on a tap.
+  pictures nor a ping. Pictures and videos up to 5 MB load once they are on screen; anything else
+  on a tap. Video posters come from the local file and share the picture thumbnail cache.
   The Mac sends up to 100 MB. The phone keeps them in Caches, by computer, path and `stamp`, up
   to 500 MB. Leaving the session stops what is coming; a lost connection only pauses it.
 - **Quick Look opens everything but pages.** iOS can't show an SVG, so one is kept as a picture
   `SVGRenderer` made. A `compare` block shows its sides under their headers and opens them
-  together; `view:` is ignored, except that `stacked` keeps portrait pictures from going side by side.
+  together. Matching small screenshot pairs use a draggable divider by default. `view: stacked`
+  and `view: side-by-side` select the grid instead. Accessibility text sizes always stack.
 - **A page has the Mac's rules,** `WebPageRules.swift`, compiled into both apps. Its own dialogs
   (`alert`, `confirm`) don't show on the phone.
 - **Both sides must find the same files in an answer.** `tests/data/media_cases.json` and
