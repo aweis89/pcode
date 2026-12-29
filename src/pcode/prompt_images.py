@@ -116,20 +116,23 @@ def pastes_path() -> Path:
     return state / "pcode" / "pastes"
 
 
+def is_paste(path: Path) -> bool:
+    """Whether this is a name Pcode gives a pasted picture in its own storage."""
+    return path.parent == pastes_path() and bool(
+        re.fullmatch(r"paste-[0-9a-f]{12}\.png", path.name)
+    )
+
+
 def pasted_images(text: str) -> list[str]:
     """Pcode's own pasted pictures named in a prompt, in order, for the phone to show."""
     if "/pcode/pastes/" not in text:
         return []
-    folder = pastes_path()
     found: list[str] = []
     for token in _candidates(text):
-        path = Path(token)
-        if not re.fullmatch(r"paste-[0-9a-f]{12}\.png", path.name):
-            continue
         if (
             token.startswith(("~/", "/"))
-            and path.expanduser().parent == folder
             and token not in found
+            and is_paste(Path(token).expanduser())
         ):
             found.append(token)
             if len(found) == MAX_PROMPT_IMAGES:

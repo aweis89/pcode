@@ -158,6 +158,15 @@ def test_a_phone_gets_only_what_the_open_session_shows(tmp_path):
     assert ask(files, other)["error"] == refusal
 
 
+def test_a_project_pastes_folder_still_allows_answer_image_links(tmp_path):
+    target = tmp_path / "original.png"
+    target.write_bytes(png(2, 2))
+    link = tmp_path / "pastes" / "paste-0123456789ab.png"
+    link.parent.mkdir()
+    link.symlink_to(target)
+    assert ask(showing(link), link, describe(str(link))["stamp"])["error"] == ""
+
+
 def test_prompt_pictures_only_allow_the_sessions_own_pastes(tmp_path, monkeypatch):
     from pcode.prompt_images import reference, save_paste
 

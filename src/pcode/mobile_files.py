@@ -153,12 +153,11 @@ def _opened(name: str) -> Iterator[tuple[int, Path, os.stat_result]]:
             raise FileRefused("pcode can't tell where this file is.", is_final=True)
         real = path.resolve(strict=True)
         # A saved paste must still be the file itself, not a link to another picture.
-        if (
-            path.name.startswith("paste-")
-            and path.parent.name == "pastes"
-            and real != path.parent.resolve() / path.name
-        ):
-            raise FileRefused("This picture is no longer on your Mac.", is_final=True)
+        if path.parent.name == "pastes":
+            from pcode.prompt_images import is_paste
+
+            if is_paste(path) and real != path.parent.resolve() / path.name:
+                raise FileRefused("This picture is no longer on your Mac.", is_final=True)
     except OSError, RuntimeError, ValueError:
         raise FileRefused("This file is no longer on your Mac.") from None
     # The real one: a link called a.png can lead to anything.
