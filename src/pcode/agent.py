@@ -148,7 +148,7 @@ _FORMAT_INSTRUCTIONS = (
     "Things stack down, or across in a `<row>` (2 to 4 short boxes); `<col>` stacks in a row, "
     "`<text>` is a caption. An arrow takes several ids, or a group's, and `color`, `dash` or "
     "`both`. Write in reading order, without positions. "
-    "Colors, only for what matters: accent, info, success, warning, danger, muted. "
+    "Colors, for what matters only: accent, info, success, warning, danger, muted. "
     "Write ordinary SVG only for a mockup, or a system with several loops and many arrows across "
     "groups: `viewBox` up to 710 wide, no background, system-ui text of 12px or more, a "
     "`<marker>` with its own fill per arrowhead, every color `{{text}}`, `{{line}}`, `{{card}}` "
