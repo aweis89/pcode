@@ -106,7 +106,7 @@ enum SessionAssets {
     }
 }
 
-/// Compact pill beside the session title showing how many attachments/assets live in the session.
+/// The pill after the session's changes, with how many attachments/assets live in the session.
 /// Clicking opens them in the full-window slideshow viewer with a filmstrip and reveal-in-chat.
 struct SessionAssetsButton: View {
     @ObservedObject var workspace: Workspace
@@ -120,27 +120,19 @@ struct SessionAssetsButton: View {
                 if pane.id != workspace.selected { workspace.focusSessionColumn(pane) }
                 pane.openSessionAssets()
             } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "paperclip")
+                HStack(spacing: 4) {
+                    // Mostly pictures the agent made, which a paperclip doesn't say.
+                    Image(systemName: "photo.on.rectangle")
                         .font(.system(size: 10.5, weight: .medium))
                     Text("\(count)")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .monospacedDigit()
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .frame(height: 20)
-                .background {
-                    RoundedRectangle(cornerRadius: ChromeStyle.titleBarCornerRadius, style: .continuous)
-                        .fill(Color.primary.opacity(hovered ? 0.1 : 0.05))
-                }
-                .contentShape(Rectangle())
+                .foregroundStyle(.primary.opacity(0.75))
+                .modifier(SessionOutputPill(isActive: hovered))
             }
             .buttonStyle(.plain)
             .focusable(false)
-            .fixedSize()
             .onHover { hovered = $0 }
-            .help(count == 1 ? "Session attachment: 1 item" : "Session attachments: \(count) items")
+            .help("Open \(count) image\(count == 1 ? "" : "s") or attachment\(count == 1 ? "" : "s") from this session")
             .accessibilityLabel("Session attachments")
             .accessibilityValue(count == 1 ? "1 item" : "\(count) items")
         }

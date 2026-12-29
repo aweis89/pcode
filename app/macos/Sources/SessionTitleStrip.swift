@@ -23,11 +23,11 @@ struct SessionTitles: Equatable {
     }
 
     /// A name with less room than this gets a row above its session instead. It fits the
-    /// change counts and the split's buttons beside a short name.
-    static let minTitleWidth: CGFloat = 230
+    /// change counts, the attachments and the split's buttons beside a short name.
+    static let minTitleWidth: CGFloat = 255
     /// With less than this, the changes beside a name drop their words. The focused
     /// session's controls fold into one button rather than leave a long name less.
-    static let comfortableTitleWidth: CGFloat = 360
+    static let comfortableTitleWidth: CGFloat = 385
     /// Between a name and the controls after it.
     static let controlsGap: CGFloat = 10
 
@@ -226,14 +226,16 @@ struct SessionColumnTitle: View {
             }
             ForkTreeButton(workspace: workspace, resources: workspace.resources, pane: pane)
                 .layoutPriority(1)
-            SessionAssetsButton(workspace: workspace, pane: pane)
-                .layoutPriority(1)
             if hiddenCount > 0 {
                 Text("+\(hiddenCount)")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
                     .help(workspace.sessionSplit.zoomed ? "Hidden while zoomed" : "Hidden until the window is wider")
             }
-            changes
+            HStack(spacing: SessionOutputPill.spacing) {
+                changes
+                SessionAssetsButton(workspace: workspace, pane: pane)
+            }
+            .layoutPriority(1)
         }
         .padding(.horizontal, 8)
         .frame(height: 22)
@@ -262,7 +264,6 @@ struct SessionColumnTitle: View {
     private var changes: some View {
         WorkTitleStatus(
             pane: pane, workspace: workspace, showsWords: width >= SessionTitles.comfortableTitleWidth)
-            .layoutPriority(1)
     }
 
     private var project: String {

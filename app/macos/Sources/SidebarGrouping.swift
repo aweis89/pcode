@@ -1417,7 +1417,7 @@ enum SidebarHeaderIcon {
     static let font = Font.system(size: 12.5, weight: .medium)
 }
 
-/// Geometry for the labelled action row at the top of the sidebar (Conductor).
+/// Geometry for the labelled action row at the top of the sidebar (New Conversation).
 enum SidebarActionRow {
     static let height: CGFloat = 28
     static let horizontalPadding: CGFloat = 8
@@ -1425,29 +1425,17 @@ enum SidebarActionRow {
     static let iconWidth: CGFloat = 16
     static let iconFont = Font.system(size: 12, weight: .medium)
     static let labelFont = Font.system(size: 12.5, weight: .medium)
-
-    /// Fixed-width icon column so glyphs of different widths start the label at the same x.
-    static func icon(_ systemName: String) -> some View {
-        Image(systemName: systemName)
-            .font(iconFont)
-            .foregroundStyle(Color.primary.opacity(0.82))
-            .frame(width: iconWidth)
-    }
 }
 
-/// One shape and fill scale for the sidebar action rows. Rows rest unfilled: in the
-/// sidebar a resting fill means "you are here", so only `active` (a toggle that is on)
-/// gets one; hover and press add a transient fill.
+/// The sidebar action row's shape and fills. It rests unfilled: in the sidebar a resting
+/// fill means "you are here"; hover and press add a transient one.
 struct SidebarActionRowStyle: ButtonStyle {
-    var active = false
-
     func makeBody(configuration: Configuration) -> some View {
-        Row(configuration: configuration, active: active)
+        Row(configuration: configuration)
     }
 
     private struct Row: View {
         let configuration: Configuration
-        let active: Bool
         @State private var hovering = false
         @Environment(\.colorScheme) private var colorScheme
         @Environment(\.isEnabled) private var enabled
@@ -1458,13 +1446,7 @@ struct SidebarActionRowStyle: ButtonStyle {
                 .padding(.horizontal, SidebarActionRow.horizontalPadding)
                 .frame(maxWidth: .infinity)
                 .frame(height: SidebarActionRow.height)
-                .background {
-                    ZStack {
-                        if active { Color.accentColor.opacity(0.16) }
-                        fill
-                    }
-                    .clipShape(shape)
-                }
+                .background(fill, in: shape)
                 .contentShape(shape)
                 .opacity(enabled ? 1 : 0.4)
                 .onHover { hovering = $0 }
@@ -1519,6 +1501,8 @@ struct SidebarOptionsControl: View {
             }
             Divider()
             Button("Open or Add Project…", action: onAddProject)
+            // The title bar's own button makes way in a narrow sidebar.
+            Button("Extensions…") { SettingsController.shared.show(tab: SettingsPane.extensions.rawValue) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(SidebarHeaderIcon.font)

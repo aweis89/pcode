@@ -74,6 +74,20 @@ enum WindowTitleBarMetrics {
             + 3 * toggleWidth + 2 * toggleSpacing + 8
     }
 
+    /// Lines the last icon over the sidebar up with the one under it in the sidebar's header.
+    static let sidebarToolsInset: CGFloat = 8
+
+    /// Whether Extensions fits beside Conductor over a sidebar this wide, clear of Forward.
+    static func showsExtensions(leadingClearance: CGFloat, sidebarWidth: CGFloat) -> Bool {
+        leadingClearance + 2 * toggleWidth + toggleSpacing + sidebarToolsInset <= sidebarWidth
+    }
+
+    /// The space after the last icon over the sidebar. At the narrowest it gives way before
+    /// Conductor lies over Forward, which ends 8 pt short of `leadingClearance`.
+    static func sidebarToolsTrailing(leadingClearance: CGFloat, sidebarWidth: CGFloat) -> CGFloat {
+        min(sidebarToolsInset, max(0, sidebarWidth - (leadingClearance - 8) - toggleWidth))
+    }
+
     /// The least the focused session's controls need: four icons, the panel switcher's, two
     /// gaps and the compact model and effort pair, which brings Side with it.
     static func minControlsWidth(modelInTitleBar: Bool) -> CGFloat {
@@ -124,8 +138,9 @@ struct WindowTitleBar: View {
         (workspace.isFullScreen ? 16 : workspace.trafficLightClearance) - 4
     }
 
-    private var leadingClearance: CGFloat {
-        windowInset + DestinationLayout.compactWidth(sidebarVisible: sidebarOpen, tabCount: spaces.count)
+    private var controlsClearance: CGFloat {
+        WindowTitleBarMetrics.leadingClearance(
+            windowInset: windowInset, sidebarVisible: sidebarOpen, tabCount: spaces.count)
     }
 
     private var titlebarColorScheme: ColorScheme {
@@ -172,8 +187,8 @@ struct WindowTitleBar: View {
             WindowDragArea()
 
             Group {
-                let leading = WindowTitleBarMetrics.leadingClearance(
-                    windowInset: windowInset, sidebarVisible: sidebarOpen, tabCount: spaces.count)
+                // Conductor and Extensions fill the bar up to an open sidebar's edge.
+                let leading = max(controlsClearance, sidebarOpen ? cardMinX : 0)
                 let trailing = trailingClearance
                 if sessionVisible, let pane = workspace.selectedPane {
                     if let titles, let titleSpan {
@@ -216,17 +231,17 @@ struct WindowTitleBar: View {
                     TitleBarDivider()
                 }
                 HStack(spacing: Self.toggleSpacing) {
-                    titleBarToggle(
+                    TitleBarIconButton(
                         "sidebar.left",
                         active: sidebar.autoHide,
                         help: ShortcutAction.toggleSidebarAutoHide.help(
                             sidebar.autoHide ? "Keep sidebar visible" : "Auto-hide sidebar")
                     ) { sidebar.toggleAutoHide() }
                         .quickCornerBadge(.app(.toggleSidebarAutoHide), in: workspace, rise: -2)
-                    titleBarToggle("chevron.left", help: ShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
+                    TitleBarIconButton("chevron.left", help: ShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
                         .disabled(!workspace.canNavigateBack)
                         .quickCornerBadge(.app(.navigateBack), in: workspace.canNavigateBack ? workspace : nil, rise: -2)
-                    titleBarToggle("chevron.right", help: ShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
+                    TitleBarIconButton("chevron.right", help: ShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
                         .disabled(!workspace.canNavigateForward)
                         .quickCornerBadge(.app(.navigateForward), in: workspace.canNavigateForward ? workspace : nil, rise: -2)
                 }
@@ -234,14 +249,14 @@ struct WindowTitleBar: View {
                 Spacer(minLength: 0)
                 // Leftmost, so the bell stays put when leaving Sessions removes it.
                 if sessionVisible {
-                    titleBarToggle(
+                    TitleBarIconButton(
                         "terminal", active: workspace.isTerminalDrawerMounted,
                         help: ShortcutAction.toggleShell.help("Toggle terminal drawer")
                     ) { workspace.toggleShell() }
                         .quickCornerBadge(.app(.toggleShell), in: workspace, rise: -2)
                 }
                 if restoresSplit {
-                    titleBarToggle(
+                    TitleBarIconButton(
                         "arrow.down.right.and.arrow.up.left", help: ShortcutAction.zoomSplit.help("Restore split")
                     ) { workspace.toggleMaximize(workspace.focusedPane) }
                 }
@@ -255,6 +270,20 @@ struct WindowTitleBar: View {
             .padding(.trailing, Self.trailingInset - 4)
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
             .frame(maxHeight: .infinity)
+
+            if sidebarOpen {
+                SidebarTitleBarTools(
+                    workspace: workspace,
+                    showsExtensions: WindowTitleBarMetrics.showsExtensions(
+                        leadingClearance: controlsClearance, sidebarWidth: cardMinX))
+                    .padding(.trailing, WindowTitleBarMetrics.sidebarToolsTrailing(
+                        leadingClearance: controlsClearance, sidebarWidth: cardMinX))
+                    .frame(width: cardMinX, alignment: .trailing)
+                    // Fade in at the edge the sidebar will have, not slide there over Back and Forward.
+                    .animation(nil, value: cardMinX)
+                    .opacity(controlActiveState == .inactive ? 0.55 : 1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
             guard next.isFinite, abs(next - titleBarWidth) >= 1 else { return }
@@ -268,23 +297,8 @@ struct WindowTitleBar: View {
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
-    }
-
-    private func titleBarToggle(
-        _ systemName: String,
-        active: Bool = false,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(ChromeStyle.titleBarIconFont)
-                .frame(width: Self.toggleWidth, height: ChromeStyle.titleBarControlHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(TitleBarButtonStyle(active: active))
-        .help(help)
-        .accessibilityLabel(WorkspaceView.accessibilityLabel(fromHelp: help))
+        // Nothing else sees the pointer leave a revealed sidebar through the top of the window.
+        .onHover { if !$0 { sidebar.scheduleHideIfPointerOutside() } }
     }
 }
 
@@ -634,8 +648,7 @@ private struct TitleBarLayout: Layout {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
     var trailingReserve: CGFloat = 0
-    /// Room the leading zone keeps when the title and controls press on it: enough for the
-    /// change counts and their mark.
+    /// Room the leading zone keeps when the title and controls press on it.
     var leadingKeeps: CGFloat = 120
     var spacing: CGFloat = 12
     var showsLabels = false
@@ -729,6 +742,7 @@ struct LabellingTitleBar<Zones: View>: View {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
     var trailingReserve: CGFloat = 0
+    var leadingKeeps: CGFloat = 120
     var leadingAlignment: CGFloat = 0
     var canvasLeadingInset: CGFloat? = nil
     var canvasTrailingInset: CGFloat = 0
@@ -742,6 +756,7 @@ struct LabellingTitleBar<Zones: View>: View {
             leadingInset: leadingInset,
             trailingInset: trailingInset,
             trailingReserve: trailingReserve,
+            leadingKeeps: leadingKeeps,
             showsLabels: showsLabels,
             labelWidth: labelWidth,
             leadingAlignment: leadingAlignment,
@@ -1266,8 +1281,9 @@ private struct ActiveSessionTitleContent: View {
         .padding(.trailing, branchLabel == nil ? 4 : 0)
     }
 
-    /// The project, its branch's pull request, then what the session changed. Without room for
-    /// all, the branch's name shortens first, then the link goes: the changes' card has it too.
+    /// The project, its branch's pull request, then what came out of the session: its changes and
+    /// attachments. Without room for all, the branch's name shortens first, then the status drops
+    /// its words, then the link goes: the changes' card has it too.
     private var leadingCluster: some View {
         HStack(spacing: 6) {
             projectPill
@@ -1283,12 +1299,30 @@ private struct ActiveSessionTitleContent: View {
                     }
                     .layoutPriority(0.5)
                 }
-                SteadyIdealWidth(minIdeal: 170) {
-                    WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
+                HStack(spacing: SessionOutputPill.spacing) {
+                    SteadyIdealWidth(minIdeal: 184, leaving: namesKeep) {
+                        WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
+                    }
+                    SessionAssetsButton(workspace: workspace, pane: pane)
                 }
                 .layoutPriority(1)
             }
         }
+    }
+
+    /// Enough for the change counts and their mark, and for the attachments when there are any.
+    private var leadingKeeps: CGFloat {
+        guard !workspace.namesPanes else { return 120 }
+        return 132 + (pane.sessionAssets.isEmpty ? 0 : 48) + ((watch.glance?.otherPullRequests ?? 0) > 0 ? 16 : 0)
+    }
+
+    /// What the project and branch keep before the status drops its words. Short names need
+    /// less, and must not cost it the words in a wide window: counting only their text stays
+    /// under what they take.
+    private var namesKeep: CGFloat {
+        let font = NSFont.systemFont(ofSize: 12)
+        let text = projectName + (branchLabel ?? "")
+        return min(100, (text as NSString).size(withAttributes: [.font: font]).width)
     }
 
     private var titleCluster: some View {
@@ -1313,8 +1347,6 @@ private struct ActiveSessionTitleContent: View {
                 // The name still drags the window.
                 .allowsHitTesting(false)
             ForkTreeButton(workspace: workspace, resources: workspace.resources, pane: pane)
-                .layoutPriority(1)
-            SessionAssetsButton(workspace: workspace, pane: pane)
                 .layoutPriority(1)
         }
     }
@@ -1370,6 +1402,7 @@ private struct ActiveSessionTitleContent: View {
                 trailingInset: trailingClearance,
                 trailingReserve: controls
                     ? WindowTitleBarMetrics.minControlsWidth(modelInTitleBar: placement == .titleBar) : 0,
+                leadingKeeps: leadingKeeps,
                 leadingAlignment: leadingAlignment,
                 canvasLeadingInset: canvasLeadingInset,
                 canvasTrailingInset: canvasTrailingInset

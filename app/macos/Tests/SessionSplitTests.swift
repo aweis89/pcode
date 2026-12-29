@@ -199,7 +199,8 @@ struct SessionSplitTests {
             == SessionTitles.comfortableTitleWidth)
         #expect(titles.controlsRoom(titleIdeal: 900, minimum: 200, in: span) == 200)
         // A short name leaves them more.
-        #expect(titles.controlsRoom(titleIdeal: 160, minimum: 62, in: span) == most + 200)
+        #expect(titles.controlsRoom(titleIdeal: 160, minimum: 62, in: span)
+            == most + SessionTitles.comfortableTitleWidth - 160)
     }
 
     @Test @MainActor func aNameNeverRunsUnderTheControlsWhileTheyChangeWidth() {
@@ -209,10 +210,10 @@ struct SessionSplitTests {
             let width: CGFloat
             let frames: Frames
             var body: some View {
-                let slot = SessionTitles.Slot(id: UUID(), paneID: UUID(), minX: 0, width: 485)
+                let slot = SessionTitles.Slot(id: UUID(), paneID: UUID(), minX: 0, width: 510)
                 SessionTitleLayout(
                     titles: .init(slots: [slot], hiddenCount: 0),
-                    span: .init(detailMinX: 0, detailWidth: 600, leading: 0, trailing: 485), minControlsWidth: 62
+                    span: .init(detailMinX: 0, detailWidth: 600, leading: 0, trailing: 510), minControlsWidth: 62
                 ) {
                     Color.clear.frame(idealWidth: title, maxWidth: .infinity)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.title = $0 }
@@ -242,7 +243,7 @@ struct SessionSplitTests {
                 window.layoutIfNeeded()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             }
-            #expect(frames.controls.width == expected && frames.controls.maxX == 485)
+            #expect(frames.controls.width == expected && frames.controls.maxX == 510)
             #expect(frames.title.maxX == frames.controls.minX - SessionTitles.controlsGap)
         }
     }
