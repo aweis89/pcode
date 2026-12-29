@@ -896,4 +896,21 @@ struct QuickKeysTests {
         }
         #expect(pressed == ["One"])
     }
+
+    @MainActor @Test func quickKeysPanelSizesGridColumnsToItemCount() throws {
+        #expect(QuickKeysPanel.gridColumnCount(for: 0) == 1)
+        #expect(QuickKeysPanel.gridColumnCount(for: 1) == 1)
+        #expect(QuickKeysPanel.gridColumnCount(for: 2) == 2)
+        #expect(QuickKeysPanel.gridColumnCount(for: 3) == 3)
+        #expect(QuickKeysPanel.gridColumnCount(for: 7) == 3)
+
+        // When unsplit, the "Panes & windows" submenu has 2 shared actions ("New window" and
+        // "Open Space in new window") and should use 2 columns instead of an empty 3rd column.
+        try withKeys { _, workspace in
+            let menu = workspace.quickMenu(after: "w", surface: .sessions, map: Map())
+            if menu.shared.count < QuickMenu.columns, !menu.shared.isEmpty {
+                #expect(QuickKeysPanel.gridColumnCount(for: menu.shared.count) == menu.shared.count)
+            }
+        }
+    }
 }

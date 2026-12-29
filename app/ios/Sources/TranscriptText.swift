@@ -37,12 +37,11 @@ struct TranscriptText: UIViewRepresentable {
         let isStep = context.environment.quoteSource == .activity
         let content = styled(
             for: view.traitCollection, isStep: isStep, subdued: secondary || isStep || context.environment.isBlockQuote)
-        // Reassigning the string drops a selection, even when the words haven't changed.
-        if !content.isEqual(to: view.attributedText) { view.attributedText = content }
+        context.coordinator.apply(content, to: view)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let ideal = ceil(uiView.attributedText.size().width)
+        let ideal = context.coordinator.idealWidth(of: uiView)
         let width = min(proposal.width ?? ideal, ideal)
         let fit = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         return CGSize(width: width, height: fit.height)
@@ -82,6 +81,22 @@ struct TranscriptText: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var picked: Binding<MessageQuote?>?
         var source = MessageQuote.Source.reply
+        private var naturalWidth: CGFloat?
+
+        func apply(_ content: NSAttributedString, to view: UITextView) {
+            // Reassigning unchanged text drops the selection. Font changes count, too.
+            guard !content.isEqual(to: view.attributedText) else { return }
+            view.attributedText = content
+            naturalWidth = nil
+        }
+
+        /// As on Mac, measure once per styled revision, not once per proposed width.
+        func idealWidth(of view: UITextView) -> CGFloat {
+            if let naturalWidth { return naturalWidth }
+            let width = ceil(view.attributedText.size().width)
+            naturalWidth = width
+            return width
+        }
 
         func textView(
             _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]

@@ -1,9 +1,10 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
-/// Focused unit tests for Round 2 Settings Core audit fixes (B3, ST2, ST3, ST5, ST6).
+/// Focused unit tests for Round 2 & Round 3 Settings Core audit fixes.
 @MainActor
 struct SettingsAuditCoreTests {
     private func freshDefaults() -> UserDefaults {
@@ -169,5 +170,111 @@ struct SettingsAuditCoreTests {
 
         work.ownMemory = false
         #expect(MemorySettingsPane.isSavingAtDefaults(profiles: [base, work]))
+    }
+
+    // MARK: - R3-5: Disabled notification explanation stays readable outside .disabled(...)
+
+    @Test func disabledToggleExplanationKeepsFullDetailOpacity() throws {
+        let reason = try #require(NotificationSettings.backgroundOnlyDisabledReason(native: false))
+        #expect(SettingLabel.titleOpacity(dimmed: false) == 1)
+        #expect(SettingLabel.titleOpacity(dimmed: true) == SettingsToggleDimming.disabledOpacity)
+        #expect(SettingLabel.detailOpacity == 1)
+
+        let label = SettingLabel(
+            "Only when Pcode is in the background",
+            detail: reason,
+            dimmedTitle: true
+        )
+        #expect(label.dimmedTitle)
+        #expect(label.detail == reason)
+        #expect(label.detailSymbol == nil)
+
+        let plainRow = SettingsToggleRow(
+            title: "Only when Pcode is in the background",
+            isOn: .constant(true),
+            disabled: false,
+            detail: nil
+        )
+        let disabledRow = SettingsToggleRow(
+            title: "Only when Pcode is in the background",
+            isOn: .constant(true),
+            disabled: true,
+            detail: reason
+        )
+        let plainSize = NSHostingView(rootView: plainRow.frame(width: 440)).fittingSize
+        let disabledSize = NSHostingView(rootView: disabledRow.frame(width: 440)).fittingSize
+        #expect(plainSize.height > 0)
+        #expect(disabledSize.height > plainSize.height)
+    }
+
+    @Test func notificationSettingsKeepsDisabledReasonsOutsideDisabledModifiers() throws {
+        let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let file = here.appendingPathComponent("../Sources/NotificationSettings.swift").standardizedFileURL
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let range = NSRange(source.startIndex..., in: source)
+
+        #expect(source.contains("SettingsToggleRow("))
+        #expect(source.contains("dimmedTitle: positionDisabled"))
+
+        // Neither row labels nor section footers carrying a disabled reason may sit inside `.disabled(...)`.
+        let disabledRowPattern = try NSRegularExpression(
+            pattern: #"SettingLabel\([^}]*DisabledReason[^}]*\}\s*(?:\.padding\([^)]*\)\s*)?\.disabled\("#,
+            options: [.dotMatchesLineSeparators]
+        )
+        #expect(disabledRowPattern.firstMatch(in: source, range: range) == nil)
+
+        let disabledSectionPattern = try NSRegularExpression(
+            pattern: #"footer:\s*\{\s*if let[^\n]*DisabledReason[^\n]*\{[^}]*\}\s*\}\s*\.disabled\("#,
+            options: [.dotMatchesLineSeparators]
+        )
+        #expect(disabledSectionPattern.firstMatch(in: source, range: range) == nil)
+    }
+
+    // MARK: - R3-6: Shortcut conflict & refusal warning contrast in Light and Dark modes
+
+    private func srgbContrast(_ a: NSColor, _ b: NSColor) throws -> Double {
+        let ca = try #require(a.usingColorSpace(.sRGB))
+        let cb = try #require(b.usingColorSpace(.sRGB))
+        func luminance(_ color: NSColor) -> Double {
+            func linear(_ v: CGFloat) -> Double {
+                v <= 0.04045 ? Double(v) / 12.92 : pow((Double(v) + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(color.redComponent)
+                + 0.7152 * linear(color.greenComponent)
+                + 0.0722 * linear(color.blueComponent)
+        }
+        let (low, high) = (min(luminance(ca), luminance(cb)), max(luminance(ca), luminance(cb)))
+        return (high + 0.05) / (low + 0.05)
+    }
+
+    @Test func shortcutWarningColorMeetsWCAGContrastInLightAndDarkModes() throws {
+        let lightCard = NSColor(
+            srgbRed: CGFloat(0xF7) / 255, green: CGFloat(0xF7) / 255, blue: CGFloat(0xF7) / 255, alpha: 1
+        )
+        let darkCard = NSColor(
+            srgbRed: CGFloat(0x28) / 255, green: CGFloat(0x2C) / 255, blue: CGFloat(0x34) / 255, alpha: 1
+        )
+
+        #expect(ShortcutsSettingsPane.warningSymbol == "exclamationmark.triangle.fill")
+        let warningLabel = SettingLabel(
+            "Answer Question",
+            detail: "macOS refused it; another app may already use it",
+            detailColor: ShortcutsSettingsPane.warningColor,
+            detailSymbol: ShortcutsSettingsPane.warningSymbol
+        )
+        #expect(warningLabel.detailSymbol == "exclamationmark.triangle.fill")
+        #expect(NSHostingView(rootView: warningLabel.frame(width: 360)).fittingSize.height > 0)
+
+        for palette in [AppPalette.standard] + AppPalette.all {
+            let lightColor = ShortcutsSettingsPane.warningColor.resolved(isDark: false, palette: palette)
+            let darkColor = ShortcutsSettingsPane.warningColor.resolved(isDark: true, palette: palette)
+            let lightContrast = try srgbContrast(lightColor, lightCard)
+            let darkContrast = try srgbContrast(darkColor, darkCard)
+            #expect(lightContrast >= 4.5, "\(palette.id) light contrast \(lightContrast) < 4.5")
+            #expect(darkContrast >= 4.5, "\(palette.id) dark contrast \(darkContrast) < 4.5")
+        }
+
+        let fallbackLight = ShortcutsSettingsPane.warningColor.resolved(isDark: false, palette: nil)
+        #expect(try srgbContrast(fallbackLight, lightCard) >= 4.5)
     }
 }

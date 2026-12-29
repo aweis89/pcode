@@ -406,17 +406,36 @@ struct LiveBrowserTabItem: View {
 }
 
 /// One thing to know about the browser, above its page.
-private struct LiveBrowserStrip<Actions: View>: View {
+struct LiveBrowserStrip<Actions: View>: View {
     let image: String
     let text: String
     @ViewBuilder let actions: Actions
 
+    /// Keeps enough room for readable multi-line prose beside the buttons before stacking
+    /// the actions below so warnings never truncate away in a 320pt Inspector.
+    static var minLeadingWidth: CGFloat { 180 }
+
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: image).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(text).font(.callout).lineLimit(4).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            actions.controlSize(.small).fixedSize()
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: image)
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            AdaptiveActionRowLayout(
+                horizontalSpacing: 10,
+                verticalSpacing: 7,
+                minLeadingWidth: Self.minLeadingWidth
+            ) {
+                Text(text)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ChipFlowLayout(spacing: 6) {
+                    actions
+                }
+                .controlSize(.small)
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(.primary.opacity(0.05))

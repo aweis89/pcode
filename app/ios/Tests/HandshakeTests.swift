@@ -21,6 +21,7 @@ private final class FakeMac: @unchecked Sendable {
     /// as a relay would for a Mac that is asleep.
     var saysItPings = false
     var saysReadSync = false
+    var saysPinSync = false
     var initialSessions: [[String: Any]] = []
     var isAsleep = false
     /// What phones sent once they were in.
@@ -83,7 +84,7 @@ private final class FakeMac: @unchecked Sendable {
                 lock.withLock { kept.append(answer) }
                 let hello: [String: Any] = [
                     "type": "hello", "version": Gateway.version, "pings": saysItPings,
-                    "read_sync": saysReadSync, "addresses": addresses,
+                    "read_sync": saysReadSync, "pin_sync": saysPinSync, "addresses": addresses,
                 ]
                 var initial: [[String: Any]] = [["type": "welcome"], hello]
                 if !initialSessions.isEmpty {
@@ -113,6 +114,19 @@ private final class FakeMac: @unchecked Sendable {
                                     var next = row
                                     next["group"] = unread ? "unread" : "read"
                                     next["unseen"] = unread
+                                    return next
+                                }
+                                return initialSessions
+                            }
+                            replies.append(["type": "sessions", "sessions": updated])
+                            replies.append(["type": "done", "tag": tag, "error": ""])
+                        } else if type == "pin", let id = object["session"] as? String {
+                            let pinned = object["pinned"] as? Bool ?? false
+                            let updated = lock.withLock { () -> [[String: Any]] in
+                                initialSessions = initialSessions.map { row in
+                                    guard row["id"] as? String == id else { return row }
+                                    var next = row
+                                    next["pinned"] = pinned
                                     return next
                                 }
                                 return initialSessions
@@ -281,6 +295,48 @@ struct HandshakeTests {
         // Exactly one request (our markUnread); autoReadOpen did not fire a read(unread: false) back.
         #expect(mac.requests.filter { $0.contains(#""type":"read""#) }.count == readCountAfterOpen + 1)
         #expect(gateway.sessions.first?.group == "unread")
+        gateway.disconnect()
+    }
+
+    @Test func pinSyncSendsPinAndUnpinAndPreservesUnreadState() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        mac.saysReadSync = true
+        mac.saysPinSync = true
+        mac.initialSessions = [[
+            "id": "s1", "title": "Pin me", "project": "pcode", "model": "m",
+            "state": "idle", "unseen": true, "pinned": false, "updated": 100.0,
+            "group": "unread", "mark": "2:complete",
+        ]]
+        let server = try #require(Server(address: try await mac.start(), access: Access(computer: mac.publicKey)))
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gateway = Gateway(machines: Machines(defaults: defaults), answerSeconds: 1, defaults: defaults, phoneKey: { PhoneKey() })
+        gateway.connect(to: server)
+        try await until { gateway.isListCurrent }
+        #expect(gateway.syncsPins)
+        let first = try #require(gateway.sessions.first)
+        #expect(gateway.group(of: first) == .unread && !gateway.isPinned(first))
+
+        // Pinning moves an unread session to Pinned while preserving unread state.
+        gateway.setPinned(true, for: first)
+        #expect(gateway.group(of: first) == .pinned && gateway.isUnread(first))
+        try await until { gateway.sessions.first?.pinned == true }
+        #expect(mac.requests.contains { $0.contains(#""type":"pin""#) && $0.contains(#""pinned":true"#) })
+
+        // Marking read while pinned keeps it in Pinned and clears unread.
+        let pinnedUnread = try #require(gateway.sessions.first)
+        gateway.markRead(pinnedUnread)
+        #expect(gateway.group(of: pinnedUnread) == .pinned && !gateway.isUnread(pinnedUnread))
+        try await until { gateway.sessions.first?.group == "read" }
+
+        // Unpinning moves the read session back to Read.
+        let pinnedRead = try #require(gateway.sessions.first)
+        gateway.setPinned(false, for: pinnedRead)
+        #expect(gateway.group(of: pinnedRead) == .read && !gateway.isPinned(pinnedRead))
+        try await until { gateway.sessions.first?.pinned == false }
+        #expect(mac.requests.contains { $0.contains(#""type":"pin""#) && $0.contains(#""pinned":false"#) })
         gateway.disconnect()
     }
 
