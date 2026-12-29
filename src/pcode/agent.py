@@ -132,7 +132,8 @@ _FORMAT_INSTRUCTIONS = (
     "changed, compare MP4s cut to start together. Show a new screen as one image, a "
     "user flow as one MP4. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
-    "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers). "
+    "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers), and "
+    "`mark: 14:00 | Deploy` lines for events at a label. "
     # Layout tags cost a model a third of an SVG's tokens or less, since it no longer works out
     # places; but laid out by rule, a tangle of arrows is hard to follow. Mermaid is only for
     # what the tags have no shape for. The names are `ThemedDrawing.colorNames`; a marker WebKit

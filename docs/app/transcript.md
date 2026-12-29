@@ -147,7 +147,7 @@ They play without sound. **Open large view** is with the buttons over the pictur
 
 ### Charts
 
-Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
+Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Events that explain the numbers, such as a deploy, can be marked on it with a dashed line and a name. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
 
 A table of numbers has a small chart button beside its header. Click it, or right-click the table and choose **View as Chart**, to see the same numbers drawn.
 

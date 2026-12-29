@@ -15,15 +15,19 @@ struct ChartCasesTests {
             let values: [Double?]
         }
 
+        struct Mark: Decodable, Sendable { let at, text: String }
+
         let shape, title, unit, axis: String
         let labels: [String]
         let series: [Series]
+        let marks: [Mark]?
 
         var spec: ChartSpec? {
             ChartSpec.Shape(rawValue: shape).map {
                 ChartSpec(
                     shape: $0, title: title, unit: unit, axis: axis, labels: labels,
-                    series: series.map { .init(name: $0.name, values: $0.values) })
+                    series: series.map { .init(name: $0.name, values: $0.values) },
+                    marks: (marks ?? []).map { .init(at: $0.at, text: $0.text) })
             }
         }
     }
@@ -68,7 +72,7 @@ struct ChartCasesTests {
         // What is copied from a chart can be written back into one.
         if let spec {
             let heading = "\(spec.shape.rawValue) | \(spec.title) | \(spec.unit)"
-            #expect(ChartSpec(code: heading + "\n" + spec.csv) == spec)
+            #expect(ChartSpec(code: heading + "\n" + spec.csv + spec.markLines) == spec)
         }
     }
 

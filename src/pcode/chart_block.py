@@ -6,13 +6,16 @@ Pcode.app and the iPhone app draw the same block as a chart; `ChartSpec.swift` i
 
 import csv
 import math
+import re
 from dataclasses import dataclass
 
 from rich import box
+from rich.console import Group, RenderableType
 from rich.table import Table
 from rich.text import Text
 
 BAR_WIDTH = 24
+_MARK = re.compile(r"mark:\s*([^|]*[^|\s])\s*\|\s*(\S.*)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -22,6 +25,8 @@ class Chart:
     unit: str
     header: list[str]
     rows: list[list[str]]
+    # What happened, and at which label: `mark: 14:00 | Deploy`.
+    marks: list[tuple[str, str]]
 
     def values(self) -> list[float | None]:
         """The first series, None where it has no number."""
@@ -29,9 +34,13 @@ class Chart:
 
 
 def parse(text: str) -> Chart | None:
-    """`bar | title | unit`, then CSV whose first row names the series."""
+    """`bar | title | unit`, then CSV whose first row names the series, and any marks."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if len(lines) < 3:
+    if not lines:
+        return None
+    marks = [match.groups() for line in lines[1:] if (match := _MARK.fullmatch(line))]
+    data = [line for line in lines[1:] if not _MARK.fullmatch(line)]
+    if len(data) < 2:
         return None
     shape, *rest = [part.strip() for part in lines[0].split("|")]
     if shape.lower() not in {"bar", "line"} or len(rest) > 2:
@@ -39,7 +48,7 @@ def parse(text: str) -> Chart | None:
     title, unit = [*rest, "", ""][:2]
     try:
         header, *rows = [
-            [cell.strip() for cell in row] for row in csv.reader(lines[1:], skipinitialspace=True)
+            [cell.strip() for cell in row] for row in csv.reader(data, skipinitialspace=True)
         ]
     except csv.Error:
         return None
@@ -52,10 +61,10 @@ def parse(text: str) -> Chart | None:
                     return None
     except ValueError:
         return None
-    return Chart(shape.lower(), title, unit, header, rows)
+    return Chart(shape.lower(), title, unit, header, rows, marks)
 
 
-def render(chart: Chart) -> Table:
+def render(chart: Chart) -> RenderableType:
     heading = " · ".join(part for part in (chart.title, chart.unit) if part)
     table = Table(
         title=heading or None, title_justify="left", title_style="bold", box=box.SIMPLE_HEAD
@@ -75,4 +84,7 @@ def render(chart: Chart) -> Table:
         if bars:
             cells.append(Text("█" * round((values[index] or 0) / top * BAR_WIDTH), style="cyan"))
         table.add_row(*cells)
-    return table
+    if not chart.marks:
+        return table
+    # Below, not as a caption, which wraps at the table's width.
+    return Group(table, Text("\n".join(f"  {at}: {text}" for at, text in chart.marks)))

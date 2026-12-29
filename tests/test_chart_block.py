@@ -28,6 +28,7 @@ def test_reads_what_the_apps_read(case):
             expected["unit"],
         )
         assert chart.header == [expected["axis"], *(s["name"] for s in expected["series"])]
+        assert chart.marks == [(m["at"], m["text"]) for m in expected.get("marks", [])]
         assert [row[0] for row in chart.rows] == expected["labels"]
         for column, series in enumerate(expected["series"], 1):
             values = [float(row[column]) if row[column] else None for row in chart.rows]
@@ -52,6 +53,11 @@ def test_one_series_gets_bars():
 def test_more_series_are_columns():
     text = _render('```chart\nline\nday, before, after\n"Mon, early", 1, 2\nTue, , 3.5\n```')
     assert "Mon, early" in text and "3.5" in text and "█" not in text
+
+
+def test_marks_are_named_under_the_table():
+    text = _render("```chart\nline\nhour, rate\n13:00, 1\n14:00, 3\nmark: 14:00 | Deploy [v2]\n```")
+    assert "14:00: Deploy [v2]" in text
 
 
 def test_anything_else_stays_code():

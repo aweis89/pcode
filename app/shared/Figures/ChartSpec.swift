@@ -1,6 +1,7 @@
 import Foundation
 
-/// Numbers to draw: `bar | p95 latency | ms`, then CSV whose first row names the series.
+/// Numbers to draw: `bar | p95 latency | ms`, then CSV whose first row names the series. Lines
+/// such as `mark: 14:00 | Deploy` name moments along the bottom.
 struct ChartSpec: Equatable, Sendable {
     enum Shape: String, Sendable { case bar, line }
 
@@ -8,6 +9,23 @@ struct ChartSpec: Equatable, Sendable {
         let name: String
         /// One per label; nil where there is no number.
         let values: [Double?]
+    }
+
+    /// Something that happened at one of the labels, or at a number between them.
+    struct Mark: Equatable, Sendable {
+        let at: String
+        let text: String
+
+        init(at: String, text: String) {
+            self.at = at
+            self.text = text
+        }
+
+        /// Nil for a line that is anything else, such as a row of data.
+        init?(line: String) {
+            guard let match = line.wholeMatch(of: #/(?i:mark):\s*([^|]*[^|\s])\s*\|\s*(\S.*)/#) else { return nil }
+            self.init(at: String(match.1), text: String(match.2))
+        }
     }
 
     static let maxSeries = 6
@@ -20,14 +38,18 @@ struct ChartSpec: Equatable, Sendable {
     let axis: String
     let labels: [String]
     let series: [Series]
+    let marks: [Mark]
 
-    init(shape: Shape, title: String, unit: String, axis: String, labels: [String], series: [Series]) {
+    init(
+        shape: Shape, title: String, unit: String, axis: String, labels: [String], series: [Series], marks: [Mark] = []
+    ) {
         self.shape = shape
         self.title = title
         self.unit = unit
         self.axis = axis
         self.labels = labels
         self.series = series
+        self.marks = marks
     }
 
     /// The chart a `chart` block holds, or nil to show it as code.
@@ -41,8 +63,10 @@ struct ChartSpec: Equatable, Sendable {
     }
 
     init?(lines: [String]) {
-        guard lines.count >= 3, let heading = lines.first.flatMap(Self.heading) else { return nil }
-        let rows = lines.dropFirst().map(Self.cells)
+        guard let heading = lines.first.flatMap(Self.heading) else { return nil }
+        let marks = lines.dropFirst().compactMap(Mark.init(line:))
+        let rows = lines.dropFirst().filter { Mark(line: $0) == nil }.map(Self.cells)
+        guard rows.count >= 2 else { return nil }
         guard let names = rows.first, (2...Self.maxSeries + 1).contains(names.count),
               Set(names.dropFirst()).count == names.count - 1, names.dropFirst().allSatisfy({ !$0.isEmpty }),
               rows.count - 1 <= Self.maxLabels, rows.allSatisfy({ $0.count == names.count }) else { return nil }
@@ -62,7 +86,7 @@ struct ChartSpec: Equatable, Sendable {
         guard Set(labels).count == labels.count, columns.contains(where: { $0.contains { $0 != nil } }) else { return nil }
         self.init(
             shape: heading.shape, title: heading.title, unit: heading.unit, axis: names[0], labels: labels,
-            series: zip(names.dropFirst(), columns).map { Series(name: $0, values: $1) })
+            series: zip(names.dropFirst(), columns).map { Series(name: $0, values: $1) }, marks: marks)
     }
 
     static func heading(_ line: String) -> (shape: Shape, title: String, unit: String)? {
@@ -158,6 +182,9 @@ struct ChartSpec: Equatable, Sendable {
         csv(names: series.map { unit.isEmpty || $0.name.hasSuffix("(\(unit))") ? $0.name : "\($0.name) (\(unit))" })
     }
 
+    /// The marks as a `chart` block holds them, a line each.
+    var markLines: String { marks.map { "\nmark: \($0.at) | \($0.text)" }.joined() }
+
     private func csv(names: [String]) -> String {
         func field(_ text: String) -> String {
             text.contains { ",\"\n".contains($0) } ? "\"\(text.replacingOccurrences(of: "\"", with: "\"\""))\"" : text
@@ -189,5 +216,6 @@ struct ChartSpec: Equatable, Sendable {
         let kind = shape == .bar ? "Bar chart" : "Line chart"
         return "\(kind)\(title.isEmpty ? "" : ", \(title)"): "
             + series.map(\.name).joined(separator: ", ") + " by \(axis), \(labels.count) values"
+            + marks.map { ". \($0.at): \($0.text)" }.joined()
     }
 }

@@ -117,6 +117,98 @@
       }
     },
     {
+      "name": "marked events",
+      "code": "line | Errors | %\nhour, rate\n13:00, 0.4\n14:00, 3.3\n\nmark: 14:00 | Deploy\nMARK:13:00|a | b",
+      "chart": {
+        "shape": "line",
+        "title": "Errors",
+        "unit": "%",
+        "axis": "hour",
+        "labels": [
+          "13:00",
+          "14:00"
+        ],
+        "series": [
+          {
+            "name": "rate",
+            "values": [
+              0.4,
+              3.3
+            ]
+          }
+        ],
+        "marks": [
+          {
+            "at": "14:00",
+            "text": "Deploy"
+          },
+          {
+            "at": "13:00",
+            "text": "a | b"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a mark before the numbers, at no label",
+      "code": "bar\nmark: May | Launch\nmonth, n\nJan, 1",
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "",
+        "axis": "month",
+        "labels": [
+          "Jan"
+        ],
+        "series": [
+          {
+            "name": "n",
+            "values": [
+              1
+            ]
+          }
+        ],
+        "marks": [
+          {
+            "at": "May",
+            "text": "Launch"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a row that starts like a mark",
+      "code": "bar\nname, n\nmark: x, 1",
+      "chart": {
+        "shape": "bar",
+        "title": "",
+        "unit": "",
+        "axis": "name",
+        "labels": [
+          "mark: x"
+        ],
+        "series": [
+          {
+            "name": "n",
+            "values": [
+              1
+            ]
+          }
+        ],
+        "marks": []
+      }
+    },
+    {
+      "name": "a mark without a name",
+      "code": "bar\nname, n\na, 1\nmark: a |",
+      "chart": null
+    },
+    {
+      "name": "only marks",
+      "code": "line | t\nmark: a | b\nmark: c | d",
+      "chart": null
+    },
+    {
       "name": "no rows yet",
       "code": "bar | t | ms\nroute, p95",
       "chart": null
