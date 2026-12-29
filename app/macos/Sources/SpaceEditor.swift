@@ -63,6 +63,9 @@ struct ProjectSpaceMenu: View {
 
 @MainActor
 struct SpaceEditor: View {
+    static let colorLabel = "Color"
+    static let profileLabel = "Profile for new sessions"
+
     @ObservedObject var workspace: Workspace
     @State var draft: SpaceDraft
     @ObservedObject private var profiles = ProfileStore.shared
@@ -74,14 +77,14 @@ struct SpaceEditor: View {
             HStack {
                 TextField("Space name", text: $draft.space.name)
                 TextField("Emoji or SF Symbol", text: $draft.icon).frame(width: 145)
-                Picker("Colour", selection: $draft.space.color) {
+                Picker(Self.colorLabel, selection: $draft.space.color) {
                     Text("Automatic").tag(SpaceColor?.none)
                     ForEach(SpaceColor.allCases) { color in
                         Text(color.label).tag(Optional(color))
                     }
                 }.frame(width: 160)
             }
-            Picker("Profile for new terminals", selection: $draft.space.profileID) {
+            Picker(Self.profileLabel, selection: $draft.space.profileID) {
                 Text("Default").tag(UUID?.none)
                 ForEach(profiles.profiles) { profile in
                     Text(profile.name).tag(Optional(profile.id))

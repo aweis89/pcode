@@ -25,7 +25,7 @@ enum AppExtension: String, CaseIterable, Identifiable {
     var summary: String {
         switch self {
         case .board:
-            "A Kanban board for each project, plus /todo and a Backlog section in the sidebar."
+            "A Kanban board for each project, plus /\u{2060}todo and a Backlog section in the sidebar."
         case .terminal:
             "Shell tabs with their own page. The drawer under a session works either way."
         }

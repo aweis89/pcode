@@ -559,11 +559,16 @@ struct UsagePopoverView: View {
         Button("Close", action: dismiss)
     }
 
-    private func caption(_ text: String) -> some View {
+    static func captionLineLimit(isError: Bool) -> Int {
+        isError ? 2 : 1
+    }
+
+    private func caption(_ text: String, isError: Bool = false) -> some View {
         Text(text)
             .font(.system(size: 10 * scale))
             .foregroundStyle(.secondary)
-            .lineLimit(1)
+            .lineLimit(Self.captionLineLimit(isError: isError))
+            .fixedSize(horizontal: false, vertical: isError)
             .truncationMode(.tail)
             .help(text)
     }
@@ -572,7 +577,11 @@ struct UsagePopoverView: View {
         let content = VStack(alignment: .leading, spacing: 5) {
             planHeader(plan)
             if plan.isPlaceholder {
-                caption(plan.error ?? (plan.isLoading ? "Checking usage…" : "No usage data yet"))
+                if let error = plan.error {
+                    caption(error, isError: true)
+                } else {
+                    caption(plan.isLoading ? "Checking usage…" : "No usage data yet")
+                }
             } else if plan.windows.isEmpty {
                 caption("No limits reported")
             } else {
