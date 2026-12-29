@@ -58,9 +58,10 @@ class Transcript:
         self._starts: dict[str, tuple] = {}
         self._streaming: dict | None = None
         self._next = 0
-        # When the running turn began, its id, its newest answer, and answers waiting for its id.
+        # When the running turn began, its id, prompt, newest answer, and answers waiting on its id.
         self._turn: float | None = None
         self._turn_id: str = ""
+        self._turn_prompt: dict | None = None
         self._answer: dict | None = None
         self._turn_answers: list[dict] = []
         self._is_running = False
@@ -111,7 +112,7 @@ class Transcript:
     def load(self, records: list[dict]) -> None:
         """Start over from journal `records`. Row ids keep counting, so none is reused."""
         self.rows, self._changed, self._tools, self._starts = [], {}, {}, {}
-        self._streaming = self._turn = self._answer = None
+        self._streaming = self._turn = self._turn_prompt = self._answer = None
         self._turn_id = ""
         self._turn_answers = []
         self._is_running = self._was_told = False
@@ -211,21 +212,40 @@ class Transcript:
         self._turn = self._now
         if not fields.get("side"):
             self._turn_id = str(fields.get("run_id") or "")
+        self._turn_prompt = None
         self._turn_answers = []
         self._is_running = True
         if not (fields.get("continuation") or fields.get("continue_kind") or fields.get("request")):
-            self._prompt(prompt, fields)
+            row = self._prompt(prompt, fields)
+            if row is not None and not fields.get("side") and not fields.get("aside"):
+                self._turn_prompt = row
+                if self._turn_id:
+                    self._update(row, turn=self._turn_id)
         self._was_told = False
 
     def needs_turn_id(self) -> bool:
         """Whether any settled answer from the latest finished turn still needs its turn ID."""
         return not self._is_running and bool(self._turn_answers)
 
-    def set_turn_id(self, turn_id: str) -> None:
-        """Attach `turn_id` to a finished turn's settled answers once known."""
+    def needs_prompt_turn_id(self) -> str | None:
+        """The prompt text of the current turn when its prompt row still needs a turn ID."""
+        if self._turn_prompt is not None and not self._turn_prompt.get("turn"):
+            return self._turn_prompt["text"]
+        return None
+
+    def set_prompt_turn_id(self, turn_id: str) -> None:
+        """Attach `turn_id` to the current turn's prompt row without stamping mid-turn answers."""
         if not turn_id:
             return
         self._turn_id = turn_id
+        if self._turn_prompt is not None and not self._turn_prompt.get("turn"):
+            self._update(self._turn_prompt, turn=turn_id)
+
+    def set_turn_id(self, turn_id: str) -> None:
+        """Attach `turn_id` to a finished turn's prompt and settled answers once known."""
+        if not turn_id:
+            return
+        self.set_prompt_turn_id(turn_id)
         if self._is_running:
             return
         for row in self._turn_answers:
@@ -233,14 +253,16 @@ class Transcript:
                 self._update(row, turn=turn_id)
         self._turn_answers = []
 
-    def _prompt(self, text: str, fields: dict) -> None:
+    def _prompt(self, text: str, fields: dict) -> dict | None:
         from pcode.app_control import HANDBACK_SOURCE
         from pcode.job_notices import WAKE_SOURCE
 
         # Those two are pcode talking to the model, not something the user said.
         if text and fields.get("source") not in (WAKE_SOURCE, HANDBACK_SOURCE):
-            self._add("prompt", text)
+            row = self._add("prompt", text)
             self._was_told = self._is_running
+            return row
+        return None
 
     def _settle(self, seconds: float | None = None) -> None:
         """The turn is over, so its newest answer is the one to read."""
@@ -251,6 +273,8 @@ class Transcript:
             if not self._turn_id and self._answer not in self._turn_answers:
                 self._turn_answers.append(self._answer)
         if self._turn_id:
+            if self._turn_prompt is not None and not self._turn_prompt.get("turn"):
+                self._update(self._turn_prompt, turn=self._turn_id)
             for row in self._turn_answers:
                 if not row.get("turn"):
                     self._update(row, turn=self._turn_id)
@@ -272,7 +296,7 @@ class Transcript:
 
     def _event(self, kind: str | None, fields: dict) -> None:
         if (run_id := fields.get("run_id")) and not self._turn_id and not fields.get("side"):
-            self.set_turn_id(str(run_id))
+            self.set_prompt_turn_id(str(run_id))
         if kind == "TextDelta":
             if self._streaming is None:
                 self._streaming = self._add_answer("", "running", fields.get("phase", ""))

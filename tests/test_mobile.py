@@ -1343,3 +1343,115 @@ def test_a_phone_forks_from_an_earlier_turn_or_live_tip_while_working(
                 await stop_host(fork_host)
 
     asyncio.run(run())
+
+
+def test_prompts_carry_turn_ids_and_a_phone_can_edit_a_sent_prompt(tmp_path, host_dir):
+    # 1. Transcript attaches turn IDs to main prompts (not steering/asides) immediately on
+    #    journal replay and via set_prompt_turn_id / ToolStarted during live turns.
+    transcript = Transcript()
+    transcript.load(
+        [
+            {"kind": "turn_started", "run_id": "t1", "prompt": "first prompt"},
+            {"kind": "Message", "run_id": "t1", "markdown": "answer 1"},
+            {"kind": "turn_completed", "run_id": "t1"},
+            {"kind": "turn_started", "run_id": "a1", "prompt": "aside", "aside": True},
+            {"kind": "Message", "run_id": "a1", "markdown": "aside answer"},
+        ]
+    )
+    prompts = [(row["text"], row.get("turn")) for row in transcript.rows if row["kind"] == "prompt"]
+    assert prompts == [("first prompt", "t1"), ("aside", None)]
+
+    transcript.call("turn_started", ["live prompt"], {})
+    assert transcript.needs_prompt_turn_id() == "live prompt"
+    transcript.set_prompt_turn_id("t2")
+    assert transcript.needs_prompt_turn_id() is None
+    assert transcript.rows[-1]["turn"] == "t2"
+    # Mid-turn steering prompt never receives a turn ID.
+    transcript.call("user", ["steering note"], {})
+    assert "turn" not in transcript.rows[-1]
+
+    # 2. End-to-end over WebSocket: edit message routes to host's edit_prompt RPC, validates
+    #    missing turn/text, and backfills live prompt turn IDs on session_changed.
+    saved = SavedSession.create("function:script", tmp_path, tmp_path / "sessions")
+    saved.info.title = "Edit me"
+    saved.info.turns = 1
+    saved.info.status = "complete"
+    saved.info.updated = now()
+    saved.save_info()
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script(), saved)
+        edited: list[tuple[str, str, str]] = []
+
+        async def fake_edit(identity: str, text: str, mode: str = "queue", *, tag=None) -> None:
+            if identity == "missing":
+                raise ValueError("That prompt is no longer in this conversation.")
+            edited.append((identity, text, mode))
+
+        host.controller.edit_prompt = fake_edit
+        try:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
+                    hello = await receive(socket, "hello")
+                    assert hello["edit"] is True
+
+                    # Live prompt gets its turn ID as soon as session_changed notifies.
+                    await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
+                    await receive(socket, "transcript")
+                    saved.append("turn_started", run_id="t-live", prompt="typo prompt")
+                    host.emit("turn_started", ("typo prompt",), {"echo": True})
+                    host.view.session_changed()
+                    updated = await receive(socket, "rows")
+                    assert any(
+                        row["kind"] == "prompt"
+                        and row["text"] == "typo prompt"
+                        and row.get("turn") == "t-live"
+                        for row in updated["rows"]
+                    )
+
+                    # Valid edit reaches host's edit_prompt.
+                    ask = {
+                        "type": "edit",
+                        "session": saved.info.id,
+                        "turn": "t-live",
+                        "text": "fixed prompt",
+                        "tag": "e1",
+                    }
+                    await socket.send(json.dumps(ask))
+                    assert (await receive(socket, "done"))["error"] == ""
+                    assert edited == [("t-live", "fixed prompt", "queue")]
+
+                    # Host error surfaces cleanly.
+                    bad_turn = {
+                        "type": "edit",
+                        "session": saved.info.id,
+                        "turn": "missing",
+                        "text": "fixed",
+                        "tag": "e2",
+                    }
+                    await socket.send(json.dumps(bad_turn))
+                    assert "no longer" in (await receive(socket, "done"))["error"]
+
+                    # Validation errors fail fast without touching host.
+                    empty_turn = {
+                        "type": "edit",
+                        "session": saved.info.id,
+                        "turn": "",
+                        "text": "fixed",
+                        "tag": "e3",
+                    }
+                    await socket.send(json.dumps(empty_turn))
+                    assert "cannot be edited" in (await receive(socket, "done"))["error"]
+                    empty_text = {
+                        "type": "edit",
+                        "session": saved.info.id,
+                        "turn": "t-live",
+                        "text": "   ",
+                        "tag": "e4",
+                    }
+                    await socket.send(json.dumps(empty_text))
+                    assert "nothing to send" in (await receive(socket, "done"))["error"]
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())

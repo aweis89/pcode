@@ -17,6 +17,9 @@ summary is in [docs/transcript.md](../docs/transcript.md#how-far-behind-the-mode
 
 ## At current model speeds
 
+These timings are for the Mac. The iPhone uses the same reveal queue, but measures lines with
+UIKit and scrolls with SwiftUI rather than the Mac's `SmoothScrollGlide`.
+
 Seconds behind, typical / longest, from `uv run python dev/reveal_lag_bench.py`:
 
 | Tokens/s | Models near it | Prose, `typed` | Same, in 0.25 s bursts | Code, 300 lines | Prose, `rows` |
