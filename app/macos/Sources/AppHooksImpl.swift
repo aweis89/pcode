@@ -87,10 +87,12 @@ final class AppHooksImpl: NSObject, AppHooks {
     }
 
     func newSession(_ ghostty: Ghostty.App) {
+        guard !OtherCopies.isAsking else { return }
         WorkspaceController.shared(ghostty).workspace.newSession()
     }
 
     func newWindow(_ ghostty: Ghostty.App) {
+        guard !OtherCopies.isAsking else { return }
         // Bring the window back; start a session only if it was already up or
         // has sessions, so reopening a closed empty window doesn't add one.
         let controller = WorkspaceController.shared(ghostty)
