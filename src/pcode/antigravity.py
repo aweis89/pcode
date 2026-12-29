@@ -1687,7 +1687,7 @@ class AcpModel(Model):
         resumable = (
             not (self._side or self._worker)
             and stamp is not None
-            and _all_from(earlier, stamp[0], self.system)
+            and _holds(stamp[0], earlier, self.system)
             and newest_turn(stamp[0]) == stamp[1]
         )
         connection = Connection(cwd, self.backend)
@@ -1810,12 +1810,19 @@ class AcpModel(Model):
         )
 
 
-def _all_from(earlier: list[ModelMessage], session_id: str, system: str = SYSTEM) -> bool:
-    """Whether every response in `earlier` came from this one agent session."""
-    responses = [m for m in earlier if isinstance(m, ModelResponse)]
-    return bool(responses) and all(
-        (_parse_stamp(m, system) or ("",))[0] == session_id for m in responses
-    )
+def _holds(session_id: str, earlier: list[ModelMessage], system: str = SYSTEM) -> bool:
+    """Whether this one agent session has seen all of `earlier`.
+
+    Responses before its first are fine, even another model's: a session that
+    joins a conversation partway is given them as a replay. One after that, which
+    the session didn't write, is a turn it never saw.
+    """
+    ours = [
+        (_parse_stamp(m, system) or ("",))[0] == session_id
+        for m in earlier
+        if isinstance(m, ModelResponse)
+    ]
+    return True in ours and all(ours[ours.index(True) :])
 
 
 def _markers() -> tuple[str, ...]:
