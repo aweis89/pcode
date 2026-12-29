@@ -131,7 +131,12 @@ final class SessionUITests: XCTestCase {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
         let rows = app.buttons.matching(identifier: "session")
-        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 20))
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        // A new install shows a single preview in Read, even with a long history.
+        if !rows.element(boundBy: 1).exists, app.buttons["group-read"].exists {
+            app.buttons["group-read"].tap()
+        }
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 5))
         row.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 15))
         XCTAssertLessThan(row.frame.maxX, field.frame.minX)
@@ -143,6 +148,12 @@ final class SessionUITests: XCTestCase {
             XCTAssertTrue(done.waitForExistence(timeout: 5))
             XCTAssertLessThan(field.frame.maxX, done.frame.minX)
             attach("work inspector")
+            device.orientation = .portrait
+            XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(done.exists)
+            device.orientation = .landscapeLeft
+            XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
             done.tap()
             XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         }

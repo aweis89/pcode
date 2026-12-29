@@ -1,0 +1,99 @@
+import SwiftUI
+
+extension Gateway {
+    /// What marking `session` would make it: unread, read, or nil when it can't be marked.
+    func unreadTarget(_ session: Session) -> Bool? {
+        let group = group(of: session)
+        if isUnread(session) {
+            guard group == .unread || group == .pinned else { return nil }
+            return (syncsRead ? status == .connected : session.mark != nil) ? false : nil
+        }
+        guard group == .read || group == .pinned, session.group != "needs",
+              syncsRead, status == .connected else { return nil }
+        return true
+    }
+}
+
+/// Keep the same actions within reach when the sidebar is hidden or filtered.
+struct SessionActionsMenu: View {
+    let row: Session
+    @Environment(Gateway.self) private var gateway
+
+    var body: some View {
+        let connected = gateway.status == .connected
+        if gateway.syncsPins, connected, row.host != row.id {
+            let pinned = gateway.isPinned(row)
+            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                gateway.setPinned(!pinned, for: row)
+            }
+        }
+        if row.state == "failed", row.group == "needs" {
+            let cleared = gateway.isFailureCleared(row)
+            Button(cleared ? "Restore Failure" : "Clear Failure",
+                   systemImage: cleared ? "arrow.uturn.backward" : "checkmark.circle") {
+                gateway.setFailureCleared(!cleared, for: row)
+            }
+        } else if let unread = gateway.unreadTarget(row) {
+            Button(unread ? "Mark Unread" : "Mark Read",
+                   systemImage: unread ? "envelope.badge" : "envelope.open") {
+                unread ? gateway.markUnread(row) : gateway.markRead(row)
+            }
+        }
+    }
+}
+
+struct SessionTitle: View {
+    let session: String
+    @Environment(Gateway.self) private var gateway
+    @Environment(ServerStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let row = gateway.sessions.first { $0.isNamed(session) }
+        Menu {
+            if let row {
+                Section(row.title) { SessionActionsMenu(row: row) }
+                Section {
+                    Label(row.project, systemImage: "folder")
+                    if let branch = row.branch { Label(branch, systemImage: "arrow.triangle.branch") }
+                }
+            }
+            if let server = store.selected { Label(server.name, systemImage: "desktopcomputer") }
+        } label: {
+            VStack(spacing: 1) {
+                HStack(spacing: 3) {
+                    if let server = store.selected {
+                        MachineMark(state: gateway.state(of: server)).scaleEffect(0.8)
+                    }
+                    if let row {
+                        if row.group == "needs", gateway.group(of: row) == .needs {
+                            if row.state == "failed" {
+                                Label("Failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
+                            } else {
+                                Label("Needs You", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                            }
+                        }
+                        Text([row.project, row.branch].compactMap { $0 }.joined(separator: " · "))
+                            .truncationMode(.middle)
+                    } else if let server = store.selected {
+                        Text(server.name)
+                    }
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    if let row, gateway.isPinned(row) {
+                        Image(systemName: "pin.fill").font(.caption2).accessibilityLabel("Pinned")
+                    }
+                    Text(row?.title ?? "Session").font(.headline)
+                    Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            // A principal Menu otherwise takes its ideal width under the phone's toolbar buttons.
+            .frame(maxWidth: sizeClass == .compact ? 150 : 380)
+            .lineLimit(1)
+            .foregroundStyle(.primary)
+            .labelStyle(.titleAndIcon)
+        }
+        .accessibilityIdentifier("session actions")
+    }
+}

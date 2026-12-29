@@ -4,7 +4,11 @@ private struct SessionActions {
     let start: () -> Void
     let canStart: Bool
     let search: () -> Void
-    let move: (Int) -> Void
+    let move: (_ forward: Bool) -> Void
+    let moveUnread: (_ forward: Bool) -> Void
+    /// Whether marking the open session makes it unread. Nil when it can't be marked.
+    let marksUnread: Bool?
+    let toggleUnread: () -> Void
 }
 
 extension FocusedValues {
@@ -21,14 +25,31 @@ struct SessionCommands: Commands {
                 .disabled(sessions?.canStart != true)
             Button("Search Sessions") { sessions?.search() }.keyboardShortcut("k")
                 .disabled(sessions == nil)
-            Button("Previous Session") { sessions?.move(-1) }
+            Button("Previous Session") { sessions?.move(false) }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .control])
                 .disabled(sessions == nil)
-            Button("Next Session") { sessions?.move(1) }
+            Button("Next Session") { sessions?.move(true) }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .control])
                 .disabled(sessions == nil)
+            Divider()
+            // The Mac's keys.
+            Button("Next Unread") { sessions?.moveUnread(true) }
+                .keyboardShortcut("u", modifiers: [.command, .control])
+                .disabled(sessions == nil)
+            Button("Previous Unread") { sessions?.moveUnread(false) }
+                .keyboardShortcut("u", modifiers: [.command, .control, .shift])
+                .disabled(sessions == nil)
+            Button(sessions?.marksUnread == false ? "Mark as Read" : "Mark as Unread") { sessions?.toggleUnread() }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+                .disabled(sessions?.marksUnread == nil)
         }
     }
+}
+
+/// A word on a command that had nothing to do. Its ID shows it anew each time.
+private struct Notice: Equatable {
+    let id = UUID()
+    let text: String
 }
 
 struct SessionListView: View {
@@ -38,7 +59,24 @@ struct SessionListView: View {
     @EnvironmentObject private var shortcuts: HomeScreenActions
     @State private var wide = false
     @State private var selection: String?
-    @State private var visibility = NavigationSplitViewVisibility.automatic
+    /// Not `.automatic`, which launches an upright iPad into an empty conversation.
+    @State private var visibility = NavigationSplitViewVisibility.all
+    /// Too narrow for the sidebar to sit beside the conversation: it lies over it.
+    @State private var overlays = false
+    /// The sidebar went away for the conversation under it, not because the user closed it.
+    @State private var madeWay = false
+    @State private var project: SidebarProject?
+    @State private var unreadOnly = false
+    /// Opened from the unread list, and kept there until another is.
+    @State private var kept: String?
+    /// The order when the open session was opened, to step on from where it was.
+    @State private var orderBefore: [String] = []
+    /// A row to scroll to, after stepping to it.
+    @State private var reveal: String?
+    @State private var notice: Notice?
+    @AppStorage("foldedSessionGroups") private var foldedGroups = SessionGroup.read.rawValue
+    @SceneStorage("lastReadSession") private var lastRead: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var search = ""
     @State private var isSearching = false
@@ -50,108 +88,42 @@ struct SessionListView: View {
     var body: some View {
         let sections = self.sections
         NavigationSplitView(columnVisibility: $visibility) {
-            List(selection: $selection) {
-                if isOffline, let server = store.selected {
-                    Section {
-                        ConnectionNotice(server: server)
+            ScrollViewReader { scroll in
+                List(selection: $selection) {
+                    if isOffline, let server = store.selected {
+                        Section {
+                            ConnectionNotice(server: server)
+                        }
+                    }
+                    ForEach(sections) { section in
+                        Section {
+                            ForEach(rows(in: section)) { row($0, in: section.group) }
+                        } header: {
+                            SidebarHeader(
+                                group: section.group, count: section.sessions.count,
+                                unread: section.sessions.count(where: gateway.isUnread),
+                                isFolded: isFolded(section.group),
+                                toggle: canFold(section.group) ? { toggleFold(section.group) } : nil)
+                        }
                     }
                 }
-                ForEach(sections) { section in
-                    Section {
-                        ForEach(section.sessions) { session in
-                            let unread = gateway.isUnread(session)
-                            let pinned = gateway.isPinned(session)
-                            NavigationLink(value: session.id) {
-                                SessionRow(
-                                    session: session, group: section.group,
-                                    isUnread: unread, isPinned: pinned, isLive: gateway.isListCurrent)
-                            }
-                            .listRowBackground(rowBackground(
-                                for: section.group, selected: selection.map(session.isNamed) == true,
-                                isUnread: unread, hasFailed: session.state == "failed"))
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                if unread, section.group == .unread || section.group == .pinned,
-                                   gateway.syncsRead ? gateway.status == .connected : session.mark != nil {
-                                    Button("Mark Read", systemImage: "envelope.open") {
-                                        withAnimation { gateway.markRead(session) }
-                                    }
-                                    .tint(.blue)
-                                } else if !unread, section.group == .read || section.group == .pinned,
-                                          session.group != "needs",
-                                          gateway.syncsRead, gateway.status == .connected {
-                                    Button("Mark Unread", systemImage: "envelope.badge") {
-                                        withAnimation { gateway.markUnread(session) }
-                                    }
-                                    .tint(.blue)
-                                }
-                            }
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                if gateway.syncsPins, gateway.status == .connected, session.host != session.id {
-                                    Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
-                                        withAnimation { gateway.setPinned(!pinned, for: session) }
-                                    }
-                                    .tint(pinned ? .gray : .orange)
-                                }
-                            }
-                            .contextMenu {
-                                if gateway.syncsPins, gateway.status == .connected, session.host != session.id {
-                                    Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
-                                        withAnimation { gateway.setPinned(!pinned, for: session) }
-                                    }
-                                }
-                                if gateway.canFork {
-                                    Button("Fork", systemImage: "arrow.triangle.branch") {
-                                        forkTarget = ForkTarget(
-                                            session: session.id,
-                                            title: session.title,
-                                            turn: nil,
-                                            excerpt: nil,
-                                            choice: ModelChoice(model: session.model),
-                                            isWorking: section.group == .running,
-                                            hasUncommittedChanges: false)
-                                    }
-                                    .disabled(gateway.status != .connected)
-                                }
-                                if unread, section.group == .unread || section.group == .pinned,
-                                   gateway.syncsRead ? gateway.status == .connected : session.mark != nil {
-                                    Button("Mark Read", systemImage: "envelope.open") {
-                                        withAnimation { gateway.markRead(session) }
-                                    }
-                                } else if !unread, section.group == .read || section.group == .pinned,
-                                          session.group != "needs",
-                                          gateway.syncsRead, gateway.status == .connected {
-                                    Button("Mark Unread", systemImage: "envelope.badge") {
-                                        withAnimation { gateway.markUnread(session) }
-                                    }
-                                }
-                            }
-                            .accessibilityIdentifier("session")
-                        }
-                    } header: {
-                        SessionSectionHeader(group: section.group, count: section.sessions.count)
-                    }
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(4)
+                .environment(\.defaultMinListRowHeight, 44)
+                .environment(\.defaultMinListHeaderHeight, 32)
+                .contentMargins(.top, 4, for: .scrollContent)
+                .scrollDismissesKeyboard(.immediately)
+                // The selected row is filled. A blue ring around it as well reads as unread.
+                .focusEffectDisabled()
+                .onChange(of: reveal) { _, id in
+                    guard let id else { return }
+                    withAnimation(reduceMotion ? nil : .default) { scroll.scrollTo(id) }
+                    reveal = nil
                 }
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(16)
-            .contentMargins(.top, 8, for: .scrollContent)
-            .scrollDismissesKeyboard(.immediately)
-            .overlay {
-                if gateway.sessions.isEmpty {
-                    switch gateway.status {
-                    case .connected where gateway.isListCurrent:
-                        ContentUnavailableView(
-                            "No sessions yet", systemImage: "terminal",
-                            description: isSearching ? nil : Text(gateway.projects.isEmpty
-                                ? "Start one in pcode on your Mac." : "Start one with the pencil above."))
-                    case .connecting, .disconnected, .connected:
-                        ProgressView("Connecting").progressViewStyle(ConnectingStyle())
-                    case .failed:
-                        EmptyView()
-                    }
-                } else if sections.isEmpty {
-                    ContentUnavailableView.search(text: search)
-                }
+            .overlay { emptyState(isFiltered: sections.isEmpty) }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !gateway.sessions.isEmpty { filterBar }
             }
             // Only the back button and VoiceOver need the title: this is the app's first page.
             .navigationTitle("Sessions")
@@ -189,7 +161,8 @@ struct SessionListView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Search", systemImage: "magnifyingglass") { isSearching = true }
                     }
-                    if gateway.hasUsage {
+                    // An iPad's sidebar has no room for it, and would put Search in a menu.
+                    if gateway.hasUsage, sizeClass == .compact {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Usage", systemImage: "gauge.medium") { isShowingUsage = true }
                         }
@@ -204,14 +177,54 @@ struct SessionListView: View {
                 TranscriptView(session: selection, roomForInspector: wide) { self.selection = $0 }
                     .id(selection)
             } else {
-                ContentUnavailableView("Select a session", systemImage: "text.bubble",
-                    description: Text("Choose a conversation from the sidebar or start a new session."))
+                ContentUnavailableView {
+                    Label("Select a session", systemImage: "text.bubble")
+                } actions: {
+                    Button("Show Sessions") { visibility = .all }
+                        .buttonStyle(.bordered)
+                    if canStart {
+                        Button("New Session") { isStarting = true }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
             }
         }
         // Measure outside the split: opening the inspector shrinks the detail itself.
         .onGeometryChange(for: Bool.self) { $0.size.width >= 1120 } action: { wide = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < max($0.size.height, 1000) } action: { overlays = $0 }
+        .onChange(of: overlays) {
+            if overlays { makeWay() } else if madeWay { visibility = .all }
+            if !overlays { madeWay = false }
+        }
+        .onChange(of: selection) { opened() }
+        .onChange(of: openReadSession, initial: true) { _, id in
+            guard let id else { return }
+            lastRead = id
+            // Once the dwell moves the row to Read, keep it in reach. Don't scroll
+            // on subsequent refreshes or while the list covers the conversation.
+            if !overlays { reveal = id }
+        }
+        .overlay(alignment: .top) {
+            if let notice {
+                Label(notice.text, systemImage: "checkmark.circle")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .glassEffect()
+                    .padding(.top, 8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true) // It is announced.
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: notice)
+        .task(id: notice) {
+            guard notice != nil, (try? await Task.sleep(for: .seconds(1.8))) != nil else { return }
+            notice = nil
+        }
         .focusedSceneValue(\.sessions, SessionActions(
-            start: { isStarting = true }, canStart: canStart, search: beginSearch, move: move))
+            start: { isStarting = true }, canStart: canStart, search: beginSearch, move: move,
+            moveUnread: moveUnread, marksUnread: openSession.flatMap(gateway.unreadTarget), toggleUnread: toggleUnread))
         .sheet(isPresented: $isStarting) {
             NewSessionView { session in
                 isStarting = false
@@ -259,12 +272,67 @@ struct SessionListView: View {
         searchFocused = true
     }
 
-    private func move(_ offset: Int) {
+    /// The next row on screen. What is folded away is skipped.
+    private func move(_ forward: Bool) {
+        step(forward, through: sections.flatMap { rows(in: $0) })
+    }
+
+    /// The next unread session, also in a folded group: opening it shows its row.
+    private func moveUnread(_ forward: Bool) {
         let sessions = sections.flatMap(\.sessions)
-        guard !sessions.isEmpty else { return }
-        let index = selection.flatMap { name in sessions.firstIndex { $0.isNamed(name) } }
-        let start = index ?? (offset > 0 ? -1 : 0)
-        selection = sessions[(start + offset + sessions.count) % sessions.count].id
+        let unread = Set(sessions.filter(gateway.isUnread).map(\.id))
+        guard !step(forward, through: sessions, where: unread.contains) else { return }
+        let place = !query.isEmpty ? " in this search" : project.map { " in \($0.name)" } ?? ""
+        notice = Notice(text: "Nothing \(openIsUnread ? "else " : "")unread\(place)")
+        AccessibilityNotification.Announcement(notice?.text ?? "").post()
+    }
+
+    @discardableResult
+    private func step(
+        _ forward: Bool, through sessions: [Session], where eligible: (String) -> Bool = { _ in true }
+    ) -> Bool {
+        let open = selection.map(gateway.key)
+        let order = Sidebar.order(sessions.map(\.id), placing: open, asIn: orderBefore)
+        guard let next = Sidebar.neighbour(in: order, of: open, forward: forward, where: eligible) else { return false }
+        selection = next
+        reveal = next
+        return true
+    }
+
+    private var openSession: Session? {
+        selection.flatMap { name in gateway.sessions.first { $0.isNamed(name) } }
+    }
+
+    private var openIsUnread: Bool { openSession.map(gateway.isUnread) == true }
+
+    /// The open session once it is read: what folded Read shows after it is closed.
+    private var openReadSession: String? {
+        openSession.flatMap { gateway.group(of: $0) == .read ? $0.id : nil }
+    }
+
+    /// Another session was opened, or none is open now.
+    private func opened() {
+        guard let selection else { return kept = nil }
+        let id = gateway.key(selection)
+        orderBefore = sections.flatMap(\.sessions).map(\.id)
+        kept = unreadOnly && orderBefore.contains(id) ? id : nil
+        if overlays { makeWay() }
+    }
+
+    /// Uncover the open conversation.
+    private func makeWay() {
+        guard selection != nil, visibility != .detailOnly else { return }
+        madeWay = true
+        withAnimation { visibility = .detailOnly }
+    }
+
+    private func toggleUnread() {
+        guard let session = openSession, let unread = gateway.unreadTarget(session) else { return }
+        mark(session, unread: unread)
+    }
+
+    private func mark(_ session: Session, unread: Bool) {
+        withAnimation { unread ? gateway.markUnread(session) : gateway.markRead(session) }
     }
 
     /// What is listed is from before the connection was lost.
@@ -272,22 +340,142 @@ struct SessionListView: View {
         if case .failed = gateway.status { true } else { false }
     }
 
-    /// The sessions the search matches, separated by status group.
-    private var sections: [SessionSection] {
-        SessionSection.sections(from: gateway.sessions, matching: search, group: gateway.group(of:))
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var inProject: [Session] {
+        guard let project else { return gateway.sessions }
+        return gateway.sessions.filter { SidebarProject($0) == project }
     }
 
-    private func rowBackground(for group: SessionGroup, selected: Bool, isUnread: Bool, hasFailed: Bool) -> some View {
-        let base = Color(.secondarySystemGroupedBackground)
-        let tint: Color? = switch group {
-        case .unread: Color.accentColor.opacity(scheme == .dark ? 0.16 : 0.11)
-        case .pinned: isUnread ? Color.accentColor.opacity(scheme == .dark ? 0.16 : 0.11) : nil
-        case .needs: (hasFailed ? Color.red : Color.orange).opacity(scheme == .dark ? 0.15 : 0.10)
-        case .running, .read: nil
+    /// The sessions the filters and the search match, separated by status group.
+    private var sections: [SessionSection] {
+        let sessions = unreadOnly ? inProject.filter { gateway.isUnread($0) || $0.id == kept } : inProject
+        return SessionSection.sections(from: sessions, matching: search, group: gateway.group(of:))
+    }
+
+    /// Not while narrowed to what was asked for, which folding would hide.
+    private func canFold(_ group: SessionGroup) -> Bool { group != .needs && query.isEmpty && !unreadOnly }
+
+    private func isFolded(_ group: SessionGroup) -> Bool {
+        canFold(group) && Sidebar.folded(foldedGroups).contains(group)
+    }
+
+    private func toggleFold(_ group: SessionGroup) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            foldedGroups = Sidebar.toggling(group, in: foldedGroups)
         }
-        return base.overlay {
-            if selected { Color.accentColor.opacity(0.18) } else if let tint { tint }
+    }
+
+    private func rows(in section: SessionSection) -> [Session] {
+        Sidebar.rows(in: section, folded: isFolded(section.group), open: selection, lastRead: lastRead)
+    }
+
+    private func row(_ session: Session, in group: SessionGroup) -> some View {
+        let pinned = gateway.isPinned(session)
+        return NavigationLink(value: session.id) {
+            SessionRow(
+                session: session, group: group, isUnread: gateway.isUnread(session),
+                isPinned: pinned, isLive: gateway.isListCurrent)
         }
+        .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+        .listRowBackground(rowBackground(
+            for: group, selected: selection.map(session.isNamed) == true, hasFailed: session.state == "failed"))
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if let unread = gateway.unreadTarget(session) {
+                Button(unread ? "Mark Unread" : "Mark Read",
+                       systemImage: unread ? "envelope.badge" : "envelope.open") { mark(session, unread: unread) }
+                    .tint(.blue)
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if gateway.syncsPins, gateway.status == .connected, session.host != session.id {
+                Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                    withAnimation { gateway.setPinned(!pinned, for: session) }
+                }
+                .tint(pinned ? .gray : .orange)
+            }
+        }
+        .contextMenu {
+            SessionActionsMenu(row: session)
+            if gateway.canFork {
+                Button("Fork", systemImage: "arrow.triangle.branch") {
+                    forkTarget = ForkTarget(
+                        session: session.id,
+                        title: session.title,
+                        turn: nil,
+                        excerpt: nil,
+                        choice: ModelChoice(model: session.model),
+                        isWorking: group == .running,
+                        hasUncommittedChanges: false)
+                }
+                .disabled(gateway.status != .connected)
+            }
+        }
+        .accessibilityIdentifier("session")
+    }
+
+    private var filterBar: some View {
+        SidebarFilterBar(
+            projects: SidebarProject.all(in: gateway.sessions),
+            unread: inProject.count(where: gateway.isUnread),
+            project: $project,
+            unreadOnly: Binding { unreadOnly } set: { unreadOnly = $0; kept = nil }
+        ) {
+            Button("Next Unread", systemImage: "arrow.down") { moveUnread(true) }
+            Button("Previous Unread", systemImage: "arrow.up") { moveUnread(false) }
+            if let session = openSession, let unread = gateway.unreadTarget(session) {
+                Button(unread ? "Mark Open Session as Unread" : "Mark Open Session as Read",
+                       systemImage: unread ? "envelope.badge" : "envelope.open") { mark(session, unread: unread) }
+            }
+            if gateway.hasUsage, sizeClass != .compact {
+                Divider()
+                Button("Usage", systemImage: "gauge.medium") { isShowingUsage = true }
+            }
+        }
+    }
+
+    @ViewBuilder private func emptyState(isFiltered: Bool) -> some View {
+        if gateway.sessions.isEmpty {
+            switch gateway.status {
+            case .connected where gateway.isListCurrent:
+                ContentUnavailableView {
+                    Label("No sessions yet", systemImage: "terminal")
+                } description: {
+                    if gateway.projects.isEmpty { Text("Start one in pcode on your Mac.") }
+                } actions: {
+                    if canStart {
+                        Button("New Session") { isStarting = true }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                    }
+                }
+            case .connecting, .disconnected, .connected:
+                ProgressView("Connecting").progressViewStyle(ConnectingStyle())
+            case .failed:
+                EmptyView()
+            }
+        } else if isFiltered {
+            SidebarEmptyState(search: query, project: project, unreadOnly: unreadOnly) {
+                search = ""
+                isSearching = false
+                project = nil
+                unreadOnly = false
+                kept = nil
+            }
+        }
+    }
+
+    private func rowBackground(for group: SessionGroup, selected: Bool, hasFailed: Bool) -> some View {
+        Color(.secondarySystemGroupedBackground)
+            .overlay {
+                if group == .needs {
+                    (hasFailed ? Color.red : Color.orange).opacity(scheme == .dark ? 0.15 : 0.10)
+                }
+            }
+            .overlay {
+                // Neutral: blue says unread.
+                if selected { Color.primary.opacity(scheme == .dark ? 0.16 : 0.10) }
+            }
     }
 
     /// The computer this list is from and whether it is live. Opens the others.
@@ -308,242 +496,5 @@ struct SessionListView: View {
         .accessibilityLabel(store.selected?.name ?? "")
         .accessibilityValue(store.selected.map { gateway.state(of: $0).title } ?? "")
         .accessibilityHint("Shows your computers")
-    }
-}
-
-private struct SessionSectionHeader: View {
-    let group: SessionGroup
-    let count: Int
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if group == .pinned {
-                Image(systemName: "pin.fill")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            } else if group == .unread {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-            }
-            Text(group.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(titleColor)
-            if group == .unread || group == .needs {
-                Text(count, format: .number)
-                    .font(.caption2.weight(.bold).monospacedDigit())
-                    .foregroundStyle(titleColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(titleColor.opacity(scheme == .dark ? 0.24 : 0.14), in: Capsule())
-            } else {
-                Text(count, format: .number)
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.secondary.opacity(0.75))
-            }
-            Spacer(minLength: 0)
-        }
-        .textCase(nil)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(group.title), \(count)")
-    }
-
-    private var titleColor: Color {
-        switch group {
-        case .needs: SessionGroupTint.needsText(for: scheme)
-        case .unread: SessionGroupTint.unreadText(for: scheme)
-        case .pinned, .running, .read: .secondary
-        }
-    }
-}
-
-private enum SessionGroupTint {
-    static func unreadText(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .accentColor : Color(red: 0.0, green: 0.38, blue: 0.84)
-    }
-
-    static func needsText(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .orange : Color(red: 0.72, green: 0.34, blue: 0.0)
-    }
-}
-
-private struct SessionRow: View {
-    let session: Session
-    let group: SessionGroup
-    let isUnread: Bool
-    let isPinned: Bool
-    let isLive: Bool
-    @Environment(\.colorScheme) private var scheme
-    private var model: String { ModelShorthand.name(session.model) }
-    private var hasFailed: Bool { session.state == "failed" }
-    private var isEmphasized: Bool { isUnread || group == .needs }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if group != .read {
-                StateMark(group: group, isUnread: isUnread, hasFailed: hasFailed, isLive: isLive)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session.title)
-                    .font(isEmphasized ? .body.weight(.semibold) : .body)
-                    .foregroundStyle(titleColor)
-                    .lineLimit(2)
-                HStack(spacing: 4) {
-                    if session.isFork {
-                        Image(systemName: "arrow.triangle.branch")
-                            .imageScale(.small)
-                            .accessibilityLabel("Forked")
-                    }
-                    // Only the project gives way when the line is full.
-                    Text(session.project)
-                    if !model.isEmpty { Text("· \(model)").layoutPriority(1) }
-                    Spacer(minLength: 8)
-                    if isPinned, group != .pinned {
-                        Image(systemName: "pin.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("Pinned")
-                    }
-                    Text(session.updatedAt, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                        .font(isEmphasized ? .caption.weight(.semibold) : .caption)
-                        .foregroundStyle(timeColor)
-                        .monospacedDigit()
-                        .layoutPriority(1)
-                }
-                .font(.caption)
-                .foregroundStyle(metadataColor)
-                .lineLimit(1)
-            }
-        }
-        .padding(.vertical, 2)
-        .opacity(isLive ? 1 : 0.55)
-        .animation(.easeInOut(duration: 0.25), value: isLive)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(group == .read ? "Read" : "")
-    }
-
-    private var titleColor: Color {
-        switch group {
-        case .pinned, .needs, .unread, .running: .primary
-        case .read: Color.primary.opacity(scheme == .dark ? 0.72 : 0.75)
-        }
-    }
-
-    private var metadataColor: Color {
-        isEmphasized ? Color.primary.opacity(scheme == .dark ? 0.65 : 0.6) : .secondary
-    }
-
-    private var timeColor: Color {
-        if isUnread { return SessionGroupTint.unreadText(for: scheme) }
-        switch group {
-        case .needs: return hasFailed ? .red : SessionGroupTint.needsText(for: scheme)
-        case .pinned, .unread, .running, .read: return .secondary
-        }
-    }
-}
-
-private struct StateMark: View {
-    let group: SessionGroup
-    let isUnread: Bool
-    let hasFailed: Bool
-    let isLive: Bool
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: size))
-            .foregroundStyle(color)
-            .overlay { if isSpinning { RunningDot() } }
-            .frame(width: 14)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(label)
-    }
-
-    /// Not while disconnected: it may have finished since.
-    private var isSpinning: Bool { group == .running && isLive }
-
-    private var size: CGFloat {
-        switch group {
-        case .pinned: 11
-        case .needs: 13
-        case .unread: 10
-        case .running, .read: 9
-        }
-    }
-
-    private var symbol: String {
-        switch group {
-        case .pinned: "pin.fill"
-        case .needs: hasFailed ? "xmark.circle.fill" : "exclamationmark.circle.fill"
-        case .unread, .running, .read: "circle.fill"
-        }
-    }
-
-    private var color: Color {
-        switch group {
-        case .pinned: isUnread ? .accentColor : .secondary
-        case .needs: hasFailed ? .red : .orange
-        case .unread: .accentColor
-        case .running: isSpinning ? .clear : .secondary
-        case .read: .clear
-        }
-    }
-
-    private var label: String {
-        switch group {
-        case .pinned: isUnread ? "Pinned, not read" : "Pinned"
-        case .needs: hasFailed ? "Failed" : "Waiting for you"
-        case .unread: "Finished, not read"
-        case .running: "Working"
-        case .read: "Read"
-        }
-    }
-}
-
-/// The Mac sidebar's RunningDot: a steady center and a fading arc, one orbit every 1.5s.
-private struct RunningDot: View {
-    var size: CGFloat = 14
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
-    @State private var spinning = false
-
-    private var ink: Color {
-        scheme == .dark
-            ? Color(red: 0.60, green: 0.54, blue: 0.97)
-            : Color(red: 0.42, green: 0.33, blue: 0.85)
-    }
-
-    var body: some View {
-        ZStack {
-            Circle().fill(ink.opacity(0.85)).frame(width: size * 0.4, height: size * 0.4)
-            if reduceMotion {
-                Circle().strokeBorder(ink, lineWidth: 1.5)
-            } else {
-                Circle().trim(from: 0, to: 0.32)
-                    .stroke(
-                        AngularGradient(colors: [ink.opacity(0), ink], center: .center,
-                                        startAngle: .zero, endAngle: .degrees(360 * 0.32)),
-                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                    .padding(0.8)
-                    .rotationEffect(.degrees(spinning ? 360 : 0))
-                    .animation(.linear(duration: 1.5).repeatForever(autoreverses: false), value: spinning)
-                    .onAppear { spinning = true }
-                    .onDisappear { spinning = false }
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct ConnectingStyle: ProgressViewStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        VStack {
-            RunningDot(size: 24)
-            configuration.label
-        }
-        .foregroundStyle(.secondary)
     }
 }

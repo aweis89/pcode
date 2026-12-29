@@ -135,9 +135,17 @@ macOS asks separately before the phone service may read your **Desktop**, **Docu
 
 Click **Show QR Code**, then tap **Scan the Code** in the app or point your device's camera at it. Each code connects one device, works for 10 minutes and disappears after use.
 
-On iPad, turn to landscape to keep the session list beside the conversation. Tap a turn's work or the changed files to inspect them alongside the transcript in a wide window. In a narrower window they open in a sheet.
+### Working through sessions on iPhone and iPad
 
-With a hardware keyboard, use `⌘N` to start a session, `⌘K` to search, `⌃⌘←` and `⌃⌘→` to move between sessions, and `⌘Return` to send. Return by itself inserts a newline.
+The list follows the Mac's [Status view](sessions.md#sidebar-views). Swipe right to pin a session, or left to mark it read or unread. You can also hold a row or tap the title of the open conversation. A blue pin means a reply is unread. Pinned sessions keep their pin while they're in **Needs You** or **Running**. A pencil means there's a draft on this device.
+
+Tap **Unread** above the list to see all unread replies, including pins. The folder menu narrows the list to one project. Tap a group heading to fold it. **Read** starts folded, showing the open or last-read session. Search looks inside folded groups.
+
+A reply counts as read after it's been open for a second, so you can glance at a session without clearing its dot. A failure stays in **Needs You** while you read it. You can also clear or restore it on this device from the session menu. In **Running**, a hollow dot means the session's been quiet for a while. An hourglass means the turn ended but a command is still running.
+
+On iPad, turn to landscape to keep the list beside the conversation. Tap a turn's work or the changed files to inspect them alongside the transcript in a wide window. In a narrower window they open in a sheet. Tap a file for a larger diff.
+
+With a hardware keyboard, use `⌘N` to start a session, `⌘K` to search, `⌃⌘←` and `⌃⌘→` to move between sessions, and `⌘Return` to send from the message box. Return by itself inserts a newline. As on Mac, `⌃⌘U` and `⌃⇧⌘U` go to the next and previous unread replies. `⌥⌘U` toggles the current session's read state.
 
 **Relay** lets your iPhone in from anywhere without Tailscale, also over cellular. Enter the address of a relay and click **Connect**. There is no public one yet; for now you [run your own](https://github.com/aweis89/pcode/blob/master/dev/relay.md) on Cloudflare. Phones you connected before learn of it by themselves the next time they connect. The app uses the direct connection while it works and switches to the relay when it doesn't, and back.
 
