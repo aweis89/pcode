@@ -40,6 +40,8 @@ struct TranscriptView: View {
     @State private var panel: Panel?
     @State private var picked: MessageQuote?
     @State private var forkTarget: ForkTarget?
+    /// The fork to open once the sheet that made it is gone.
+    @State private var forked: String?
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     /// Whether new text scrolls into view: only while the reader is at the end.
     @State private var isFollowing = true
@@ -83,7 +85,7 @@ struct TranscriptView: View {
                             && transcript?.ended == nil && !gateway.isSubmittingEdit(for: session),
                         canQuote: transcript?.ended == nil,
                         open: { panel = .work($0) },
-                        fork: { row in forkTarget = makeForkTarget(turn: row.turn, excerpt: row.text) },
+                        fork: { row in startFork(turn: row.turn, excerpt: row.text) },
                         edit: { row in
                             guard let turn = row.turn, !turn.isEmpty else { return }
                             gateway.beginEdit(turn: turn, prompt: row.text, in: session)
@@ -197,12 +199,14 @@ struct TranscriptView: View {
             if isFolded { scrollToEnd() }
         }
         .overlay {
-            if let transcript, transcript.rows.isEmpty, transcript.ended == nil {
-                if !transcript.isLoaded {
-                    ProgressView()
-                } else if !transcript.isWorking, transcript.queued.isEmpty, gateway.outgoing(to: session).isEmpty {
+            if let transcript, transcript.isLoaded || transcript.ended != nil {
+                if transcript.rows.isEmpty, transcript.ended == nil, !transcript.isWorking,
+                   transcript.queued.isEmpty, gateway.outgoing(to: session).isEmpty {
                     ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 }
+            } else {
+                // A long conversation takes a while, and a bare spinner looks like an empty screen.
+                ProgressView("Loading conversation").controlSize(.large)
             }
         }
         .overlay(alignment: .bottom) {
@@ -256,17 +260,19 @@ struct TranscriptView: View {
                 }
                 if gateway.canFork, transcript?.ended == nil {
                     Button("Fork Session", systemImage: "arrow.triangle.branch") {
-                        forkTarget = makeForkTarget(turn: nil, excerpt: nil)
+                        startFork(turn: nil, excerpt: nil)
                     }
                     .disabled(gateway.status != .connected)
                     .accessibilityIdentifier("fork session")
                 }
             }
         }
-        .sheet(item: $forkTarget) { target in
-            ForkSessionView(target: target) { forked in
+        // The fork takes this view's place. Doing that under a sheet still closing leaves the
+        // sheet up, emptied and ready to fork again.
+        .sheet(item: $forkTarget, onDismiss: openFork) { target in
+            ForkSessionView(target: target) { session in
+                forked = session
                 forkTarget = nil
-                onOpen(forked)
             }
         }
         .modelPicker(isPresented: $isPicking, choice: transcript?.choice ?? ModelChoice()) { new in
@@ -323,11 +329,21 @@ struct TranscriptView: View {
         gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session"
     }
 
-    private func makeForkTarget(turn: String?, excerpt: String?) -> ForkTarget {
+    private func openFork() {
+        guard let session = forked else { return }
+        forked = nil
+        onOpen(session)
+    }
+
+    private func startFork(turn: String?, excerpt: String?) {
+        // The last one is about to take this view's place.
+        guard forked == nil else { return }
+        // Or the keyboard comes back between the sheet closing and the fork opening.
+        isTyping = false
         let model = transcript?.choice
             ?? gateway.sessions.first { $0.isNamed(session) }.map { ModelChoice(model: $0.model) }
             ?? ModelChoice()
-        return ForkTarget(
+        forkTarget = ForkTarget(
             session: session,
             title: title,
             turn: turn,
