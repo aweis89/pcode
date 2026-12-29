@@ -129,8 +129,6 @@ final class ReadStateStore: ObservableObject {
         stoppedUnseenAbsorbed = saved(Self.stoppedUnseenAbsorbedKey)
         lastSeenPositions = saved(Self.lastSeenKey)
         hostUnseenDismissed = saved(Self.hostUnseenDismissedKey)
-        // Left alone when it says the same: its time is when something was last read here.
-        if let sharedUnread, SharedUnread.read(sharedUnread).map({ Set($0.sessions) }) != unseenIDs { shareUnseen() }
     }
 
     // MARK: Sharing with the phone
@@ -156,8 +154,21 @@ final class ReadStateStore: ObservableObject {
         return SessionInfo.root.deletingLastPathComponent().appendingPathComponent("app-unread.json")
     }
 
+    /// Whether what finished while the app was closed was looked at (`reconcileTurnCounts`).
+    private(set) var hasReconciled = false
+    private var isSharing = false
+
+    /// Share from now on: call once the hosts and the history were both taken in. Sharing
+    /// earlier would pass off what finished while the app was closed as read.
+    func startSharing() {
+        guard !isSharing, let sharedUnread else { return }
+        isSharing = true
+        // Left alone when it says the same: its time is when something was last read here.
+        if SharedUnread.read(sharedUnread).map({ Set($0.sessions) }) != unseenIDs { shareUnseen() }
+    }
+
     private func shareUnseen() {
-        guard let sharedUnread else { return }
+        guard isSharing, let sharedUnread else { return }
         do {
             try FileManager.default.createDirectory(
                 at: sharedUnread.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -324,6 +335,7 @@ final class ReadStateStore: ObservableObject {
         stoppedUnseenAbsorbed = reconciled.stoppedAbsorbed
         hostUnseenDismissed = reconciled.dismissedHostTokens
         if !lastSeenTurnsSeeded { lastSeenTurnsSeeded = true }
+        hasReconciled = true
         return reconciled.newlyUnseen
     }
 }

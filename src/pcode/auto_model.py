@@ -369,6 +369,27 @@ def _is_signed_out(error: str) -> bool:
     return any(said in text for said in ("/login", "log in", "not logged in", "was not found"))
 
 
+_reading: dict[tuple[str, Path], threading.Thread] = {}
+_reading_lock = threading.Lock()
+
+
+def _start_reading(path: Path, max_age: float) -> list[threading.Thread]:
+    """Read every plan last read over `max_age` ago, joining a reading that is under way."""
+    with _reading_lock:
+        usage, now, readers = _load_usage(path), time.time(), []
+        for provider in USAGE_PROVIDERS:
+            reader = _reading.get((provider, path))
+            if reader is None or not reader.is_alive():
+                tried = _number(usage.get(provider, {}).get("tried"))
+                if 0 <= now - tried < max_age:
+                    continue
+                reader = threading.Thread(target=_read, args=(provider, path), daemon=True)
+                _reading[provider, path] = reader
+                reader.start()
+            readers.append(reader)
+        return readers
+
+
 def plan_usage(*, refresh: bool, max_age: float = 60.0) -> list[dict]:
     """What each signed-in plan has used, for a person to look at.
 
@@ -376,15 +397,7 @@ def plan_usage(*, refresh: bool, max_age: float = 60.0) -> list[dict]:
     """
     path = _cache_path()
     if refresh:
-        usage, now = _load_usage(path), time.time()
-        readers = [
-            threading.Thread(target=_read, args=(provider, path), daemon=True)
-            for provider in USAGE_PROVIDERS
-            if not 0 <= now - _number(usage.get(provider, {}).get("tried")) < max_age
-        ]
-        for reader in readers:
-            reader.start()
-        for reader in readers:
+        for reader in _start_reading(path, max_age):
             reader.join()
     usage, plans = _load_usage(path), []
     for provider in USAGE_PROVIDERS:

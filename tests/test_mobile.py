@@ -5,7 +5,9 @@ import base64
 import json
 import os
 import stat
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -532,6 +534,25 @@ def test_usage_lists_the_plans_that_are_signed_in_and_reads_again_only_when_aske
     # Just read, so a second phone doesn't ask the providers once more.
     mobile.list_usage(refresh=True)
     assert len(asked) == len(auto_model.USAGE_PROVIDERS)
+
+
+def test_phones_asking_for_usage_at_once_share_one_reading(tmp_path, monkeypatch):
+    monkeypatch.setattr(auto_model, "_cache_path", lambda: tmp_path / "usage.json")
+    release, asked = threading.Event(), []
+
+    def answer(provider: str) -> dict:
+        asked.append(provider)
+        release.wait(20)
+        return {"windows": [{"key": "5h", "label": "5h", "used_percent": 1}]}
+
+    monkeypatch.setattr(auto_model, "usage_summary", answer)
+    with ThreadPoolExecutor() as pool:
+        lists = [pool.submit(mobile.list_usage, refresh=True) for _ in range(3)]
+        time.sleep(0.2)
+        assert not any(plans.done() for plans in lists)
+        release.set()
+        assert [len(plans.result(20)) for plans in lists] == [4, 4, 4]
+    assert sorted(asked) == sorted(auto_model.USAGE_PROVIDERS)
 
 
 def test_a_team_or_auto_is_the_choice_and_not_only_its_model():

@@ -508,6 +508,12 @@ extension UnreadTests {
         // Unread from before the app shared it.
         ReadStateStore(defaults: defaults).responseUnseen("b")
         let store = ReadStateStore(defaults: defaults, sharedUnread: url)
+        // Not before the app knows what finished while it was closed.
+        store.responseUnseen("c")
+        #expect(shared() == nil)
+        store.startSharing()
+        #expect(shared()?.sessions == ["b", "c"])
+        store.forgetUnread("c")
         #expect(shared()?.sessions == ["b"])
         store.responseUnseen("a")
         #expect(shared()?.sessions == ["a", "b"])
@@ -515,7 +521,7 @@ extension UnreadTests {
         let last = shared()
         #expect(last?.sessions == ["a"])
         // A start that finds the same keeps its time: something may have finished since.
-        _ = ReadStateStore(defaults: defaults, sharedUnread: url)
+        ReadStateStore(defaults: defaults, sharedUnread: url).startSharing()
         #expect(shared() == last)
         // Tests and other builds of the app never write the real one.
         #expect(ReadStateStore.sharedUnreadURL() == nil)
