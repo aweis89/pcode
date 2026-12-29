@@ -54,8 +54,8 @@ struct ContextLimitTests {
     }
 
     @Test func presetsLeaveOutWhatIsNearOrPastTheMaximum() {
-        #expect(large.presets == [100_000, 200_000, 400_000, 1_000_000])
-        let small = ContextLimitState(limit: 1, minimum: 50_000, maximum: 200_000, defaultLimit: 1)
-        #expect(small.presets == [100_000, 200_000])
+        #expect(large.presets == [200_000, 400_000, 700_000, 1_000_000])
+        let small = ContextLimitState(limit: 1, minimum: 50_000, maximum: 272_000, defaultLimit: 1)
+        #expect(small.presets == [200_000, 272_000])
     }
 }

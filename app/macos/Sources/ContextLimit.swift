@@ -42,7 +42,7 @@ struct ContextLimitState: Equatable {
 
     /// One-click limits that leave room between them and the maximum.
     var presets: [Int] {
-        [100_000, 200_000, 400_000].filter { $0 > minimum && Double($0) <= Double(maximum) * 0.8 } + [maximum]
+        [200_000, 400_000, 700_000].filter { $0 > minimum && Double($0) <= Double(maximum) * 0.8 } + [maximum]
     }
 
     /// A typed limit: `300k`, `1.5m`, `300,000`, `max`, or `300`, which can only mean thousands.
