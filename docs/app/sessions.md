@@ -187,9 +187,9 @@ Each click on **Read**'s up arrow gives it more of the sidebar:
 2. **Over Running.** Running shrinks to a single line, and Unread stays in full view.
 3. **Over Unread too.** Read goes as far up as it can.
 
-A level is skipped when it has no room for at least four read sessions. The down arrow goes back the same way, then folds Read. Clicking the word **Read** opens the first level, or folds it from any level.
+A click skips a level with no room for at least four read sessions. The down arrow goes back the same way, then folds Read. Clicking the word **Read** opens the first level, or folds it from any level.
 
-Read keeps to its level by itself: when you read a session and it leaves Unread, or a run ends, Read grows into the space, and it gives the space back when they need it. Drag its top divider to set a height of your own instead. Double-click the divider, or use an arrow, to go back to the levels.
+Read keeps to its level by itself: when you read a session and it leaves Unread, or a run ends, Read grows into the space, and it gives the space back when they need it, down to four sessions. Drag its top divider to set a height of your own instead. Double-click the divider, or use an arrow, to go back to the levels.
 
 ### Running sessions that don't fit
 

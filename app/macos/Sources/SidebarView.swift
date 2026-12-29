@@ -259,7 +259,7 @@ private struct SidebarSessionList: View, Equatable {
     @AppStorage("PCodeSidebarReadHeight") private var readCustomHeight: Double = 0
     @AppStorage("PCodeSidebarReadLevel") private var readLevel = SidebarReadLevel.belowRunning
     @AppStorage(RunningTray.collapsedKey) private var runningCollapsed = false
-    /// The height of all the list's rows, kept up only in Status, for Read's levels.
+    /// The height of all the list's rows, kept up only while Read is open.
     @State private var listHeight: CGFloat = 0
     @State private var layoutHeight: CGFloat = 0
     /// `RunningFooter.revealedRowKey`, forgotten when another session is selected.
@@ -318,7 +318,8 @@ private struct SidebarSessionList: View, Equatable {
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     trayKind == .read ? geometry.contentSize.height : 0
                 } action: { _, height in
-                    listHeight = height
+                    heightCache.list = height
+                    if trayOpen { listHeight = height }
                 }
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .topTrailing) {
@@ -350,9 +351,9 @@ private struct SidebarSessionList: View, Equatable {
             }
         }
         .onChange(of: trayOpen) { _, isOpen in
-            if isOpen, abs(heightCache.height - layoutHeight) > 0.5 {
-                layoutHeight = heightCache.height
-            }
+            guard isOpen else { return }
+            if abs(heightCache.height - layoutHeight) > 0.5 { layoutHeight = heightCache.height }
+            listHeight = heightCache.list
         }
     }
 
@@ -597,7 +598,7 @@ private struct SidebarSessionList: View, Equatable {
             customHeight: trayHeight(kind),
             containerHeight: layoutHeight,
             levels: kind == .read
-                ? .init(level: $readLevel, listHeight: listHeight, runningRows: runningRows) : nil,
+                ? .init(level: $readLevel, listHeight: listHeight, runningRows: runningRows, measured: heightCache) : nil,
             onResizeStateChange: { resizing in
                 workspace.sidebar.isResizing = resizing
                 if !resizing { workspace.sidebar.scheduleHideIfPointerOutside() }
