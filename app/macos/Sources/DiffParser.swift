@@ -1075,6 +1075,7 @@ enum DiffNavigation {
     @discardableResult
     static func selectNextFile(in diffs: [FileDiff], state: InspectorState, wrap: Bool = true) -> String? {
         guard let next = nextFilePath(in: diffs, current: state.focusedFilePath, wrap: wrap) else { return nil }
+        state.pauseFollowing()
         state.collapsedFiles.remove(next)
         state.focusedFilePath = next
         return next
@@ -1085,6 +1086,7 @@ enum DiffNavigation {
     @discardableResult
     static func selectPreviousFile(in diffs: [FileDiff], state: InspectorState, wrap: Bool = true) -> String? {
         guard let prev = previousFilePath(in: diffs, current: state.focusedFilePath, wrap: wrap) else { return nil }
+        state.pauseFollowing()
         state.collapsedFiles.remove(prev)
         state.focusedFilePath = prev
         return prev

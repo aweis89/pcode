@@ -30,7 +30,7 @@ Under `…`, switch **Session Edits** between **Combined per File** (grouped by 
 
 The file list sits on the right, so the code stays next to the conversation. When the inspector is too narrow to show the diff's code beside the file list, the list folds into the **N files** dropdown in the toolbar so the code gets the room.
 
-The pin button (**Follow incoming edits**, on by default) keeps new edits in view. Scrolling up pauses Follow automatically so you can read earlier hunks without getting pulled back down; files that change while Follow is paused show a steady accent dot until you visit them or re-enable Follow.
+The pin button (**Follow incoming edits**, on by default) keeps new edits in view until you go somewhere yourself. Opening a file's diff from the transcript or the list, stepping between files, clicking a line, or scrolling pauses it, and the file you are reading stays put while others change (in **Edits as They Happen**, scrolling pauses it only once you leave the end). Click the pin to follow again; files that change while Follow is paused show a steady accent dot until you visit them or re-enable Follow.
 
 ## Line references into the composer (`⌘L`)
 
@@ -80,7 +80,7 @@ Long lines scroll horizontally by default. Click the wrap arrow beside **Source*
 
 A few things built specifically around working alongside an agent:
 
-- Turn on **Follow Files the Agent Reads** in `…` (off by default) to have the editor open files and jump to the exact line range as the agent reads them. It never switches away from a buffer with unsaved edits.
+- Turn on **Follow Files the Agent Reads** in `…` (off by default) to have the editor open files and jump to the exact line range as the agent reads them. It never switches away from a file you opened yourself, from a link or the list, or one with unsaved edits; close that file, or turn the setting off and on, to follow again.
 - Clean open files reload automatically when the agent or an external tool modifies them on disk. If you have unsaved edits when disk changes, a banner offers **Reload** or **Keep Mine** (and **Save Copy** or **Close** if the file was moved or deleted).
 - Markdown files open in a formatted **Reader** view with clickable workspace links and copyable code blocks; switch to raw editing with **Edit** in the toolbar.
 - Quick Open (`⌘P`) indexes tracked and non-ignored files via `git ls-files` (up to 20,000 files), ranking open tabs and recently read files first. The **All** tree starts with a **Recently Read** list (up to 5 files), badges changed files and parent folders, and skips noisy build or dependency directories (`.venv`, `node_modules`, `DerivedData`, `target`, `.worktrees`, and similar) while keeping dotfiles like `.envrc` and `.gitignore`.

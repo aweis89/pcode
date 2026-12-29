@@ -1063,7 +1063,13 @@ final class InspectorState: ObservableObject {
         isOpen = true
         revealToken &+= 1
     }
+    /// Whether the diff moves to each incoming edit. Going anywhere in it by hand turns this
+    /// off (`pauseFollowing`), so an edit never replaces what the user opened to read.
     @Published var followAgent: Bool = true
+    /// The user picked something to read: stay on it until they turn Follow back on.
+    func pauseFollowing() {
+        if followAgent { followAgent = false }
+    }
     /// A page or an app needs more room than a list, so those tabs keep a width of their own.
     @Published private var listFraction: CGFloat = InspectorState.defaultSplitFraction
     @Published private var stageFraction: CGFloat = InspectorState.stageSplitFraction
@@ -1297,6 +1303,7 @@ final class InspectorState: ObservableObject {
     func openChanges(filePath: String? = nil, scope: DiffScope? = nil) {
         if let scope { diffScope = scope }
         if let filePath {
+            pauseFollowing()
             if diffScope == .session {
                 sessionDiffViewMode = .files
             }

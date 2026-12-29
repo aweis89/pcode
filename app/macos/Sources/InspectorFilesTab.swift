@@ -878,6 +878,7 @@ struct InspectorFilesTabView: View {
         }
         switch state.viewerMode {
         case .diff:
+            state.pauseFollowing()
             uncollapse(path: row.path)
             if state.focusedFilePath == row.path {
                 state.fileScrollToken &+= 1
@@ -911,7 +912,9 @@ struct InspectorFilesTabView: View {
                 _ = filesStore.openFile(path: target.absolutePath ?? target.path)
             }
         case .diff:
-            if let path = sourceDiff?.path, state.focusedFilePath != path {
+            guard let path = sourceDiff?.path else { return }
+            state.pauseFollowing()
+            if state.focusedFilePath != path {
                 uncollapse(path: path)
                 state.focusedFilePath = path
             }

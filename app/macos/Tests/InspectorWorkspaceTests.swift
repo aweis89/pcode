@@ -135,6 +135,42 @@ struct InspectorWorkspaceTests {
         #expect(store.treeEntries.map(\.name) == ["a.txt"])
     }
 
+    @Test func followingReadsStaysOnAFileTheUserOpened() throws {
+        let checkouts = try Checkouts()
+        defer { try? FileManager.default.removeItem(at: checkouts.root) }
+        let store = InspectorFilesStore(sessionDirectory: checkouts.worktree.path)
+        let saved = UserDefaults.standard.object(forKey: InspectorFilesStore.followReadsKey)
+        defer { UserDefaults.standard.set(saved, forKey: InspectorFilesStore.followReadsKey) }
+        store.followReads = true
+        func read(_ name: String) {
+            store.apply(.toolStarted(callID: UUID().uuidString, parentCallID: "", name: "read_file", detail: name,
+                                     command: "", purpose: ""))
+        }
+        func shown() -> String? { store.activeBuffer?.basename }
+
+        read("a.txt")
+        #expect(shown() == "a.txt")
+        read("b.txt")
+        #expect(shown() == "b.txt")
+
+        // A link, or a tab picked by hand, holds.
+        store.openFile(path: "a.txt")
+        read("b.txt")
+        #expect(shown() == "a.txt")
+        // Closing it goes back to the followed file, and on from there.
+        store.closeFile(path: try #require(store.activeFilePath))
+        #expect(shown() == "b.txt")
+        read("a.txt")
+        #expect(shown() == "a.txt")
+        store.selectFile(path: try #require(store.activeFilePath))
+        read("b.txt")
+        #expect(shown() == "a.txt")
+        // So does turning it on again.
+        store.followReads = true
+        read("b.txt")
+        #expect(shown() == "b.txt")
+    }
+
     @Test func showPanelZoomsNarrowSplitAndClearsBtwAndPicker() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = Workspace(ghostty: ghostty)

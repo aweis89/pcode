@@ -43,7 +43,10 @@ struct NavigationLocation {
             state.viewerMode = mode
             state.diffScope = scope
             state.focusedFilePath = diff
-            if mode == .diff, diff != nil { state.fileScrollToken &+= 1 }
+            if mode == .diff, diff != nil {
+                state.pauseFollowing()
+                state.fileScrollToken &+= 1
+            }
             if let source, mode == .source {
                 pane.filesStore.openFile(path: source, line: lines?.lowerBound, endLine: lines?.upperBound)
             } else if source == nil {
