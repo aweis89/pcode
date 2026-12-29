@@ -106,7 +106,7 @@ struct Row: Decodable, Identifiable, Equatable {
     /// The files a finished answer shows. Nil when it shows none, and from a pcode that
     /// can't send them: only ask for what is listed here.
     var media: [MediaFile]?
-    /// The turn ID (`run_id`) a finished answer belongs to, for forking from it.
+    /// The turn ID (`run_id`) this prompt or finished answer belongs to, for editing or forking.
     var turn: String? = nil
 }
 

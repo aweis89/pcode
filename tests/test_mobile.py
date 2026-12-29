@@ -1363,15 +1363,28 @@ def test_prompts_carry_turn_ids_and_a_phone_can_edit_a_sent_prompt(tmp_path, hos
 
     transcript.call("turn_started", ["live prompt"], {})
     assert transcript.needs_prompt_turn_id() == "live prompt"
+    # Detached background worker / JobFinished events from an earlier turn must never stamp the
+    # active turn's prompt, nor may a previously seen turn ID be reused.
+    transcript.call(*event(ToolStarted("shell", "ls", "c-bg", parent_call_id="p1", run_id="t1")))
+    transcript.call(*event(ToolStarted("shell", "ls", "c-dup", run_id="t1")))
+    assert transcript.needs_prompt_turn_id() == "live prompt"
+    transcript.set_prompt_turn_id("t1")
+    assert transcript.needs_prompt_turn_id() == "live prompt"
     transcript.set_prompt_turn_id("t2")
     assert transcript.needs_prompt_turn_id() is None
-    assert transcript.rows[-1]["turn"] == "t2"
-    # Mid-turn steering prompt never receives a turn ID.
+    live_prompt = next(row for row in transcript.rows if row["text"] == "live prompt")
+    assert live_prompt["turn"] == "t2"
+    # Mid-turn answers and steering prompts do not get stamped until after_turn settles.
+    transcript.call(*event(Message("mid-turn note", phase="to_user")))
+    assert "turn" not in transcript.rows[-1]
     transcript.call("user", ["steering note"], {})
     assert "turn" not in transcript.rows[-1]
+    transcript.call(*event(Message("final answer")))
+    transcript.call("after_turn", [], {"run_id": "t2"})
+    assert transcript.rows[-1]["turn"] == "t2"
 
     # 2. End-to-end over WebSocket: edit message routes to host's edit_prompt RPC, validates
-    #    missing turn/text, and backfills live prompt turn IDs on session_changed.
+    #    missing turn/text, rejects repeated-prompt misattribution, and handles +effort prefix.
     saved = SavedSession.create("function:script", tmp_path, tmp_path / "sessions")
     saved.info.title = "Edit me"
     saved.info.turns = 1
@@ -1395,19 +1408,35 @@ def test_prompts_carry_turn_ids_and_a_phone_can_edit_a_sent_prompt(tmp_path, hos
                     hello = await receive(socket, "hello")
                     assert hello["edit"] is True
 
-                    # Live prompt gets its turn ID as soon as session_changed notifies.
+                    async def wait_prompt_turn(expected_text: str, expected_turn: str) -> None:
+                        async with asyncio.timeout(5):
+                            while True:
+                                msg = await receive(socket, "rows")
+                                if any(
+                                    row["kind"] == "prompt"
+                                    and row["text"] == expected_text
+                                    and row.get("turn") == expected_turn
+                                    for row in msg["rows"]
+                                ):
+                                    return
+
+                    # Live prompt (including +effort prefix) gets its turn ID on session_changed.
                     await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
                     await receive(socket, "transcript")
                     saved.append("turn_started", run_id="t-live", prompt="typo prompt")
+                    host.emit("turn_started", ("+high typo prompt",), {"echo": True})
+                    host.view.session_changed()
+                    await wait_prompt_turn("+high typo prompt", "t-live")
+                    saved.append("turn_completed", run_id="t-live")
+                    host.emit("after_turn", (), {"run_id": "t-live"})
+
+                    # A repeated prompt never picks up the previous finished turn's ID if
+                    # session_changed fires before the new turn is journaled.
                     host.emit("turn_started", ("typo prompt",), {"echo": True})
                     host.view.session_changed()
-                    updated = await receive(socket, "rows")
-                    assert any(
-                        row["kind"] == "prompt"
-                        and row["text"] == "typo prompt"
-                        and row.get("turn") == "t-live"
-                        for row in updated["rows"]
-                    )
+                    saved.append("turn_started", run_id="t-live-2", prompt="typo prompt")
+                    host.view.session_changed()
+                    await wait_prompt_turn("typo prompt", "t-live-2")
 
                     # Valid edit reaches host's edit_prompt.
                     ask = {

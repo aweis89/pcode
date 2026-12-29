@@ -61,6 +61,7 @@ class Transcript:
         # When the running turn began, its id, prompt, newest answer, and answers waiting on its id.
         self._turn: float | None = None
         self._turn_id: str = ""
+        self._seen_turn_ids: set[str] = set()
         self._turn_prompt: dict | None = None
         self._answer: dict | None = None
         self._turn_answers: list[dict] = []
@@ -114,6 +115,7 @@ class Transcript:
         self.rows, self._changed, self._tools, self._starts = [], {}, {}, {}
         self._streaming = self._turn = self._turn_prompt = self._answer = None
         self._turn_id = ""
+        self._seen_turn_ids = set()
         self._turn_answers = []
         self._is_running = self._was_told = False
         for record in records:
@@ -235,11 +237,15 @@ class Transcript:
 
     def set_prompt_turn_id(self, turn_id: str) -> None:
         """Attach `turn_id` to the current turn's prompt row without stamping mid-turn answers."""
-        if not turn_id:
+        if not turn_id or turn_id in self._seen_turn_ids:
             return
         self._turn_id = turn_id
         if self._turn_prompt is not None and not self._turn_prompt.get("turn"):
             self._update(self._turn_prompt, turn=turn_id)
+
+    def known_turn_ids(self) -> frozenset[str]:
+        """Turn IDs already seen in this transcript, so a repeated prompt never reuses one."""
+        return frozenset(self._seen_turn_ids)
 
     def set_turn_id(self, turn_id: str) -> None:
         """Attach `turn_id` to a finished turn's prompt and settled answers once known."""
@@ -248,6 +254,7 @@ class Transcript:
         self.set_prompt_turn_id(turn_id)
         if self._is_running:
             return
+        self._seen_turn_ids.add(turn_id)
         for row in self._turn_answers:
             if not row.get("turn"):
                 self._update(row, turn=turn_id)
@@ -273,6 +280,7 @@ class Transcript:
             if not self._turn_id and self._answer not in self._turn_answers:
                 self._turn_answers.append(self._answer)
         if self._turn_id:
+            self._seen_turn_ids.add(self._turn_id)
             if self._turn_prompt is not None and not self._turn_prompt.get("turn"):
                 self._update(self._turn_prompt, turn=self._turn_id)
             for row in self._turn_answers:
@@ -295,7 +303,13 @@ class Transcript:
             self._add("note", error, state="failed")
 
     def _event(self, kind: str | None, fields: dict) -> None:
-        if (run_id := fields.get("run_id")) and not self._turn_id and not fields.get("side"):
+        if (
+            (run_id := fields.get("run_id"))
+            and not self._turn_id
+            and kind != "JobFinished"
+            and not fields.get("parent_call_id")
+            and not fields.get("side")
+        ):
             self.set_prompt_turn_id(str(run_id))
         if kind == "TextDelta":
             if self._streaming is None:

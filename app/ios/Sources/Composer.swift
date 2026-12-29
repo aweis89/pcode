@@ -59,6 +59,7 @@ struct Composer: View {
             VStack(alignment: .leading, spacing: 10) {
                 if promptEdit != nil {
                     PromptEditBanner(isWorking: isWorking) {
+                        voice.cancel()
                         gateway.cancelEdit(in: session)
                     }
                 }
@@ -129,6 +130,7 @@ struct Composer: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .onChange(of: session) { voice.cancel() }
+        .onChange(of: promptEdit?.turn) { voice.cancel() }
     }
 
     private func send() {
@@ -161,14 +163,17 @@ private struct PromptEditBanner: View {
                     : "Sending branches from here")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
             Spacer(minLength: 4)
             Button("Cancel Edit", systemImage: "xmark.circle.fill", action: cancel)
                 .labelStyle(.iconOnly)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                .frame(minWidth: 36, minHeight: 36)
+                .contentShape(.rect)
                 .buttonStyle(.plain)
+                .padding(.trailing, -6)
                 .accessibilityIdentifier("cancel edit")
         }
         .padding(.horizontal, 10)

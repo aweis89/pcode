@@ -480,17 +480,18 @@ final class Gateway {
 
         let prompt = MessageQuote.prompt(text, about: editQuotes)
         let (message, uploadProblem) = await upload(files, with: prompt)
-        let current = key(session)
         let error: String?
         if let message {
             error = await request([
-                "type": "edit", "session": current, "turn": edit.turn, "text": message,
+                "type": "edit", "session": key(session), "turn": edit.turn, "text": message,
             ]).error
         } else {
             error = uploadProblem ?? "The prompt could not be edited."
         }
         guard let error else { return true }
 
+        // Re-resolve after awaiting: a new session's host ID may have migrated to its session ID.
+        let current = key(session)
         let untouched = editing[current] == nil
             && (drafts[current] ?? "") == edit.savedDraft
             && (attachments[current] ?? []) == edit.savedAttachments

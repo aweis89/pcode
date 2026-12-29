@@ -65,12 +65,19 @@ struct TranscriptView: View {
                         edit: { row in
                             guard let turn = row.turn, !turn.isEmpty else { return }
                             gateway.beginEdit(turn: turn, prompt: row.text, in: session)
-                            isTyping = true
+                            // Context-menu dismissal swallows synchronous focus changes on iOS.
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(150))
+                                isTyping = true
+                            }
                         },
                         quote: { text in
                             guard let quote = MessageQuote(text, from: .prompt) else { return }
                             gateway.addQuote(quote, to: session)
-                            isTyping = true
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(150))
+                                isTyping = true
+                            }
                         })
                         .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id))
                 }
