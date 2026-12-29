@@ -51,13 +51,13 @@ struct SidebarView: View {
                         Text("New").fixedSize()
                     }
                     .font(SidebarActionRow.labelFont)
-                    .quickBadge(.quick(.newSession), in: workspace)
                 }
             }
             .foregroundStyle(Color.accentColor)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(SidebarActionRowStyle())
+        .quickCornerBadge(.quick(.newSession), in: workspace, rise: 3)
         .help(newConversationHelp)
         .accessibilityLabel(newConversationLabel)
         .accessibilityHint("Command N")
@@ -167,8 +167,8 @@ struct SidebarView: View {
     }
 }
 
-/// Filter and view options. The filter and options only change
-/// the session list, so they are off while search covers it.
+/// Filter and view options. They are about the session list, so they are off while search
+/// covers it.
 private struct SidebarSessionControls: View {
     let workspace: Workspace
     @ObservedObject var list: SidebarStore
@@ -950,7 +950,8 @@ private struct NothingUnreadNotice<Label: View>: View {
                     Image(systemName: "checkmark.circle")
                 }
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+                // Grey even in an accent-coloured button, where `.secondary` is a paler accent.
+                .foregroundStyle(Color.secondary)
                 .transition(.opacity)
                 // The workspace announces it; this copy is for sight.
                 .accessibilityHidden(true)

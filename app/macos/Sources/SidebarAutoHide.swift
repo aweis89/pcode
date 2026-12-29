@@ -252,9 +252,9 @@ final class SidebarAutoHide: ObservableObject {
               window.isKeyWindow, window.attachedSheet == nil,
               !host.showingDirectoryPicker
         else { return }
-        let bounds = window.contentLayoutRect
-        let point = event.locationInWindow
         if !revealed {
+            let bounds = window.contentLayoutRect
+            let point = event.locationInWindow
             if event.type == .mouseMoved && NSEvent.pressedMouseButtons == 0
                 && SidebarLayout.shouldReveal(at: point, in: bounds) {
                 scheduleReveal()

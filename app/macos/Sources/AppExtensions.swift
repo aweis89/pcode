@@ -129,6 +129,8 @@ struct ExtensionButton: View {
             ExtensionPicker { choosing = false }
         }
         .onChange(of: choosing) { _, shown in workspace.sidebar.isShowingPopover = shown }
+        // A narrower sidebar can take the button away with its popover open.
+        .onDisappear { if choosing { workspace.sidebar.isShowingPopover = false } }
     }
 }
 

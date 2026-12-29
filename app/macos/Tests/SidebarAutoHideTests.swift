@@ -23,6 +23,12 @@ final class SidebarAutoHideTests {
         func sidebarDidHide() { didHide += 1 }
     }
 
+    /// A window with its content under the title bar, like the app's, and a pointer to place.
+    private final class PointerWindow: NSWindow {
+        var pointer = NSPoint.zero
+        override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+    }
+
     private func make(autoHide: Bool = false) -> (SidebarAutoHide, Host, UserDefaults) {
         let suite = "pcode-sidebar-autohide-\(UUID().uuidString)"
         suites.append(suite)
@@ -84,6 +90,29 @@ final class SidebarAutoHideTests {
         sidebar.reveal()
         try await hide()
         #expect(host.didHide == 1)
+    }
+
+    @Test func pointerInTheTitleBarOverTheSidebarKeepsItOpen() async throws {
+        let (sidebar, host, _) = make(autoHide: true)
+        let window = PointerWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        host.window = window
+        let titleBarY = window.frame.height - 5
+        try #require(titleBarY > window.contentLayoutRect.maxY)
+        sidebar.reveal()
+
+        window.pointer = NSPoint(x: 220, y: titleBarY)
+        sidebar.scheduleHide()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(sidebar.revealed)
+
+        // Past the sidebar's edge, the title bar belongs to the session.
+        window.pointer = NSPoint(x: 600, y: titleBarY)
+        sidebar.scheduleHide()
+        for _ in 0..<100 where sidebar.revealed { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!sidebar.revealed)
     }
 
     @Test func slidingEdgesStepOverWholePixels() {

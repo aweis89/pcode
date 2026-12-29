@@ -29,6 +29,16 @@ struct ChromeTests {
             leadingClearance: windowed, sidebarWidth: SidebarLayout.defaultWidth))
         #expect(!WindowTitleBarMetrics.showsExtensions(
             leadingClearance: windowed, sidebarWidth: SidebarLayout.minWidth))
+        // Conductor always shows, and stays clear of Forward even beside wider traffic lights.
+        for inset in [74, 79] as [CGFloat] {
+            let clearance = WindowTitleBarMetrics.leadingClearance(windowInset: inset, sidebarVisible: true, tabCount: 1)
+            let trailing = WindowTitleBarMetrics.sidebarToolsTrailing(
+                leadingClearance: clearance, sidebarWidth: SidebarLayout.minWidth)
+            let conductorMinX = SidebarLayout.minWidth - trailing - WindowTitleBarMetrics.toggleWidth
+            #expect(conductorMinX >= clearance - 8)
+        }
+        #expect(WindowTitleBarMetrics.sidebarToolsTrailing(
+            leadingClearance: windowed, sidebarWidth: SidebarLayout.defaultWidth) == WindowTitleBarMetrics.sidebarToolsInset)
         // Full screen has no traffic lights to clear.
         let fullScreen = WindowTitleBarMetrics.leadingClearance(windowInset: 12, sidebarVisible: true, tabCount: 1)
         #expect(WindowTitleBarMetrics.showsExtensions(

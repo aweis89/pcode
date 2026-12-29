@@ -82,6 +82,12 @@ enum WindowTitleBarMetrics {
         leadingClearance + 2 * toggleWidth + toggleSpacing + sidebarToolsInset <= sidebarWidth
     }
 
+    /// The space after the last icon over the sidebar. At the narrowest it gives way before
+    /// Conductor lies over Forward, which ends 8 pt short of `leadingClearance`.
+    static func sidebarToolsTrailing(leadingClearance: CGFloat, sidebarWidth: CGFloat) -> CGFloat {
+        min(sidebarToolsInset, max(0, sidebarWidth - (leadingClearance - 8) - toggleWidth))
+    }
+
     /// The least the focused session's controls need: four icons, the panel switcher's, two
     /// gaps and the compact model and effort pair, which brings Side with it.
     static func minControlsWidth(modelInTitleBar: Bool) -> CGFloat {
@@ -132,8 +138,9 @@ struct WindowTitleBar: View {
         (workspace.isFullScreen ? 16 : workspace.trafficLightClearance) - 4
     }
 
-    private var leadingClearance: CGFloat {
-        windowInset + DestinationLayout.compactWidth(sidebarVisible: sidebarOpen, tabCount: spaces.count)
+    private var controlsClearance: CGFloat {
+        WindowTitleBarMetrics.leadingClearance(
+            windowInset: windowInset, sidebarVisible: sidebarOpen, tabCount: spaces.count)
     }
 
     private var titlebarColorScheme: ColorScheme {
@@ -180,8 +187,8 @@ struct WindowTitleBar: View {
             WindowDragArea()
 
             Group {
-                let leading = WindowTitleBarMetrics.leadingClearance(
-                    windowInset: windowInset, sidebarVisible: sidebarOpen, tabCount: spaces.count)
+                // Conductor and Extensions fill the bar up to an open sidebar's edge.
+                let leading = max(controlsClearance, sidebarOpen ? cardMinX : 0)
                 let trailing = trailingClearance
                 if sessionVisible, let pane = workspace.selectedPane {
                     if let titles, let titleSpan {
@@ -268,11 +275,12 @@ struct WindowTitleBar: View {
                 SidebarTitleBarTools(
                     workspace: workspace,
                     showsExtensions: WindowTitleBarMetrics.showsExtensions(
-                        leadingClearance: WindowTitleBarMetrics.leadingClearance(
-                            windowInset: windowInset, sidebarVisible: true, tabCount: spaces.count),
-                        sidebarWidth: cardMinX))
-                    .padding(.trailing, WindowTitleBarMetrics.sidebarToolsInset)
+                        leadingClearance: controlsClearance, sidebarWidth: cardMinX))
+                    .padding(.trailing, WindowTitleBarMetrics.sidebarToolsTrailing(
+                        leadingClearance: controlsClearance, sidebarWidth: cardMinX))
                     .frame(width: cardMinX, alignment: .trailing)
+                    // Fade in at the edge the sidebar will have, not slide there over Back and Forward.
+                    .animation(nil, value: cardMinX)
                     .opacity(controlActiveState == .inactive ? 0.55 : 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
@@ -289,6 +297,8 @@ struct WindowTitleBar: View {
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
+        // Nothing else sees the pointer leave a revealed sidebar through the top of the window.
+        .onHover { if !$0 { sidebar.scheduleHideIfPointerOutside() } }
     }
 }
 
