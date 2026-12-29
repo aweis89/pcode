@@ -560,9 +560,11 @@ extension TranscriptDocumentView {
         switch item.payload {
         case .prompt(let label, _, _):
             if let card = shownEventCard(item) {
-                let state = card.isReportLine && onOpenEvent != nil && !eventIsExpanded(item)
-                    ? "opens thread" : eventIsExpanded(item) ? "expanded" : "collapsed"
                 let target = card.isRelay || card.target.isEmpty ? "" : " " + card.target
+                if card.isThreadLine && onOpenEvent != nil && !eventIsExpanded(item) {
+                    return (.link, "Thread", "\(card.directionPrefix)\(card.title)\(target), \(card.preview) (opens thread)", true)
+                }
+                let state = eventIsExpanded(item) ? "expanded" : "collapsed"
                 return (.group, "Event", "\(card.title)\(target)\(card.spokenOutcome) (\(state))", true)
             }
             return (.staticText, "Prompt", label.isEmpty ? "You" : label, false)

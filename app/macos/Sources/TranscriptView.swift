@@ -192,7 +192,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     let references = TranscriptReferences()
     /// Opens a backlog task's detail sheet for a clicked task ID.
     var onOpenTask: ((_ taskID: String) -> Void)?
-    var onOpenEvent: ((_ source: String, _ target: String) -> Void)?
+    var onOpenEvent: ((_ source: String, _ target: String, _ messageID: String?) -> Void)?
     var onInspectAgent: ((_ callID: String) -> Void)?
     /// Open or close a sub-agent's card in the split below; false when there is none to open.
     /// Without this (or with that answer) the row expands in place.
@@ -702,7 +702,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         updateHover(at: point)
         let superPoint = superview?.convert(event.locationInWindow, from: nil) ?? point
         if let hit = super.hitTest(superPoint), hit is NSButton || hit is NSScroller {
-            if let disclosure = hit as? DisclosureHeaderButton,
+            if let prompt = hit.superview as? PromptRowView, prompt.isThreadLink, hit === prompt.eventDisclosure {
+                NSCursor.pointingHand.set()
+            } else if let disclosure = hit as? DisclosureHeaderButton,
                disclosure.linkURL(at: disclosure.convert(event.locationInWindow, from: nil)) != nil
             {
                 NSCursor.pointingHand.set()
@@ -893,7 +895,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         case .prompt:
             if let card = item.eventCard, card.isRelay, let open = onOpenEvent {
                 let target = eventTarget(of: item)
-                actions.append(action(card.action) { open(card.source, target) })
+                actions.append(action(card.action) { open(card.source, target, nil) })
             }
             if let promptRow = mountedViews[item.id] as? PromptRowView {
                 actions += promptRow.quoteStack.namedActions.map(action)
@@ -5270,7 +5272,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel,
                 bandColumn: bandColumn,
-                promptText: item.promptSource == "event_group" || event?.isReportLine == true ? "" : text,
+                promptText: item.promptSource == "event_group" || event?.isThreadLine == true ? "" : text,
                 promptLabel: splitQuotes.isEmpty ? "" : label,
                 quotes: splitQuotes,
                 expandedQuotes: folding.expandedQuotes(for: item.id),
@@ -5288,8 +5290,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 siblingActions: siblings,
                 event: event,
                 onToggleEvent: { [weak self] in self?.toggleEvent(id: item.id) },
-                onOpenEvent: onOpenEvent.map { [source = event?.source ?? item.promptSource, target = eventTarget(of: item)] open in
-                    { open(source, target) }
+                onOpenEvent: onOpenEvent.map { [source = event?.source ?? item.promptSource, target = eventTarget(of: item),
+                                                messageID = threadMessageID(for: item)] open in
+                    { open(source, target, messageID) }
                 })
 
         case (let view as ProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent, let quoteCopyText)):
@@ -6240,7 +6243,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard let idx = itemIndexByID[id], items.indices.contains(idx) else { return }
         switch items[idx].payload {
         case .prompt:
-            if !openReportLine(items[idx]) { toggleEvent(id: id) }
+            if !openThreadLine(items[idx]) { toggleEvent(id: id) }
         case .tool:
             pressToolRow(id: id)
         case .toolGroup:
@@ -6290,6 +6293,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         click.toolGroup = mountedViews.values.compactMap({ $0 as? ToolGroupCardView })
             .first(where: { $0.hasInspectAction && $0.frame.contains(point) })
         click.quote = quoteCopyText(at: point)
+        if let index = rowIndex(under: point), items[index].hasWorkerPrompt,
+           case .prompt(_, let text, _) = items[index].payload, let newline = text.firstIndex(of: "\n") {
+            click.workerMessage = String(text[text.index(after: newline)...])
+        }
         if let index = rowIndex(under: point), case .table(let table) = items[index].payload { click.table = table }
         click.answerMarkdown = answerMarkdown(at: point)
         click.turn = rowIndex(under: point).flatMap { TranscriptRowTurn.owning(itemAt: $0, in: items) }

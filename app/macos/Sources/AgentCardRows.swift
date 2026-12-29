@@ -53,12 +53,18 @@ extension TranscriptDocumentView {
         toggleToolExpansion(id: id)
     }
 
-    /// Open a collapsed report line's thread instead of toggling inline expansion.
-    func openReportLine(_ item: TranscriptItem) -> Bool {
-        guard let card = item.eventCard, card.isReportLine, !folding.isEventToggled(item.id),
+    /// Open a worker exchange instead of toggling inline expansion.
+    func openThreadLine(_ item: TranscriptItem) -> Bool {
+        guard let card = item.eventCard, card.isThreadLine, !folding.isEventToggled(item.id),
               let onOpenEvent else { return false }
-        onOpenEvent(card.source, eventTarget(of: item))
+        onOpenEvent(card.source, eventTarget(of: item), threadMessageID(for: item))
         return true
+    }
+
+    func threadMessageID(for item: TranscriptItem) -> String? {
+        guard item.hasWorkerPrompt else { return nil }
+        if let row = item.reportingRowID { return "report:" + Self.callID(ofRow: row) }
+        return "tool:" + Self.callID(ofRow: item.id)
     }
 
     private func workerCallID(for item: TranscriptItem) -> String? {
@@ -83,7 +89,7 @@ extension TranscriptDocumentView {
             if card.source == "worker" {
                 card.nameReporter(call.delegateTitle)
             } else if let model = call.workerIdentity?.model, !model.isEmpty {
-                card.title = TranscriptEventCard.workerTitle(card.source, WorkerIdentity.shortName(model) + " · " + card.target)
+                card.title = TranscriptEventCard.workerTitle(card.source, WorkerIdentity.shortName(model))
             }
         }
         return card

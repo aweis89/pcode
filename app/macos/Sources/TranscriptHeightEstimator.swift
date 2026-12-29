@@ -91,7 +91,7 @@ struct TranscriptHeightEstimator {
         case .narration(let note): return NarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
             if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) {
-                return card.isReportLine ? ToolRowHeader.height : 32
+                return card.isThreadLine ? ToolRowHeader.height : 32
             }
             let lines: Int
             if item.eventCard == nil, !TranscriptItem.usesMarkdown(forSource: item.promptSource),

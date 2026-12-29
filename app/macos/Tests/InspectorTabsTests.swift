@@ -22,8 +22,8 @@ struct InspectorTabsTests {
                          purpose: "Audit", arguments: #"{"task":"Audit docs"}"#),
             .toolStarted(callID: "other", parentCallID: "", name: "delegate_task", detail: "w2 · Review", command: "",
                          purpose: "Review"),
-            question, question,
             .workerStatus(callID: "first", workerID: "w1", question: "Which file?", answered: nil, status: "waiting"),
+            question, question,
             .toolStarted(callID: "rejected", parentCallID: "", name: "delegate_task", detail: "", command: "", purpose: "",
                          arguments: #"{"continue_worker":"w1","task":"Too soon"}"#),
             .toolSummary(callID: "rejected", parentCallID: "", name: "delegate_task", detail: "", command: "",
@@ -51,9 +51,13 @@ struct InspectorTabsTests {
         #expect(messages.map(\.author) == ["Parent", "Worker", "Parent", "Worker", "Parent", "Parent", "Worker"])
         #expect(messages.map(\.agentID) == ["first", "first", "first", "first", "second", "second", "second"])
         #expect(messages.filter(\.isReport).map(\.text) == ["One typo", "Fixed"])
+        #expect(messages.map(\.id) == ["brief:first", "tool:first:q", "tool:answer", "report:first",
+                                       "brief:second", "tool:message", "report:second"])
         #expect(Set(messages.map(\.id)).count == messages.count)
         store.apply(.history(events))
         #expect(store.conversation(for: second) == messages)
+        #expect(store.agentForExchange("tool:first:q")?.id == first.id)
+        #expect(store.agentForExchange("tool:message")?.id == second.id)
         store.reset()
         #expect(store.conversation(for: first).isEmpty)
     }

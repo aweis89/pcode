@@ -380,7 +380,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
             }
             pane.flushDeferredInspectorEvents()
         }
-        scrollView.transcriptDocumentView.onOpenEvent = { source, id in
+        scrollView.transcriptDocumentView.onOpenEvent = { source, id, messageID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
                 let state = pane.inspectorState
@@ -396,7 +396,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                     }
                     state.openCommand(callID: call)
                 case "worker", "worker_message", "worker_question":
-                    if pane.showAgentThread(worker: id, in: pane.commandWorkspace, asCard: source != "worker") { return }
+                    if pane.showAgentThread(worker: id, in: pane.commandWorkspace, messageID: messageID) { return }
                     prepareActivity(pane)
                     let agent = TranscriptEventTarget.worker(id, in: pane.agentsStore.agents)
                     if agent == nil { state.activityFilter = .agents }

@@ -122,8 +122,8 @@ extension TranscriptDocumentView {
     static func hangsLeft(_ item: TranscriptItem) -> Bool {
         switch item.kind {
         case .tool, .toolGroup, .diff, .narration: return true
-        // A worker's report lines up with the sub-agent rows it follows.
-        case .prompt: return item.promptSource == "worker"
+        // Thread links line up with the sub-agent rows they follow.
+        case .prompt: return item.hasWorkerPrompt
         default: return false
         }
     }

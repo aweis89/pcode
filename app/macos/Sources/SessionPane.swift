@@ -712,16 +712,16 @@ final class SessionPane: ObservableObject, Identifiable {
         return true
     }
 
-    /// Reports open Threads; questions and messages open the worker's card in the same split.
+    /// Follow an exchange into its conversation in the agent split.
     @MainActor
-    func showAgentThread(worker id: String, in workspace: Workspace?, asCard: Bool = false) -> Bool {
+    func showAgentThread(worker id: String, in workspace: Workspace?, messageID: String? = nil) -> Bool {
         guard !id.isEmpty else { return false }
         flushDeferredInspectorEvents()
-        guard let agent = agentsStore.agent(for: id) ?? TranscriptEventTarget.worker(id, in: agentsStore.agents)
+        guard let agent = messageID.flatMap({ agentsStore.agentForExchange($0) })
+            ?? agentsStore.agent(for: id) ?? TranscriptEventTarget.worker(id, in: agentsStore.agents)
         else { return false }
         makeRoomForAgentOverview(in: workspace)
-        if asCard { agentsStore.overview.openCard(agent.id) }
-        else { agentsStore.overview.openThread(agent.id) }
+        agentsStore.overview.openThread(agent.id, messageID: messageID)
         return true
     }
 
