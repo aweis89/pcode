@@ -20,12 +20,15 @@ struct SpacePanes<Content: View>: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .frame(width: !layout.isSplit ? width : space == layout.left ? left : width - left)
                         .clipped()
-                        .background(SpaceClick { _ in
+                        .background(SpaceClick { event in
                             // This monitor sees clicks *through* the search scrim and its
                             // preview. Don't activate a space that didn't receive the click.
-                            guard !searchFloats, !(workspace.sessionSearch.isActive && workspace.peek.isShowing),
-                                  workspace.spaceLayout.focused != space else { return }
-                            workspace.spaceLayout.activate(space)
+                            guard !searchFloats, !(workspace.sessionSearch.isActive && workspace.peek.isShowing) else { return }
+                            if workspace.spaceLayout.focused != space {
+                                workspace.spaceLayout.activate(space)
+                            } else if space == .board {
+                                workspace.boardKeyboard.resignFilterForClick(event)
+                            }
                         })
                     if layout.isSplit && space == layout.left { divider(width: width, left: left) }
                 }

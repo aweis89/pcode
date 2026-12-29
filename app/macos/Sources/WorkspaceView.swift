@@ -1327,21 +1327,32 @@ private struct SharedShellDrawer: View {
     }
 
     private func handle(clampedHeight: CGFloat) -> some View {
-        ResizeHandle(
+        func resize(_ height: CGFloat) {
+            let next = ShellDrawerLayout.clampedHeight(
+                requested: height,
+                totalHeight: totalHeight
+            )
+            shellHeight = Double(next)
+        }
+        return ResizeHandle(
             orientation: .vertical,
             onHover: { hovered = $0 },
             onDoubleClick: { shellHeight = 200 },
             onDragStart: { dragStart = Double(clampedHeight) },
             onDragChanged: { delta in
                 let start = dragStart ?? Double(clampedHeight)
-                let next = ShellDrawerLayout.clampedHeight(
-                    requested: CGFloat(start) - delta,
-                    totalHeight: totalHeight
-                )
-                shellHeight = Double(next)
+                resize(CGFloat(start) - delta)
             },
             onDragEnded: { dragStart = nil }
         )
+        .modifier(DividerControls(
+            label: "Terminal drawer divider",
+            size: clampedHeight,
+            growth: .up,
+            actionTitle: "Reset height",
+            action: { shellHeight = 200 },
+            resize: resize
+        ))
         .frame(height: 12)
         .frame(height: ChromeStyle.panelChannelWidth)
         .overlay { ResizeGrip(orientation: .vertical, hovered: hovered, dragging: dragStart != nil) }

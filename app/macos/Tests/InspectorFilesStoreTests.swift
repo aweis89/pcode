@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Pcode
@@ -434,5 +435,135 @@ struct InspectorFilesStoreTests {
         #expect(status.trusted == true)
         #expect(store.untrustedLSPScopePath == nil)
         #expect(trust.isTrusted(repo.path) == true)
+    }
+
+    @Test @MainActor func requestCloseFilePromptsOnlyForDirtyBuffersAndHandlesAllChoices() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("pcode-dirty-close-\(UUID().uuidString)", isDirectory: true)
+        let subDir = tempDir.appendingPathComponent("nested", isDirectory: true)
+        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let cleanURL = tempDir.appendingPathComponent("clean.swift")
+        let dirtyURL = tempDir.appendingPathComponent("dirty.swift")
+        let failURL = subDir.appendingPathComponent("fail.swift")
+        try "let clean = 1\n".write(to: cleanURL, atomically: true, encoding: .utf8)
+        try "let v = 1\n".write(to: dirtyURL, atomically: true, encoding: .utf8)
+        try "let f = 1\n".write(to: failURL, atomically: true, encoding: .utf8)
+
+        let store = InspectorFilesStore(sessionDirectory: tempDir.path)
+        var promptedPaths: [String] = []
+        var nextChoice: InspectorFilesStore.DirtyCloseChoice = .cancel
+        store.confirmCloseDirtyFile = { buffer, completion in
+            promptedPaths.append(buffer.path)
+            completion(nextChoice)
+        }
+
+        // Clean buffer closes immediately with no confirmation prompt.
+        let clean = try #require(store.openFile(path: "clean.swift"))
+        store.requestCloseFile(path: clean.path)
+        #expect(promptedPaths.isEmpty)
+        #expect(store.openBuffers.isEmpty)
+
+        // Dirty buffer + Cancel keeps buffer open, dirty, and leaves disk untouched.
+        let dirty = try #require(store.openFile(path: "dirty.swift"))
+        store.updateText("let v = 2\n", for: dirty.path)
+        nextChoice = .cancel
+        store.requestCloseFile(path: dirty.path)
+        #expect(promptedPaths == [dirty.path])
+        #expect(store.openBuffers.count == 1)
+        #expect(store.activeBuffer?.isDirty == true)
+        #expect(try String(contentsOf: dirtyURL, encoding: .utf8) == "let v = 1\n")
+
+        // Dirty buffer + Discard closes buffer and leaves disk untouched.
+        nextChoice = .discard
+        store.requestCloseFile(path: dirty.path)
+        #expect(store.openBuffers.isEmpty)
+        #expect(try String(contentsOf: dirtyURL, encoding: .utf8) == "let v = 1\n")
+
+        // Dirty buffer + Save & Close writes edits to disk before closing.
+        let reopened = try #require(store.openFile(path: "dirty.swift"))
+        store.updateText("let v = 3\n", for: reopened.path)
+        nextChoice = .saveAndClose
+        store.requestCloseFile(path: reopened.path)
+        #expect(store.openBuffers.isEmpty)
+        #expect(store.lastSaveError == nil)
+        #expect(try String(contentsOf: dirtyURL, encoding: .utf8) == "let v = 3\n")
+
+        // Dirty buffer + Save & Close when save fails keeps buffer open, activates it, and surfaces error.
+        let failBuf = try #require(store.openFile(path: "nested/fail.swift"))
+        let otherBuf = try #require(store.openFile(path: "clean.swift"))
+        #expect(store.activeFilePath == otherBuf.path)
+        store.updateText("let f = 99\n", for: failBuf.path)
+        try fm.removeItem(at: subDir) // Parent directory missing -> atomic save fails.
+        nextChoice = .saveAndClose
+        store.requestCloseFile(path: failBuf.path)
+        #expect(store.openBuffers.contains(where: { $0.path == failBuf.path }))
+        #expect(store.openBuffers.first(where: { $0.path == failBuf.path })?.isDirty == true)
+        #expect(store.activeFilePath == failBuf.path)
+        #expect(store.lastSaveError?.hasPrefix("Save failed:") == true)
+        store.dismissSaveError()
+        #expect(store.lastSaveError == nil)
+
+        // Alert response mapping matches Save & Close / Discard Changes / Cancel button order.
+        #expect(InspectorFilesStore.dirtyCloseChoice(for: .alertFirstButtonReturn) == .saveAndClose)
+        #expect(InspectorFilesStore.dirtyCloseChoice(for: .alertSecondButtonReturn) == .discard)
+        #expect(InspectorFilesStore.dirtyCloseChoice(for: .alertThirdButtonReturn) == .cancel)
+    }
+
+    @Test func segmentBadgeContrastIsReadableInDarkAndLightModes() {
+        #expect(InspectorFiles.segmentBadgeOpacity(selected: true, isDark: true) == 0.78)
+        #expect(InspectorFiles.segmentBadgeOpacity(selected: false, isDark: true) == 0.90)
+        #expect(InspectorFiles.segmentBadgeOpacity(selected: true, isDark: false) == 0.65)
+        #expect(InspectorFiles.segmentBadgeOpacity(selected: false, isDark: false) == 0.78)
+        #expect(
+            InspectorFiles.segmentBadgeOpacity(selected: true, isDark: true)
+                > InspectorFiles.segmentBadgeOpacity(selected: true, isDark: false)
+        )
+        #expect(
+            InspectorFiles.segmentBadgeOpacity(selected: false, isDark: true)
+                > InspectorFiles.segmentBadgeOpacity(selected: false, isDark: false)
+        )
+    }
+
+    @Test @MainActor func sourceEditorScrollViewConfigurationAndHorizontalOverflowCue() {
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        let documentView = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 200))
+        scrollView.documentView = documentView
+
+        SourceEditorClipCoordinator.configureScrollView(scrollView, wrapLines: false, backgroundColor: .black)
+        #expect(scrollView.clipsToBounds == true)
+        #expect(scrollView.hasHorizontalScroller == true)
+        #expect(scrollView.autohidesScrollers == true)
+        #expect(scrollView.drawsBackground == true)
+
+        let coordinator = SourceEditorClipCoordinator()
+        var reported: [Bool] = []
+        coordinator.onOverflowChanged = { reported.append($0) }
+
+        // Unwrapped wide line overflows right edge.
+        coordinator.syncOverflow(in: scrollView, wrapLines: false)
+        #expect(coordinator.hasTrailingOverflow == true)
+        #expect(reported == [true])
+
+        // Scrolling to the right edge clears the trailing overflow cue.
+        scrollView.contentView.setBoundsOrigin(NSPoint(x: 500, y: 0))
+        coordinator.syncOverflow(in: scrollView, wrapLines: false)
+        #expect(coordinator.hasTrailingOverflow == false)
+        #expect(reported == [true, false])
+
+        // Scrolling back restores the cue; enabling line wrap clears it and hides horizontal scroller.
+        scrollView.contentView.setBoundsOrigin(NSPoint(x: 0, y: 0))
+        coordinator.syncOverflow(in: scrollView, wrapLines: false)
+        #expect(coordinator.hasTrailingOverflow == true)
+
+        coordinator.syncOverflow(in: scrollView, wrapLines: true)
+        #expect(scrollView.hasHorizontalScroller == false)
+        #expect(coordinator.hasTrailingOverflow == false)
+
+        // Pure boundary checks.
+        #expect(!SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 300, visibleMaxX: 300, wrapLines: false))
+        #expect(SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 305, visibleMaxX: 300, wrapLines: false))
+        #expect(!SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 305, visibleMaxX: 300, wrapLines: true))
     }
 }

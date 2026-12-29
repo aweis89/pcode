@@ -101,6 +101,69 @@ enum DictationPanelModel {
     }
 }
 
+/// Pure sizing and positioning math for `DictationPanel`, keeping header, toasts, and footer
+/// visible while capping and scrolling the target list inside the active screen's bounds.
+enum DictationPanelLayout {
+    static let panelWidth: CGFloat = 560
+    static let rowHeight: CGFloat = 24
+    static let rowSpacing: CGFloat = 2
+    /// Comfortable cap on the target list before scrolling (~10 rows).
+    static let maxListHeight: CGFloat = 260
+    /// Minimum list height kept usable even on very short displays.
+    static let minListHeight: CGFloat = 76
+    /// Reserved height for header, editor, divider, footer, toast, and padding.
+    static let chromeAllowance: CGFloat = 230
+    static let screenMargin: CGFloat = 24
+    static let maxScreenHeightFraction: CGFloat = 0.72
+
+    static func naturalListHeight(rowCount: Int) -> CGFloat {
+        guard rowCount > 0 else { return 0 }
+        return CGFloat(rowCount) * rowHeight + CGFloat(rowCount - 1) * rowSpacing
+    }
+
+    static func maxPanelHeight(forScreenHeight screenHeight: CGFloat) -> CGFloat {
+        guard screenHeight > 0 else { return maxListHeight + chromeAllowance }
+        let usable = max(200, screenHeight - 2 * screenMargin)
+        return min(usable, max(200, floor(screenHeight * maxScreenHeightFraction)))
+    }
+
+    static func maxListHeight(forScreenHeight screenHeight: CGFloat) -> CGFloat {
+        let panelCap = maxPanelHeight(forScreenHeight: screenHeight)
+        let available = max(minListHeight, panelCap - chromeAllowance)
+        return min(maxListHeight, available)
+    }
+
+    static func listHeight(rowCount: Int, maxListHeight: CGFloat = maxListHeight) -> CGFloat {
+        min(naturalListHeight(rowCount: rowCount), max(0, maxListHeight))
+    }
+
+    static func needsScroll(rowCount: Int, maxListHeight: CGFloat = maxListHeight) -> Bool {
+        naturalListHeight(rowCount: rowCount) > max(0, maxListHeight) + 0.5
+    }
+
+    /// Initial Spotlight-style frame (upper third of `visibleFrame`), clamped inside screen bounds.
+    static func initialFrame(size: CGSize, in visibleFrame: NSRect) -> NSRect {
+        let height = min(ceil(size.height), maxPanelHeight(forScreenHeight: visibleFrame.height))
+        let width = min(ceil(size.width), max(200, visibleFrame.width - 2 * screenMargin))
+        let x = round(visibleFrame.midX - width / 2)
+        let rawY = round(visibleFrame.minY + visibleFrame.height * 0.68 - height / 2)
+        let minY = visibleFrame.minY + screenMargin
+        let maxY = max(minY, visibleFrame.maxY - screenMargin - height)
+        let y = min(max(rawY, minY), maxY)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    /// Resized frame that keeps the panel's top edge pinned while clamping inside `visibleFrame`.
+    static func resizedFrame(from current: NSRect, newHeight: CGFloat, in visibleFrame: NSRect) -> NSRect {
+        let height = min(ceil(newHeight), maxPanelHeight(forScreenHeight: visibleFrame.height))
+        let rawY = round(current.maxY - height)
+        let minY = visibleFrame.minY + screenMargin
+        let maxY = max(minY, visibleFrame.maxY - screenMargin - height)
+        let y = min(max(rawY, minY), maxY)
+        return NSRect(x: current.origin.x, y: y, width: current.width, height: height)
+    }
+}
+
 /// The text view inside the dictation panel; the panel handles keys first.
 final class DictationPanelTextView: NSTextView {
     var onKey: ((_ event: NSEvent, _ keyEquivalent: Bool) -> Bool)?
@@ -137,11 +200,14 @@ final class DictationPanel: NSObject, ObservableObject, NSWindowDelegate, NSText
     @Published private(set) var expanded: String?
     @Published private(set) var toast: String?
     @Published private(set) var isEmpty = true
+    @Published private(set) var maxListHeight: CGFloat = DictationPanelLayout.maxListHeight
 
     var settingText = false
     let textView: DictationPanelTextView
     let scrollView: NSScrollView
     private var panel: DictationNSPanel?
+    private var hostingView: NSView?
+    private var measuredHeight: CGFloat = 0
     private var remembered: Model.Target?
     private var sentAt: Date?
     private var toastWork: DispatchWorkItem?
@@ -201,9 +267,17 @@ final class DictationPanel: NSObject, ObservableObject, NSWindowDelegate, NSText
             selected = Model.initialTarget(remembered: remembered, sentAt: sentAt, now: Date(), rows: rows)
         }
         pendingSend = nil
+        let screen = targetScreen()
+        updateMaxListHeight(for: screen)
         let panel = panel ?? makePanel()
         self.panel = panel
-        position(panel)
+        let fittingHeight = measuredContentHeight()
+        measuredHeight = fittingHeight
+        if wasVisible {
+            resizePanelToFit(height: fittingHeight, screen: screen)
+        } else {
+            position(panel, height: fittingHeight, on: screen)
+        }
         panel.orderFrontRegardless()
         panel.makeKey()
         focus()
@@ -222,7 +296,7 @@ final class DictationPanel: NSObject, ObservableObject, NSWindowDelegate, NSText
 
     private func makePanel() -> DictationNSPanel {
         let panel = DictationNSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 360),
+            contentRect: NSRect(x: 0, y: 0, width: DictationPanelLayout.panelWidth, height: 360),
             styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
             backing: .buffered, defer: false)
         panel.titleVisibility = .hidden
@@ -240,19 +314,59 @@ final class DictationPanel: NSObject, ObservableObject, NSWindowDelegate, NSText
         panel.hasShadow = true
         panel.delegate = self
         let hosting = NSHostingView(rootView: DictationPanelView(panel: self, dictation: .shared).pcodePalette())
+        hosting.sizingOptions = [.intrinsicContentSize]
         panel.contentView = hosting
-        panel.setContentSize(hosting.fittingSize)
+        hostingView = hosting
+        let initialHeight = max(160, ceil(hosting.fittingSize.height))
+        panel.setContentSize(NSSize(width: DictationPanelLayout.panelWidth, height: initialHeight))
         return panel
     }
 
-    /// Upper third of the screen with the mouse, like Spotlight.
-    private func position(_ panel: NSPanel) {
+    private func targetScreen() -> NSScreen? {
         let mouse = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
-        let visible = screen.visibleFrame
-        let size = panel.frame.size
-        panel.setFrameOrigin(
-            NSPoint(x: visible.midX - size.width / 2, y: visible.minY + visible.height * 0.68 - size.height / 2))
+        return NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? panel?.screen ?? NSScreen.main
+    }
+
+    private func updateMaxListHeight(for screen: NSScreen?) {
+        let next = screen.map { DictationPanelLayout.maxListHeight(forScreenHeight: $0.visibleFrame.height) }
+            ?? DictationPanelLayout.maxListHeight
+        if abs(maxListHeight - next) > 0.5 { maxListHeight = next }
+    }
+
+    private func measuredContentHeight() -> CGFloat {
+        guard let hosting = hostingView else { return panel?.frame.height ?? 360 }
+        hosting.layoutSubtreeIfNeeded()
+        let intrinsic = hosting.intrinsicContentSize
+        let raw = intrinsic.height > 0 && intrinsic.height.isFinite ? intrinsic.height : hosting.fittingSize.height
+        return max(160, ceil(raw))
+    }
+
+    /// Called when SwiftUI's measured height changes (e.g. expanding sessions or showing a toast).
+    func contentHeightChanged(_ height: CGFloat) {
+        let rounded = ceil(height)
+        guard rounded > 0, abs(measuredHeight - rounded) > 0.5 else { return }
+        measuredHeight = rounded
+        DispatchQueue.main.async { [weak self] in
+            self?.resizePanelToFit(height: rounded)
+        }
+    }
+
+    private func resizePanelToFit(height: CGFloat, screen: NSScreen? = nil) {
+        guard let panel else { return }
+        let targetScreen = screen ?? panel.screen ?? targetScreen()
+        updateMaxListHeight(for: targetScreen)
+        let visible = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = DictationPanelLayout.resizedFrame(from: panel.frame, newHeight: height, in: visible)
+        if abs(panel.frame.height - frame.height) > 0.5 || abs(panel.frame.origin.y - frame.origin.y) > 0.5 {
+            panel.setFrame(frame, display: true)
+        }
+    }
+
+    /// Upper third of the screen with the mouse, like Spotlight.
+    private func position(_ panel: NSPanel, height: CGFloat, on screen: NSScreen?) {
+        guard let screen else { return }
+        let size = CGSize(width: DictationPanelLayout.panelWidth, height: height)
+        panel.setFrame(DictationPanelLayout.initialFrame(size: size, in: screen.visibleFrame), display: true)
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -499,7 +613,7 @@ final class DictationPanel: NSObject, ObservableObject, NSWindowDelegate, NSText
 }
 
 /// The panel's content: dictation bar or hint, the text, the targets, and the keys.
-private struct DictationPanelView: View {
+struct DictationPanelView: View {
     @ObservedObject var panel: DictationPanel
     @ObservedObject var dictation: Dictation
     @ObservedObject private var holdPrefs = DictationHoldKeyPreferences.shared
@@ -507,9 +621,14 @@ private struct DictationPanelView: View {
     private var dictatingHere: Bool { dictation.isActive(for: panel) }
 
     var body: some View {
+        let listHeight = DictationPanelLayout.listHeight(
+            rowCount: panel.rows.count, maxListHeight: panel.maxListHeight)
+        let scrolls = DictationPanelLayout.needsScroll(
+            rowCount: panel.rows.count, maxListHeight: panel.maxListHeight)
+
         VStack(alignment: .leading, spacing: 10) {
             header
-                .frame(height: 24)
+                .frame(height: DictationPanelLayout.rowHeight)
             DictationPanelEditor(scrollView: panel.scrollView)
                 .frame(height: 72)
                 .overlay(alignment: .topLeading) {
@@ -523,26 +642,42 @@ private struct DictationPanelView: View {
                     }
                 }
             Divider()
-            VStack(spacing: 2) {
-                ForEach(Array(panel.rows.enumerated()), id: \.element.id) { index, row in
-                    rowView(row, index: index)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: scrolls) {
+                    VStack(spacing: DictationPanelLayout.rowSpacing) {
+                        ForEach(Array(panel.rows.enumerated()), id: \.element.id) { index, row in
+                            rowView(row, index: index)
+                                .id(row.id)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .frame(height: listHeight)
+                .onChange(of: panel.selected) { _, target in
+                    proxy.scrollTo(target)
                 }
             }
             if let toast = panel.toast {
                 Text(toast)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text("↩ send · ⇧↩ send and show · ⌘↩ new session in project · ⇥ sessions · esc close")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
-        .frame(width: 560)
+        .frame(width: DictationPanelLayout.panelWidth)
+        .fixedSize(horizontal: false, vertical: true)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
+        .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { height in
+            panel.contentHeightChanged(height)
+        }
     }
 
     @ViewBuilder private var header: some View {
@@ -603,7 +738,7 @@ private struct DictationPanelView: View {
         }
         .padding(.leading, row.indented ? 26 : 6)
         .padding(.trailing, 6)
-        .frame(height: 24)
+        .frame(height: DictationPanelLayout.rowHeight)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.clear))

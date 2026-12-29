@@ -181,4 +181,73 @@ struct ComposerStripFitTests {
         let kept = result.anchors.filter { anchor in result.resizedAnchors.contains { $0 === anchor } }
         #expect(kept.count == 1)  // model and effort; MCP's moves to the overflow menu
     }
+
+    @Test @MainActor func draftBadgesAndSendModeCompactInNarrowSplits() {
+        #expect(ComposerUnknownCommandBadge.label(excluded: false, density: .full) == "Unknown command")
+        #expect(ComposerUnknownCommandBadge.label(excluded: true, density: .full) == "Not available here")
+        #expect(ComposerUnknownCommandBadge.label(excluded: false, density: .compact) == "Unknown")
+        #expect(ComposerUnknownCommandBadge.label(excluded: true, density: .tight) == "Unavailable")
+        #expect(ComposerUnknownCommandBadge.label(excluded: false, density: .snug) == nil)
+        #expect(ComposerUnknownCommandBadge.label(excluded: true, density: .minimal) == nil)
+
+        #expect(NativeSessionPaneContent.sendModeLabel(mode: "interrupt", once: true, density: .full)
+            == "interrupt (once)")
+        #expect(NativeSessionPaneContent.sendModeLabel(mode: "interrupt", once: true, density: .compact)
+            == "interrupt 1×")
+        #expect(NativeSessionPaneContent.sendModeLabel(mode: "queue", once: false, density: .tight) == "queue")
+        #expect(NativeSessionPaneContent.sendModeLabel(mode: "interrupt", once: true, density: .snug) == nil)
+        #expect(NativeSessionPaneContent.sendModeLabel(mode: "queue", once: false, density: .minimal) == nil)
+
+        // Unknown command badge shrinks inside ComposerStripFit when a split is narrow.
+        let draftCommand = ComposerDraftCommand()
+        draftCommand.word = "/nonexistent"
+        let catalog = CommandCatalog(snapshot: .init())
+        let probe = Probe()
+        let strip = ComposerStripFit {
+            HStack(spacing: 4) {
+                Color.clear.frame(width: 240, height: 14)
+                ComposerUnknownCommandBadge(draft: draftCommand, catalog: catalog, isDark: true)
+            }
+            .background(DensityProbe(probe: probe))
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probe.width = $0 }
+        let host = NSHostingView(rootView: strip)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 40),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        for _ in 0..<4 {
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        #expect(probe.width > 0 && probe.width <= 320.5)
+        #expect(probe.density != .full)
+    }
+
+    @Test @MainActor func adaptiveActionRowStacksAndWrapsInNarrowSplits() {
+        func measure(width: CGFloat) -> CGSize {
+            let view = AdaptiveActionRowLayout(horizontalSpacing: 10, verticalSpacing: 8, minLeadingWidth: 160) {
+                Text("Sign-in expired. Refresh credentials to continue from the last checkpoint.")
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ChipFlowLayout(spacing: 6) {
+                    Button("Sign in & Continue") {}.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                    Button("Continue") {}.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                    Button("Dismiss") {}.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                }
+            }
+            .frame(width: width)
+            let host = NSHostingView(rootView: view)
+            return host.fittingSize
+        }
+
+        let wide = measure(width: 640)
+        let narrow = measure(width: 240)
+        #expect(wide.width <= 640.5)
+        #expect(narrow.width <= 240.5)
+        #expect(narrow.height > wide.height)
+    }
 }

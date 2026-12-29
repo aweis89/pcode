@@ -464,6 +464,7 @@ struct BoardView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+        .background(BoardFilterAnchor(keyboard: keyboard))
     }
 
     private var boardActionButtons: some View {
@@ -825,10 +826,16 @@ struct BoardView: View {
     }
 
     private func laneDropTarget(_ column: TaskColumn) -> BoardLaneDropTarget {
-        BoardLaneDropTarget(
+        let enabled = BoardLaneDropTarget.acceptsDrop(on: column)
+        return BoardLaneDropTarget(
+            enabled: enabled,
             isTargeted: Binding(
-                get: { dropTargetColumn == column },
+                get: { enabled && dropTargetColumn == column },
                 set: { targeted in
+                    guard enabled else {
+                        if dropTargetColumn == column { dropTargetColumn = nil }
+                        return
+                    }
                     if targeted { dropTargetColumn = column }
                     else if dropTargetColumn == column { dropTargetColumn = nil }
                 }
@@ -851,7 +858,7 @@ struct BoardView: View {
 
     private func handleDrop(_ providers: [NSItemProvider], onto column: TaskColumn) -> Bool {
         // Only reopening (to Backlog), starting (to Running), and marking Done are valid drops.
-        guard column != .needsYou else { return false }
+        guard BoardLaneDropTarget.acceptsDrop(on: column) else { return false }
         guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
             return false
         }
@@ -1675,13 +1682,25 @@ private extension TaskColumn {
     }
 }
 
-/// Accepts dragged Backlog cards (`task:<id>` plain text) for one lane.
+/// Accepts dragged Backlog cards (`task:<id>` plain text) for droppable lanes.
 struct BoardLaneDropTarget: ViewModifier {
+    let enabled: Bool
     @Binding var isTargeted: Bool
     let onDrop: ([NSItemProvider]) -> Bool
 
+    /// Only Backlog (reopen), Running (start), and Done (complete) accept card drops;
+    /// Inbox (`needsYou`) is derived from live session state and must not advertise drop targeting.
+    static func acceptsDrop(on column: TaskColumn) -> Bool {
+        column != .needsYou
+    }
+
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content.onDrop(of: [.plainText], isTargeted: $isTargeted, perform: onDrop)
+        if enabled {
+            content.onDrop(of: [.plainText], isTargeted: $isTargeted, perform: onDrop)
+        } else {
+            content
+        }
     }
 }
 

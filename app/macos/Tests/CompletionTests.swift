@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
@@ -38,7 +39,8 @@ struct CompletionTests {
         // Its bottom is a margin above the box's top row, one row over the cursor's.
         #expect(frame.maxY == Self.cursor.minY - Self.cursor.height - CompletionLayer.margin)
         let rowHeight = Self.cursor.height + 2 * CompletionLayer.rowPadding
-        #expect(frame.height == 3 * rowHeight + 2 * CompletionLayer.listPadding)
+        #expect(frame.height == 3 * rowHeight + 2 * CompletionLayer.listPadding
+            + CompletionLayer.footerHeight(fonts: nil))
         // The rows' text starts under the word, two cells left of the cursor.
         let textLeft = frame.minX + CompletionLayer.textInset + CompletionLayer.listPadding
         #expect(textLeft == Self.cursor.minX - 2 * Self.cursor.width)
@@ -99,9 +101,10 @@ struct CompletionTests {
         #expect(layout.rowHeight > ComposerCompletionLayer.rowHeight(fonts))
         #expect(layout.visibleRows == CompletionLayer.maxStackedRows)
         #expect(layout.scrollable)
+        #expect(layout.showsFooter)
         #expect(layout.size.width == maxWidth)
         #expect(layout.size.height == CGFloat(CompletionLayer.maxStackedRows) * layout.rowHeight
-            + 2 * CompletionLayer.listPadding)
+            + 2 * CompletionLayer.listPadding + CompletionLayer.footerHeight(fonts: fonts))
         #expect(layout.size.height <= maxHeight)
 
         // Stacked rows give descriptions the full inner card width instead of a ~10-char sliver.
@@ -233,9 +236,64 @@ struct CompletionTests {
         #expect(tiny.size.height <= 30)
         #expect(tiny.size.height >= 0)
         #expect(tiny.scrollable)
+        #expect(!tiny.showsFooter)
 
         // Empty list produces a zero-sized non-scrollable layout.
         let empty = ComposerCompletionLayer.layout([], fonts: fonts, maxWidth: 300, maxHeight: 300)
-        #expect(empty.size == .zero && empty.visibleRows == 0 && !empty.scrollable)
+        #expect(empty.size == .zero && empty.visibleRows == 0 && !empty.scrollable && !empty.showsFooter)
+    }
+
+    @Test func completionPopupIncludesKeyboardHintFooterAndAdaptsWidth() {
+        let primary = CompletionList.keyboardHintForms.first ?? ""
+        #expect(primary.contains("↑↓"))
+        #expect(primary.contains("↵"))
+        #expect(primary.contains("Tab"))
+        #expect(primary.contains("Esc"))
+        #expect(CompletionList.keyboardHintForms.count >= 2)
+
+        let fonts = Self.fonts(size: 15)
+        let rows = Self.completionRows([("/help", "Show available commands")])
+        let layout = ComposerCompletionLayer.layout(rows, fonts: fonts, maxWidth: 420, maxHeight: 300)
+        #expect(layout.showsFooter)
+        #expect(layout.size.height == layout.rowHeight + 2 * CompletionLayer.listPadding
+            + CompletionLayer.footerHeight(fonts: fonts))
+    }
+
+    @Test @MainActor func nativeCompletionAnchorAccountsForLeadingButtonOffset() throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = ComposerSession(
+            directory: dir, resumeSessionID: nil, launchHostID: "deadbeef",
+            existingHostID: "deadbeef", history: PromptHistory(drafts: nil))
+        defer { session.stop() }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 120),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let editor = session.editor
+        editor.frame = NSRect(x: 0, y: 0, width: 420, height: 44)
+        window.contentView = editor
+        editor.layoutSubtreeIfNeeded()
+
+        session.replaceText(with: "/h")
+        editor.layoutSubtreeIfNeeded()
+        session.completion.update(text: "/h", caret: 2)
+        #expect(!session.completion.rows.isEmpty)
+
+        let unoffset = try #require(session.menuAnchorX(leadingOffset: 0))
+        let classicLeadingOffset: CGFloat = ComposerStyle.classic.buttonInsets.leading + 22
+        let shifted = try #require(session.menuAnchorX(leadingOffset: classicLeadingOffset))
+        #expect(abs((shifted - unoffset) - classicLeadingOffset) <= 0.5)
+
+        // Popup X aligns the list's row text over the anchored token and clamps to card bounds.
+        let cardWidth: CGFloat = 220
+        let maxWidth: CGFloat = 460
+        let inset = CompletionLayer.textInset + CompletionLayer.listPadding
+        #expect(ComposerCompletionLayer.popupX(anchorX: shifted, cardWidth: cardWidth, maxWidth: maxWidth)
+            == shifted - inset)
+        #expect(ComposerCompletionLayer.popupX(anchorX: 4, cardWidth: cardWidth, maxWidth: maxWidth) == 0)
+        #expect(ComposerCompletionLayer.popupX(anchorX: 440, cardWidth: cardWidth, maxWidth: maxWidth)
+            == maxWidth - cardWidth)
     }
 }

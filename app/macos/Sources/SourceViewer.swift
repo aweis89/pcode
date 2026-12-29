@@ -22,6 +22,7 @@ struct SourceViewer: View {
     @State private var jumpCoordinator = SourceEditorJumpCoordinator()
     @State private var clipCoordinator = SourceEditorClipCoordinator()
     @State private var lastAppliedJumpToken: UUID?
+    @State private var hasTrailingOverflow = false
 
     private var isDark: Bool {
         colorScheme == .dark
@@ -74,6 +75,7 @@ struct SourceViewer: View {
             )
         )
         .onAppear {
+            clipCoordinator.onOverflowChanged = { hasTrailingOverflow = $0 }
             syncJumpIfNeeded()
         }
         .onDisappear {
@@ -81,8 +83,12 @@ struct SourceViewer: View {
         }
         .onChange(of: store.activeFilePath) { newPath in
             LSPCompletionPopup.dismiss()
+            hasTrailingOverflow = false
             jumpCoordinator.clearPendingIfNotMatching(path: newPath)
             syncJumpIfNeeded()
+        }
+        .onChange(of: store.effectiveSourceWrap) { _ in
+            clipCoordinator.syncOverflow()
         }
         .onChange(of: store.reloadGeneration) { _ in
             LSPCompletionPopup.dismiss()
@@ -113,7 +119,7 @@ struct SourceViewer: View {
                             buffer: buffer,
                             isSelected: buffer.path == store.activeFilePath,
                             onSelect: { store.selectFile(path: buffer.path) },
-                            onClose: { store.closeFile(path: buffer.path) }
+                            onClose: { store.requestCloseFile(path: buffer.path) }
                         )
                         .id(buffer.path)
                     }
@@ -154,7 +160,7 @@ struct SourceViewer: View {
                 .controlSize(.small)
 
                 Button("Close") {
-                    store.closeFile(path: buffer.path)
+                    store.requestCloseFile(path: buffer.path)
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11))
@@ -279,6 +285,18 @@ struct SourceViewer: View {
                     jumpToDefinitionDelegate: store.lsp.definitionProvider(forPath: buffer.path)
                 )
                 .id("\(buffer.path)#\(store.reloadGeneration)")
+                .overlay(alignment: .trailing) {
+                    if hasTrailingOverflow && !state.isExpanded {
+                        LinearGradient(
+                            colors: [surfaceBackground.opacity(0), surfaceBackground.opacity(0.92)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 24)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
@@ -1638,41 +1656,6 @@ private final class SourceEditorJumpCoordinator: TextViewCoordinator {
         } else {
             pendingJump = (path: path, positions: positions)
         }
-    }
-}
-
-/// Clips the editor's scroll view to its bounds. `CodeEditSourceEditor` adds the gutter as a
-/// horizontal floating subview sized to the whole document, and since macOS 14 `NSView` no
-/// longer clips by default, so without this the line numbers scroll over the views above.
-/// `scrollView` only exists after `loadView`, which is why this waits for `viewDidAppear`.
-@MainActor
-private final class SourceEditorClipCoordinator: TextViewCoordinator {
-    var backgroundColor: NSColor? {
-        didSet {
-            guard backgroundColor != oldValue else { return }
-            if let scrollView = controller?.scrollView, let backgroundColor {
-                scrollView.drawsBackground = true
-                scrollView.backgroundColor = backgroundColor
-            }
-        }
-    }
-    private weak var controller: TextViewController?
-
-    func prepareCoordinator(controller: TextViewController) {
-        self.controller = controller
-    }
-
-    func controllerDidAppear(controller: TextViewController) {
-        self.controller = controller
-        controller.scrollView?.clipsToBounds = true
-        if let backgroundColor {
-            controller.scrollView?.drawsBackground = true
-            controller.scrollView?.backgroundColor = backgroundColor
-        }
-    }
-
-    func destroy() {
-        controller = nil
     }
 }
 
