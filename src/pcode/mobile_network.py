@@ -62,7 +62,9 @@ def answers(url: str, timeout: float = 3.0) -> bool:
     # Not through a proxy the environment names: this is where the phone goes directly.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        request = urllib.request.Request(http, headers={CHALLENGE: challenge})
+        # Cloudflare, where a relay may be, turns Python's own name away.
+        headers = {CHALLENGE: challenge, "User-Agent": "pcode"}
+        request = urllib.request.Request(http, headers=headers)
         opener.open(request, timeout=timeout).close()
     except urllib.error.HTTPError as error:
         with error:
