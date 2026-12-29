@@ -31,7 +31,8 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
     {"type": "status", "session": id, "working": bool, "queued": [str]}
     {"type": "ended", "session": id, "message": str}
     {"type": "projects", "projects": [{"path", "name"}]}  # where a session can start
-    {"type": "models", "models": [{"id", "detail", "effort": bool}], "efforts": [str]}
+    {"type": "models", "models": [{"id", "detail", "effort": bool}],
+     "efforts": [str], "frequent": [str]}
     {"type": "model", "session": id, "model": str, "choice": str, "effort": str}
                                                         # `choice` is what was picked: the
                                                         # model, "auto" or "team:NAME"
@@ -56,6 +57,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
 
 From the app:
 
+    {"type": "models"}                                  # refresh the order when picking
     {"type": "ping", "tag": str}                        # a "done" at once. The WebSocket's
                                                         # own pings only reach a relay
     {"type": "open", "session": id, "appends": bool}    # replaces the one open before
@@ -653,6 +655,7 @@ class _Connection:
         self._syncing: asyncio.Task | None = None
         self._sessions_lock = asyncio.Lock()
         self._sent_sessions: list[dict] | None = None
+        self._models: list[dict] = []
         self._uploads = Uploads()
         # What the open session's answers show, which is all the phone may ask for.
         self._files = AnswerFiles("")
@@ -718,6 +721,8 @@ class _Connection:
                     self._spawn(self._send_diff(message))
                 elif message.get("type") == "file":
                     self._spawn(self._send_file(message))
+                elif message.get("type") == "models":
+                    self._spawn(self._send_catalog())
                 elif message.get("type") == "usage":
                     self._spawn(self._send_usage(message))
                 elif message.get("type") == "read":
@@ -739,16 +744,25 @@ class _Connection:
     async def _send_projects(self, projects: asyncio.Task[list[dict]]) -> None:
         await self.send(type="projects", projects=await projects)
 
-    async def _send_models(self) -> None:
+    async def _send_catalog(self) -> None:
+        """Re-read usage on opening the picker, without asking the account CLIs again."""
+        from pcode.model_usage import frequent
         from pcode.preferences import EFFORTS
 
+        models = self._models
+        first = await asyncio.to_thread(frequent, {model["id"] for model in models})
+        if models is self._models:
+            await self.send(type="models", models=models, efforts=EFFORTS, frequent=first)
+
+    async def _send_models(self) -> None:
         try:
-            models = await asyncio.to_thread(list_models)
-            await self.send(type="models", models=models, efforts=EFFORTS)
+            self._models = await asyncio.to_thread(list_models)
+            await self._send_catalog()
             # Asking the CLIs can take seconds, so what was known shows meanwhile.
             await asyncio.to_thread(refresh_models)
-            if (now := await asyncio.to_thread(list_models)) != models:
-                await self.send(type="models", models=now, efforts=EFFORTS)
+            if (now := await asyncio.to_thread(list_models)) != self._models:
+                self._models = now
+                await self._send_catalog()
         except ConnectionClosed:
             raise
         except Exception:

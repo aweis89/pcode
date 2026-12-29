@@ -50,6 +50,9 @@ struct Composer: View {
     }
 
     var body: some View {
+        let input = AttachmentInput(
+            files: Binding { attachments } set: { attachments = $0 },
+            problem: Binding { problem } set: { problem = $0 }, isLoading: $isAttaching, limit: gateway.uploadLimit)
         VStack(alignment: .leading, spacing: 6) {
             if let problem = voice.problem ?? problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
@@ -69,19 +72,15 @@ struct Composer: View {
                 if !attachments.isEmpty {
                     AttachmentStrip(files: Binding { attachments } set: { attachments = $0 })
                 }
-                TextField(
-                    placeholder,
-                    text: Binding { voice.preview(draft) } set: { if !voice.active { draft = $0 } }, axis: .vertical)
+                MessageField(
+                    placeholder: placeholder,
+                    text: Binding { voice.preview(draft) } set: { if !voice.active { draft = $0 } },
+                    lines: 1...8, attachments: hasEnded ? nil : input, focus: isTyping)
                     .disabled(voice.active)
-                    .font(.body)
-                    .lineLimit(1...8)
-                    .focused(isTyping)
                     .accessibilityIdentifier("message")
                 HStack(spacing: 10) {
                     if !hasEnded && !voice.active {
-                        AttachButton(
-                            files: Binding { attachments } set: { attachments = $0 },
-                            problem: Binding { problem } set: { problem = $0 }, isLoading: $isAttaching)
+                        AttachButton(input: input)
                     }
                     if let choice, !hasEnded && !voice.active {
                         ModelPill(choice: choice, isPicking: $isPicking)

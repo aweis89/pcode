@@ -171,7 +171,7 @@ enum ServerMessage: Decodable, Equatable {
         addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
-    case models([Model], efforts: [String])
+    case models([Model], efforts: [String], frequent: [String] = [])
     case model(session: String, choice: ModelChoice)
     case transcript(session: String, rows: [Row], truncated: Bool)
     /// `appended` is what to add to the text of rows sent before, by their id.
@@ -203,7 +203,7 @@ enum ServerMessage: Decodable, Equatable {
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
-        case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
+        case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
         case usage, plans, fork, edit, draft, profile, profiles
         case readSync = "read_sync"
         case pinSync = "pin_sync"
@@ -231,7 +231,8 @@ enum ServerMessage: Decodable, Equatable {
         case "models":
             self = .models(
                 try values.decode([Model].self, forKey: .models),
-                efforts: try values.decode([String].self, forKey: .efforts))
+                efforts: try values.decode([String].self, forKey: .efforts),
+                frequent: try values.decodeIfPresent([String].self, forKey: .frequent) ?? [])
         case "model":
             self = .model(
                 session: try values.decode(String.self, forKey: .session),

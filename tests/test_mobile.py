@@ -442,7 +442,14 @@ def test_a_session_is_kept_until_an_hour_after_its_last_turn(tmp_path, host_dir,
     asyncio.run(run())
 
 
-def test_a_phone_gets_the_models_known_then_those_the_account_offers_now(host_dir, monkeypatch):
+def test_a_phone_gets_the_models_known_then_those_the_account_offers_now(
+    host_dir, monkeypatch, tmp_path
+):
+    from pcode import model_usage
+
+    monkeypatch.setattr(model_usage, "_path", lambda: tmp_path / "usage.json")
+    model_usage.record("antigravity:new")
+    model_usage.record("other:unavailable")
     known = [{"id": "antigravity:old", "detail": "", "effort": True}]
     monkeypatch.setattr(mobile, "list_models", lambda: list(known))
     monkeypatch.setattr(
@@ -451,8 +458,16 @@ def test_a_phone_gets_the_models_known_then_those_the_account_offers_now(host_di
 
     async def run():
         async with mobile.listen(0) as server, phone_connected(server) as socket:
-            assert len((await receive(socket, "models"))["models"]) == 1
-            assert len((await receive(socket, "models"))["models"]) == 2
+            initial = await receive(socket, "models")
+            assert len(initial["models"]) == 1 and not initial["frequent"]
+            updated = await receive(socket, "models")
+            assert len(updated["models"]) == 2 and updated["frequent"] == ["antigravity:new"]
+            model_usage.record("antigravity:old")
+            model_usage.record("antigravity:old")
+            await socket.send(json.dumps({"type": "models"}))
+            ordered = await receive(socket, "models")
+            assert ordered["models"] == updated["models"]
+            assert ordered["frequent"] == ["antigravity:old", "antigravity:new"]
 
     asyncio.run(run())
 

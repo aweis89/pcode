@@ -445,10 +445,16 @@ struct PromptBubble: View {
                     .font(.footnote.weight(.medium))
             }
             ForEach(files) { file in
-                Label(file.name, systemImage: file.isImage ? "photo" : "doc")
-                    .font(.footnote.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if file.isImage {
+                    Image(systemName: "photo")
+                        .accessibilityLabel(file.name)
+                        .accessibilityIdentifier("sent image")
+                } else {
+                    Label(file.name, systemImage: "doc")
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
         }
         .padding(.horizontal, 14)

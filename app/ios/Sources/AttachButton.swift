@@ -4,26 +4,20 @@ import UniformTypeIdentifiers
 
 /// Adds screenshots, photos and files to a message.
 struct AttachButton: View {
-    @Binding var files: [Attachment]
-    @Binding var problem: String?
-    /// Something picked is not in `files` yet, so the message must wait for it.
-    @Binding var isLoading: Bool
+    let input: AttachmentInput
     var showsTitle = false
 
-    @Environment(Gateway.self) private var gateway
     @State private var isPickingPhotos = false
     @State private var isPickingFiles = false
     @State private var picked: [PhotosPickerItem] = []
 
-    private var room: Int { max(0, Attachment.most - files.count) }
-
     var body: some View {
         Menu {
             Button("Photo Library", systemImage: "photo.on.rectangle") { isPickingPhotos = true }
-            Button("Paste Image", systemImage: "doc.on.clipboard", action: paste)
+            Button("Paste Image", systemImage: "doc.on.clipboard", action: { input.paste(from: .general) })
             Button("Choose File", systemImage: "folder") { isPickingFiles = true }
         } label: {
-            if isLoading {
+            if input.isLoading {
                 ProgressView().frame(width: 32, height: 32).accessibilityLabel("Adding")
             } else if showsTitle {
                 // The whole row of a form, not just the words.
@@ -41,30 +35,56 @@ struct AttachButton: View {
         }
         .accessibilityIdentifier("attach")
         // A pcode from before this has nowhere to put them.
-        .disabled(isLoading || room == 0 || gateway.uploadLimit == nil)
-        .photosPicker(isPresented: $isPickingPhotos, selection: $picked, maxSelectionCount: max(1, room), matching: .images)
+        .disabled(!input.canAdd)
+        .photosPicker(isPresented: $isPickingPhotos, selection: $picked, maxSelectionCount: max(1, input.room), matching: .images)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
-            add(items.enumerated().map { index, item in
+            input.add(items.enumerated().map { index, item in
                 let type = item.supportedContentTypes.first { $0.conforms(to: .image) } ?? .jpeg
-                let name = "Image \(files.count + index + 1).\(type.preferredFilenameExtension ?? "jpg")"
+                let name = "Image \(input.files.count + index + 1).\(type.preferredFilenameExtension ?? "jpg")"
                 return (name, { try await item.loadTransferable(type: Data.self) })
             })
         }
         .fileImporter(isPresented: $isPickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                let limit = gateway.uploadLimit ?? 0
-                add(urls.map { url in (url.lastPathComponent, { try await Self.read(url, limit: limit) }) })
+                let limit = input.limit ?? 0
+                input.add(urls.map { url in (url.lastPathComponent, { try await Self.read(url, limit: limit) }) })
             case .failure(let error):
-                problem = error.localizedDescription
+                input.problem = error.localizedDescription
             }
         }
     }
 
-    private func paste() {
-        let board = UIPasteboard.general
+    /// Off the main thread, as it may first have to come from iCloud.
+    @concurrent private static func read(_ url: URL, limit: Int) async throws -> Data {
+        let isScoped = url.startAccessingSecurityScopedResource()
+        defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
+        // Not read when it can't be sent; a picture is made smaller, so it may be larger.
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
+        if let size = values.fileSize, size > limit, values.contentType?.conforms(to: .image) != true {
+            throw Attachment.Problem(
+                text: "\(url.lastPathComponent) is too large. The limit is \(limit / 1_000_000) MB per file.")
+        }
+        return try Data(contentsOf: url)
+    }
+}
+
+/// The attachment menu and the text field share the same limits and pending upload state.
+@MainActor
+struct AttachmentInput {
+    @Binding var files: [Attachment]
+    @Binding var problem: String?
+    /// Something picked is not in `files` yet, so the message must wait for it.
+    @Binding var isLoading: Bool
+    let limit: Int?
+
+    var room: Int { max(0, Attachment.most - files.count) }
+    var canAdd: Bool { !isLoading && room > 0 && limit != nil }
+
+    func paste(from board: UIPasteboard) {
+        guard canAdd else { return }
         guard board.hasImages else {
             problem = "There is no image to paste."
             return
@@ -84,10 +104,10 @@ struct AttachButton: View {
         return board.image?.pngData().map { ("Pasted image.png", $0) }
     }
 
-    private typealias Source = (name: String, load: @Sendable () async throws -> Data?)
+    typealias Source = (name: String, load: @Sendable () async throws -> Data?)
 
-    private func add(_ sources: [Source]) {
-        guard let limit = gateway.uploadLimit else { return }
+    func add(_ sources: [Source]) {
+        guard !isLoading, let limit else { return }
         problem = sources.count > room ? "A message can have \(Attachment.most) attachments." : nil
         let sources = sources.prefix(room)
         isLoading = true
@@ -105,19 +125,6 @@ struct AttachButton: View {
                 }
             }
         }
-    }
-
-    /// Off the main thread, as it may first have to come from iCloud.
-    @concurrent private static func read(_ url: URL, limit: Int) async throws -> Data {
-        let isScoped = url.startAccessingSecurityScopedResource()
-        defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
-        // Not read when it can't be sent; a picture is made smaller, so it may be larger.
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
-        if let size = values.fileSize, size > limit, values.contentType?.conforms(to: .image) != true {
-            throw Attachment.Problem(
-                text: "\(url.lastPathComponent) is too large. The limit is \(limit / 1_000_000) MB per file.")
-        }
-        return try Data(contentsOf: url)
     }
 }
 

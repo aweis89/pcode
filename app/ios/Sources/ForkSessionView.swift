@@ -82,6 +82,8 @@ struct ForkSessionView: View {
     }
 
     var body: some View {
+        let input = AttachmentInput(
+            files: $files, problem: $problem, isLoading: $isAttaching, limit: gateway.uploadLimit)
         NavigationStack {
             Form {
                 if case .failed = gateway.status {
@@ -129,14 +131,13 @@ struct ForkSessionView: View {
                         .disabled(voice.active)
                 }
                 Section {
-                    TextField("Optional first message", text: Binding {
+                    MessageField(placeholder: "Optional first message", text: Binding {
                         voice.preview(text)
-                    } set: { if !voice.active { text = $0 } }, axis: .vertical)
+                    } set: { if !voice.active { text = $0 } }, lines: 3...10, attachments: input)
                         .disabled(voice.active)
-                        .lineLimit(3...10)
                         .accessibilityIdentifier("fork message")
                     if !files.isEmpty { AttachmentStrip(files: $files) }
-                    AttachButton(files: $files, problem: $problem, isLoading: $isAttaching, showsTitle: true)
+                    AttachButton(input: input, showsTitle: true)
                         .disabled(voice.active)
                     DictationControls(voice: voice, draft: $text, showsTitle: true)
                 } footer: {

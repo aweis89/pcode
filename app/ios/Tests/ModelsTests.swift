@@ -266,6 +266,11 @@ struct ModelsTests {
              "models": [{"id": "auto", "detail": "Now x", "effort": true}]}
             """) == .models([Model(id: "auto", detail: "Now x", effort: true)],
                             efforts: ["low", "default"]))
+        #expect(try decode("""
+            {"type": "models", "efforts": [], "frequent": ["auto"],
+             "models": [{"id": "auto", "detail": "Now x", "effort": true}]}
+            """) == .models([Model(id: "auto", detail: "Now x", effort: true)],
+                            efforts: [], frequent: ["auto"]))
     }
 
     @Test func aSessionIsKnownByItsIDAndItsHosts() throws {
@@ -463,11 +468,13 @@ struct ModelsTests {
         let file = "/Users/me/.local/state/pcode/pastes/file-0123456789ab-My-notes.txt"
         let sent = SentMessage(SentMessage.compose("What is this?", files: [image, file]))
         #expect(sent.text == "What is this?")
-        #expect(sent.files.map(\.name) == ["Image 1", "My-notes.txt"])
+        #expect(sent.files.map(\.name) == ["Image", "My-notes.txt"])
         #expect(sent.files.map(\.isImage) == [true, false])
         #expect(SentMessage(SentMessage.compose(" ", files: [image])).text.isEmpty)
+        #expect(SentMessage("Describe this \(image)").text == "Describe this")
+        #expect(SentMessage("\(image) What is this?").text == "What is this?")
         // Pasted into the middle of a line in Pcode.app.
-        #expect(SentMessage("Make \(image), the first, blue").text == "Make Image 1, the first, blue")
+        #expect(SentMessage("Make \(image), the first, blue").text == "Make Image, the first, blue")
         let spaced = SentMessage("\"/Users/a b/state/pcode/pastes/file-0123456789ab-a.pdf\"")
         #expect(spaced.text.isEmpty && spaced.files.map(\.name) == ["a.pdf"])
         // Any other path is part of what was said.
@@ -492,18 +499,39 @@ struct ModelsTests {
         #expect(throws: Attachment.Problem.self) { try Attachment(name: "c.txt", data: Data(), limit: 4) }
     }
 
+    @MainActor @Test func pastingAPictureLeavesTheSelectionAndDraftAlone() throws {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        let view = MessageTextView()
+        view.pasteboard = board
+        view.text = "my draft"
+        let selection = NSRange(location: 3, length: 5)
+        view.selectedRange = selection
+        var pasted: Data?
+        view.pasteImage = { pasted = AttachmentInput.picture(on: $0)?.data }
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData {
+            $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        board.setData(png, forPasteboardType: "public.png")
+        #expect(view.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+        view.paste(nil)
+        #expect(pasted == png)
+        #expect(view.text == "my draft")
+        #expect(view.selectedRange == selection)
+    }
+
     @MainActor @Test func aCopiedPictureIsPastedAsItWasCopied() throws {
         let board = UIPasteboard.withUniqueName()
         defer { UIPasteboard.remove(withName: board.name) }
         board.string = "not a picture"
-        #expect(AttachButton.picture(on: board) == nil)
+        #expect(AttachmentInput.picture(on: board) == nil)
         let picture = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
         let jpeg = try #require(picture.jpegData(compressionQuality: 1))
         board.setData(jpeg, forPasteboardType: "public.jpeg")
         #expect(board.hasImages)
-        #expect(AttachButton.picture(on: board)?.data == jpeg)
+        #expect(AttachmentInput.picture(on: board)?.data == jpeg)
         board.image = picture
-        #expect(AttachButton.picture(on: board)?.name == "Pasted image.png")
+        #expect(AttachmentInput.picture(on: board)?.name == "Pasted image.png")
     }
 
     private func changes(_ state: String, pulls: String = "") throws -> Changes {

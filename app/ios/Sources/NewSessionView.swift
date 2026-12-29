@@ -25,6 +25,8 @@ struct NewSessionView: View {
     }
 
     var body: some View {
+        let input = AttachmentInput(
+            files: $files, problem: $problem, isLoading: $isAttaching, limit: gateway.uploadLimit)
         NavigationStack {
             Form {
                 if case .failed = gateway.status {
@@ -54,14 +56,13 @@ struct NewSessionView: View {
                         .disabled(voice.active)
                 }
                 Section {
-                    TextField("What should it do?", text: Binding {
+                    MessageField(placeholder: "What should it do?", text: Binding {
                         voice.preview(text)
-                    } set: { if !voice.active { text = $0 } }, axis: .vertical)
+                    } set: { if !voice.active { text = $0 } }, lines: 4...12, attachments: input)
                         .disabled(voice.active)
-                        .lineLimit(4...12)
                         .accessibilityIdentifier("first message")
                     if !files.isEmpty { AttachmentStrip(files: $files) }
-                    AttachButton(files: $files, problem: $problem, isLoading: $isAttaching, showsTitle: true)
+                    AttachButton(input: input, showsTitle: true)
                         .disabled(voice.active)
                     DictationControls(voice: voice, draft: $text, showsTitle: true)
                 } footer: {
