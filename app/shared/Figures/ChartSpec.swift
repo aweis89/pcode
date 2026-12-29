@@ -23,8 +23,12 @@ struct ChartSpec: Equatable, Sendable {
 
         /// Nil for a line that is anything else, such as a row of data.
         init?(line: String) {
-            guard let match = line.wholeMatch(of: #/(?i:mark):\s*([^|]*[^|\s])\s*\|\s*(\S.*)/#) else { return nil }
-            self.init(at: String(match.1), text: String(match.2))
+            // Asked of every line of every chart, so not with a regex.
+            guard line.prefix(5).lowercased() == "mark:" else { return nil }
+            let parts = line.dropFirst(5).split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+            self.init(at: parts[0], text: parts[1])
         }
     }
 
@@ -64,8 +68,10 @@ struct ChartSpec: Equatable, Sendable {
 
     init?(lines: [String]) {
         guard let heading = lines.first.flatMap(Self.heading) else { return nil }
-        let marks = lines.dropFirst().compactMap(Mark.init(line:))
-        let rows = lines.dropFirst().filter { Mark(line: $0) == nil }.map(Self.cells)
+        var marks: [Mark] = [], rows: [[String]] = []
+        for line in lines.dropFirst() {
+            if let mark = Mark(line: line) { marks.append(mark) } else { rows.append(Self.cells(line)) }
+        }
         guard rows.count >= 2 else { return nil }
         guard let names = rows.first, (2...Self.maxSeries + 1).contains(names.count),
               Set(names.dropFirst()).count == names.count - 1, names.dropFirst().allSatisfy({ !$0.isEmpty }),

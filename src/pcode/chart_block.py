@@ -6,7 +6,6 @@ Pcode.app and the iPhone app draw the same block as a chart; `ChartSpec.swift` i
 
 import csv
 import math
-import re
 from dataclasses import dataclass
 
 from rich import box
@@ -15,7 +14,6 @@ from rich.table import Table
 from rich.text import Text
 
 BAR_WIDTH = 24
-_MARK = re.compile(r"mark:\s*([^|]*[^|\s])\s*\|\s*(\S.*)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -33,13 +31,25 @@ class Chart:
         return [float(row[1]) if row[1] else None for row in self.rows]
 
 
+def _mark(line: str) -> tuple[str, str] | None:
+    if line[:5].lower() != "mark:":
+        return None
+    at, _, text = (part.strip() for part in line[5:].partition("|"))
+    return (at, text) if at and text else None
+
+
 def parse(text: str) -> Chart | None:
     """`bar | title | unit`, then CSV whose first row names the series, and any marks."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         return None
-    marks = [match.groups() for line in lines[1:] if (match := _MARK.fullmatch(line))]
-    data = [line for line in lines[1:] if not _MARK.fullmatch(line)]
+    marks: list[tuple[str, str]] = []
+    data = []
+    for line in lines[1:]:
+        if mark := _mark(line):
+            marks.append(mark)
+        else:
+            data.append(line)
     if len(data) < 2:
         return None
     shape, *rest = [part.strip() for part in lines[0].split("|")]

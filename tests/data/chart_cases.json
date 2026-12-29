@@ -199,6 +199,33 @@
       }
     },
     {
+      "name": "a mark in another script, with odd spacing",
+      "code": "line\nx, n\na, 1\nmark:   a|  部署  ",
+      "chart": {
+        "shape": "line",
+        "title": "",
+        "unit": "",
+        "axis": "x",
+        "labels": [
+          "a"
+        ],
+        "series": [
+          {
+            "name": "n",
+            "values": [
+              1
+            ]
+          }
+        ],
+        "marks": [
+          {
+            "at": "a",
+            "text": "部署"
+          }
+        ]
+      }
+    },
+    {
       "name": "a mark without a name",
       "code": "bar\nname, n\na, 1\nmark: a |",
       "chart": null
