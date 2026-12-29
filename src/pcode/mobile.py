@@ -17,6 +17,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
     {"type": "hello", "version": 2, "upload_limit": int,   # bytes in one attached file
      "pings": true,                                     # it answers a "ping"
      "usage": true,                                     # and a "usage"
+     "read_sync": true,                                 # and syncs read/unread with the Mac
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
@@ -64,6 +65,7 @@ From the app:
     {"type": "file", "session": id, "tag": str, "path": str, "offset": int, "stamp": str}
                                                         # a piece of one of its `media`
     {"type": "usage", "tag": str, "refresh": bool}      # as last read, or read again first
+    {"type": "read", "session": id, "unread": bool, "tag": str}   # sync read/unread to the Mac
 
 The files an answer shows stay on the Mac until the phone asks for them. Once it is
 finished, an `answer` row that shows any has `media`, one entry for each:

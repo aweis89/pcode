@@ -696,6 +696,13 @@ def test_phone_read_and_unread_sync_with_pcode_app(tmp_path, host_dir):
     )
     assert groups() == {"a": "unread", "b": "read"}
 
+    # One malformed entry in mobile-unread.json does not wipe valid ones.
+    mobile_saved["sessions"]["bad"] = {"unread": True, "updated": "not-a-number"}
+    (tmp_path / "mobile-unread.json").write_text(json.dumps(mobile_saved))
+    assert index.set_unread(ids["a"], False)
+    reloaded = json.loads((tmp_path / "mobile-unread.json").read_text())["sessions"]
+    assert ids["a"] in reloaded and ids["b"] in reloaded and "bad" not in reloaded
+
 
 def test_mobile_websocket_handles_read_and_unread(tmp_path, host_dir):
     saved = saved_session(tmp_path, title="sync me", turns=2, status="complete", updated=now())

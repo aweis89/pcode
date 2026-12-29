@@ -569,8 +569,16 @@ extension UnreadTests {
         #expect(!ReadStateStore.shouldApplyMobileMark(
             readMark, diskTurns: 2, savedTurns: 2, liveHost: nil, stoppedEntry: newerStopped))
         let unreadMark = ReadStateStore.MobileUnread.Entry(unread: true, updated: 101, turns: 1)
+        // Unread marks apply unless a later turn was already read on this Mac.
+        // Also verify diskTurns (rewound to 2) takes precedence over stale savedTurns (3).
         #expect(ReadStateStore.shouldApplyMobileMark(
-            unreadMark, diskTurns: 5, savedTurns: 5, liveHost: newerHost, stoppedEntry: newerStopped))
+            readMark, diskTurns: 2, savedTurns: 3, liveHost: nil, stoppedEntry: nil))
+        #expect(ReadStateStore.shouldApplyMobileMark(
+            unreadMark, diskTurns: 5, savedTurns: 5, liveHost: newerHost, stoppedEntry: newerStopped,
+            lastSeenTurns: 1))
+        #expect(!ReadStateStore.shouldApplyMobileMark(
+            unreadMark, diskTurns: 5, savedTurns: 5, liveHost: newerHost, stoppedEntry: newerStopped,
+            lastSeenTurns: 2))
 
         // Applying before startSharing batches into one publish with mobile_applied.
         store.batchMobileApply(101) {
@@ -615,8 +623,8 @@ extension UnreadTests {
         let store = ReadStateStore(defaults: defaults, sharedUnread: appURL)
         var fired = false
         store.startWatchingMobileUnread { fired = true }
-        try await Task.sleep(for: .milliseconds(80))
 
+        // Even an immediate write (without waiting for watcher startup) is never lost.
         let mobile = ReadStateStore.MobileUnread(sessions: ["x": .init(unread: true, updated: 200, turns: 1)])
         try JSONEncoder().encode(mobile).write(to: mobileURL, options: .atomic)
         for _ in 0..<100 where !fired {

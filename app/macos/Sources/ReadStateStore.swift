@@ -202,6 +202,7 @@ final class ReadStateStore: ObservableObject {
     private var sharePending = false
 
     private struct FileStamp: Equatable {
+        let inode: UInt64
         let sec: Int
         let nsec: Int
         let size: Int64
@@ -237,16 +238,22 @@ final class ReadStateStore: ObservableObject {
 
     /// Whether a phone's mark should still be applied given current turn counts and hosts.
     /// A read mark is skipped if a newer turn or unseen response arrived after the phone read it.
+    /// An unread mark is skipped if a later turn was already read on this Mac.
     static func shouldApplyMobileMark(
         _ mark: MobileUnread.Entry,
         diskTurns: Int?,
         savedTurns: Int?,
         liveHost: HostStatus?,
-        stoppedEntry: HostStatus.StoppedUnseenEntry?
+        stoppedEntry: HostStatus.StoppedUnseenEntry?,
+        lastSeenTurns: Int? = nil
     ) -> Bool {
-        if mark.unread { return true }
-        let latestTurns = max(diskTurns ?? 0, savedTurns ?? 0, liveHost?.turns ?? 0)
-        if latestTurns > mark.turns { return false }
+        if mark.unread {
+            if let seen = lastSeenTurns, seen > mark.turns { return false }
+            return true
+        }
+        // Prefer fresh disk turns over cached history turns (and never mix per-host turns here).
+        let currentTurns = diskTurns ?? savedTurns ?? 0
+        if currentTurns > mark.turns { return false }
         if let host = liveHost, host.unseen, host.updated > mark.updated { return false }
         if let stopped = stoppedEntry, stopped.updated > mark.updated { return false }
         return true
@@ -277,8 +284,10 @@ final class ReadStateStore: ObservableObject {
         onMobileUnreadChanged = onChange
         guard first else { return }
         mobileWatchQueue.async { [weak self] in
-            self?.lastMobileStamp = Self.fileStamp(url)
+            // Open the kqueue source before checking the current stamp so no write between
+            // initial apply and watcher setup can be missed.
             self?.openMobileWatchSourceIfNeeded(for: url)
+            self?.checkMobileFileChanged(url)
         }
     }
 
@@ -335,6 +344,7 @@ final class ReadStateStore: ObservableObject {
         var info = stat()
         guard stat(url.path, &info) == 0 else { return nil }
         return FileStamp(
+            inode: info.st_ino,
             sec: info.st_mtimespec.tv_sec,
             nsec: info.st_mtimespec.tv_nsec,
             size: Int64(info.st_size))
@@ -517,5 +527,57 @@ final class ReadStateStore: ObservableObject {
         if !lastSeenTurnsSeeded { lastSeenTurnsSeeded = true }
         hasReconciled = true
         return reconciled.newlyUnseen
+    }
+}
+
+extension Workspace {
+    /// Fold read/unread changes recorded by `pcode mobile` (`mobile-unread.json`) into the Mac app.
+    func applyMobileUnread() {
+        if serviceOwner !== self { return serviceOwner.applyMobileUnread() }
+        let readState = resources.readState
+        let pending = readState.pendingMobileMarks()
+        guard !pending.isEmpty else { return }
+        let maxUpdated = pending.map(\.entry.updated).max() ?? readState.mobileApplied
+        readState.batchMobileApply(maxUpdated) {
+            for (id, mark) in pending {
+                let diskState = SessionInfo.diskReadState(sessionID: id)
+                if diskState?.archived == true
+                    || resources.sessionHistory.archivedHistory.contains(where: { $0.id == id }) {
+                    continue
+                }
+                let pane = panes.first(where: { $0.sessionID == id })
+                let liveHost = HostStatus.liveStatus(forSessionID: id)
+                let savedTurns = resources.sessionHistory.historyByID[id]?.turns
+                // Skip sessions deleted on disk so ghost IDs don't enter unseenIDs/lastSeenTurns.
+                guard diskState != nil || pane != nil || liveHost != nil || savedTurns != nil else { continue }
+                let stoppedEntry = liveHost == nil ? HostStatus.stoppedUnseenEntry(forSessionID: id) : nil
+                guard ReadStateStore.shouldApplyMobileMark(
+                    mark,
+                    diskTurns: diskState?.turns,
+                    savedTurns: savedTurns,
+                    liveHost: liveHost,
+                    stoppedEntry: stoppedEntry,
+                    lastSeenTurns: readState.lastSeenTurns[id]
+                ) else { continue }
+                if let pane {
+                    presentation(for: pane).setUnread(mark.unread, row: .pane(pane))
+                } else {
+                    let rowKey = Unread.key(sessionID: id, paneID: nil)
+                    for workspace in presentations {
+                        workspace.peek.clearHover(sessionID: id)
+                        workspace.sidebarList.releasePosition(of: rowKey)
+                    }
+                    if mark.unread {
+                        readState.markUnread(id)
+                    } else {
+                        MainActor.assumeIsolated { resources.attention.notificationWatcher.acknowledge(sessionID: id) }
+                        readState.markRead(id, savedTurns: savedTurns, liveHost: liveHost, rowTurns: mark.turns)
+                        for workspace in presentations {
+                            workspace.sidebarList.pruneExpandedActiveForkParents()
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -1391,40 +1391,6 @@ final class Workspace: ObservableObject {
         }
     }
 
-    /// Fold read/unread changes recorded by `pcode mobile` (`mobile-unread.json`) into the Mac app.
-    func applyMobileUnread() {
-        if let sharedOwner { return sharedOwner.applyMobileUnread() }
-        let readState = resources.readState
-        let pending = readState.pendingMobileMarks()
-        guard !pending.isEmpty else { return }
-        let maxUpdated = pending.map(\.entry.updated).max() ?? readState.mobileApplied
-        readState.batchMobileApply(maxUpdated) {
-            for (id, mark) in pending {
-                if mark.unread, resources.sessionHistory.archivedHistory.contains(where: { $0.id == id }) {
-                    continue
-                }
-                let liveHost = allHostStatuses[id]
-                let savedTurns = resources.sessionHistory.historyByID[id]?.turns
-                let diskTurns = SessionInfo.diskTurnCount(sessionID: id)
-                let stoppedEntry = liveHost == nil ? HostStatus.stoppedUnseenEntry(forSessionID: id) : nil
-                guard ReadStateStore.shouldApplyMobileMark(
-                    mark, diskTurns: diskTurns, savedTurns: savedTurns, liveHost: liveHost, stoppedEntry: stoppedEntry
-                ) else { continue }
-                if let pane = panes.first(where: { $0.sessionID == id }) {
-                    presentation(for: pane).setUnread(mark.unread, row: .pane(pane))
-                } else if mark.unread {
-                    peek.clearHover(sessionID: id)
-                    readState.markUnread(id)
-                } else {
-                    peek.clearHover(sessionID: id)
-                    MainActor.assumeIsolated { resources.attention.notificationWatcher.acknowledge(sessionID: id) }
-                    readState.markRead(id, savedTurns: savedTurns, liveHost: liveHost, rowTurns: mark.turns)
-                    sidebarList.pruneExpandedActiveForkParents()
-                }
-            }
-        }
-    }
-
     /// Reconcile per-row running/waiting entry timestamps so the conveyor-belt sections
     /// preserve start order across host heartbeats and history reloads.
     private func syncActivityTracker() {

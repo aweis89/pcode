@@ -89,6 +89,9 @@ final class Gateway {
     private var seen: [String: String]
     /// Optimistic read/unread changes sent to the Mac and waiting for its updated list.
     private var pendingUnread: [String: PendingUnread] = [:]
+    /// The `Session.mark` already auto-read for the open transcript, so an explicit Mark as
+    /// Unread from the Mac (same mark) is not immediately undone while the transcript stays open.
+    private var openReadMark: String?
     private let defaults: UserDefaults
 
     private struct PendingUnread: Equatable {
@@ -245,6 +248,7 @@ final class Gateway {
         hasUsage = false
         syncsRead = false
         pendingUnread = [:]
+        openReadMark = nil
         uploadLimit = nil
         transcript = nil
         media.leave()
@@ -254,9 +258,10 @@ final class Gateway {
         if transcript?.session != session {
             media.leave()
             transcript = Transcript(session: session)
+            openReadMark = nil
         }
         isTranscriptCurrent = false
-        markRead(session)
+        autoReadOpen(session)
         send(["type": "open", "session": session, "appends": true])
     }
 
@@ -304,9 +309,12 @@ final class Gateway {
     }
 
     private func sendUnread(_ unread: Bool, for sessionID: String) {
+        guard status == .connected else { return }
         let tag = UUID()
         pendingUnread[sessionID] = PendingUnread(unread: unread, tag: tag)
+        deliveries += 1
         Task {
+            defer { delivered() }
             _ = await request(["type": "read", "session": sessionID, "unread": unread])
             if pendingUnread[sessionID]?.tag == tag {
                 pendingUnread.removeValue(forKey: sessionID)
@@ -314,8 +322,12 @@ final class Gateway {
         }
     }
 
-    private func markRead(_ name: String) {
+    private func autoReadOpen(_ name: String) {
+        guard !syncsRead || status == .connected else { return }
         guard let session = sessions.first(where: { $0.isNamed(name) }) else { return }
+        let mark = session.mark ?? ""
+        guard openReadMark == nil || openReadMark != mark else { return }
+        openReadMark = mark
         markRead(session)
     }
 
@@ -323,6 +335,7 @@ final class Gateway {
         // A session opened since must not be closed by the screen going away.
         guard transcript?.session == session else { return }
         transcript = nil
+        openReadMark = nil
         media.leave()
         send(["type": "close"])
     }
@@ -739,8 +752,8 @@ final class Gateway {
                 if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
             }
-            // Read as it arrives, while it is on screen.
-            if let open = transcript?.session { markRead(open) }
+            // Read as new turns arrive, while it is on screen.
+            if let open = transcript?.session { autoReadOpen(open) }
         case .projects(let projects):
             self.projects = projects
             areProjectsCurrent = true

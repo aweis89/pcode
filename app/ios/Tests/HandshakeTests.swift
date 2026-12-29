@@ -268,6 +268,19 @@ struct HandshakeTests {
         #expect(gateway.group(of: readSession) == .unread)
         try await until { gateway.sessions.first?.group == "unread" }
         #expect(mac.requests.contains { $0.contains(#""type":"read""#) && $0.contains(#""unread":true"#) })
+
+        // Opening the session marks it read once; a later Mac Mark as Unread on the same mark
+        // must not be undone while the transcript stays open.
+        gateway.open("s1")
+        try await until { gateway.sessions.first?.group == "read" }
+        let readCountAfterOpen = mac.requests.filter { $0.contains(#""type":"read""#) }.count
+        // Simulate Mac marking s1 unread again on the same mark ("2:complete") via another client.
+        gateway.markUnread(try #require(gateway.sessions.first))
+        try await until { gateway.sessions.first?.group == "unread" }
+        try await Task.sleep(for: .milliseconds(100))
+        // Exactly one request (our markUnread); autoReadOpen did not fire a read(unread: false) back.
+        #expect(mac.requests.filter { $0.contains(#""type":"read""#) }.count == readCountAfterOpen + 1)
+        #expect(gateway.sessions.first?.group == "unread")
         gateway.disconnect()
     }
 

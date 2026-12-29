@@ -8,6 +8,7 @@ session it has open, so what is unread comes from the app (`_Unread`). A phone a
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import threading
@@ -68,11 +69,14 @@ def _load_mobile_unread() -> dict[str, _MobileMark]:
                 and isinstance(item, dict)
                 and isinstance(item.get("unread"), bool)
             ):
-                marks[session_id] = _MobileMark(
-                    unread=item["unread"],
-                    updated=float(item["updated"]),
-                    turns=int(item.get("turns", 0)),
-                )
+                try:
+                    marks[session_id] = _MobileMark(
+                        unread=item["unread"],
+                        updated=float(item["updated"]),
+                        turns=int(item.get("turns", 0)),
+                    )
+                except KeyError, TypeError, ValueError:
+                    continue
         return marks
     except OSError, ValueError, KeyError, TypeError:
         return {}
@@ -81,7 +85,10 @@ def _load_mobile_unread() -> dict[str, _MobileMark]:
 def _record_mobile_unread(session_id: str, unread: bool, turns: int) -> None:
     """Persist a phone's read/unread change for Pcode.app and every connected phone."""
     path = _mobile_unread_path()
-    with _mobile_unread_lock:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.lock")
+    with _mobile_unread_lock, open(lock_path, "a+") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
         marks = _load_mobile_unread()
         newest = max((mark.updated for mark in marks.values()), default=0.0)
         # Strictly monotonic so Pcode.app can track absorbed marks with one high-water timestamp.
@@ -96,7 +103,6 @@ def _record_mobile_unread(session_id: str, unread: bool, turns: int) -> None:
                 for sid, mark in marks.items()
             }
         }
-        path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         temp.write_text(json.dumps(payload, separators=(",", ":")))
         os.replace(temp, path)
@@ -126,7 +132,7 @@ class _Unread:
         except OSError, ValueError, KeyError, TypeError:
             return cls(mobile=mobile)  # The app never ran here, or is older than this.
 
-    def has(self, entry: HostEntry | None, session: str, turns: int = 0) -> bool:
+    def has(self, entry: HostEntry | None, session: str, turns: int | None = None) -> bool:
         """Whether `session` is unread, given its host and saved turn count. Unabsorbed phone
         changes override Pcode.app until the app writes `mobile_applied` past them, unless a
         newer turn finished after the phone read it."""
@@ -136,7 +142,8 @@ class _Unread:
                 return True
             if entry and entry.unseen and entry.updated > mark.updated:
                 return True
-            return max(turns, entry.turns if entry else 0) > mark.turns
+            current_turns = turns if turns is not None else (entry.turns if entry else 0)
+            return current_turns > mark.turns
         return session in self.sessions or bool(
             entry and entry.unseen and entry.updated > self.updated
         )
@@ -190,7 +197,7 @@ class SessionIndex:
                 self._row(
                     host,
                     info := infos.get(host.session_id),
-                    unread.has(host, host.session_id, info.turns if info else host.turns),
+                    unread.has(host, host.session_id, info.turns if info is not None else None),
                 )
                 for host in hosts
             ]
@@ -220,9 +227,11 @@ class SessionIndex:
         )
         if not session:
             return False
-        turns = max(
-            found.info.turns if found.info is not None else 0,
-            found.entry.turns if found.entry is not None else 0,
+        # Prefer cumulative session turns over per-host turns (which diverge after /tree rewinds).
+        turns = (
+            found.info.turns
+            if found.info is not None
+            else (found.entry.turns if found.entry is not None else 0)
         )
         _record_mobile_unread(session, unread, turns)
         return True
