@@ -5,6 +5,7 @@ import json
 
 import pytest
 from pydantic_ai import Agent, ModelRetry
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
     CapabilityPart,
     ModelRequest,
@@ -246,6 +247,52 @@ def test_a_background_worker_can_be_stopped(tmp_path):
     events = run(runtime(tmp_path, parent, child))
     assert "worker w1" in seen[-1]
     assert [e for e in events if isinstance(e, WorkerStatus)][-1].status == "stopped"
+
+
+def test_a_refusal_after_the_receipt_stays_listed_under_its_worker_id(tmp_path, monkeypatch):
+    monkeypatch.setattr("pcode.background_delegation.ADMIT_SECONDS", 0.05)
+    refuse = asyncio.Event()
+    seen: list[str] = []
+
+    class SlowPolicy(AbstractCapability):
+        async def before_tool_execute(self, ctx, *, call, tool_def, args):
+            if tool_def.name == "delegate_task":
+                await refuse.wait()
+                raise ModelRetry("Model checked too late")
+            return args
+
+    async def parent(messages, info):
+        text = request_text(messages)
+        seen.append(text)
+        if len(seen) == 1:
+            yield call(
+                "delegate_task",
+                "delegate",
+                agent_name="worker",
+                task="Do it",
+                run_in_background=True,
+            )
+        elif len(seen) == 2:
+            assert "Started in the background (worker w1" in text
+            refuse.set()
+            await asyncio.sleep(0.05)
+            yield call("manage_worker", "list", action="list")
+        else:
+            yield "Done"
+
+    async def model(messages, info):
+        async for chunk in parent(messages, info):
+            yield chunk
+
+    rt = AgentRuntime(
+        Agent(
+            FunctionModel(stream_function=model),
+            capabilities=[create_coder(tmp_path), SlowPolicy()],
+        )
+    )
+    run(rt)
+    listed = "\n".join(seen[2:])
+    assert "'worker_id': 'w1'" in listed and "'error': 'Model checked too late'" in listed
 
 
 def test_the_hub_numbers_workers_and_refuses_bad_continuations():

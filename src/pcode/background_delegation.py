@@ -75,6 +75,9 @@ POLL_SECONDS = 0.2
 # Detach a foreground `delegate_task` before `agy` 1.5.13's 3m0s MCP tool-call
 # timeout kills it (`notifications/cancelled: context deadline exceeded`).
 MCP_DETACH_SECONDS = 150.0
+# How long a call may take to be refused (policy, model, worktree checks) before it
+# can move to the background anyway. Slow sign-in checks must not hold the parent.
+ADMIT_SECONDS = 10.0
 _MODEL_STREAM_EVENTS = (PartStartEvent, PartDeltaEvent, PartEndEvent, FinalResultEvent)
 
 
@@ -415,6 +418,8 @@ class BackgroundDelegation(BackgroundTools):
         # Claimed before the child starts, so a receipt can name the worker.
         handle = hub.claim(task_id, args) if hub is not None else None
         worker_id = handle.id if handle is not None else ""
+        # This claim's own event: a later claim on the worker replaces it.
+        admitted = handle.admitted if handle is not None else None
 
         def stop_requested() -> bool:
             return handle is not None and handle.stop_requested
@@ -435,13 +440,18 @@ class BackgroundDelegation(BackgroundTools):
                     if not handle.started:
                         # Refused before delegate_task ran (another capability, a
                         # validation error): no worker exists, so none stays running.
-                        hub.release(handle, task_id)
+                        if child.detached:
+                            hub.refuse(handle, task_id, str(child.error or "Never started."))
+                        else:
+                            hub.release(handle, task_id)
                 if child.cancelled and not stop_requested():
                     if child.detached:
                         self._live -= 1
                     if child.detached or (handle is not None and handle.started):
                         _abandoned(ctx, _abandoned_entry(task_id, handle, detached=child.detached))
                 child.done.set()
+                if admitted is not None:
+                    admitted.set()
             if not child.detached:
                 return
             outcome: _Completion | BaseException
@@ -478,6 +488,12 @@ class BackgroundDelegation(BackgroundTools):
         own_loop = runs_own_loop(getattr(ctx, "model", None))
         started = monotonic()
         try:
+            if admitted is not None:
+                # A refusal is this call's own result. After a receipt it could only
+                # arrive once the response ends, which for a model that runs its own
+                # loop is the whole turn, spent waiting on a worker that never was.
+                with anyio.move_on_after(ADMIT_SECONDS):
+                    await admitted.wait()
             while not child.done.is_set():
                 # No await between this check and `detached`: the child either
                 # finished first and is returned below, or sees the flag.

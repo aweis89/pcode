@@ -252,3 +252,14 @@ def test_native_metadata_can_supply_output_without_input():
     limits = parse_anthropic({"max_input_tokens": None, "max_tokens": 32_000}, 123)
     assert limits == ModelLimits(output=32_000, source="anthropic", fetched_at=123)
     assert parse_anthropic({"max_input_tokens": None, "max_tokens": 0}, 123) is None
+
+
+def test_a_half_imported_anthropic_module_does_not_fail_the_request(monkeypatch):
+    """Another thread's import is visible in `sys.modules` before its classes are."""
+    import sys
+    from types import ModuleType
+
+    name = "pydantic_ai.models.anthropic"
+    monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    original = request(TestModel())
+    assert asyncio.run(ModelOutputLimits().before_model_request(None, original)) is original

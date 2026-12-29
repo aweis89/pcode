@@ -1137,8 +1137,8 @@ def _delegation_schema(schema: dict, ctx: RunContext[Any] | None = None) -> dict
             "Any /model name as provider:model"
             + (f", such as: {offered}." if offered else ".")
             + " A bare model name (no provider:) resolves against the session's provider first."
-            + " Pass it only when the user asks for a specific model; which one workers use "
-            "otherwise is the user's setting."
+            + " Pass it only when the user asks for a specific model, or when the default one "
+            "is not allowed; which one workers use otherwise is the user's setting."
             + " With continue_worker, omitting it keeps the worker's model."
         ),
     }

@@ -88,6 +88,8 @@ WORKER_ID = re.compile(r"w(\d+)")
 # A report included in another brief is cut here; the worker's full output stays
 # in its delegate result.
 REPORT_LIMIT = 8000
+# How much of a failed worker's report `manage_worker` list shows.
+ERROR_LIMIT = 500
 ASK_WAIT_SECONDS = 600
 ASK_WAIT_BOUNDS = (30, 3600)
 # A shielded notice gives up after this, as Harness bounds its own shielded emits.
@@ -212,6 +214,9 @@ class WorkerHandle:
     previous: dict[str, Any] | None = None
     # Whether `delegate_task` got as far as running it since the last claim.
     started: bool = False
+    # Set once nothing is left that would refuse the claimed call outright, or it is
+    # only waiting for a slot. No receipt says it is running before then.
+    admitted: asyncio.Event = field(default_factory=asyncio.Event)
     # `<session>/workers` it belongs to, fixed at claim so a worker still running
     # across `/new` or `/resume` is saved with the session that started it.
     directory: Path | None = None
@@ -268,6 +273,9 @@ class WorkerHandle:
         }
         if self.worktree_task_id:
             info["worktree_task_id"] = self.worktree_task_id
+        if self.status == "failed" and self.report:
+            # A parent whose own CLI runs the loop reads results only once its response ends.
+            info["error"] = self.report[:ERROR_LIMIT]
         if self.running and self.started_at is not None:
             now = monotonic()
             quiet = round(now - (self.progressed_at or self.started_at))
@@ -585,6 +593,7 @@ class WorkerHub:
         handle.model = asked or handle.model_key or handle.model
         handle.claimed = self._claims
         handle.started = False
+        handle.admitted = asyncio.Event()
         handle.call_id = call_id
         handle.task = str(args.get("task") or "")
         handle.purpose = str(args.get("purpose") or "")
@@ -613,6 +622,20 @@ class WorkerHub:
             setattr(handle, name, value)
         handle.previous = None
         self._by_call[handle.call_id] = handle
+
+    def refuse(self, handle: WorkerHandle, call_id: str, reason: str) -> None:
+        """Settle a claim refused before it started, after its receipt named the worker.
+
+        A new worker stays listed as failed, so the id the parent was given still
+        says what happened; a continued one gets back the state it had.
+        """
+        if handle.previous is not None or handle.call_id != call_id:
+            self.release(handle, call_id)
+            return
+        handle.status = "failed"
+        handle.report = reason
+        handle.plan_step = ""  # It did none of the step's work, so it needs no review.
+        handle.inbox.clear()
 
     def _trim(self, keep: WorkerHandle | None = None) -> None:
         finished = [h for h in self._handles.values() if not h.running and h is not keep]

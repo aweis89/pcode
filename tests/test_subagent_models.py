@@ -820,6 +820,27 @@ def test_the_allowlist_judges_the_model_a_continued_worker_keeps(tmp_path, monke
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_a_refused_default_model_is_the_calls_own_result(tmp_path, monkeypatch, background):
+    """Not a receipt for a worker that never was; and it says how to get past it."""
+    h = ContinueHarness(tmp_path, monkeypatch)
+    agent_policy.set_global("allowed_models", ["openai-codex:big"])
+
+    async def scenario():
+        text = await h.delegate(run_in_background=background)
+        assert "'claude:claude-opus-5-5' is not in allowed_models (openai-codex:big)" in text
+        assert "retry with `model` set to an allowed one" in text
+        assert "Started in the background" not in text and h.ran == []
+        # Following that advice works, and a named model that is refused gets no such hint.
+        text = await h.delegate(model="openai-codex:big", run_in_background=background)
+        assert "REPORT from openai-codex:big" in text
+        assert ("Started in the background" in text) == background
+        text = await h.delegate(model="google:third", run_in_background=background)
+        assert "is not in allowed_models" in text and "retry with" not in text
+
+    asyncio.run(scenario())
+
+
 def test_a_named_account_is_part_of_the_model():
     from pcode.isolated_delegation import _model_label
     from pcode.worker_channel import WorkerHandle, continued_model, session_spec
