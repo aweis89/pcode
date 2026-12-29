@@ -83,6 +83,16 @@ if [ "$command" = test ] && [ -z "${PCODE_IOS_DEVICE:-}" ]; then
     [ "$rc" = 75 ] || exit "$rc"
 fi
 
+# Share the Mac build queue even when testing on a specific simulator.
+if [ "$command" = test ]; then
+    repo=$(cd ../.. && pwd)
+    . ../scripts/build_queue.sh
+    wait_turn "$slots_root" "$slot_count" "a build slot"
+    trap 'rm -f "$slots_root/$slot/owner"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+fi
+
 device=$(xcrun simctl list devices available --json | python3 -I -c '
 import json, sys
 wanted = sys.argv[1]

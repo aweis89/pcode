@@ -2,8 +2,6 @@
 # Compile or test Pcode.app on this Mac, in a build slot. Sourced by build.sh, whose
 # variables and arguments it uses; sets $built to the app, and exits after a test.
 
-# Before taking a slot: a zig build is long, and queues on a lock of its own.
-app/scripts/ghosttykit.sh
 wait_turn "$slots_root" "$slot_count" "a build slot"
 slot_dir="$slots_root/$slot"
 slot_owner="$slot_dir/owner"
@@ -31,7 +29,7 @@ sync_sources() {
         ln -s "$kit" "$src/app/macos/GhosttyKit"
     fi
 }
-# Again, now that the wait is over: a merge may have moved the lock meanwhile.
+# Build GhosttyKit inside the slot so zig and Xcode take turns too.
 app/scripts/ghosttykit.sh
 note_revision # again: the checkout may have moved on during the wait
 sync_sources

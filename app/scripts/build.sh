@@ -226,34 +226,13 @@ choose_test_sources() {
 }
 choose_test_sources "$@"
 
-cache_root="$HOME/Library/Caches/pcode"
-slots_root="$cache_root/build-slots"
-slot_count="${PCODE_BUILD_SLOTS:-2}"
-case "$slot_count" in
-    *[!0-9]* | 0*) echo "error: PCODE_BUILD_SLOTS must be a positive integer" >&2; exit 2 ;;
-esac
+. app/scripts/build_queue.sh
 install_owner=""
 slot_owner=""
 fetched=$(mktemp -d)
 trap 'rm -f "$slot_owner" "$install_owner"; rm -rf "$fetched"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# wait_turn <root> <count> <what>: sets $slot once this build owns one of them.
-# Xcode's python3: the one on PATH may be a version manager's shim that fails here.
-wait_turn() {
-    waiting=""
-    while :; do
-        rc=0
-        slot=$(/usr/bin/python3 app/scripts/build_slot.py "$1" "$2" $$ "$repo") || rc=$?
-        [ "$rc" = 0 ] && break
-        [ "$rc" = 75 ] || exit "$rc"
-        if [ "$slot" != "$waiting" ]; then
-            echo "waiting for $3 ($slot)..." >&2
-            waiting=$slot
-        fi
-        sleep 2
-    done
-}
 # Installs replace the same bundles, so they go one at a time and in order.
 if [ "$mode" = "install" ]; then
     wait_turn "$cache_root/install-turn" 1 "another install"

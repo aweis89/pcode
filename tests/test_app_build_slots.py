@@ -146,12 +146,15 @@ class TestBuildScript:
         (root / "app/scripts").mkdir(parents=True)
         for script in (
             "build.sh",
+            "build_queue.sh",
+            "ios.sh",
             "compile_here.sh",
             "remote_mac.py",
             "build_slot.py",
             "test_sources.py",
         ):
             shutil.copy(SCRIPTS / script, root / "app/scripts")
+        (root / "app/ios").mkdir()
         (root / "scripts").mkdir()
         shutil.copy(SCRIPTS.parent.parent / "scripts/swift_boundaries.py", root / "scripts")
         kit = root / "app/scripts/ghosttykit.sh"
@@ -228,6 +231,7 @@ class TestBuildScript:
     def test_only_as_many_builds_run_as_there_are_slots(self, tmp_path, env):
         log, hold = tmp_path / "log", tmp_path / "hold"
         hold.touch()
+        env["PCODE_BUILD_SLOTS"] = "2"
         running = [
             subprocess.Popen(
                 [self.checkout(tmp_path, f"w{n}") / "app/scripts/build.sh", "--test"],
