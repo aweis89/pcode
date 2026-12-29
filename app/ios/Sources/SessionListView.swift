@@ -89,6 +89,8 @@ struct SessionListView: View {
     @State private var reveal: String?
     @State private var notice: Notice?
     @State private var markedDone: MarkedDone?
+    /// What the question about marking all done is about.
+    @State private var freshStart: [Session] = []
     @State private var isOfferingFreshStart = false
     /// A new name since To Do: what was saved before says nothing of Done.
     @AppStorage("foldedSidebarGroups") private var foldedGroups = Sidebar.foldedAtFirst
@@ -259,9 +261,10 @@ struct SessionListView: View {
             Button("Mark All Done") { markAllDone() }
             Button("Keep Them", role: .cancel) {}
         } message: {
-            let count = rowsToMarkDone.count
+            let count = freshStart.count, unread = freshStart.count(where: gateway.isUnread)
             Text("Mark \(count == 1 ? "1 session" : "all \(count) sessions") done and start with an empty list. "
-                + "(You can still open them from Done, at the bottom.)")
+                + "(You can still open them from Done, at the bottom.)"
+                + (unread == 0 ? "" : " \(unread) unread \(unread == 1 ? "reply is" : "replies are") marked as read."))
         }
         .focusedSceneValue(\.sessions, SessionActions(
             start: { isStarting = true }, canStart: canStart, search: beginSearch, move: move,
@@ -425,8 +428,15 @@ struct SessionListView: View {
         }
     }
 
+    private func offerFreshStart() {
+        freshStart = rowsToMarkDone
+        isOfferingFreshStart = !freshStart.isEmpty
+    }
+
+    /// One that replied since the question, or no longer qualifies, is left alone.
     private func markAllDone() {
-        let sessions = rowsToMarkDone
+        let asked = Dictionary(freshStart.map { ($0.id, $0.mark) }, uniquingKeysWith: { first, _ in first })
+        let sessions = rowsToMarkDone.filter { asked[$0.id] == .some($0.mark) }
         guard !sessions.isEmpty else { return }
         report(withAnimation(reduceMotion ? nil : .default) { gateway.setDone(true, for: sessions) })
     }
@@ -434,7 +444,7 @@ struct SessionListView: View {
     private func show(_ view: SidebarView) {
         guard view != gateway.sidebarView else { return }
         withAnimation(reduceMotion ? nil : .default) { gateway.sidebarView = view }
-        if view == .todo, !rowsToMarkDone.isEmpty { isOfferingFreshStart = true }
+        if view == .todo { offerFreshStart() }
     }
 
     /// What is listed is from before the connection was lost.
@@ -531,7 +541,7 @@ struct SessionListView: View {
                 }
                 .pickerStyle(.inline)
                 if gateway.listsToDo, !rowsToMarkDone.isEmpty {
-                    Button("Mark All Done", systemImage: "checklist") { isOfferingFreshStart = true }
+                    Button("Mark All Done", systemImage: "checklist", action: offerFreshStart)
                 }
                 Divider()
             }

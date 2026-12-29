@@ -122,6 +122,21 @@ struct SessionDoneTests {
         #expect(HistoryStore(defaults: scratch.defaults).doneMarks == store.doneMarks)
     }
 
+    @Test func aFailureOnDiskSaysWhen() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("failed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func failed(_ status: String) throws -> Date? {
+            let folder = root.appendingPathComponent("s1")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(#"{"turns":2,"status":"\#(status)","updated":"2026-12-24T00:00:00.123456+00:00"}"#.utf8)
+                .write(to: folder.appendingPathComponent("session.json"))
+            return try #require(SessionInfo.diskReadState(sessionID: "s1", root: root)).failed
+        }
+        #expect(try failed("complete") == nil)
+        let date = try #require(try failed("failed"))
+        #expect(abs(date.timeIntervalSince1970 - 1_798_070_400.123) < 0.01)
+    }
+
     @Test @MainActor func doneIsSharedWithPhones() throws {
         let scratch = ScratchDefaults("done-share")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("done-\(UUID().uuidString)")
@@ -151,7 +166,9 @@ struct SessionDoneTests {
         store.setDone(["a": false, "b": true])
         #expect(shared()?.mobileApplied == 201 && shared()?.sessions["a"]?.done == false)
         #expect(share.pending().isEmpty)
-        // Heard even when it changed nothing here.
+        share.setNeedingAction(["b"], marks: store.doneMarks, afterDays: 0)
+        #expect(shared()?.needingAction == ["b"] && shared()?.sessions["b"]?.needsAction == false)
+        // Remembered over a restart.
         #expect(DoneShare(folder: folder, defaults: scratch.defaults).applied == 201)
     }
 

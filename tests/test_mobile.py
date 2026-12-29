@@ -1661,13 +1661,14 @@ def test_phone_done_marks_sync_with_pcode_app(tmp_path, host_dir):
     def done() -> dict[str, bool]:
         return {name: row["done"] for name, row in rows().items()}
 
-    def app_says(applied: float = 0, after_days: int = 0, **marks) -> None:
+    def app_says(applied: float = 0, after_days: int = 0, needing=(), **marks) -> None:
         sessions = {
             ids[name]: {"done": True, "turns": 2, "at": time.time(), "automatic": False} | mark
             for name, mark in marks.items()
         }
         saved = {"updated": time.time(), "after_days": after_days, "sessions": sessions}
-        (tmp_path / "app-done.json").write_text(json.dumps(saved | {"mobile_applied": applied}))
+        saved |= {"mobile_applied": applied, "needing_action": [ids[name] for name in needing]}
+        (tmp_path / "app-done.json").write_text(json.dumps(saved))
 
     # With no word from Pcode.app, what went quiet is done, unless it is in use.
     assert done() == {"a": False, "quiet": True, "pinned": False, "failed": False}
@@ -1681,6 +1682,15 @@ def test_phone_done_marks_sync_with_pcode_app(tmp_path, host_dir):
     # A failure isn't a counted turn, so one after the mark shows by its time.
     app_says(failed={"at": time.time() - 60})
     assert done()["failed"] is False
+    # The app dates its own marks by the session, which it reads to the millisecond.
+    app_says(failed={"at": int(mobile_sessions._timestamp(saved["failed"].info.updated))})
+    assert done()["failed"] is True
+    # Work that came to need the user after the mark brings a session back.
+    app_says(needing=["a", "quiet"], a={"needs_action": False}, quiet={"automatic": True})
+    assert not done()["a"] and not done()["quiet"]
+    app_says(needing=["a"], a={"needs_action": True})
+    assert done()["a"] is True
+    app_says()
 
     # A phone's choice holds until the app has it, and reads the session.
     (tmp_path / "app-unread.json").write_text(

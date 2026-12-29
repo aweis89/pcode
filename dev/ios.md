@@ -259,7 +259,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   folded. Empty groups are omitted. A swipe or the checkmark in a session marks it done
   (`finish`), which syncs like pins: the server writes `mobile-done.json` for Pcode.app to take
   in, and reads the app's marks from `app-done.json`. The server decides what is done
-  (`_Done.has`, the same rules as `SessionDone.isDone`), so the phone needs none of them. The
+  (`_Done.has`, the same rules as `SessionDone.isDone`; the app also shares which work needs the user), so the phone needs none of them. The
   other view is Status, with Unread and Read, and is all there is with a pcode that doesn't say
   `done_sync`.
 - **What is unread comes from Pcode.app** (`app-unread.json` in the state directory, written by

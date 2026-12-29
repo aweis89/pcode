@@ -203,6 +203,7 @@ final class Workspace: ObservableObject {
         set {
             resources.reviewItems = newValue
             resources.sessionHistory.reviewed(newValue.values)
+            shareWorkNeedingAction()
             let actionable = Set(newValue.compactMap { $0.value.snapshot.status.needsAction ? $0.key : nil })
             if actionable != resources.actionableReviewIDs {
                 resources.actionableReviewIDs = actionable

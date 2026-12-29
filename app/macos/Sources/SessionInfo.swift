@@ -142,8 +142,11 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
         diskReadState(sessionID: sessionID, root: root)?.turns
     }
 
-    /// Fresh turn count and archive flag from `session.json`, or nil when the session does not exist on disk.
-    static func diskReadState(sessionID: String, root: URL = SessionInfo.root) -> (turns: Int, archived: Bool)? {
+    /// Fresh turn count, archive flag and time of a last turn that failed (which isn't counted)
+    /// from `session.json`, or nil when the session does not exist on disk.
+    static func diskReadState(
+        sessionID: String, root: URL = SessionInfo.root
+    ) -> (turns: Int, archived: Bool, failed: Date?)? {
         guard PCode.valid(sessionID, length: 1...64) else { return nil }
         let file = root
             .appendingPathComponent(sessionID, isDirectory: true)
@@ -153,7 +156,8 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
               let turns = (obj["turns"] as? NSNumber)?.intValue
         else { return nil }
         let archived = (obj["archived_at"] as? String).map { !$0.isEmpty } ?? false
-        return (turns, archived)
+        let hasFailed = ["failed", "interrupted"].contains(obj["status"] as? String)
+        return (turns, archived, hasFailed ? (obj["updated"] as? String).flatMap(TimeFormat.parseISO8601) : nil)
     }
 
     /// Whether a pcode process holds this session now: pcode keeps an

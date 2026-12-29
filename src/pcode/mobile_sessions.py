@@ -207,6 +207,8 @@ class _DoneMark:
     turns: int
     at: float
     automatic: bool = False
+    # Whether its work already needed the user then. None until that is known.
+    needs_action: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -216,10 +218,13 @@ class _Done:
 
     marks: dict[str, _DoneMark] = field(default_factory=dict)
     after_days: int = QUIET_DAYS
+    # Sessions whose work needs the user, such as a pull request with failed checks.
+    needing_action: frozenset[str] = frozenset()
 
     @classmethod
     def load(cls) -> _Done:
         marks, after_days, applied = {}, QUIET_DAYS, 0.0
+        needing_action: frozenset[str] = frozenset()
         try:
             saved = json.loads((session_root().parent / "app-done.json").read_text())
             marks = {
@@ -228,17 +233,19 @@ class _Done:
                     int(item["turns"]),
                     float(item["at"]),
                     bool(item["automatic"]),
+                    item.get("needs_action"),
                 )
                 for session, item in saved["sessions"].items()
             }
             after_days = int(saved["after_days"])
+            needing_action = frozenset(saved.get("needing_action") or ())
             applied = float(saved.get("mobile_applied") or 0.0)
         except OSError, ValueError, KeyError, TypeError, AttributeError:
             pass  # The app never ran here, or is older than this.
         for session, choice in _phone_done.load().items():
             if choice.updated > applied:
                 marks[session] = _DoneMark(choice.value, choice.turns, choice.updated)
-        return cls(marks, after_days)
+        return cls(marks, after_days, needing_action)
 
     def has(self, session: str, turns: int, *, updated: float, failed: bool, in_use: bool) -> bool:
         """`SessionDone.isDone` in Pcode.app, for a session with no turn under way. `in_use` ones
@@ -246,11 +253,14 @@ class _Done:
         mark = self.marks.get(session)
         marked = mark is not None and mark.done and turns <= mark.turns
         # A turn that fails is not counted, so only the time tells that it came after the mark.
-        if marked and failed and updated > mark.at:
+        # Pcode.app keeps a session's own time without its microseconds, hence the second.
+        if marked and failed and updated > mark.at + 1:
             marked = False
-        if marked and not mark.automatic:
+        needs_action = session in self.needing_action
+        # A blocker that came up after the mark brings it back.
+        if marked and not mark.automatic and not (needs_action and mark.needs_action is False):
             return True
-        if in_use:
+        if in_use or needs_action:
             return False
         last = max(mark.at if mark else 0.0, updated)
         return marked or (self.after_days > 0 and time.time() - last > self.after_days * 86400)
@@ -355,18 +365,19 @@ class SessionIndex:
         """Record that a phone marked sessions done, which also reads them, or put them back in
         To Do. `marks` says which turn of each it saw: one that has moved on since stays.
         False if none is known."""
-        named = [(self.find(name), mark) for name, mark in marks.items()]
-        known = [(found, mark) for found, mark in named if found.session]
+        with self._lock:
+            hosts, infos = self._hosts(), self._infos()
+            named = [(self._find(name, hosts, infos), mark) for name, mark in marks.items()]
         turns = {
             found.session: found.turns
-            for found, mark in known
-            if not done or mark is None or self._mark(found) == mark
+            for found, mark in named
+            if found.session and (not done or mark is None or self._mark(found) == mark)
         }
         if turns:
             _phone_done.record(done, turns)
             if done:
                 _phone_unread.record(False, turns)
-        return bool(known)
+        return any(found.session for found, _ in named)
 
     def _mark(self, found: Found) -> str:
         with self._lock:
@@ -375,15 +386,17 @@ class SessionIndex:
     def find(self, identity: str) -> Found:
         """The session with this session or host ID, neither of which need be running."""
         with self._lock:
-            hosts = self._hosts()
-            session = self._session_of.get(identity, identity)
-            entry = next((h for h in hosts if identity in (h.id, h.session_id)), None) or next(
-                (h for h in hosts if h.session_id == session), None
-            )
-            if entry is not None:
-                session = entry.session_id
-            # Only a listed name becomes a path.
-            return Found(entry, self._infos().get(session))
+            return self._find(identity, self._hosts(), self._infos())
+
+    def _find(self, identity: str, hosts: list[HostEntry], infos: dict[str, SessionInfo]) -> Found:
+        session = self._session_of.get(identity, identity)
+        entry = next((h for h in hosts if identity in (h.id, h.session_id)), None) or next(
+            (h for h in hosts if h.session_id == session), None
+        )
+        if entry is not None:
+            session = entry.session_id
+        # Only a listed name becomes a path.
+        return Found(entry, infos.get(session))
 
     def _row(
         self,
@@ -435,10 +448,12 @@ class SessionIndex:
             "pinned": pinned,
             "updated": updated,
         }
-        # Left out while a turn runs or waits on the user, when it can't be decided.
-        if done is not None and not working and not (host and host.waiting_for_user):
+        # Left out while a turn runs or waits on the user, when it can't be decided, and for
+        # a session not saved yet.
+        session = info.id if info else host.session_id
+        if done and session and not working and not (host and host.waiting_for_user):
             row["done"] = done.has(
-                info.id if info else host.session_id,
+                session,
                 info.turns if info else host.turns,
                 updated=_timestamp(info.updated) if info else host.updated,
                 failed=failed,
