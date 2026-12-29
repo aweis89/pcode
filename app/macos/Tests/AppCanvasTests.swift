@@ -143,22 +143,6 @@ struct AppCanvasTests {
         #expect(typography.darkCanvas == .dark && typography.proseColor == .soft)
     }
 
-    @Test func blockedThemeFileKeepsTerminalOverridesAndFollowsSystem() throws {
-        let scratch = ScratchDefaults("canvas-inline")
-        defer { scratch.remove() }
-        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let light = AppCanvas(palette: typography.lightPalette, tone: .light)
-        try FileManager.default.createDirectory(at: dir.appendingPathComponent(light.fileName), withIntermediateDirectories: true)
-        let path = try #require(typography.syncGhosttyOverrideFile(
-            to: dir.appendingPathComponent("override.conf").path, userConfig: .init(), systemIsDark: true))
-        let text = try String(contentsOfFile: path, encoding: .utf8)
-        #expect(text.contains("drag-handle = never\n"))
-        #expect(text.contains(AppCanvas(palette: typography.darkPalette, tone: .dark).ghosttyTheme))
-        #expect(typography.overrideIsStale(systemIsDark: false))
-    }
-
     @Test func followsMacOSWhateverTheGhosttyConfigSays() throws {
         let scratch = ScratchDefaults("canvas-system")
         defer { scratch.remove() }

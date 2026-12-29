@@ -843,16 +843,10 @@ final class Typography: ObservableObject {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             var content = Self.ghosttyOverrideConfigText(
                 codeFamily: codeFamily, codeFamilyAvailable: codeFamilyAvailable, appearance: appearance)
+            content += "theme = light:\(try write(light)),dark:\(try write(dark))\n"
             // Explicit colours in Ghostty config win over a theme, but not over later lines.
-            var inlineColors = userConfig.setsColors
-            if let lightPath = try? write(light), let darkPath = try? write(dark) {
-                content += "theme = light:\(lightPath),dark:\(darkPath)\n"
-            } else {
-                // A failed theme file must not disable the rest of the terminal overrides.
-                inlineColors = true
-            }
-            overrideSystemIsDark = inlineColors && appearance == .system ? systemIsDark() : nil
-            if inlineColors {
+            overrideSystemIsDark = userConfig.setsColors && appearance == .system ? systemIsDark() : nil
+            if userConfig.setsColors {
                 let isDark = overrideSystemIsDark ?? (appearance == .dark)
                 content += (isDark ? dark : light).ghosttyTheme + "bold-color =\n"
             }

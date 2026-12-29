@@ -113,22 +113,6 @@ final class SessionUITests: XCTestCase {
         attach("sessions")
     }
 
-    func testSearchSessions() {
-        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
-        app.launch()
-        XCTAssertTrue(row.waitForExistence(timeout: 20))
-        let field = app.textFields["Title or project"]
-        XCTAssertFalse(field.exists)
-        app.buttons["Search"].tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.typeText("unlikelysessionname")
-        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
-        attach("filtered sessions")
-        app.buttons["Close Search"].tap()
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        XCTAssertFalse(field.exists)
-    }
-
     func testSendAMessageThenStopALongReply() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()

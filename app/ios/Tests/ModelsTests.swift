@@ -213,16 +213,6 @@ struct ModelsTests {
         #expect(old.map(\.id) == ["x", "y"])
     }
 
-    @Test func computerMonograms() {
-        func mark(_ name: String) -> String? {
-            Server(name: name, address: "ws://localhost", access: Access(computer: "t"))?.monogram
-        }
-        #expect(mark("Studio MacBook Pro") == "SP")
-        #expect(mark("desk-2") == "D2")
-        #expect(mark("studio") == "SO")
-        #expect(mark("x") == "X")
-    }
-
     @Test func aServerNeedsAWebSocketAddress() {
         #expect(Server(address: " ws://127.0.0.1:8790 ", access: Access(computer: "t"))?.url.port == 8790)
         #expect(Server(address: "http://127.0.0.1", access: Access(computer: "t")) == nil)

@@ -110,6 +110,9 @@ class AppDelegate: NSObject,
     /// This is only true before application has become active.
     private var applicationHasBecomeActive: Bool = false
 
+    /// The question runs its own event loop, in which the app can become active again.
+    private var isAskingAboutOtherCopies = false
+
 
     /// AppKit treats positional command-line arguments as documents to open. This
     /// filter consumes the corresponding open-file events for arguments following
@@ -333,7 +336,10 @@ class AppDelegate: NSObject,
         self.hiddenState = nil
 
         // The first activation opens the workspace window.
-        if !applicationHasBecomeActive {
+        if !applicationHasBecomeActive, !isAskingAboutOtherCopies {
+            isAskingAboutOtherCopies = true
+            OtherCopies.offerToReplace()
+            isAskingAboutOtherCopies = false
             applicationHasBecomeActive = true
             Hooks.shared.showWorkspace(ghostty)
         }
