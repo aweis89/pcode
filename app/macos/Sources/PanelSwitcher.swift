@@ -205,7 +205,7 @@ struct PanelControls: View {
                 help: isOverlay
                     ? "Close panel (" + (["Esc"] + [ShortcutAction.toggleInspector.hint].compactMap { $0 }).joined(separator: " / ") + ")"
                     : ShortcutAction.toggleInspector.help("Close panel")
-            ) { state.setOpenByUser(false) }
+            ) { state.close() }
         }
         .padding(.trailing, 6)
         .frame(width: Self.width, height: Self.rowHeight)

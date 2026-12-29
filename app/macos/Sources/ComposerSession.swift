@@ -201,6 +201,7 @@ final class ComposerSession: ObservableObject {
         case file
         case sandbox
         case mcp
+        case info
     }
     @Published var pendingPopover: PendingPopover?
     /// Count of SwiftUI toolbar popovers (sandbox, MCP) currently open on this composer.

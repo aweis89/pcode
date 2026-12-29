@@ -90,7 +90,7 @@ If pcode asks whether to trust a repository, that gates code the repo ships
 !!! warning "The agent acts with your permissions"
     There is no approval prompt: the agent edits files and runs commands as
     you. Turn on the OS-level sandbox anytime with `/sandbox on` (or the
-    sandbox pill in Pcode.app); see
+    title bar's **ⓘ** button in Pcode.app); see
     [write policy and shell sandbox](tools.md#write-policy-and-shell-sandbox-opt-in)
     and [tool permissions](tools.md#tool-permissions).
 

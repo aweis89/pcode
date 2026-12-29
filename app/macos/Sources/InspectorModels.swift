@@ -933,23 +933,8 @@ final class InspectorState: ObservableObject {
     static let diffWrapLinesKey = "PCodeInspectorDiffWrapLines"
     static let commandWrapLinesKey = "PCodeInspectorCommandWrapLines"
     static let showFileListKey = "PCodeInspectorShowFileList"
-    /// Whether a new session's inspector starts open in a wide window: the last open/close
-    /// the user chose there with the close button or ⌘I (`setOpenByUser`). Closed if never chosen.
-    static let openByDefaultKey = "PCodeInspectorOpenByDefault"
-    /// The same choice for a window narrower than `openByDefaultMinWindowWidth`, where the
-    /// inspector starts closed if never chosen.
-    static let openByDefaultCompactKey = "PCodeInspectorOpenByDefaultCompact"
-    /// Windows at least this wide have room for the inspector beside a full-width answer
-    /// column and the sidebar. A 13" or 14" laptop screen (1470pt, 1512pt) is narrower; a
-    /// 16" one (1728pt) and external displays are not.
-    static let openByDefaultMinWindowWidth: CGFloat = 1600
-
-    /// The width of the window the inspector is in, or nil when there is none to ask.
-    /// Replaced in tests.
-    var windowWidth: () -> CGFloat? = InspectorState.currentWindowWidth
-    private let openDefaults: UserDefaults
-
-    @Published var isOpen: Bool {
+    /// Closed until something asks for it, in every session and window size.
+    @Published var isOpen = false {
         didSet {
             if isOpen != oldValue { closedForSplit = false }
             if !isOpen { dismissTransientOverlays() }
@@ -987,8 +972,8 @@ final class InspectorState: ObservableObject {
     }
 
     /// The plan shortcut, with the plan inline: open its steps and point at them.
-    func revealInlinePlan(_ surface: InlinePlanSurface) {
-        if surface == .activity { isPlanExpanded = true }
+    func revealInlinePlan() {
+        isPlanExpanded = true
         planRevealToken &+= 1
     }
 
@@ -1000,18 +985,9 @@ final class InspectorState: ObservableObject {
 
     // MARK: Files tab
 
-    /// Which files the list shows: the scope's changed files, or the whole directory tree.
-    @Published var fileListFilter: FileListFilter = .changed {
-        didSet {
-            // Anything else that sets the filter is a choice, and ends following the session.
-            if !isApplyingAutomaticFileList { fileListIsAutomatic = false }
-        }
-    }
-    /// A new session's list starts on the workspace tree, since it has no edits to list, and
-    /// moves to the session's edits when the first one lands (`sessionEditsBegan`). True
-    /// until that happens or the user picks a list themselves.
-    private(set) var fileListIsAutomatic = false
-    private var isApplyingAutomaticFileList = false
+    /// Which files the list shows: the whole directory tree, or the scope's changed files.
+    /// Always the tree until the user goes to the changes.
+    @Published var fileListFilter: FileListFilter = .all
     /// What the viewer shows. `InspectorFiles.effectiveViewerMode` is what it comes to
     /// once a file with no diff is selected.
     @Published var viewerMode: FileViewerMode = .diff
@@ -1063,7 +1039,13 @@ final class InspectorState: ObservableObject {
         isOpen = true
         revealToken &+= 1
     }
+    /// Whether the diff moves to each incoming edit. Going anywhere in it by hand turns this
+    /// off (`pauseFollowing`), so an edit never replaces what the user opened to read.
     @Published var followAgent: Bool = true
+    /// The user picked something to read: stay on it until they turn Follow back on.
+    func pauseFollowing() {
+        if followAgent { followAgent = false }
+    }
     /// A page or an app needs more room than a list, so those tabs keep a width of their own.
     @Published private var listFraction: CGFloat = InspectorState.defaultSplitFraction
     @Published private var stageFraction: CGFloat = InspectorState.stageSplitFraction
@@ -1144,70 +1126,6 @@ final class InspectorState: ObservableObject {
     @Published var focusedAgentID: String?
     @Published var focusedCommandID: String?
 
-    /// `windowWidth` nil asks the app for its window; tests pass one, and their own
-    /// `openDefaults` to keep the open/closed choice out of the shared defaults.
-    init(windowWidth: CGFloat? = nil, openDefaults: UserDefaults = .standard) {
-        self.openDefaults = openDefaults
-        isOpen = Self.opensByDefault(
-            windowWidth: windowWidth ?? Self.currentWindowWidth(), defaults: openDefaults)
-        if let windowWidth {
-            self.windowWidth = { windowWidth }
-        }
-    }
-
-    static func isCompactWindow(width: CGFloat?) -> Bool {
-        // No window and no screen to measure: treat it as roomy, as before sizes mattered.
-        guard let width else { return false }
-        return width < openByDefaultMinWindowWidth
-    }
-
-    /// Whether a new session's inspector starts open in a window `windowWidth` wide: what
-    /// the user last chose in a window of that size class, else closed.
-    static func opensByDefault(windowWidth: CGFloat?, defaults: UserDefaults = .standard) -> Bool {
-        let compact = isCompactWindow(width: windowWidth)
-        let key = compact ? openByDefaultCompactKey : openByDefaultKey
-        return defaults.bool(forKey: key)
-    }
-
-    /// The workspace window, set by its controller once it has its frame. Asked before
-    /// the app's main window, which can be Settings or a popped-out browser, and before
-    /// it is on screen, when sessions are restored at launch.
-    static weak var workspaceWindow: NSWindow?
-
-    /// The workspace window's width, or the main screen's when there is no window yet.
-    static func currentWindowWidth() -> CGFloat? {
-        workspaceWindow?.frame.width ?? NSScreen.main?.visibleFrame.width
-    }
-
-    /// Start a new session's list on the workspace tree until its first edit.
-    func beginAutomaticFileList() {
-        setFileListAutomatically(.all)
-        fileListIsAutomatic = true
-    }
-
-    /// The session's first edit landed: show the session's edits, unless the user has
-    /// since picked a list or opened a file to read.
-    func sessionEditsBegan(hasOpenFile: Bool) {
-        guard fileListIsAutomatic else { return }
-        fileListIsAutomatic = false
-        guard !(hasOpenFile && viewerMode == .source) else { return }
-        setFileListAutomatically(.changed)
-        diffScope = .session
-    }
-
-    /// Take `other`'s list as it stands, still automatic if it was: a relaunched host's
-    /// pane carries on from the one it replaces.
-    func adoptFileList(from other: InspectorState) {
-        setFileListAutomatically(other.fileListFilter)
-        fileListIsAutomatic = other.fileListIsAutomatic
-    }
-
-    private func setFileListAutomatically(_ filter: FileListFilter) {
-        isApplyingAutomaticFileList = true
-        fileListFilter = filter
-        isApplyingAutomaticFileList = false
-    }
-
     private static func storedShowFileList() -> Bool {
         // Absent means "never chosen": the list is shown.
         UserDefaults.standard.object(forKey: showFileListKey) == nil
@@ -1223,23 +1141,9 @@ final class InspectorState: ObservableObject {
         containerWidth < splitMinContainerWidth
     }
 
-    /// ⌘I: flips the inspector and makes the result the default for new sessions.
+    /// ⌘I.
     func toggle() {
-        setOpenByUser(!isOpen)
-    }
-
-    /// An explicit open or close by the user (close button, ⌘I), remembered as the
-    /// default for new sessions. Opens the code does on the user's behalf (a diff chip,
-    /// a command link) and transient dismissals (an overlay's Esc) go through `close()`
-    /// and the `open…` helpers instead, and leave the default alone.
-    func setOpenByUser(_ open: Bool) {
-        if open {
-            reveal()
-        } else {
-            close()
-        }
-        let key = Self.isCompactWindow(width: windowWidth()) ? Self.openByDefaultCompactKey : Self.openByDefaultKey
-        openDefaults.set(open, forKey: key)
+        if isOpen { close() } else { reveal() }
     }
 
     func close() {
@@ -1256,21 +1160,11 @@ final class InspectorState: ObservableObject {
     }
 
     /// The session left its split: show the inspector again if it fits beside it. Sets
-    /// `isOpen` directly, as `windowSizeClassChanged` does.
+    /// `isOpen` rather than `reveal()`, so it doesn't push the `/btw` card aside.
     func reopenAfterSplit(hasRoom: Bool) {
         guard closedForSplit else { return }
         closedForSplit = false
         if hasRoom { isOpen = true }
-    }
-
-    /// The window was resized across `openByDefaultMinWindowWidth`: open or close as a
-    /// new session would at the new width. Sets `isOpen` directly rather than `reveal()`,
-    /// so a resize doesn't push the `/btw` card aside.
-    func windowSizeClassChanged(windowWidth width: CGFloat?) {
-        let open = Self.opensByDefault(windowWidth: width, defaults: openDefaults)
-        closedForSplit = false
-        guard open != isOpen else { return }
-        if open { isOpen = true } else { close() }
     }
 
     func toggleExpanded() {
@@ -1297,6 +1191,7 @@ final class InspectorState: ObservableObject {
     func openChanges(filePath: String? = nil, scope: DiffScope? = nil) {
         if let scope { diffScope = scope }
         if let filePath {
+            pauseFollowing()
             if diffScope == .session {
                 sessionDiffViewMode = .files
             }

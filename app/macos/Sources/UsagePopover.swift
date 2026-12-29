@@ -269,7 +269,7 @@ struct TitleBarUsageButton: View {
         return Button {
             isPopoverPresented.toggle()
         } label: {
-            TitleBarPillLabel(symbol: "gauge.medium", title: "Usage")
+            TitleBarGlyph(symbol: "gauge.medium")
         }
         .buttonStyle(TitleBarButtonStyle(
             active: isPopoverPresented, accented: tint != nil, tint: tint ?? .accentColor))

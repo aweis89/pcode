@@ -468,8 +468,7 @@ def capture(args: argparse.Namespace) -> None:
     click(445, 90)  # Done (close sidebar search)
     time.sleep(0.5)
 
-    click(975, 50)  # Files tab
-    time.sleep(1.2)
+    slash("/diffs", 1.2)  # Files opens on the files on disk; this is the changes
     snap(f"hero{suffix}")
     snap(f"sidebar-overview{suffix}", rect=(0, 0, 252, 900))
     snap(f"sidebar-inbox{suffix}", rect=(0, 0, 252, 900))

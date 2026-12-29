@@ -93,7 +93,6 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         workspace.window = window
-        lastWindowWasCompact = InspectorState.isCompactWindow(width: window.frame.width)
         syncTitlebarMetrics(for: window)
         workspace.followAppearance()
         workspace.windowVisible = { [weak window] in
@@ -150,8 +149,6 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
     private var fontSizeKeyMonitor: Any?
     private weak var windowActivityMonitor: WindowActivityMonitor?
     private var windowActivityToken: UUID?
-    /// The inspector size class at the last resize (`windowDidResize`).
-    private var lastWindowWasCompact: Bool?
 
     deinit {
         if let fontSizeKeyMonitor {
@@ -185,7 +182,6 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
 
     func restoreFrame(_ saved: NSRect?) {
         guard let window else { return }
-        lastWindowWasCompact = nil
         // Import the old single-window frame once, without giving every new
         // window the same AppKit autosave name.
         if saved == nil { window.setFrameUsingName("PCodeWorkspace") }
@@ -193,7 +189,6 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         let frame = WorkspaceWindowState.visibleFrame(saved ?? window.frame, on: screens) ?? normalFrame
         window.setFrame(frame, display: false)
         normalFrame = window.frame
-        lastWindowWasCompact = InspectorState.isCompactWindow(width: normalFrame.width)
     }
 
     private func saveFrame() {
@@ -205,31 +200,12 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) { saveFrame() }
 
-    /// Resizing across `InspectorState.openByDefaultMinWindowWidth` opens or closes
-    /// this window's inspectors by the same rule a new session starts with.
-    /// A drag waits for `windowDidEndLiveResize`, so wobbling across the threshold
-    /// doesn't flap the panel and reflow the transcript mid-drag.
     func windowDidResize(_ notification: Notification) {
-        guard window?.inLiveResize != true else { return }
         saveFrame()
-        applyInspectorSizeClass()
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
         saveFrame()
-        applyInspectorSizeClass()
-    }
-
-    private func applyInspectorSizeClass() {
-        guard let width = window?.frame.width else { return }
-        let compact = InspectorState.isCompactWindow(width: width)
-        defer { lastWindowWasCompact = compact }
-        guard let last = lastWindowWasCompact, last != compact else { return }
-        // Panes are shared: resizing here must not close another window's inspector.
-        let panes = Self.windows.open.count > 1
-            ? workspace.splitPanes
-            : workspace.panes
-        for pane in panes { pane.inspectorState.windowSizeClassChanged(windowWidth: width) }
     }
 
     func windowDidResignKey(_ notification: Notification) {

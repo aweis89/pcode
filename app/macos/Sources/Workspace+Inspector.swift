@@ -64,8 +64,7 @@ extension Workspace {
         MainActor.assumeIsolated {
             let state = pane.inspectorState
             if isShowingPanel(tab, of: pane) {
-                // Where new sessions start is about the lists, not a page or an app put away.
-                if tab.isStage { state.close() } else { state.setOpenByUser(false) }
+                state.close()
                 // A page or app had the keyboard.
                 if tab.isStage { pane.focusInput() }
                 return
@@ -77,7 +76,7 @@ extension Workspace {
             makeRoomForPanel()
             if tab == .live { return pane.showLiveBrowser() }
             state.activeTab = tab
-            if state.isOpen || tab.isStage { state.reveal() } else { state.setOpenByUser(true) }
+            state.reveal()
         }
     }
 

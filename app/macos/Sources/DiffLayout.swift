@@ -734,6 +734,7 @@ struct DiffLayoutSnapshot {
     /// A point in the content that survives a rebuild: a file section plus a distance into it.
     struct ContentAnchor: Equatable {
         let key: String
+        let path: String
         let offset: CGFloat
     }
 
@@ -748,20 +749,26 @@ struct DiffLayoutSnapshot {
     func contentAnchor(atY y: CGFloat) -> ContentAnchor? {
         guard let (rowIndex, _) = stickyHeaderState(for: y),
               case .fileHeader(let diff, _, _, _, _) = rows[rowIndex] else { return nil }
-        return ContentAnchor(key: Self.anchorKey(for: diff), offset: y - yOffsets[rowIndex])
+        return ContentAnchor(key: Self.anchorKey(for: diff), path: diff.path, offset: y - yOffsets[rowIndex])
     }
 
-    /// Where `anchor` sits in this snapshot, clamped to its section, or `nil` if the section is gone.
+    /// Where `anchor` sits in this snapshot, clamped to its section, or `nil` if the section is
+    /// gone. A file listed once is still itself when its diff comes from other tool calls.
     func y(of anchor: ContentAnchor) -> CGFloat? {
+        var samePath: [Int] = []
         // Newest first: a followed viewport sits near the end.
         for (pos, rowIndex) in fileHeaderIndices.enumerated().reversed() {
-            guard case .fileHeader(let diff, _, _, _, _) = rows[rowIndex],
-                  Self.anchorKey(for: diff) == anchor.key else { continue }
-            let top = yOffsets[rowIndex]
-            let end = pos + 1 < fileHeaderIndices.count ? yOffsets[fileHeaderIndices[pos + 1]] : totalHeight
-            return top + min(max(0, anchor.offset), max(0, end - top))
+            guard case .fileHeader(let diff, _, _, _, _) = rows[rowIndex] else { continue }
+            if Self.anchorKey(for: diff) == anchor.key { return y(of: anchor, inSection: pos) }
+            if diff.path == anchor.path { samePath.append(pos) }
         }
-        return nil
+        return samePath.count == 1 ? y(of: anchor, inSection: samePath[0]) : nil
+    }
+
+    private func y(of anchor: ContentAnchor, inSection pos: Int) -> CGFloat {
+        let top = yOffsets[fileHeaderIndices[pos]]
+        let end = pos + 1 < fileHeaderIndices.count ? yOffsets[fileHeaderIndices[pos + 1]] : totalHeight
+        return top + min(max(0, anchor.offset), max(0, end - top))
     }
 
     /// A point on one row, as a share of its height: survives a rebuild that keeps the rows

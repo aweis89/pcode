@@ -105,6 +105,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case findSession
     case forkSession
     case showForks
+    case sessionInfo
     case quickAddTask
     case reviewChanges
     case openInEditor
@@ -115,6 +116,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case modelPicker
     case effortUp
     case effortDown
+    case toggleThinking
     case togglePlan
     case insertFile
     case dictate
@@ -165,10 +167,10 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
 
     var group: Group {
         switch self {
-        case .openProject, .findSession, .forkSession, .showForks, .quickAddTask, .reviewChanges, .openInEditor, .quickOpenFile,
+        case .openProject, .findSession, .forkSession, .showForks, .sessionInfo, .quickAddTask, .reviewChanges, .openInEditor, .quickOpenFile,
              .navigateBack, .navigateForward:
             .sessions
-        case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile, .dictate:
+        case .modelPicker, .effortUp, .effortDown, .toggleThinking, .togglePlan, .insertFile, .dictate:
             .composer
         case .commandPalette, .quickKeys, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
              .inspectorActivity, .inspectorApps, .toggleLiveBrowser, .conversationTree, .previousAgent, .nextAgent, .toggleBoard,
@@ -189,6 +191,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .findSession: "Find session"
         case .forkSession: "Fork session"
         case .showForks: "Show forks"
+        case .sessionInfo: "Session info"
         case .quickAddTask: "New task"
         case .reviewChanges: "Review session work"
         case .openInEditor: "Open in external editor"
@@ -198,6 +201,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .modelPicker: "Switch model"
         case .effortUp: "More thinking effort"
         case .effortDown: "Less thinking effort"
+        case .toggleThinking: "Show or hide thinking"
         case .togglePlan: "Show or hide plan"
         case .insertFile: "Insert file"
         case .dictate: "Dictate (hold to talk)"
@@ -242,6 +246,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .findSession: Shortcut("o", [.command, .shift])
         case .forkSession: Shortcut("b", [.command, .shift])
         case .showForks: Shortcut("b", [.command, .control])
+        case .sessionInfo: Shortcut("i", [.command, .control])
         case .quickAddTask: Shortcut("t", [.command, .shift])
         case .reviewChanges: Shortcut("r", [.command, .control])
         case .openInEditor: Shortcut("o", .command)
@@ -251,6 +256,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .modelPicker: Shortcut("l", .command)
         case .effortUp: Shortcut("n", [.command, .option])
         case .effortDown: Shortcut("p", [.command, .option])
+        case .toggleThinking: Shortcut("t", [.command, .control])
         case .togglePlan: Shortcut("k", [.command, .shift])
         case .insertFile: Shortcut("a", [.command, .shift])
         case .dictate: Shortcut("v", [.command, .option])
