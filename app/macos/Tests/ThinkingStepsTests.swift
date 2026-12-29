@@ -113,4 +113,29 @@ import Testing
         doc.upsertItem(Self.thought("c", "**Pins**\n\nThey all match."), reveal: true)
         #expect(doc.items.map(\.id) == ["steps-a", "tool-group-call-1", "c"])
     }
+
+    /// While the line is open, its count follows titles as they arrive and are written out.
+    @Test func anOpenLineKeepsUpWithTheSteps() {
+        let (scroll, doc) = Self.document()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.setItems([Self.thought("a", "**Reading**"), Self.call(1), Self.thought("b", "**Writing**")], pinToBottom: true)
+        doc.toggleExpansionForAccessibility(id: "steps-a")
+        doc.upsertItem(Self.thought("c", "**", streaming: true), reveal: true)
+        #expect(line(doc.items.first) == "2 steps")
+        doc.upsertItem(Self.thought("c", "**Pins", streaming: true), reveal: true)
+        #expect(line(doc.items.first) == "3 steps")
+        doc.upsertItem(Self.thought("c", "**Pins**\n\nThey", streaming: true), reveal: true)
+        #expect(line(doc.items.first) == "2 steps")
+    }
+
+    /// Opening the steps never closes calls the reader had open.
+    @Test func openingTheStepsKeepsTheirCallsOpen() {
+        let (scroll, doc) = Self.document()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.setItems([Self.thought("a", "**Reading**"), Self.call(1), Self.call(2),
+                      Self.thought("b", "**Writing**"), Self.call(3), Self.call(4)], pinToBottom: true)
+        doc.toggleExpansionForAccessibility(id: "tool-group-call-1")
+        doc.toggleExpansionForAccessibility(id: "steps-a")
+        for id in 1...4 { #expect(doc.items.contains { $0.id == "call-\(id)" }) }
+    }
 }

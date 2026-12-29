@@ -234,9 +234,10 @@ struct TranscriptItem: Identifiable, Equatable {
         }
     }
 
-    var isThoughtTitle: Bool {
-        if case .thinking(let thinking) = payload { return thinking.caption != nil }
-        return false
+    /// Whether a thought that is a title still has no words; nil for every other row.
+    var isWordlessTitle: Bool? {
+        if case .thinking(let thinking) = payload { return thinking.caption?.isEmpty }
+        return nil
     }
 
     var isStreamingThought: Bool {

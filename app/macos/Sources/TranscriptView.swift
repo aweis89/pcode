@@ -1689,8 +1689,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         } else {
             needsProjection = listedRowChangedState
                 || (demoteNotes && existingRawIdx == nil && Narration.isToolLike(item))
-                // A title can join the step above it.
-                || (item.isThoughtTitle && existingRaw?.isThoughtTitle != true)
+                // A title joins the steps above it, and leaves them if it is written out after all.
+                || item.isWordlessTitle != existingRaw?.isWordlessTitle
         }
         // A new row, or a thought ending, can move the live heading.
         let movesLiveHeading = isTurnLive
@@ -5566,7 +5566,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
         // The line keeps its ID across states, so it anchors the viewport while the rows it
         // stands for mount or unmount below it.
-        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
+        syncProjectedItems(
+            revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true,
+            // Opened steps part the calls into groups of their own; open ones stay open.
+            inheritSplitWorkGroupOpenState: folding.isGroupOpen(id))
         if let proxy = accessibilityRowProxies[id],
            let updatedIdx = itemIndexByID[id],
            items.indices.contains(updatedIdx)

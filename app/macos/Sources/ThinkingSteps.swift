@@ -1,9 +1,9 @@
 import Foundation
 
 /// Steps a model only titled (`ThinkingPayload.caption`), merged into one line over all their
-/// calls: `Watching results · 5 earlier steps`. The line names the latest step and stays where
-/// the first one was, so a new step changes its text and moves nothing. Expanded, it stands
-/// above every title with its own calls, just as they are without it.
+/// calls: `Watching results · 5 earlier steps`. The line names the latest step, stays where
+/// the first one was and never wraps, so the next step only changes its text. Expanded, it
+/// stands above every title with its own calls, just as they are without it.
 struct ThinkingSteps: Equatable {
     /// Steps with a title, the latest included.
     var count: Int
@@ -75,6 +75,8 @@ struct ThinkingSteps: Equatable {
             let lineID = id(forFirstRowID: rows[start].id)
             let isExpanded = expanded.contains(lineID)
             latest.steps = ThinkingSteps(count: count, isExpanded: isExpanded)
+            // Open, the title below says it is still arriving.
+            if isExpanded { latest.isStreaming = false }
             out.append(TranscriptItem(
                 id: lineID, payload: .thinking(latest), spacingAfter: 0, turnID: rows[start].turnID))
             if isExpanded {
