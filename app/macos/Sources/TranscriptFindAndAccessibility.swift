@@ -614,6 +614,10 @@ extension TranscriptDocumentView {
             let state = isExpanded ? "expanded" : "collapsed"
             return (.group, "Diff", "\(payload.displayToolName) \(payload.path) (\(state))", !payload.patch.isEmpty)
         case .thinking(let thinking):
+            if let steps = thinking.steps {
+                return (.button, "Steps", steps.isExpanded
+                    ? "Collapse \(steps.label)" : "\(thinking.caption ?? ""), \(steps.label) (collapsed)", true)
+            }
             return (.group, "Thinking", ThinkingCardView.accessibilityTitle(for: thinking), false)
         case .note(let text, let tone):
             switch tone {

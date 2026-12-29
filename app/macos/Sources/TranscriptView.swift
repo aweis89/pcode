@@ -1689,6 +1689,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         } else {
             needsProjection = listedRowChangedState
                 || (demoteNotes && existingRawIdx == nil && Narration.isToolLike(item))
+                // A title can join the step above it.
+                || (item.isThoughtTitle && existingRaw?.isThoughtTitle != true)
         }
         // A new row, or a thought ending, can move the live heading.
         let movesLiveHeading = isTurnLive
@@ -1747,7 +1749,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         rawIndex.map { folding.groupShowingRow(at: $0, in: foldContext) != nil } ?? false
     }
 
-    private var toolRuns: ToolRuns { ToolRuns(rows: rawItems, hidesThinking: !showThinking) }
+    private var toolRuns: ToolRuns { ToolRuns(rows: rawItems, hidesThinking: !showThinking, owners: groupIDByRawItemID) }
 
     private var foldSettings: FoldContext.Settings {
         .init(
@@ -5469,7 +5471,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 width: width,
                 typography: typography,
                 theme: theme,
-                selectedRange: localSel)
+                selectedRange: localSel,
+                onToggle: { [weak self] in self?.toggleLine(id: item.id) })
 
         case (let view as NoteRowView, .note(let text, let tone)):
             let attr = cachedNoteAttributedString(for: item.id, text: text, tone: tone)
@@ -5520,7 +5523,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel,
                 onToggle: { [weak self] in
-                    self?.toggleNarrationExpansion(id: item.id)
+                    self?.toggleLine(id: item.id)
                 })
 
         default:
@@ -5546,22 +5549,23 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    private func toggleNarrationExpansion(id: String) {
-        guard let index = itemIndexByID[id],
-              items.indices.contains(index),
-              case .narration(let note) = items[index].payload
-        else { return }
-        if !note.isExpanded, let mounted = mountedViews[id] as? NarrationRowView, !mounted.isExpandable {
-            return
+    /// Open or close a folded note, or the line titled steps are merged into.
+    private func toggleLine(id: String) {
+        guard let index = itemIndexByID[id], items.indices.contains(index) else { return }
+        switch items[index].payload {
+        case .narration(let note):
+            if !note.isExpanded, (mountedViews[id] as? NarrationRowView)?.isExpandable == false { return }
+            if !note.isExpanded { unpinFromBottom() }
+            note.isExpanded ? folding.closeNote(id) : folding.openNote(id)
+        case .thinking(let thinking):
+            guard let steps = thinking.steps else { return }
+            shrinkHolds.readerResized(id)
+            if !steps.isExpanded { unpinFromBottom() }
+            steps.isExpanded ? folding.closeGroup(id) : folding.openGroup(id)
+        default: return
         }
-        if note.isExpanded {
-            folding.closeNote(id)
-        } else {
-            unpinFromBottom()
-            folding.openNote(id)
-        }
-        // The note row keeps its ID across states, so it anchors the viewport while the
-        // message's own rows mount or unmount below it.
+        // The line keeps its ID across states, so it anchors the viewport while the rows it
+        // stands for mount or unmount below it.
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
         if let proxy = accessibilityRowProxies[id],
            let updatedIdx = itemIndexByID[id],
@@ -6250,8 +6254,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             toggleToolGroupExpansion(id: id)
         case .diff:
             toggleDiffExpansion(id: id)
-        case .narration:
-            toggleNarrationExpansion(id: id)
+        case .narration, .thinking:
+            toggleLine(id: id)
         case .answerActions(let copyMarkdown):
             guard !copyMarkdown.isEmpty else { return }
             textSelection.copy(copyMarkdown)

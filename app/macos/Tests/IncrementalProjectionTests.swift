@@ -42,6 +42,10 @@ struct IncrementalProjectionTests {
         TranscriptItem(id: id, payload: .thinking(ThinkingPayload(text: "hmm \(id)")))
     }
 
+    static func title(_ id: String) -> TranscriptItem {
+        TranscriptItem(id: id, payload: .thinking(ThinkingPayload(text: "**Step \(id)**")), spacingAfter: 0)
+    }
+
     static func tool(
         _ id: String, number: Int, name: String, running: Bool, depth: Int = 0,
         background: Bool = false, failed: Bool = false, detail: String? = nil,
@@ -123,7 +127,7 @@ struct IncrementalProjectionTests {
                 block += 1
                 append(Self.prose("\(message)-b\(block)"))
             case 22..<27:
-                append(Self.thinking("t\(counter)"))
+                append(rng.oneIn(3) ? Self.thinking("t\(counter)") : Self.title("t\(counter)"))
                 newMessage()
             case 27..<45:
                 let id = "call-\(counter)"
@@ -190,7 +194,7 @@ struct IncrementalProjectionTests {
                 }
             case 84..<92:
                 // Open or shut something the last projection showed.
-                let groups = lastFull.items.filter { $0.kind == .toolGroup || $0.kind == .narration }
+                let groups = lastFull.items.filter { $0.kind == .toolGroup || $0.kind == .narration || $0.kind == .thinking }
                 guard !groups.isEmpty else { continue }
                 let id = groups[rng.int(groups.count)].id
                 switch rng.int(4) {

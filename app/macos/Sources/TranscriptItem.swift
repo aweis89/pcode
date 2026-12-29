@@ -12,6 +12,8 @@ struct ThinkingPayload: Equatable {
     var isStreaming: Bool = false
     /// Seconds the block took; nil for older transcripts that never recorded it.
     var elapsedSeconds: Double?
+    /// Set on the line that stands for several titled steps, of which this is the latest.
+    var steps: ThinkingSteps?
 
     /// The title of a thought that is nothing else (`**Checking the tests**`), as some models
     /// write one per step: a caption for the calls that follow. Told by the text, not the
@@ -46,6 +48,9 @@ struct ThinkingPayload: Equatable {
     private static func openTitle(_ text: String) -> String? {
         guard text.hasPrefix("**") else { return nil }
         var title = text.dropFirst(2)
+        // Every projection asks again, so plain titles never reach the Markdown parser.
+        if title.count > 2, title.hasSuffix("**"), !title.contains(where: { "_\\&<".contains($0) }),
+           title.first != " ", title.dropLast(2).last != " " { title = title.dropLast(2) }
         if title.hasSuffix("*"), !title.hasSuffix("**") { title = title.dropLast() }
         guard !title.contains(where: { "*`[".contains($0) }), title.count <= maxCaptionLength else { return nil }
         return String(title)
@@ -229,6 +234,11 @@ struct TranscriptItem: Identifiable, Equatable {
         }
     }
 
+    var isThoughtTitle: Bool {
+        if case .thinking(let thinking) = payload { return thinking.caption != nil }
+        return false
+    }
+
     var isStreamingThought: Bool {
         if case .thinking(let thinking) = payload { return thinking.isStreaming }
         return false
@@ -237,6 +247,7 @@ struct TranscriptItem: Identifiable, Equatable {
     var isProjectionOnly: Bool {
         switch payload {
         case .toolGroup, .narration: return true
+        case .thinking(let thinking): return thinking.steps != nil
         case .note(_, let tone): return tone.isProjected
         default: return false
         }

@@ -70,6 +70,14 @@ struct FoldContext {
 struct ToolRuns {
     var rows: [TranscriptItem]
     var hidesThinking: Bool
+    /// The row each folded one is in (`Projection.groupIDByRawItemID`).
+    var owners: [String: String] = [:]
+
+    /// Whether `row` is a thought that isn't drawn among the calls, so it parts none of them:
+    /// thinking is off, or it is a title merged into the line above (`ThinkingSteps`).
+    func looksPast(_ row: TranscriptItem) -> Bool {
+        row.kind == .thinking && (hidesThinking || ThinkingSteps.isMerged(row.id, owners: owners))
+    }
 
     /// Whether the row at `index` is a parent heading nested children (such as a workflow or
     /// sub-agent), looking past hidden thinking.
@@ -78,7 +86,7 @@ struct ToolRuns {
         var next = index + 1
         while next < rows.count {
             let candidate = rows[next]
-            if hidesThinking && candidate.kind == .thinking {
+            if looksPast(candidate) {
                 next += 1
                 continue
             }
@@ -114,7 +122,7 @@ struct ToolRuns {
 
     private func onlyRunMembers(in indices: some Sequence<Int>) -> Bool {
         for index in indices {
-            if hidesThinking && rows[index].kind == .thinking { continue }
+            if looksPast(rows[index]) { continue }
             if !isTopLevelMember(at: index) { return false }
         }
         return true

@@ -144,7 +144,7 @@ struct TranscriptHeightEstimator {
         case .thinking(let thinking):
             if let caption = thinking.caption {
                 let scale = ThinkingCardView.captionScale
-                let lines = Self.wrappedLineCount(of: caption, charsPerLine: charsPerLine(scale: scale), cap: 4)
+                let lines = Self.wrappedLineCount(of: caption, charsPerLine: charsPerLine(scale: scale), cap: thinking.steps == nil ? 4 : 1)
                 return ThinkingCardView.captionTopPadding + CGFloat(lines) * typography.lineHeight(scale: scale)
             }
             // Always shown in full, so long thoughts need an honest estimate.
