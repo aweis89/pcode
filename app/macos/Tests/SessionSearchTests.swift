@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -375,5 +376,65 @@ struct SessionSearchTests {
         #expect(action(53) == .clearQuery)
         #expect(action(53, empty: true) == .close)
         #expect(action(0) == .pass)
+    }
+
+    @Test @MainActor func changingScopeWhileActiveRequestsSearchFieldFocus() {
+        let model = Model()
+        let space = UUID()
+        // Inactive scope changes do not request focus.
+        let initialFocus = model.focusRequest
+        model.scope = .all
+        #expect(model.focusRequest == initialFocus)
+
+        model.begin(projectPath: "/repo", spaceID: space, projects: ["/repo"])
+        defer { model.end() }
+        let afterBegin = model.focusRequest
+        #expect(afterBegin > initialFocus)
+
+        // Switching scope while searching immediately requests focus back to the search field.
+        model.scope = .project
+        let afterProject = model.focusRequest
+        #expect(afterProject > afterBegin)
+
+        // Re-assigning the same scope is a no-op on the model.
+        model.scope = .project
+        #expect(model.focusRequest == afterProject)
+
+        model.scope = .all
+        #expect(model.focusRequest > afterProject)
+    }
+
+    @Test @MainActor func scopePickerFillsAvailableWidthAndInvokesSelectCallback() {
+        #expect(Model.availableScopes(for: "/repo") == [.project, .space, .all])
+        #expect(Model.availableScopes(for: nil) == [.space, .all])
+
+        var currentScope: Model.Scope = .space
+        var selectCalls = 0
+        let picker = SessionSearchScopePicker(
+            scopes: [.project, .space, .all],
+            selection: .init(get: { currentScope }, set: { currentScope = $0 }),
+            onSelect: { selectCalls += 1 }
+        )
+        let coordinator = picker.makeCoordinator()
+        let control = NSSegmentedControl(
+            labels: ["Project", "This Space", "All Spaces"],
+            trackingMode: .selectOne,
+            target: coordinator,
+            action: #selector(SessionSearchScopePicker.Coordinator.changed(_:))
+        )
+        control.controlSize = .small
+        control.segmentDistribution = .fillEqually
+        control.selectedSegment = 1
+
+        // Clicking a different segment updates scope and notifies focus restoration.
+        control.selectedSegment = 2
+        coordinator.changed(control)
+        #expect(currentScope == .all)
+        #expect(selectCalls == 1)
+
+        // Clicking the already-selected segment still notifies focus restoration.
+        coordinator.changed(control)
+        #expect(currentScope == .all)
+        #expect(selectCalls == 2)
     }
 }

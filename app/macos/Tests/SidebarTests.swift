@@ -2629,4 +2629,203 @@ extension SidebarTests {
         #expect(fallbackGroup.name == "Conductor")
         #expect(ProjectGroup.displayName(forPath: NSHomeDirectory()) == "~")
     }
+
+    @Test func folderDropRejectsNonDirectoryFilesAndAcceptsDirectories() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("sidebar-drop-test-\(UUID().uuidString)")
+        let dirA = tempRoot.appendingPathComponent("project-a", isDirectory: true)
+        let dirB = tempRoot.appendingPathComponent("project-b", isDirectory: true)
+        let fileURL = tempRoot.appendingPathComponent("notes.txt", isDirectory: false)
+        let missingURL = tempRoot.appendingPathComponent("does-not-exist", isDirectory: true)
+        try fm.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: fileURL)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // Pure URL filtering keeps unique existing directories and skips regular/missing files.
+        #expect(SidebarFolderDrop.directoryPaths(from: [fileURL, missingURL]).isEmpty)
+        #expect(SidebarFolderDrop.directoryPaths(from: [fileURL, dirA, dirA, dirB])
+            == [dirA.standardizedFileURL.path, dirB.standardizedFileURL.path])
+
+        // Drag pasteboard validation rejects non-directory files before highlighting the drop target.
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        pasteboard.clearContents()
+        pasteboard.writeObjects([fileURL as NSURL])
+        #expect(!SidebarFolderDrop.canAccept(pasteboard: pasteboard, hasFolderProvider: false))
+        #expect(!SidebarFolderDrop.canAccept(pasteboard: pasteboard, hasFolderProvider: true))
+
+        pasteboard.clearContents()
+        pasteboard.writeObjects([dirA as NSURL])
+        #expect(SidebarFolderDrop.canAccept(pasteboard: pasteboard, hasFolderProvider: false))
+
+        pasteboard.clearContents()
+        pasteboard.writeObjects([fileURL as NSURL, dirB as NSURL])
+        #expect(SidebarFolderDrop.canAccept(pasteboard: pasteboard, hasFolderProvider: false))
+        #expect(SidebarFolderDrop.directoryPaths(on: pasteboard) == [dirB.standardizedFileURL.path])
+
+        // Empty pasteboard falls back to explicit folder UTType conformance.
+        pasteboard.clearContents()
+        #expect(!SidebarFolderDrop.canAccept(pasteboard: pasteboard, hasFolderProvider: false))
+        #expect(SidebarFolderDrop.canAccept(pasteboard: pasteboard, hasFolderProvider: true))
+    }
+
+    @Test func activeFilterPillsShowReadableLabelsAndRespectViewMode() {
+        let api = ProjectGroup(path: "/work/acme-api", openPanes: [], recentSessions: [])
+        let web = ProjectGroup(path: "/work/acme-web", openPanes: [], recentSessions: [])
+        let dupApi = ProjectGroup(path: "/other/acme-api", openPanes: [], recentSessions: [])
+
+        // Unfiltered produces no bar pills.
+        #expect(SidebarActiveFilterPill.pills(
+            projects: [api, web], filter: [], unreadOnly: false, hideInactive: false, groupMode: .status
+        ).isEmpty)
+
+        // Project filter + Unread Only shows full project name (not initials) and Unread Only.
+        let pills = SidebarActiveFilterPill.pills(
+            projects: [api, web], filter: [api.path], unreadOnly: true, hideInactive: false, groupMode: .status
+        )
+        #expect(pills.map(\.kind) == [.project(api.path), .unreadOnly])
+        #expect(pills.map(\.label) == ["acme-api", "Unread Only"])
+
+        // Duplicate project names are disambiguated cleanly.
+        let dupPills = SidebarActiveFilterPill.pills(
+            projects: [api, dupApi], filter: [dupApi.path], unreadOnly: false
+        )
+        #expect(dupPills.count == 1)
+        #expect(dupPills[0].label.contains("acme-api"))
+        #expect(dupPills[0].label.contains("/other/acme-api"))
+
+        // Hide Inactive Projects appears only in Projects view when Unread Only is off.
+        let projectPills = SidebarActiveFilterPill.pills(
+            projects: [api, web], filter: [], unreadOnly: false, hideInactive: true, groupMode: .project
+        )
+        #expect(projectPills.map(\.kind) == [.hideInactive])
+        #expect(projectPills.map(\.label) == ["Active Projects"])
+        #expect(SidebarActiveFilterPill.pills(
+            projects: [api, web], filter: [], unreadOnly: false, hideInactive: true, groupMode: .status
+        ).isEmpty)
+        #expect(SidebarActiveFilterPill.pills(
+            projects: [api, web], filter: [], unreadOnly: true, hideInactive: true, groupMode: .project
+        ).map(\.kind) == [.unreadOnly])
+    }
+
+    @Test func flatEmptyStateDistinguishesZeroSessionsFromTraySessions() {
+        // Non-empty top sections suppress the empty-state note completely.
+        #expect(SidebarFlatEmptyState.resolve(
+            groupMode: .status,
+            sections: [(.unread, 1), (.read, 5)]
+        ) == nil)
+
+        // Truly zero sessions anywhere shows "No sessions yet".
+        #expect(SidebarFlatEmptyState.resolve(
+            groupMode: .status,
+            sections: []
+        ) == .empty)
+        #expect(SidebarFlatEmptyState.resolve(groupMode: .status, sections: [])?.text == "No sessions yet")
+        #expect(SidebarFlatEmptyState.resolve(groupMode: .todo, sections: []) == .empty)
+
+        // Sessions tucked into Running and/or Read trays in Status view are surfaced clearly.
+        #expect(SidebarFlatEmptyState.resolve(
+            groupMode: .status,
+            sections: [(.read, 6)]
+        )?.text == "All caught up · 6 in Read")
+        #expect(SidebarFlatEmptyState.resolve(
+            groupMode: .status,
+            sections: [(.running, 2), (.read, 6)]
+        )?.text == "All caught up · 2 running, 6 in Read")
+        #expect(SidebarFlatEmptyState.resolve(
+            groupMode: .status,
+            sections: [(.running, 3)]
+        )?.text == "All caught up · 3 running")
+        #expect(SidebarFlatEmptyState.resolve(
+            groupMode: .status,
+            sections: [],
+            olderCount: 4
+        )?.text == "All caught up · 4 in Read")
+
+        // To Do view names Running and Done trays accurately.
+        #expect(SidebarFlatEmptyState.resolve(
+            groupMode: .todo,
+            sections: [(.running, 1), (.done, 5)]
+        )?.text == "Nothing to do · 1 running, 5 in Done")
+        #expect(SidebarFlatEmptyState.resolve(
+            groupMode: .todo,
+            sections: [],
+            olderCount: 3
+        )?.text == "Nothing to do · 3 in Done")
+    }
+
+    @Test func keyboardNavigationMovesAcrossSectionsSkipsCollapsedAndClampsAtBoundaries() {
+        let sections: [(kind: SidebarFlatSectionKind, keys: [String])] = [
+            (.pinned, ["p1", "p2"]),
+            (.needsYou, ["n1"]),
+            (.unread, ["u1", "u2"]),
+            (.running, ["r1"]),
+            (.read, ["rd1", "rd2", "rd3"]),
+        ]
+
+        // Expanded sections + folded Read showing one folded row.
+        let expandedKeys = SidebarKeyboardNavigation.visibleFlatKeys(
+            sections: sections,
+            selectedKey: "n1",
+            visibility: .init(
+                pinnedCollapsed: false,
+                unreadCollapsed: false,
+                runningCollapsed: false,
+                readCollapsed: true,
+                foldedReadKey: "rd2"
+            )
+        )
+        #expect(expandedKeys == ["p1", "p2", "n1", "u1", "u2", "r1", "rd2"])
+
+        // Stepping down traverses across section boundaries and clamps at the end.
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .down, from: "p2", in: expandedKeys) == "n1")
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .down, from: "u2", in: expandedKeys) == "r1")
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .down, from: "r1", in: expandedKeys) == "rd2")
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .down, from: "rd2", in: expandedKeys) == "rd2")
+
+        // Stepping up traverses back across sections and clamps at the start.
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .up, from: "n1", in: expandedKeys) == "p2")
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .up, from: "p1", in: expandedKeys) == "p1")
+
+        // Nil or unknown selection enters from top on Down and bottom on Up.
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .down, from: nil, in: expandedKeys) == "p1")
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .up, from: nil, in: expandedKeys) == "rd2")
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .down, from: "missing", in: expandedKeys) == "p1")
+        #expect(SidebarKeyboardNavigation.targetKey(direction: .down, from: nil, in: []) == nil)
+
+        // Collapsed sections are skipped, except a currently selected row inside collapsed Pinned/Unread.
+        let collapsedKeys = SidebarKeyboardNavigation.visibleFlatKeys(
+            sections: sections,
+            selectedKey: "u2",
+            visibility: .init(
+                pinnedCollapsed: true,
+                unreadCollapsed: true,
+                runningCollapsed: true,
+                readCollapsed: true,
+                foldedReadKey: nil
+            )
+        )
+        #expect(collapsedKeys == ["n1", "u2"])
+
+        // Expanded Read respects historyLimit while keeping selected row reachable.
+        let expandedRead = SidebarKeyboardNavigation.visibleFlatKeys(
+            sections: [(.read, ["rd1", "rd2", "rd3", "rd4"])],
+            selectedKey: "rd4",
+            visibility: .init(readCollapsed: false, historyLimit: 2)
+        )
+        #expect(expandedRead == ["rd1", "rd2", "rd4"])
+
+        // Projects view skips collapsed folders and deduplicates repeated fork rows.
+        let folderKeys = SidebarKeyboardNavigation.visibleFolderKeys(
+            folders: [
+                ("/a", ["a1", "a2"]),
+                ("/b", ["b1", "b2"]),
+                ("/c", ["a2", "c1"]),
+            ],
+            collapsedFolders: ["/b"]
+        )
+        #expect(folderKeys == ["a1", "a2", "c1"])
+    }
 }

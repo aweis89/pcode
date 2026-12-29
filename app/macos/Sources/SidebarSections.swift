@@ -12,6 +12,60 @@ enum SidebarPreview {
     }
 }
 
+/// Empty-state note for Status and To Do when the top list has no rows,
+/// distinguishing truly zero sessions from sessions tucked into bottom trays.
+enum SidebarFlatEmptyState: Equatable {
+    case empty
+    case caughtUp(summary: String)
+
+    var text: String {
+        switch self {
+        case .empty:
+            return "No sessions yet"
+        case .caughtUp(let summary):
+            return summary
+        }
+    }
+
+    static func resolve(
+        groupMode: SidebarGroupMode,
+        sections: [(kind: SidebarFlatSectionKind, count: Int)],
+        olderCount: Int = 0
+    ) -> SidebarFlatEmptyState? {
+        let topHasRows = sections.contains {
+            ![.running, .read, .done].contains($0.kind) && $0.count > 0
+        }
+        guard !topHasRows else { return nil }
+
+        let runningCount = sections.first { $0.kind == .running }?.count ?? 0
+        let readCount = (sections.first { $0.kind == .read }?.count ?? 0)
+            + (groupMode == .status ? olderCount : 0)
+        let doneCount = (sections.first { $0.kind == .done }?.count ?? 0)
+            + (groupMode == .todo ? olderCount : 0)
+
+        var trayParts: [String] = []
+        if runningCount > 0 { trayParts.append("\(runningCount) running") }
+        if readCount > 0 { trayParts.append("\(readCount) in Read") }
+        if doneCount > 0 { trayParts.append("\(doneCount) in Done") }
+
+        guard !trayParts.isEmpty else { return .empty }
+        let lead = groupMode == .todo ? "Nothing to do" : "All caught up"
+        return .caughtUp(summary: "\(lead) · \(trayParts.joined(separator: ", "))")
+    }
+
+    static func resolve(
+        groupMode: SidebarGroupMode,
+        flatSections: [SidebarRowList.FlatSection],
+        olderCount: Int = 0
+    ) -> SidebarFlatEmptyState? {
+        resolve(
+            groupMode: groupMode,
+            sections: flatSections.map { ($0.kind, max($0.liveCount, $0.entries.count)) },
+            olderCount: olderCount
+        )
+    }
+}
+
 struct SidebarHistoryButton: View {
     let title: String
     let action: () -> Void
@@ -44,8 +98,8 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
     @Namespace private var sessionMoves
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var todoLimit = HistoryStore.recentPageSize
-    @AppStorage("PCodeSidebarPinnedCollapsed") private var pinnedCollapsed = false
-    @AppStorage("PCodeSidebarUnreadCollapsed") private var unreadCollapsed = false
+    @AppStorage(SidebarStore.pinnedCollapsedKey) private var pinnedCollapsed = false
+    @AppStorage(SidebarStore.unreadCollapsedKey) private var unreadCollapsed = false
 
     /// The fold of a section that has one here. What needs the user is never folded away, and
     /// the bottom trays fold themselves.
