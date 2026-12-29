@@ -72,13 +72,17 @@ extension NativeCommands {
     /// The model picker, as `pcode.model_ui` builds it: one row per model labelled
     /// `Provider · model` (or `Team · name` with `lead → worker` detail for teams),
     /// matched by id or by provider and model name, the current one marked, and a
-    /// typed `provider:model-id` offered as a row of its own.
+    /// typed `provider:model-id` offered as a row of its own. The ones used most come first
+    /// (`frequent`, by default what `ModelUsage` has recorded).
     static func modelList(
         _ models: [String], providers: [String], current: String?,
-        teams: [ModelTeamInfo] = [], auto: AutoPickInfo? = nil
+        teams: [ModelTeamInfo] = [], auto: AutoPickInfo? = nil, frequent: [String]? = nil
     ) -> [String: Any] {
+        let frequent = frequent ?? ModelUsage.frequent(among: models)
+        let pinned = Set(frequent)
+        let models = frequent + models.filter { !pinned.contains($0) }
         let teamsByName = Dictionary(teams.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        let items = models.map { model -> [String: Any] in
+        var items = models.map { model -> [String: Any] in
             if model == AutoPickInfo.spec {
                 return pickItem(
                     id: model, label: "Auto", detail: (auto ?? .undecided).rowDetail,
@@ -104,6 +108,7 @@ extension NativeCommands {
                 id: model, label: "\(shown) · \(name)", marker: model == current ? "current" : "",
                 search: [model, "\(shown) \(name)"])
         }
+        for index in frequent.indices { items[index]["pinned"] = true }
         return pickList(
             title: "Choose model",
             header: "Type provider:model-id for a custom model.",

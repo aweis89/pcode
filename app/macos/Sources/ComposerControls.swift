@@ -34,7 +34,8 @@ struct ComposerUnknownCommandBadge: View {
 }
 
 /// The toolbar's context window usage: the token counts (`42k/200k`) with a thin fill
-/// bar hanging under them. Without a known window size it reads the token count alone.
+/// bar hanging under them, on a faint capsule that says it can be clicked
+/// (`ContextUsageButton`). Without a known window size it reads the token count alone.
 /// Its width matches `ComposerToolbarLayout.requiredWidth`'s context item.
 struct ContextUsageIndicator: View {
     let raw: String
@@ -42,6 +43,8 @@ struct ContextUsageIndicator: View {
     /// The closed-session tray draws its controls a touch fainter than the live ones.
     var dormant = false
     @Environment(\.pcodeStripDensity) private var density
+
+    static let inset: CGFloat = 9
 
     var body: some View {
         let ratio = SessionMetadataDisplay.contextFillRatio(raw)
@@ -77,12 +80,15 @@ struct ContextUsageIndicator: View {
                         }
                     }
                     .frame(height: barHeight)
-                    .offset(y: barHeight + scale)
+                    .offset(y: barHeight - 0.5 * scale)
                 }
             }
             .opacity(dormant ? 0.85 : 1)
-            .padding(.horizontal, 4 * scale)
-            .contentShape(Rectangle())
+            .padding(.horizontal, Self.inset * scale)
+            // Room for the bar inside the capsule, and as much above to keep the text centred.
+            .padding(.vertical, 4 * scale)
+            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+            .contentShape(Capsule())
             .help(NativeSessionPaneContent.contextUsageHelp(raw))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Context window usage")

@@ -2023,6 +2023,33 @@ final class ComposerSession: ObservableObject {
         client.notify("dismiss_auth_retry", [])
     }
 
+    /// Limit this session's context to `tokens`; nil goes back to the default.
+    func setContextLimit(_ tokens: Int?) {
+        updateContextLimit("set_context_limit", tokens) {
+            $0.limit = tokens ?? $0.defaultLimit
+            $0.own = tokens != nil
+        }
+    }
+
+    /// Save the context limit new sessions start with, as `ContextLimitState.savedDefault`
+    /// has it; `shown` is what that comes to on this model.
+    func setContextLimitDefault(_ tokens: Int?, showing shown: Int? = nil) {
+        updateContextLimit("set_context_limit_default", tokens) {
+            $0.savedDefault = tokens
+            $0.defaultLimit = shown ?? tokens ?? $0.defaultLimit
+        }
+    }
+
+    /// Show a change at once, and send it; the host's next state has the last word.
+    private func updateContextLimit(_ method: String, _ tokens: Int?, _ change: (inout ContextLimitState) -> Void) {
+        guard let client, connection == .attached, var limit = currentState.contextLimit else { return }
+        change(&limit)
+        var next = currentState
+        next.contextLimit = limit
+        setState(next)
+        client.notify(method, [tokens.map { $0 as Any } ?? NSNull()])
+    }
+
     /// Toggle the filesystem/credential sandbox for this session only.
     func setSandboxEnabled(_ enabled: Bool) {
         let current = sandboxState

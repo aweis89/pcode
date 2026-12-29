@@ -72,6 +72,7 @@ struct NativeSessionPaneContent: View {
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
     @State private var mcpPopoverShown = false
+    @State private var contextPopoverShown = false
     /// The transcript's find bar is up, in the plan drawer's spot.
     @State private var findBarShown = false
     /// The tallest the open plan drawer has been. It grows with the plan but doesn't shrink
@@ -464,6 +465,7 @@ struct NativeSessionPaneContent: View {
                                     pane.inspectorState.openCommand(callID: targetID)
                                 } : nil,
                                 context: contextAboveEditor ? activeContext : "",
+                                contextPopoverShown: $contextPopoverShown,
                                 controlScale: controlScale,
                                 showsLatest: showsLatest)
                         }
@@ -581,6 +583,13 @@ struct NativeSessionPaneContent: View {
                 syncPopoverCount()
                 if shown { onInteract?() }
             }
+            .onChange(of: contextPopoverShown) { _, shown in
+                syncPopoverCount()
+                if shown { onInteract?() }
+            }
+            .onChange(of: session.state.contextLimit == nil) { _, unavailable in
+                if unavailable { contextPopoverShown = false }
+            }
             .onChange(of: session.modelPopover != nil) { _, shown in
                 if shown { onInteract?() }
             }
@@ -610,6 +619,7 @@ struct NativeSessionPaneContent: View {
             .onChange(of: overviewHidesComposer) { _, hidden in
                 if hidden {
                     sandboxPopoverShown = false
+                    contextPopoverShown = false
                     session.dismissModelPopover()
                     session.dismissFilePicker()
                 } else {
@@ -626,6 +636,7 @@ struct NativeSessionPaneContent: View {
     private func syncPopoverCount() {
         session.uiPopoverOpenCount = (sandboxPopoverShown ? 1 : 0)
             + (mcpPopoverShown ? 1 : 0)
+            + (contextPopoverShown ? 1 : 0)
     }
 
     /// A click on the strip's plan meter, or Cmd+Shift+K: the inspector's plan where it is
@@ -733,7 +744,9 @@ struct NativeSessionPaneContent: View {
     private var trailingControls: some View {
         HStack(spacing: 5) {
             if !contextAboveEditor, !activeContext.isEmpty {
-                ContextUsageIndicator(raw: activeContext, scale: controlScale)
+                ContextUsageButton(
+                    session: session, raw: activeContext, scale: controlScale, interactive: interactive,
+                    popoverShown: $contextPopoverShown)
             }
             if showsMic {
                 DictationMicButton(session: session, scale: controlScale, interactive: interactive)

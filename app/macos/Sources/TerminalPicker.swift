@@ -27,6 +27,8 @@ final class TerminalPicker: ObservableObject {
         let depth: Int
         let search: [String]
         let confirm: String
+        /// One of the models used most, listed first under a heading (`ModelUsage`).
+        let pinned: Bool?
     }
 
     struct Action: Decodable {
@@ -102,6 +104,7 @@ final class TerminalPicker: ObservableObject {
         let marker: String
         let guide: String
         let confirm: String
+        var pinned = false
     }
 
     static let hello = Data("pcode-pick 1\n".utf8)
@@ -390,9 +393,10 @@ final class TerminalPicker: ObservableObject {
         where terms.isEmpty || PickMatch.matches(item.search, terms: terms, fuzzy: fuzzy) {
             let row = Row(
                 id: item.id, label: item.label, detail: item.detail, marker: item.marker,
-                guide: nested ? guides[index] : "", confirm: item.confirm)
+                guide: nested ? guides[index] : "", confirm: item.confirm, pinned: item.pinned == true)
             // A layer orders its own rows (the Workers list starts with Same as lead).
-            if layer == nil, !terms.isEmpty, let preferredPrefix, !item.id.hasPrefix(preferredPrefix),
+            // Models used often come before the current provider's others.
+            if layer == nil, !terms.isEmpty, !row.pinned, let preferredPrefix, !item.id.hasPrefix(preferredPrefix),
                item.id != trimmed {
                 otherProviders.append(row)
             } else {

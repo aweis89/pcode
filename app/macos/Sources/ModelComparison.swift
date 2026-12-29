@@ -294,7 +294,9 @@ struct CompareModelsControl: View {
         }
         let choices = added + (isFull ? [] : others)
         var list = NativeCommands.modelList(
-            choices, providers: NativeCommands.modelProviders(choices, includeTeams: false), current: nil)
+            choices, providers: NativeCommands.modelProviders(choices, includeTeams: false), current: nil,
+            // The ones added stay on top, to be taken out again.
+            frequent: added.isEmpty ? nil : [])
         list["custom"] = NSNull()
         list["header"] = isFull
             ? "That's the most at once. Pick one to take it out."
