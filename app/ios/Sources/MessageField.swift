@@ -77,7 +77,7 @@ struct MessageField: UIViewRepresentable {
         /// that never ended, and iOS killed the app.
         func settle(_ view: MessageTextView) {
             // Turning off a box that has the keyboard takes it away too.
-            if isEnabled || !view.isFirstResponder { view.isEditable = isEnabled }
+            if !view.isFirstResponder { view.isEditable = isEnabled }
             guard !isSettling, view.isEditable != isEnabled || isFocusStale(view) else { return }
             isSettling = true
             Task { [weak self, weak view] in
@@ -87,7 +87,11 @@ struct MessageField: UIViewRepresentable {
                 // As things are by now: a tap in the box can have come in between.
                 view.isEditable = isEnabled
                 guard isFocusStale(view) else { return }
-                if view.isFirstResponder { view.resignFirstResponder() } else { view.becomeFirstResponder() }
+                if view.isFirstResponder {
+                    view.resignFirstResponder()
+                } else if isEnabled {
+                    view.becomeFirstResponder()
+                }
             }
         }
 

@@ -336,6 +336,8 @@ struct TranscriptView: View {
     }
 
     private func startFork(turn: String?, excerpt: String?) {
+        // The last one is about to take this view's place.
+        guard forked == nil else { return }
         // Or the keyboard comes back between the sheet closing and the fork opening.
         isTyping = false
         let model = transcript?.choice

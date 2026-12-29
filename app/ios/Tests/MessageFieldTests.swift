@@ -66,10 +66,24 @@ import UIKit
         model.isTyping = true
         try await until { field.isFirstResponder }
         model.isEnabled = false
-        try await until { !field.isEditable }
-        #expect(moves >= 3)
+        try await until { !field.isEditable && !field.isFirstResponder }
+        #expect(!model.isTyping)
+        #expect(moves >= 4)
         #expect(movesInUpdate == 0)
         #expect(field.text == "A draft")
+    }
+
+    /// Quoting while dictating asks for the keyboard when the box is off.
+    @Test func aBoxThatIsOffGetsTheKeyboardOnceItIsOn() async throws {
+        let model = Model()
+        model.isEnabled = false
+        let (window, field) = try await host(model)
+        defer { window.isHidden = true }
+        model.isTyping = true
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!field.isFirstResponder)
+        model.isEnabled = true
+        try await until { field.isFirstResponder && field.isEditable }
     }
 
     @Test func theLatestFocusWins() async throws {
