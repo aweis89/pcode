@@ -18,7 +18,7 @@ from test_session_host import host_dir as host_dir
 from websockets.exceptions import ConnectionClosed
 
 from pcode import auto_model, mobile, mobile_reports, mobile_uploads
-from pcode.host_protocol import HostEntry, remember_stopped
+from pcode.host_protocol import HostEntry, remember_stopped, write_entry
 from pcode.mobile import Transcript
 from pcode.prompt_images import attach
 from pcode.queue_holds import HoldKind
@@ -684,6 +684,82 @@ def test_sessions_are_listed_in_the_groups_of_the_status_view(tmp_path, host_dir
     assert index.find("../../etc").info is None
 
 
+def hosted(tmp_path, number: int, updated: float, status="complete", **entry) -> str:
+    """A saved session with a running host, listed under its title."""
+    saved = saved_session(tmp_path, title=f"s{number}", turns=1, status=status)
+    host = HostEntry(
+        f"{number:08x}", os.getpid(), "m", str(tmp_path), session_id=saved.info.id,
+        updated=updated, **entry,
+    )  # fmt: skip
+    write_entry(host, touch=False)
+    return saved.info.id
+
+
+def test_a_running_row_says_whether_it_is_quiet_or_only_waits_for_a_command(tmp_path, host_dir):
+    at = time.time()
+    hosted(tmp_path, 1, at, "running", state="working")
+    hosted(tmp_path, 2, at, "running", state="working", quiet_since=at)
+    hosted(tmp_path, 3, at, state="idle", running_commands=2)
+    hosted(tmp_path, 4, at, state="idle")
+    # Both need the user, whatever else still runs.
+    hosted(tmp_path, 5, at, "running", state="working", waiting_for_user=True, quiet_since=at)
+    hosted(tmp_path, 6, at, "failed", state="idle", running_commands=1)
+    rows = {row["title"]: row for row in mobile.SessionIndex().rows()}
+    assert {title: (row["group"], row.get("activity")) for title, row in rows.items()} == {
+        "s1": ("running", "active"),
+        "s2": ("running", "quiet"),
+        "s3": ("running", "command"),
+        "s4": ("read", None),
+        "s5": ("needs", None),
+        "s6": ("needs", None),
+    }
+
+
+def test_what_waits_or_runs_is_listed_oldest_first_and_the_rest_newest_first(tmp_path, host_dir):
+    at = time.time()
+    hosted(tmp_path, 1, at - 10, state="idle")
+    hosted(tmp_path, 2, at - 20, state="idle")
+    hosted(tmp_path, 3, at - 30, "running", state="working")
+    hosted(tmp_path, 4, at - 40, state="idle", running_commands=1)
+    hosted(tmp_path, 5, at - 90, "failed", state="idle")
+    hosted(tmp_path, 6, at - 50, "running", state="working", waiting_for_user=True)
+    hosted(tmp_path, 7, at - 60, "running", state="working", waiting_for_user=True)
+    pinned = hosted(tmp_path, 8, at - 35, "running", state="working")
+    (tmp_path / "app-pinned.json").write_text(json.dumps({"sessions": [pinned]}))
+    titles = [row["title"] for row in mobile.SessionIndex().rows()]
+    assert titles == ["s7", "s6", "s5", "s4", "s8", "s3", "s1", "s2"]
+
+
+def test_a_row_names_its_project_folder_and_the_branch_it_changed(tmp_path, host_dir):
+    saved = saved_session(
+        tmp_path, title="a", turns=1, status="complete", updated=now(), project="/code/app"
+    )
+    index = mobile.SessionIndex()
+
+    def branch(**record) -> str | None:
+        path = saved.directory / "changes.json"
+        path.write_text(json.dumps({"version": 1, **record}))
+        stamp = path.stat().st_mtime_ns + 1_000_000
+        os.utime(path, ns=(stamp, stamp))
+        return index.rows()[0].get("branch")
+
+    [row] = index.rows()
+    assert (row["project"], row["project_path"]) == ("app", "/code/app")
+    assert "branch" not in row and "activity" not in row
+
+    own = {"root": "/w", "base": "main"}
+    assert branch(**own, branch="fix/a") == "fix/a"
+    assert branch(**own, branch="main") is None
+    assert branch(**own, branch="(detached)") is None
+    made = [
+        {"branch": "fix/b", "base": "main", "gone": False},
+        {"branch": "fix/c", "base": "main", "gone": True},
+    ]
+    assert branch(worktrees=made) == "fix/b"
+    assert branch(worktrees=made[1:]) == "fix/c"
+    assert branch(**own, branch="fix/a", worktrees=made[1:]) == "fix/a"
+
+
 def test_what_pcode_app_has_as_unread_is_unread_on_the_phone(tmp_path, host_dir):
     saved = {
         name: saved_session(tmp_path, title=name, turns=2, status="complete", updated=now())
@@ -804,10 +880,15 @@ def test_mobile_websocket_handles_read_and_unread(tmp_path, host_dir):
                 assert frames[0]["sessions"][0]["group"] == "unread"
                 assert frames[1] == {"type": "done", "tag": "u1", "error": ""}
 
+                # A delayed read of the preceding reply must not clear this one on the Mac.
+                receipt = {"type": "read", "session": identity, "unread": False}
+                await socket.send(json.dumps(dict(receipt, tag="late", mark="1:complete")))
+                frames = await read_until_done(socket, "late")
+                assert frames[-1]["error"] == ""
+                assert mobile.SessionIndex().rows()[0]["group"] == "unread"
+
                 # Mark read: updated sessions arrives before done.
-                await socket.send(
-                    json.dumps({"type": "read", "session": identity, "unread": False, "tag": "r1"})
-                )
+                await socket.send(json.dumps(dict(receipt, tag="r1", mark=row["mark"])))
                 frames = await read_until_done(socket, "r1")
                 assert [f["type"] for f in frames] == ["sessions", "done"]
                 assert frames[0]["sessions"][0]["group"] == "read"

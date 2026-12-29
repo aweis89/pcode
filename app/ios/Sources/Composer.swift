@@ -8,7 +8,6 @@ struct Composer: View {
     let hasEnded: Bool
     /// What it runs on, once known.
     let choice: ModelChoice?
-    @Binding var isPicking: Bool
     let isTyping: Binding<Bool>
     let onSent: () -> Void
 
@@ -83,7 +82,11 @@ struct Composer: View {
                         AttachButton(input: input)
                     }
                     if let choice, !hasEnded && !voice.active {
-                        ModelPill(choice: choice, isPicking: $isPicking)
+                        ModelPill(choice: choice) { new in
+                            // Naming the model again would drop a team it came from.
+                            await gateway.tune(session, to: ModelChoice(
+                                model: new.model == choice.model ? "" : new.model, effort: new.effort))
+                        }
                     }
                     if !voice.active { Spacer(minLength: 0) }
                     if !hasEnded {

@@ -1,0 +1,389 @@
+import SwiftUI
+
+/// A section's name and counts. Pressing it folds the section, except what needs the user.
+struct SidebarHeader: View {
+    let group: SessionGroup
+    let count: Int
+    let unread: Int
+    let isFolded: Bool
+    /// Nil when the section can't fold.
+    let toggle: (() -> Void)?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let toggle {
+            Button(action: toggle) { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel(spoken)
+                .accessibilityValue(isFolded ? "Collapsed" : "Expanded")
+                .accessibilityHint(isFolded ? "Shows these sessions" : "Hides these sessions")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("group-\(group.rawValue)")
+        } else {
+            label
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spoken)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var label: some View {
+        HStack(spacing: 6) {
+            Text(group.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(titleColor)
+            Text(count, format: .number)
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(titleColor)
+            if group == .pinned, unread > 0 {
+                HStack(spacing: 3) {
+                    Circle().frame(width: 6, height: 6)
+                    Text(unread, format: .number).font(.caption.weight(.semibold).monospacedDigit())
+                }
+                .foregroundStyle(SessionGroupTint.unreadText(for: scheme))
+            }
+            Spacer(minLength: 0)
+            if toggle != nil {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isFolded ? 0 : 90))
+            }
+        }
+        .textCase(nil)
+        .frame(minHeight: toggle == nil ? 32 : 44)
+        .contentShape(Rectangle())
+    }
+
+    private var spoken: String {
+        let subtotal = group == .pinned && unread > 0 ? ", \(unread) unread" : ""
+        return "\(group.title), \(count)\(subtotal)"
+    }
+
+    private var titleColor: Color {
+        switch group {
+        case .needs: SessionGroupTint.needsText(for: scheme)
+        case .unread: SessionGroupTint.unreadText(for: scheme)
+        case .pinned, .running, .read: .secondary
+        }
+    }
+}
+
+private enum SessionGroupTint {
+    static func unreadText(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? .accentColor : Color(red: 0.0, green: 0.38, blue: 0.84)
+    }
+
+    static func needsText(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? .orange : Color(red: 0.72, green: 0.34, blue: 0.0)
+    }
+}
+
+struct SessionRow: View {
+    let session: Session
+    let group: SessionGroup
+    let isUnread: Bool
+    let isPinned: Bool
+    let isLive: Bool
+    @Environment(\.colorScheme) private var scheme
+    private var model: String { ModelShorthand.name(session.model) }
+    private var hasFailed: Bool { session.state == "failed" }
+    private var isEmphasized: Bool { isUnread || group == .needs }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if group != .read {
+                StateMark(group: group, isUnread: isUnread, hasFailed: hasFailed, isLive: isLive,
+                          activity: session.activity)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.title)
+                    .font(isEmphasized ? .callout.weight(.semibold) : .callout)
+                    .foregroundStyle(titleColor)
+                    .lineLimit(2)
+                HStack(spacing: 4) {
+                    if session.isFork {
+                        Image(systemName: "arrow.triangle.branch")
+                            .imageScale(.small)
+                            .accessibilityLabel("Forked")
+                    }
+                    // Only the project gives way when the line is full.
+                    Text(session.project)
+                    if !model.isEmpty { Text("· \(model)").layoutPriority(1) }
+                    Spacer(minLength: 8)
+                    DraftMark(session: session.id)
+                    if isPinned, group != .pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Pinned")
+                    }
+                    Text(session.updatedAt, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                        .font(isEmphasized ? .caption.weight(.semibold) : .caption)
+                        .foregroundStyle(timeColor)
+                        .monospacedDigit()
+                        .layoutPriority(1)
+                }
+                .font(.caption)
+                .foregroundStyle(metadataColor)
+                .lineLimit(1)
+            }
+        }
+        .opacity(isLive ? 1 : 0.55)
+        .animation(.easeInOut(duration: 0.25), value: isLive)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(group == .read ? "Read" : "")
+    }
+
+    private var titleColor: Color {
+        switch group {
+        case .pinned, .needs, .unread, .running: .primary
+        case .read: Color.primary.opacity(scheme == .dark ? 0.72 : 0.75)
+        }
+    }
+
+    private var metadataColor: Color {
+        isEmphasized ? Color.primary.opacity(scheme == .dark ? 0.65 : 0.6) : .secondary
+    }
+
+    private var timeColor: Color {
+        if isUnread { return SessionGroupTint.unreadText(for: scheme) }
+        switch group {
+        case .needs: return hasFailed ? .red : SessionGroupTint.needsText(for: scheme)
+        case .pinned, .unread, .running, .read: return .secondary
+        }
+    }
+}
+
+/// An unsent message waits here. Its own view, so typing redraws this and not the list.
+private struct DraftMark: View {
+    let session: String
+    @Environment(Gateway.self) private var gateway
+
+    var body: some View {
+        if gateway.drafts[session]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            || gateway.attachments[session]?.isEmpty == false || gateway.quotes[session]?.isEmpty == false {
+            Image(systemName: "pencil")
+                .font(.caption.weight(.semibold))
+                .accessibilityLabel("Draft")
+        }
+    }
+}
+
+private struct StateMark: View {
+    let group: SessionGroup
+    let isUnread: Bool
+    let hasFailed: Bool
+    let isLive: Bool
+    /// `active`, `quiet` or `command` while running (`Session.activity`).
+    let activity: String?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size))
+            .foregroundStyle(color)
+            .overlay { if isSpinning { RunningDot(quiet: activity == "quiet") } }
+            .frame(width: 14)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+    }
+
+    /// Not while disconnected: it may have finished since.
+    private var isSpinning: Bool { group == .running && isLive && !isCommand }
+
+    /// The turn is over and a command it started is not.
+    private var isCommand: Bool { group == .running && activity == "command" }
+
+    private var size: CGFloat {
+        switch group {
+        case .pinned: 11
+        case .needs: 13
+        case .unread: 10
+        case .running: isCommand ? 12 : 9
+        case .read: 9
+        }
+    }
+
+    private var symbol: String {
+        switch group {
+        case .pinned: "pin.fill"
+        case .needs: hasFailed ? "xmark.circle.fill" : "exclamationmark.circle.fill"
+        case .running: isCommand ? "hourglass" : activity == "quiet" ? "circle" : "circle.fill"
+        case .unread, .read: "circle.fill"
+        }
+    }
+
+    private var color: Color {
+        switch group {
+        case .pinned: isUnread ? .accentColor : .secondary
+        case .needs: hasFailed ? .red : .orange
+        case .unread: .accentColor
+        case .running: isSpinning ? .clear : isCommand && isLive ? RunningDot.ink(for: scheme) : .secondary
+        case .read: .clear
+        }
+    }
+
+    private var label: String {
+        switch group {
+        case .pinned: isUnread ? "Pinned, not read" : "Pinned"
+        case .needs: hasFailed ? "Failed" : "Waiting for you"
+        case .unread: "Finished, not read"
+        case .running:
+            switch activity {
+            case "command": "Waiting for a command"
+            case "quiet": "Working, quiet for a while"
+            default: "Working"
+            }
+        case .read: "Read"
+        }
+    }
+}
+
+/// The Mac sidebar's RunningDot: a steady center and a fading arc, one orbit every 1.5s.
+private struct RunningDot: View {
+    var size: CGFloat = 14
+    /// Hollow: the turn is open, but nothing new has come for a while.
+    var quiet = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    @State private var spinning = false
+
+    private var ink: Color { Self.ink(for: scheme) }
+
+    static func ink(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.60, green: 0.54, blue: 0.97)
+            : Color(red: 0.42, green: 0.33, blue: 0.85)
+    }
+
+    var body: some View {
+        ZStack {
+            if quiet {
+                Circle().strokeBorder(ink.opacity(0.85), lineWidth: 1.2)
+                    .frame(width: size * 0.42, height: size * 0.42)
+            } else {
+                Circle().fill(ink.opacity(0.85)).frame(width: size * 0.4, height: size * 0.4)
+            }
+            if reduceMotion {
+                Circle().strokeBorder(ink, lineWidth: 1.5)
+            } else {
+                Circle().trim(from: 0, to: 0.32)
+                    .stroke(
+                        AngularGradient(colors: [ink.opacity(0), ink], center: .center,
+                                        startAngle: .zero, endAngle: .degrees(360 * 0.32)),
+                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .padding(0.8)
+                    .rotationEffect(.degrees(spinning ? 360 : 0))
+                    .animation(.linear(duration: 1.5).repeatForever(autoreverses: false), value: spinning)
+                    .onAppear { spinning = true }
+                    .onDisappear { spinning = false }
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+struct ConnectingStyle: ProgressViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack {
+            RunningDot(size: 24)
+            configuration.label
+        }
+        .foregroundStyle(.secondary)
+    }
+}
+
+/// Narrows the list, and steps through what is unread. Above the list, so a narrow iPad
+/// sidebar's toolbar has room for Search.
+struct SidebarFilterBar<More: View>: View {
+    let projects: [SidebarProject]
+    let unread: Int
+    @Binding var project: SidebarProject?
+    @Binding var unreadOnly: Bool
+    @ViewBuilder let more: More
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Menu {
+                Picker("Project", selection: $project) {
+                    Text("All Projects").tag(SidebarProject?.none)
+                    ForEach(projects) { Text($0.name).tag(SidebarProject?.some($0)) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                chip(isOn: project != nil) {
+                    Image(systemName: "folder")
+                    Text(project?.name ?? "All").lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                }
+            }
+            .accessibilityLabel("Project")
+            .accessibilityValue(project?.name ?? "All Projects")
+            .accessibilityIdentifier("project-filter")
+            Button { unreadOnly.toggle() } label: {
+                chip(isOn: unreadOnly) {
+                    Text("Unread")
+                    if unread > 0 { Text(unread, format: .number).monospacedDigit() }
+                }
+            }
+            .layoutPriority(1)
+            .accessibilityLabel("Unread Only")
+            .accessibilityValue(unread == 1 ? "1 unread session" : "\(unread) unread sessions")
+            .accessibilityAddTraits(unreadOnly ? .isSelected : [])
+            .accessibilityIdentifier("unread-filter")
+            Spacer(minLength: 0)
+            Menu { more } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("More")
+            .accessibilityIdentifier("sidebar-more")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+    }
+
+    private func chip(isOn: Bool, @ViewBuilder content: () -> some View) -> some View {
+        HStack(spacing: 4, content: content)
+            .font(.subheadline.weight(isOn ? .semibold : .regular))
+            .foregroundStyle(isOn ? SessionGroupTint.unreadText(for: scheme) : .primary)
+            .padding(.horizontal, 11)
+            .frame(minHeight: 32)
+            .background(isOn ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.quaternary),
+                        in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+/// Why no session is listed, and the way back.
+struct SidebarEmptyState: View {
+    let search: String
+    let project: SidebarProject?
+    let unreadOnly: Bool
+    let showAll: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            if !search.isEmpty {
+                Label("No Results for \u{201C}\(search)\u{201D}", systemImage: "magnifyingglass")
+            } else if unreadOnly {
+                Label("Nothing Unread", systemImage: "checkmark.circle")
+            } else {
+                Label("No Sessions", systemImage: "folder")
+            }
+        } description: {
+            if let project { Text("In \(project.name)") }
+        } actions: {
+            Button("Show All Sessions", action: showAll)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+        }
+    }
+}

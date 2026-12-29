@@ -80,7 +80,7 @@ From the app:
     {"type": "usage", "tag": str, "refresh": bool, "profile": str}
                                                         # as last read, or read again first;
                                                         # "profile" is optional (default profile)
-    {"type": "read", "session": id, "unread": bool, "tag": str}   # sync read/unread to the Mac
+    {"type": "read", "session": id, "unread": bool, "tag": str, "mark"?: str}   # sync with the Mac
     {"type": "pin", "session": id, "pinned": bool, "tag": str}    # sync pin/unpin to the Mac
     {"type": "report", "file": str, "name": str, "tag": str}      # a crash of the app: what was
                                                         # sent as an "upload" without a name
@@ -925,7 +925,8 @@ class _Connection:
         try:
             identity = str(message.get("session", ""))
             unread = message.get("unread") is True
-            if await asyncio.to_thread(self._index.set_unread, identity, unread):
+            mark = message.get("mark")
+            if await asyncio.to_thread(self._index.set_unread, identity, unread, mark):
                 await self._push_sessions()
             else:
                 error = "This session isn't saved yet."

@@ -43,45 +43,35 @@ struct WorkLine: View {
 }
 
 /// Everything a turn did, in order.
-struct WorkSheet: View {
+struct WorkSteps: View {
     let work: Work
 
-    @Environment(\.dismiss) private var dismiss
-
     var body: some View {
-        NavigationStack {
-            List {
-                if work.omitted > 0 {
-                    Text("\(work.omitted) earlier steps are on your Mac.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                ForEach(work.listed) { listed in
-                    let step = listed.step
-                    if step.kind == "tool" {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            StepMark(state: step.state)
-                            Text(step.name).lineLimit(4)
-                            if listed.times > 1 {
-                                Text("×\(listed.times)").foregroundStyle(.secondary).monospacedDigit()
-                                    .accessibilityLabel("\(listed.times) times")
-                            }
+        List {
+            if work.omitted > 0 {
+                Text("\(work.omitted) earlier steps are on your Mac.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(work.listed) { listed in
+                let step = listed.step
+                if step.kind == "tool" {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        StepMark(state: step.state)
+                        Text(step.name).lineLimit(4)
+                        if listed.times > 1 {
+                            Text("×\(listed.times)").foregroundStyle(.secondary).monospacedDigit()
+                                .accessibilityLabel("\(listed.times) times")
                         }
-                        .accessibilityElement(children: .combine)
-                    } else {
-                        MarkdownText(markdown: step.text, isStreaming: step.state == "running", media: step.media)
-                            .foregroundStyle(.secondary)
                     }
+                    .accessibilityElement(children: .combine)
+                } else {
+                    MarkdownText(markdown: step.text, isStreaming: step.state == "running", media: step.media)
+                        .foregroundStyle(.secondary)
                 }
-                .font(.subheadline)
             }
-            .listStyle(.plain)
-            .navigationTitle(work.summary.isEmpty ? "Steps" : work.summary)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .font(.subheadline)
         }
-        .presentationDetents([.medium, .large])
+        .listStyle(.plain)
     }
 }
 

@@ -13,7 +13,6 @@ struct NewSessionView: View {
     @State private var files: [Attachment] = []
     @State private var isAttaching = false
     @State private var choice = ModelChoice()
-    @State private var isPicking = false
     @State private var isStarting = false
     @State private var problem: String?
 
@@ -52,8 +51,11 @@ struct NewSessionView: View {
                     .disabled(voice.active)
                 }
                 if !gateway.models.isEmpty {
-                    ModelPill(title: "Model", choice: choice, isPicking: $isPicking)
-                        .disabled(voice.active)
+                    ModelPill(title: "Model", choice: choice) { new in
+                        choice = new
+                        return nil
+                    }
+                    .disabled(voice.active)
                 }
                 Section {
                     MessageField(placeholder: "What should it do?", text: Binding {
@@ -98,10 +100,6 @@ struct NewSessionView: View {
                     }.disabled(!canStart)
                 }
             }
-        }
-        .modelPicker(isPresented: $isPicking, choice: choice) { new in
-            choice = new
-            return nil
         }
         // A swipe would lose what was typed.
         .interactiveDismissDisabled(voice.active || isStarting || !text.isEmpty || !files.isEmpty)

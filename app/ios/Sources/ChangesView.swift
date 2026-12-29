@@ -61,44 +61,38 @@ private struct StatusIcon: View {
 }
 
 /// Where the changes stand, the pull requests, and every changed file.
-struct ChangesSheet: View {
-    let session: String
+struct ChangesList: View {
     let changes: Changes
     let isWorking: Bool
-
-    @Environment(\.dismiss) private var dismiss
+    let open: (Changes.File) -> Void
 
     var body: some View {
-        NavigationStack {
-            List {
-                let status = changes.status(isWorking: isWorking)
-                if status != nil || !changes.pulls.isEmpty {
-                    Section {
-                        // The branch's pull request says it by itself, in its own row.
-                        if let status, !changes.pulls.contains(where: { $0.own && ChangesStatus($0) == status }) {
-                            Label { Text(status.text) } icon: { StatusIcon(status: status) }
-                        }
-                        ForEach(changes.pulls) { pull in PullRow(pull: pull) }
-                    }
-                }
+        List {
+            let status = changes.status(isWorking: isWorking)
+            if status != nil || !changes.pulls.isEmpty {
                 Section {
-                    ForEach(changes.files) { file in
-                        NavigationLink(value: file) { FileRow(file: file) }
+                    // The branch's pull request says it by itself, in its own row.
+                    if let status, !changes.pulls.contains(where: { $0.own && ChangesStatus($0) == status }) {
+                        Label { Text(status.text) } icon: { StatusIcon(status: status) }
                     }
-                } footer: {
-                    if changes.count > changes.files.count {
-                        Text("\(changes.count - changes.files.count) more files are on your Mac.")
-                    }
+                    ForEach(changes.pulls) { pull in PullRow(pull: pull) }
                 }
             }
-            .navigationTitle(changes.count == 1 ? "1 file changed" : "\(changes.count) files changed")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: Changes.File.self) { FileDiffView(session: session, file: $0) }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            Section {
+                ForEach(changes.files) { file in
+                    // Not a link: in the column there is no navigation, and the diff is a sheet.
+                    Button { open(file) } label: { FileRow(file: file) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("changed file")
+                        .accessibilityHint("Shows the diff")
+                }
+            } footer: {
+                if changes.count > changes.files.count {
+                    Text("\(changes.count - changes.files.count) more files are on your Mac.")
+                }
             }
         }
-        .presentationDetents([.medium, .large])
+        .listStyle(.insetGrouped)
     }
 }
 
@@ -146,9 +140,12 @@ private struct FileRow: View {
             Spacer(minLength: 0)
             if let word { Text(word).font(.caption).foregroundStyle(.secondary) }
             LineCounts(added: file.added, removed: file.removed)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("changed file")
     }
 
     private var word: String? {
