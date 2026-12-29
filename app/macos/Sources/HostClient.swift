@@ -2882,7 +2882,7 @@ final class TranscriptEventReducer {
         let item = TranscriptItem(
             id: id,
             payload: .thinking(thinking),
-            spacingAfter: 6)
+            spacingAfter: thinking.caption == nil ? 6 : 0)
         doc.upsertItem(item, reveal: reveal)
     }
 

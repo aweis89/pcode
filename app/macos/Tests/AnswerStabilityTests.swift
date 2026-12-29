@@ -17,6 +17,8 @@ extension TranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.demoteNotes = false
+        // Its default is the preference of whoever runs the tests.
+        doc.showThinking = true
         doc.cardHolds.minimumLiveCardSeconds = 0
         return (scrollView, doc)
     }
@@ -416,23 +418,44 @@ extension TranscriptTests {
         #expect(doc.items.first?.eventCard?.title == "3 jobs finished · 1 non-zero exit")
     }
 
-    @Test @MainActor func thinkingCaptionKeepsItsHeightWhenSettled() {
+    /// Streamed a few characters at a time, a title is set as one from its first word.
+    @Test @MainActor func thinkingCaptionKeepsItsLookAndHeightWhileItArrives() {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let typography = TypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
         let card = ThinkingCardView()
-        let label = "Assessing section delegation"
-        for text in ["**\(label)**\n", "### \(label)"] {
-            var heights: [CGFloat] = []
-            for streaming in [true, false] {
-                let payload = ThinkingPayload(text: text, isStreaming: streaming)
-                let body = ThinkingCardView.attributedText(for: payload, typography: typography, theme: theme)
-                #expect(body.string == label)
-                let font = body.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
-                #expect(font == typography.proseNSFont(scale: ThinkingCardView.bodyScale, weight: .regular, italic: true))
-                heights.append(card.configure(thinking: payload, attributedText: body, width: 165,
-                                              typography: typography, theme: theme, selectedRange: nil))
-            }
-            #expect(heights[0] == heights[1])
+        let label = "Assessing section_delegation"
+        for (text, streaming, shown) in [
+            ("**Assessing", true, "Assessing"), ("**\(label)*", true, label), ("**\(label)", false, label), ("**\(label)**", true, label),
+            ("**\(label)**\n", false, label), ("### \(label)", true, label), ("### \(label)", false, label),
+        ] {
+            let payload = ThinkingPayload(text: text, isStreaming: streaming)
+            let body = ThinkingCardView.attributedText(for: payload, typography: typography, theme: theme)
+            #expect(body.string == shown)
+            let font = body.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            #expect(font == ToolRowHeader.labelFont(typography, weight: .medium))
+            let height = card.configure(thinking: payload, attributedText: body, width: 400,
+                                        typography: typography, theme: theme, selectedRange: nil)
+            #expect(height == ThinkingCardView.captionTopPadding + typography.lineHeight(scale: ThinkingCardView.captionScale))
+        }
+    }
+
+    /// A caption sits on the call it heads; a written-out thought keeps its gap, also when it
+    /// opened with a title.
+    @Test @MainActor func onlyThinkingCaptionsSitOnTheRowBelow() throws {
+        let cases: [(String, CGFloat)] = [
+            ("**Checking pins**", 0), ("Checking the pins.", 6), ("**Pins**\n\nChecking them.", 6),
+        ]
+        for (text, gap) in cases {
+            let (scroll, doc) = Self.stabilityDoc()
+            defer { withExtendedLifetime(scroll) {} }
+            doc.groupTools = true
+            let reducer = TranscriptEventReducer(documentView: doc)
+            for character in text { reducer.apply(.thinkingDelta(String(character)), reveal: true) }
+            reducer.apply(.thinking(text: text, elapsedSeconds: 1), reveal: true)
+            let call = PeekToolCall(id: 1, name: "read_file", detail: "a.py", failed: false, elapsedSeconds: 1, command: "")
+            doc.upsertItem(TranscriptItem(id: "call-1", payload: .tool(call, isExpanded: false), spacingAfter: 5), reveal: true)
+            let thought = try #require(doc.items.first { $0.kind == .thinking })
+            #expect(thought.spacingAfter == gap, "\(text)")
         }
     }
 
@@ -446,6 +469,10 @@ extension TranscriptTests {
                 forProse: text, typography: typography, theme: ThinkingCardView.thinkingTheme(theme),
                 scale: ThinkingCardView.bodyScale)
             #expect(body.isEqual(to: expected))
+        }
+        // Still arriving, only an open title counts as one.
+        for text in ["Short prose", "**Title**\n\nMore", "**One** and", "**Check `fi"] {
+            #expect(ThinkingPayload(text: text, isStreaming: true).caption == nil)
         }
     }
 
