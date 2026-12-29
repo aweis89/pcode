@@ -17,6 +17,8 @@ extension TranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.demoteNotes = false
+        // Its default is the preference of whoever runs the tests.
+        doc.showThinking = true
         doc.cardHolds.minimumLiveCardSeconds = 0
         return (scrollView, doc)
     }
@@ -421,9 +423,9 @@ extension TranscriptTests {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let typography = TypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
         let card = ThinkingCardView()
-        let label = "Assessing section delegation"
+        let label = "Assessing section_delegation"
         for (text, streaming, shown) in [
-            ("**Assessing", true, "Assessing"), ("**\(label)*", true, label), ("**\(label)**", true, label),
+            ("**Assessing", true, "Assessing"), ("**\(label)*", true, label), ("**\(label)", false, label), ("**\(label)**", true, label),
             ("**\(label)**\n", false, label), ("### \(label)", true, label), ("### \(label)", false, label),
         ] {
             let payload = ThinkingPayload(text: text, isStreaming: streaming)

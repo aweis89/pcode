@@ -18,10 +18,12 @@ struct ThinkingPayload: Equatable {
     /// model, and only by an explicit heading or strong span, so short sentences and richer
     /// Markdown stay thoughts.
     var caption: String? {
+        // Asked on every delta: turn long thoughts away before reading them.
+        guard text.utf8.count <= 400 else { return nil }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.hasPrefix("**") || text.hasPrefix("__") || text.hasPrefix("#"),
-              text.utf8.count <= 400, !text.contains(where: \.isNewline) else { return nil }
-        if isStreaming, let title = Self.openTitle(text) { return title }
+              !text.contains(where: \.isNewline) else { return nil }
+        if let title = Self.openTitle(text) { return title }
         let blocks = Array(Document(parsing: text).children)
         guard blocks.count == 1, let block = blocks.first else { return nil }
         let title: any Markup
@@ -39,13 +41,13 @@ struct ThinkingPayload: Equatable {
 
     private static let maxCaptionLength = 96
 
-    /// A strong span still arriving (`**Checking the`), so a title is set as one from its first
-    /// word instead of showing its asterisks and then changing size.
+    /// A strong span still arriving, or cut off there (`**Checking the`), so a title is set as
+    /// one from its first word instead of showing its asterisks and then changing size.
     private static func openTitle(_ text: String) -> String? {
         guard text.hasPrefix("**") else { return nil }
         var title = text.dropFirst(2)
         if title.hasSuffix("*"), !title.hasSuffix("**") { title = title.dropLast() }
-        guard !title.contains(where: { "*`_[".contains($0) }), title.count <= maxCaptionLength else { return nil }
+        guard !title.contains(where: { "*`[".contains($0) }), title.count <= maxCaptionLength else { return nil }
         return String(title)
     }
 }
