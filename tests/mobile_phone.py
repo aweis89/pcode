@@ -8,9 +8,11 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from websockets.asyncio.client import connect
 
 from pcode import mobile_access
+from pcode.mobile_channel import Channel, Handshake
 
 
 class Refused(Exception):
@@ -35,33 +37,47 @@ class Phone:
         values = parse_qs(urlsplit(link).query)
         [self.mac], [self.code] = values["key"], values["code"]
 
-    def answer(self, nonce: str) -> tuple[dict, bytes]:
-        """What it answers a challenge, and what the Mac has to have signed then."""
-        own = encoded(b"n" * 32)
-        parts = self.mac, self.key, nonce, own
-        statement = "\n".join(("pcode mobile phone 1", *parts)).encode()
+    def answer(self, session: bytes) -> dict:
+        """How it says who it is, in the channel that `session` names."""
+        parts = "pcode mobile phone 2", self.mac, self.key, encoded(session)
+        statement = "\n".join(parts).encode()
         answer = {
-            "type": "auth", "key": self.key, "nonce": own, "name": self.name,
+            "type": "auth", "key": self.key, "name": self.name,
             "signature": encoded(self.private.sign(statement)),
         }  # fmt: skip
         if self.code:
             answer["code"] = hmac.new(self.code.encode(), statement, hashlib.sha256).hexdigest()
-        return answer, "\n".join(("pcode mobile mac 1", *parts)).encode()
+        return answer
 
     @contextlib.asynccontextmanager
     async def connected(self, url: str):
         async with connect(url) as socket:
-            challenge = json.loads(await socket.recv())
-            assert challenge["type"] == "challenge"
-            answer, expected = self.answer(challenge["nonce"])
-            await socket.send(json.dumps(answer))
-            reply = json.loads(await socket.recv())
+            channel = await begin(socket)
+            signature = json.loads(await channel.recv())["signature"]
+            mac = Ed25519PublicKey.from_public_bytes(base64.b64decode(self.mac))
+            signed = "\n".join(("pcode mobile mac 2", self.mac, encoded(channel.session)))
+            mac.verify(base64.b64decode(signature), signed.encode())
+            await channel.send(json.dumps(self.answer(channel.session)))
+            reply = json.loads(await channel.recv())
             if reply["type"] == "refused":
                 raise Refused(reply["reason"])
-            mac = Ed25519PublicKey.from_public_bytes(base64.b64decode(self.mac))
-            mac.verify(base64.b64decode(reply["signature"]), expected)
+            assert reply == {"type": "welcome"}
             self.code = ""
-            yield socket
+            yield channel
+
+
+async def begin(socket) -> Channel:
+    """The channel, from the side that begins it."""
+    shake, own = Handshake(), X25519PrivateKey.generate()
+    public = own.public_key().public_bytes_raw()
+    shake.mix_hash(public)
+    await socket.send(public + shake.seal(b""))
+    reply = await socket.recv()
+    shake.mix_hash(reply[:32])
+    shake.mix_key(own, reply[:32])
+    assert shake.open(reply[32:]) == b""
+    writing, reading = shake.split()
+    return Channel(socket, reading, writing, shake.hash)
 
 
 @contextlib.asynccontextmanager

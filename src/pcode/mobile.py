@@ -11,8 +11,8 @@ approval is routed to it. What it does do is keep a session it used running for 
 while (`_Keeper`), since a host with no terminal stops seconds after its answer.
 
 It listens on loopback and every connection first proves which phone it is, with a key of
-that phone's own (`pcode.mobile_access`).
-Messages are one JSON object per frame. From the server:
+that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
+(`pcode.mobile_channel`). Messages are one JSON object each. From the server:
 
     {"type": "hello", "version": 2, "upload_limit": int}   # bytes in one attached file
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
@@ -106,6 +106,7 @@ from pcode.host_protocol import (
 )
 from pcode.host_protocol import _alive as alive
 from pcode.mobile_changes import SessionChanges, follow
+from pcode.mobile_channel import Broken, Channel
 from pcode.mobile_files import AnswerFiles, describe
 from pcode.mobile_network import CHALLENGE, REFUSAL
 from pcode.mobile_sessions import Found, SessionIndex
@@ -535,8 +536,8 @@ class _Keeper:
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
-    def __init__(self, socket, keeper: _Keeper, index: SessionIndex) -> None:
-        self.socket = socket
+    def __init__(self, channel: Channel, keeper: _Keeper, index: SessionIndex) -> None:
+        self.channel = channel
         self._index = index
         self._keeper = keeper
         self._following: asyncio.Task | None = None
@@ -552,7 +553,7 @@ class _Connection:
         self._looks: set[asyncio.Task] = set()
 
     async def send(self, **message) -> None:
-        await self.socket.send(json.dumps(message, ensure_ascii=False))
+        await self.channel.send(json.dumps(message, ensure_ascii=False))
 
     def _spawn(self, coroutine) -> asyncio.Task:
         """Run it beside the connection, which ends if it fails: the app then reconnects,
@@ -565,7 +566,7 @@ class _Connection:
                 pass
             except Exception:
                 logger.exception("The phone's connection failed")
-                await self.socket.close(1011)
+                await self.channel.close(1011)
 
         return asyncio.create_task(supervised())
 
@@ -580,7 +581,7 @@ class _Connection:
         sessions = self._spawn(self._watch_sessions())
         self._spawn(self._send_models())
         try:
-            async for frame in self.socket:
+            async for frame in self.channel:
                 try:
                     message = json.loads(frame)
                 except ValueError:
@@ -981,27 +982,34 @@ async def listen(port: int = DEFAULT_PORT, keeper: _Keeper | None = None, *, not
     keeper, index, phones = keeper or _Keeper(), SessionIndex(), _Phones(noted)
     strangers: list = []  # Connections that have not said who they are, the oldest first.
 
-    async def identify(socket) -> str:
-        """The ID of the phone at the other end, or "" when it may not come in."""
+    async def identify(socket) -> tuple[mobile_access.Phone, Channel] | None:
+        """The phone at the other end and the channel to it. None when it may not come in."""
         if len(strangers) >= MAX_STRANGERS:
             # Not the new one: a phone answers at once, and the others must not keep it out.
             strangers.pop(0).transport.abort()
         strangers.append(socket)
         try:
-            phone = await mobile_access.shake_hands(socket)
+            return await mobile_access.shake_hands(socket)
         finally:
             if socket in strangers:
                 strangers.remove(socket)
-        return phone.id if phone else ""
 
     async def handle(socket) -> None:
-        with contextlib.suppress(ConnectionClosed):
-            if identity := await identify(socket):
-                with phones.connected(socket, identity):
-                    await _Connection(socket, keeper, index).run()
+        try:
+            if known := await identify(socket):
+                phone, channel = known
+                with phones.connected(socket, phone.id):
+                    await _Connection(channel, keeper, index).run()
+        except ConnectionClosed:
+            pass
+        except Broken as error:
+            logger.warning("Closed a phone's connection: %s", error)
 
     # `origins=[None]` refuses web pages: a browser always says where it is from.
-    options = {"process_request": _screen, "origins": [None], "ping_timeout": PONG_SECONDS}
+    options = {
+        "process_request": _screen, "origins": [None], "ping_timeout": PONG_SECONDS,
+        "compression": None,  # What is encrypted doesn't get smaller.
+    }  # fmt: skip
     try:
         async with serve(handle, "127.0.0.1", port, **options) as server:
             watching = asyncio.create_task(phones.watch())

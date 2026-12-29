@@ -9,6 +9,10 @@ private final class FakeMac: @unchecked Sendable {
     let key = Curve25519.Signing.PrivateKey()
     /// What signs in the Mac's name: `key`, or an impostor's.
     var signer: Curve25519.Signing.PrivateKey
+    /// A pcode from before this was encrypted.
+    var isOld = false
+    /// Someone in between changes the first message after the handshake.
+    var spoils = false
     private let listener: NWListener
     private let queue = DispatchQueue(label: "FakeMac")
     private let lock = NSLock()
@@ -38,24 +42,44 @@ private final class FakeMac: @unchecked Sendable {
 
     private func serve(_ connection: NWConnection) {
         connection.start(queue: queue)
-        let nonce = PhoneKey.nonce()
-        send(["type": "challenge", "nonce": nonce], over: connection)
+        if isOld { return send(Data(#"{"type": "challenge", "nonce": "AAAA"}"#.utf8), over: connection, as: .text) }
         connection.receiveMessage { [self] data, _, _, _ in
-            guard let data, let answer = try? JSONDecoder().decode([String: String].self, from: data) else { return }
-            lock.withLock { kept.append(answer) }
-            let parts = ["pcode mobile mac 1", publicKey, answer["key"] ?? "", nonce, answer["nonce"] ?? ""]
-            let signature = try? signer.signature(for: Data(parts.joined(separator: "\n").utf8))
-            send(["type": "welcome", "signature": signature?.base64EncodedString() ?? ""], over: connection)
-            send(["type": "hello", "version": Gateway.version], over: connection)
+            guard let data else { return }
+            var shake = NoiseHandshake()
+            shake.mixHash(data)
+            _ = try? shake.open(Data())
+            let own = Curve25519.KeyAgreement.PrivateKey(), publicPart = own.publicKey.rawRepresentation
+            shake.mixHash(publicPart)
+            guard (try? shake.mixKey(own, data)) != nil, let empty = try? shake.seal(Data()) else { return }
+            send(publicPart + empty, over: connection)
+            var (hearing, saying) = shake.split()
+            func say(_ message: [String: Any]) {
+                guard let text = try? JSONSerialization.data(withJSONObject: message),
+                      let sealed = try? saying.seal(text) else { return }
+                send(sealed, over: connection)
+            }
+            let signed = PhoneKey.statement("mac", in: shake.hash, publicKey)
+            say(["type": "mac", "signature": (try? signer.signature(for: signed).base64EncodedString()) ?? ""])
+            connection.receiveMessage { [self] data, _, _, _ in
+                guard let data, let text = try? hearing.open(data),
+                      let answer = try? JSONDecoder().decode([String: String].self, from: text) else { return }
+                lock.withLock { kept.append(answer) }
+                for message in [["type": "welcome"], ["type": "hello", "version": Gateway.version]] as [[String: Any]] {
+                    guard let text = try? JSONSerialization.data(withJSONObject: message),
+                          var sealed = try? saying.seal(text) else { return }
+                    if spoils, message["version"] != nil { sealed[0] ^= 1 }
+                    send(sealed, over: connection)
+                }
+            }
         }
     }
 
-    private func send(_ message: [String: Any], over connection: NWConnection) {
+    private func send(
+        _ data: Data, over connection: NWConnection, as opcode: NWProtocolWebSocket.Opcode = .binary
+    ) {
         let context = NWConnection.ContentContext(
-            identifier: "text", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
-        connection.send(
-            content: try? JSONSerialization.data(withJSONObject: message), contentContext: context,
-            completion: .idempotent)
+            identifier: "message", metadata: [NWProtocolWebSocket.Metadata(opcode: opcode)])
+        connection.send(content: data, contentContext: context, completion: .idempotent)
     }
 }
 
@@ -94,6 +118,30 @@ struct HandshakeTests {
         gateway.connect(to: server)
         try await until { gateway.status == .failed(.refused) }
         #expect(gateway.status == .failed(.refused))
+        gateway.disconnect()
+    }
+
+    @Test func whatWasChangedOnTheWayIsNotTaken() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        mac.spoils = true
+        let server = try #require(Server(address: try await mac.start(), access: Access(computer: mac.publicKey)))
+        let gateway = Gateway(phoneKey: { PhoneKey() })
+        gateway.connect(to: server)
+        try await until { if case .failed(.unreachable) = gateway.status { true } else { false } }
+        guard case .failed(.unreachable) = gateway.status else { return #expect(Bool(false), "\(gateway.status)") }
+        gateway.disconnect()
+    }
+
+    @Test func aMacThatDoesNotEncryptNeedsAnUpdateAndLearnsNothing() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        mac.isOld = true
+        let server = try #require(Server(address: try await mac.start(), access: Access(computer: mac.publicKey)))
+        let gateway = Gateway(phoneKey: { PhoneKey() })
+        gateway.connect(to: server)
+        try await until { gateway.status == .failed(.incompatible) }
+        #expect(gateway.status == .failed(.incompatible) && mac.answers.isEmpty)
         gateway.disconnect()
     }
 }

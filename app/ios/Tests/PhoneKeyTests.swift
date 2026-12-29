@@ -9,32 +9,29 @@ struct PhoneKeyTests {
         try .init(rawRepresentation: Data(repeating: byte, count: 32))
     }
 
-    private static func nonce(_ byte: UInt8) -> String {
-        Data(repeating: byte, count: 32).base64EncodedString()
-    }
-
+    private static let session = Data(repeating: 3, count: 32)
     private static let phoneSigned =
-        "yKVa/N/TeoG0mGCFYbm/pt56RNTA35VcfsXnP6+tssUGMvWt9YjJXkHpWg1zTDVLvvvm87Dcs54JmGSrHIQIBA=="
+        "1MJ2PQHMkd4LmN1FXSjmNt9W2DLxNqJmJTrxCv43DuCdPqVbs1obDFArIgnrS8YKZOj0IjcdUa4IaLTCBpk3AQ=="
     private static let macSigned =
-        "hdr66g1f63x7ACmnHad/TSYjD0bvSKcflcLb28WbSQhtjpyTl3+IL/YhQ47WDt6Hei5VRT91fCDu4aSPw3r0Dg=="
+        "WKHiGORmel9oqyrOQ9Ngsz2soZYzOAyH/owjkzKusfCaTu1yNBhGcJkGPx7I9+0Nsl/5X42p9hWH5AdBCAAJBw=="
     private static let checkSigned =
         "6My4mZcYwHXHrpoHxoET9ebVBrdDTRyYvI/ny9qtIqi+PghhJNH4mF/GpqXJ+p4yyuXBH2hQUb1xDlZqgAHQDQ=="
 
     @Test func bothSidesSignTheSame() throws {
         let mac = try Self.key(1).publicKey.rawRepresentation.base64EncodedString()
         let phone = PhoneKey(try Self.key(2))
-        let answer = try #require(phone.answer(
-            to: Self.nonce(3), of: mac, code: "secret", name: "iPhone", own: Self.nonce(4)))
-        #expect(answer.message["code"] == "50a93b66603503c1b98a4656039ee5d0dcf9283c8217c709b5752c418caa1a17")
-        #expect(PhoneKey.isSigned(answer.expected, Self.macSigned, by: mac))
-        #expect(!PhoneKey.isSigned(answer.expected, Self.phoneSigned, by: mac))
+        let scanned = Access(computer: mac, code: "secret")
+        let message = try #require(phone.introduction(in: Self.session, to: scanned, name: "iPhone"))
+        #expect(message["code"] == "bb74b735255750643c8429ad6349f3e00b60e0fcc975924d4e3325bbd02c97e1")
+        let macSaid = PhoneKey.statement("mac", in: Self.session, mac)
+        #expect(PhoneKey.isSigned(macSaid, Self.macSigned, by: mac))
+        #expect(!PhoneKey.isSigned(macSaid, Self.phoneSigned, by: mac))
         // CryptoKit signs differently each time, so its own signature is checked by the key.
-        let parts = ["pcode mobile phone 1", mac, phone.publicKey, Self.nonce(3), Self.nonce(4)]
-        let signed = Data(parts.joined(separator: "\n").utf8)
-        #expect(PhoneKey.isSigned(signed, Self.phoneSigned, by: phone.publicKey))
-        #expect(PhoneKey.isSigned(signed, answer.message["signature"] ?? "", by: phone.publicKey))
-        let known = try #require(phone.answer(to: Self.nonce(3), of: mac, code: nil, name: "iPhone"))
-        #expect(known.message["code"] == nil && known.message["nonce"] != Self.nonce(4))
+        let phoneSaid = PhoneKey.statement("phone", in: Self.session, mac, phone.publicKey)
+        #expect(PhoneKey.isSigned(phoneSaid, Self.phoneSigned, by: phone.publicKey))
+        #expect(PhoneKey.isSigned(phoneSaid, message["signature"] ?? "", by: phone.publicKey))
+        let known = phone.introduction(in: Self.session, to: Access(computer: mac), name: "iPhone")
+        #expect(known?.keys.sorted() == ["key", "name", "signature", "type"])
     }
 
     @Test func aScannedCodeIsAComputer() throws {
@@ -111,12 +108,6 @@ struct PhoneKeyTests {
         isLocked = false
         #expect(Set(open().servers.map(\.id)) == [again.id, work.id])
         for account in [again.id.uuidString, work.id.uuidString, "phone-key"] { keychain.delete(account) }
-    }
-
-    @Test func aChallengeOfAnotherFormIsNotSigned() {
-        for nonce in ["", "a\nb", PhoneKey.nonce() + "\n", String(repeating: "A", count: 1 << 20)] {
-            #expect(PhoneKey().answer(to: nonce, of: "k", code: nil, name: "iPhone") == nil)
-        }
     }
 
     @Test func thePhoneKeepsItsKey() throws {

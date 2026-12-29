@@ -261,7 +261,7 @@ def test_an_answer_too_old_to_be_sent_still_counts(tmp_path, monkeypatch):
         texts = f"![x]({path})", "No files."
         transcript.load([{"kind": "Message", "markdown": text} for text in texts])
         await phone._send_transcript("s", transcript)
-        assert [row["text"] for row in phone.socket.sent[0]["rows"]] == ["No files."]
+        assert [row["text"] for row in phone.channel.sent[0]["rows"]] == ["No files."]
         assert ask(phone._files, path, describe(str(path))["stamp"])["error"] == ""
         # Another session, or none.
         await phone._stop_following()
@@ -285,7 +285,7 @@ def test_a_file_slow_to_look_at_holds_up_nothing_else(tmp_path, monkeypatch):
 
     async def run():
         phone = mobile._Connection(Phone(), mobile._Keeper(), mobile.SessionIndex())
-        sent = phone.socket.sent
+        sent = phone.channel.sent
         transcript = Transcript()
         texts = [f"![x]({tmp_path}/{name}.png)" for name in ("fast", "slow")]
         transcript.load([{"kind": "Message", "markdown": text} for text in texts])
@@ -322,7 +322,7 @@ def test_a_disk_that_never_answers_is_given_up_on(tmp_path, monkeypatch):
         try:
             assert "too long" in (await phone._describe("/a.png"))["missing"]
             await phone._send_file({"tag": "t"})
-            assert "too long" in phone.socket.sent[0]["error"]
+            assert "too long" in phone.channel.sent[0]["error"]
         finally:
             release.set()
 
@@ -367,7 +367,7 @@ def test_slow_files_of_the_session_left_do_not_hold_up_the_next(tmp_path, monkey
             await phone._send_transcript("a", showing(*(f"slow{n}" for n in range(6))))
             await phone._stop_following()
             await phone._send_transcript("b", showing("fast"))
-            [row] = phone.socket.sent[-1]["rows"]
+            [row] = phone.channel.sent[-1]["rows"]
             assert row["media"][0]["width"] == 4
         finally:
             release.set()

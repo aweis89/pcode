@@ -81,6 +81,8 @@ final class Gateway {
 
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
+    /// What is said over it, once both sides know who the other is.
+    private var channel: SecureChannel?
     private var server: Server?
     /// The socket was closed here, as nothing came back.
     private var wentSilent = false
@@ -475,11 +477,11 @@ final class Gateway {
             status = .failed(.unreachable("This phone's key can't be read. Unlock it and try again."))
             return true
         }
-        var handshake: Handshake? = Handshake(key: key, access: server.access)
         let socket = URLSession.shared.webSocketTask(with: server.url)
         // A long conversation arrives as one message; the default limit is 1 MB.
         socket.maximumMessageSize = 64 * 1024 * 1024
         self.socket = socket
+        channel = nil
         wentSilent = false
         socket.resume()
         let watch = Task { [weak self] in
@@ -496,27 +498,21 @@ final class Gateway {
             socket.cancel(with: .goingAway, reason: nil)
         }
         do {
+            let channel = try await SecureChannel.open(
+                over: socket, as: key, to: server.access, name: UIDevice.current.name)
+            guard !Task.isCancelled else { return false }
+            self.channel = channel
+            if server.access.code != nil { forgetCode(of: server) }
             while true {
-                let message = try await socket.receive()
+                let message = try await channel.receive()
                 guard !Task.isCancelled else { return false }
-                guard case .string(let text) = message else { continue }
-                let decoded = try JSONDecoder().decode(ServerMessage.self, from: Data(text.utf8))
-                // Nothing it says counts before it proved which computer it is.
-                if handshake != nil {
-                    switch handshake?.step(decoded) {
-                    case .answer(let answer): Self.send(answer, over: socket)
-                    case .proven:
-                        handshake = nil
-                        if server.access.code != nil { forgetCode(of: server) }
-                    case .failed, nil:
-                        status = .failed(.refused)
-                        dropped()
-                        return false
-                    }
-                    continue
-                }
-                guard receive(decoded) else { return false }
+                guard receive(try JSONDecoder().decode(ServerMessage.self, from: message)) else { return false }
             }
+        } catch let refusal as SecureChannel.Refusal {
+            guard !Task.isCancelled else { return false }
+            status = .failed(refusal == .incompatible ? .incompatible : .refused)
+            dropped()
+            return false
         } catch {
             guard !Task.isCancelled else { return false }
             let refused = (socket.response as? HTTPURLResponse)?.statusCode == 401
@@ -619,14 +615,8 @@ final class Gateway {
     }
 
     private func send(_ message: [String: Any]) {
-        guard status == .connected, let socket else { return }
-        Self.send(message, over: socket)
-    }
-
-    private static func send(_ message: [String: Any], over socket: URLSessionWebSocketTask) {
-        guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
-        // A failed send also ends `receive`, which reports it and reconnects.
-        socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
+        guard status == .connected else { return }
+        channel?.send(message)
     }
 }
 
@@ -644,35 +634,5 @@ private final class Once: @unchecked Sendable {
             return continuation
         }
         waiting?.resume(returning: value)
-    }
-}
-
-/// One connection's proof of who is at each end, up to where the computer is believed.
-private struct Handshake {
-    enum Step {
-        case answer([String: String])
-        case proven
-        case failed
-    }
-
-    let key: PhoneKey
-    let access: Access
-    private var expected: Data?
-
-    init(key: PhoneKey, access: Access) { (self.key, self.access) = (key, access) }
-
-    @MainActor mutating func step(_ message: ServerMessage) -> Step {
-        switch message {
-        case .challenge(let nonce) where expected == nil:
-            guard let answer = key.answer(
-                to: nonce, of: access.computer, code: access.code, name: UIDevice.current.name) else { return .failed }
-            expected = answer.expected
-            return .answer(answer.message)
-        case .welcome(let signature):
-            guard let expected, PhoneKey.isSigned(expected, signature, by: access.computer) else { return .failed }
-            return .proven
-        default:
-            return .failed
-        }
     }
 }

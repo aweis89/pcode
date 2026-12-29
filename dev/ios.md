@@ -5,7 +5,7 @@ live, changes its model and effort, sends it messages with pictures and files, s
 about, in the simulator or on an iPhone.
 
 ```
-app/ios (SwiftUI) ── WebSocket, a key per phone ── pcode mobile (src/pcode/mobile.py) ── session hosts
+app/ios (SwiftUI) ── WebSocket, encrypted, a key per phone ── pcode mobile (src/pcode/mobile.py) ── session hosts
 ```
 
 ## Run it
@@ -46,10 +46,9 @@ from the Home Screen afterwards. The first launch may need approving in Settings
 VPN & Device Management. An app signed with a free account stops opening after 7
 days: run it again.
 
-Keep Tailscale on while using the app. Traffic is `ws://` inside Tailscale's
-encryption. The phone checks the Mac's key before it believes or sends anything, but that
-only proves who answers: with the VPN off, a network in between could still pass the
-handshake along and read or change what follows. A relay needs encryption on top.
+Keep Tailscale on while using the app: it is how the phone reaches the Mac. It is not what
+keeps the traffic private, though the address is a `ws://` one: that is encrypted from the
+phone to the Mac (below).
 
 If the phone stays `unsupported` in `xcrun devicectl list devices` after Trust, the
 CoreDeviceService process is stale: kill it by PID and it comes back on its own.
@@ -64,14 +63,27 @@ scans itself and the iPhone's own camera opens in it. `key` is the Mac's public 
 `code` lets in one phone, once, for 10 minutes.
 
 **Who may connect** is `src/pcode/mobile_access.py` (it says what is sent) and `PhoneKey.swift`.
-Phone and Mac each have an Ed25519 key and sign a fresh nonce from the other. The Mac keeps
-phones' public keys and unused codes in `mobile-access.json`, its own key in `mobile-key`. It
-is all in the first messages of the socket, not in HTTP headers, so a relay can pass it on.
+Phone and Mac each have an Ed25519 key and sign the name of the encrypted channel they are in.
+The Mac keeps phones' public keys and unused codes in `mobile-access.json`, its own key in
+`mobile-key`. It is all in the first messages of the socket, not in HTTP headers, so a relay
+can pass it on.
+
+**The encryption** is `src/pcode/mobile_channel.py` and `SecureChannel.swift`: the Noise Protocol
+(`Noise_NN_25519_ChaChaPoly_SHA256`) with new keys for each connection, so a key that is stolen
+later opens nothing recorded before. Written here on CryptoKit and `cryptography`, as it is
+about 60 lines a side; both are checked against the vectors of two other implementations (`tests/data/noise_vectors.json`).
+A relay sees when messages are sent and how long they are, and can only hold them back: one
+it changes, repeats or drops ends the connection. There is no way to connect without
+encryption, so an app and a pcode from either side of this change can't talk. Whoever
+changes the handshake changes `PROLOGUE` with it.
 
 **To replace Tailscale** (with a relay, say), write a class with `name`, `check` and
 `connect` in `src/pcode/mobile_network.py` and return it from `current`. The tab, the
 code and the iPhone app only see its name, its address and what it says is wrong. A
-relay also needs encryption between phone and Mac, which the keys above can vouch for.
+relay can pass the WebSocket's messages on as they are. Three things are still between phone
+and network, not phone and Mac: the check for a computer's proof over HTTP
+(`mobile_network.answers`), the pings that find a Mac asleep, which a relay would answer
+itself, and the limit on connections that haven't said who they are.
 
 ## Decisions and why
 
@@ -203,7 +215,7 @@ relay also needs encryption between phone and Mac, which the keys above can vouc
 
 1. Approvals and questions, asked of every device at once with the first answer
    winning.
-2. End-to-end encryption between phone and Mac, then a relay in place of Tailscale. Before then: send a streaming
+2. A relay in place of Tailscale. Before then: send a streaming
    answer's new text only (each flush now repeats the whole row, which is fine on
    loopback but not on cellular).
 3. Push notifications (needs a paid developer account).

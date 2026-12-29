@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import contextlib
 import hashlib
 import hmac
 import json
@@ -10,7 +9,7 @@ import stat
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from mobile_phone import Phone, Refused, address, encoded
+from mobile_phone import Phone, Refused, address, begin, encoded
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
@@ -81,55 +80,38 @@ def test_a_code_expires(monkeypatch):
     asyncio.run(run())
 
 
-def test_an_answer_is_good_for_one_connection_and_one_key():
-    async def refused(url, change) -> None:
-        async with connect(url) as socket:
-            nonce = json.loads(await socket.recv())["nonce"]
-            await socket.send(json.dumps(change(nonce)))
-            assert json.loads(await socket.recv())["type"] == "refused"
+async def reply_to(url: str, answer) -> str:
+    """What the Mac says to `answer`, which is given the name of the channel."""
+    async with connect(url) as socket:
+        channel = await begin(socket)
+        await channel.recv()
+        await channel.send(json.dumps(answer(channel.session)))
+        return json.loads(await channel.recv())["type"]
 
+
+def test_an_answer_is_good_for_one_connection_and_one_key():
     async def run():
         async with mobile.listen(0) as server:
             url, phone, thief = address(server), scanned(), Phone()
-            old = phone.answer("another nonce")[0]
-            await refused(url, lambda nonce: old)
-            # Someone in between, who puts a key of their own in the place of the phone's.
-            await refused(url, lambda nonce: phone.answer(nonce)[0] | {"key": thief.key})
             thief.mac = phone.mac
-            await refused(
-                url, lambda nonce: thief.answer(nonce)[0] | {"code": phone.answer(nonce)[0]["code"]}
-            )
-            await refused(url, lambda nonce: {"type": "auth", "key": "\ud800", "code": "é"})
-            await refused(url, lambda nonce: {"type": "open", "session": "a"})
-            # Its code is still good.
-            async with phone.connected(url):
-                pass
-
-    asyncio.run(run())
-
-
-def test_an_answer_of_another_form_is_not_taken():
-    async def run():
-        async with mobile.listen(0) as server:
-            url, phone = address(server), scanned()
-
-            def signed(nonce: str, own: str, **change) -> str:
-                answer = phone.answer(nonce)[0]
-                statement = mobile_access._statement("phone", phone.mac, phone.key, nonce, own)
-                answer |= {"nonce": own, "signature": encoded(phone.private.sign(statement))}
-                return json.dumps(answer | change)
-
-            good = encoded(b"n" * 32)
-            for own, change in (
-                ("a\nb", {}), (good + "\n", {}), ("A" * 2000, {}), ("", {}), (good, {"name": None}),
-                (good, {"name": "x" * 5000}),
-            ):  # fmt: skip
-                async with connect(url) as socket:
-                    nonce = json.loads(await socket.recv())["nonce"]
-                    await socket.send(signed(nonce, own, **change))
-                    with contextlib.suppress(ConnectionClosed):
-                        assert json.loads(await socket.recv())["type"] == "refused"
+            other = scanned()
+            other.mac = thief.key
+            for answer in (
+                lambda session: phone.answer(b"another channel".ljust(32)),
+                # A phone that thinks it talks to another computer, which passes it on.
+                other.answer,
+                # Someone who puts a key of their own in the place of the phone's.
+                lambda session: phone.answer(session) | {"key": thief.key},
+                lambda session: thief.answer(session) | {"code": phone.answer(session)["code"]},
+                lambda session: {"type": "auth", "key": "\ud800", "code": "é"},
+                lambda session: phone.answer(session) | {"name": None},
+                lambda session: {"type": "open", "session": "a"},
+            ):
+                assert await reply_to(url, answer) == "refused"
+            with pytest.raises(ConnectionClosed):
+                await reply_to(url, lambda session: phone.answer(session) | {"name": "x" * 5000})
             assert mobile_access.phones() == []
+            # Its code is still good.
             async with phone.connected(url):
                 pass
 
@@ -223,7 +205,7 @@ def test_a_removed_phone_is_cut_off_without_its_consent():
     async def run():
         async with mobile.listen(0) as server:
             async with scanned().connected(address(server)) as phone:
-                phone.transport.pause_reading()  # It never sees that it should close.
+                phone._socket.transport.pause_reading()  # It never sees that it should close.
                 mobile_access.remove_all()
                 async with asyncio.timeout(3):
                     while server.connections:
@@ -240,10 +222,10 @@ def test_strangers_do_not_keep_a_phone_out(monkeypatch):
             url = address(server)
             async with connect(url) as first, connect(url) as second, scanned().connected(url):
                 await cut_off(first)
-                assert json.loads(await second.recv())["type"] == "challenge"
+                channel = await begin(second)
                 # Nested too deep to read.
-                await second.send("[" * 100_000)
-                await cut_off(second)
+                await channel.send("[" * 4000)
+                await cut_off(channel)
 
     asyncio.run(run())
 
@@ -256,9 +238,7 @@ def test_the_token_phones_once_shared_opens_nothing(state):
         async with mobile.listen(0) as server:
             bearer = {"Authorization": "Bearer secret"}
             async with connect(address(server), additional_headers=bearer) as socket:
-                assert json.loads(await socket.recv())["type"] == "challenge"
                 await socket.send(json.dumps({"type": "open", "session": "s"}))
-                assert json.loads(await socket.recv())["type"] == "refused"
                 await cut_off(socket)
 
     asyncio.run(run())
@@ -268,15 +248,17 @@ def test_the_iphone_app_signs_the_same():
     """`PhoneKeyTests` in app/ios/Tests has the same values."""
     mac, phone = (Ed25519PrivateKey.from_private_bytes(bytes([n]) * 32) for n in (1, 2))
     keys = [encoded(key.public_key().public_bytes_raw()) for key in (mac, phone)]
-    nonces = [encoded(bytes([n]) * 32) for n in (3, 4)]
-    signed = mobile_access._statement("phone", *keys, *nonces)
+    signed = mobile_access._statement("phone", bytes([3]) * 32, *keys)
     assert encoded(phone.sign(signed)) == (
-        "yKVa/N/TeoG0mGCFYbm/pt56RNTA35VcfsXnP6+tssUGMvWt9YjJXkHpWg1zTDVLvvvm87Dcs54JmGSrHIQIBA=="
+        "1MJ2PQHMkd4LmN1FXSjmNt9W2DLxNqJmJTrxCv43DuCdPqVbs1obDFArIgnrS8YKZOj0IjcdUa4IaLTCBpk3AQ=="
     )
-    code = hmac.new(b"secret", signed, hashlib.sha256).hexdigest()
-    assert code == "50a93b66603503c1b98a4656039ee5d0dcf9283c8217c709b5752c418caa1a17"
-    assert encoded(mac.sign(mobile_access._statement("mac", *keys, *nonces))) == (
-        "hdr66g1f63x7ACmnHad/TSYjD0bvSKcflcLb28WbSQhtjpyTl3+IL/YhQ47WDt6Hei5VRT91fCDu4aSPw3r0Dg=="
+    assert (
+        hmac.new(b"secret", signed, hashlib.sha256).hexdigest()
+        == "bb74b735255750643c8429ad6349f3e00b60e0fcc975924d4e3325bbd02c97e1"
+    )
+    signed = mobile_access._statement("mac", bytes([3]) * 32, keys[0])
+    assert encoded(mac.sign(signed)) == (
+        "WKHiGORmel9oqyrOQ9Ngsz2soZYzOAyH/owjkzKusfCaTu1yNBhGcJkGPx7I9+0Nsl/5X42p9hWH5AdBCAAJBw=="
     )
     assert encoded(mac.sign(mobile_access._check("abc"))) == (
         "6My4mZcYwHXHrpoHxoET9ebVBrdDTRyYvI/ny9qtIqi+PghhJNH4mF/GpqXJ+p4yyuXBH2hQUb1xDlZqgAHQDQ=="

@@ -5,19 +5,18 @@ A phone is let in the first time by a code (the QR code): this Mac's public key,
 secret that works once and for `CODE_SECONDS`. Both sides then remember the other's public
 key, so nothing that is sent, or saved here about a phone, lets anyone else in.
 
-It happens in the connection's first messages (`shake_hands`), and not in HTTP headers, so
-it is the same through a relay:
+It happens in the first messages of an encrypted channel (`pcode.mobile_channel`), and not in
+HTTP headers, so it is the same through a relay, which can't read it:
 
-    {"type": "challenge", "nonce": base64}                      # this Mac
-    {"type": "auth", "key", "nonce", "signature", "name",       # the phone
-     "code": HMAC of the same with the code's secret}           # until it was let in once
-    {"type": "welcome", "signature"}                            # this Mac, which the phone
+    {"type": "mac", "signature"}                                # this Mac, which the phone
                                                                 # checks before all else
+    {"type": "auth", "key", "signature", "name",                # the phone
+     "code": HMAC of what it signed with the code's secret}     # until it was let in once
+    {"type": "welcome"}                                         # this Mac
     {"type": "refused", "reason": "code" | "phone"}             # or this, and it is closed
 
-Both sign who they are, the public keys of both and both nonces, so an answer is of no use
-to another computer or another time. That says who is there. It doesn't hide what follows:
-the network does (Tailscale's encryption).
+Both sign who they are and the name of the channel, which no other has. So an answer is of no
+use to another computer or another time, and nobody in between can read or change what follows.
 """
 
 from __future__ import annotations
@@ -40,8 +39,10 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from pcode.mobile_channel import Broken, Channel, accept
+
 CODE_SECONDS = 600.0
-# The longest answer to a challenge that is read. A phone's has about 500 characters.
+# The longest answer of a phone that is read. It has about 400 characters.
 MAX_HANDSHAKE = 4096
 # How long a connection may take to say who it is.
 HANDSHAKE_SECONDS = 15.0
@@ -231,22 +232,22 @@ def _add(known: list[Phone], key: str, name: str) -> Phone:
 # MARK: Getting in
 
 
-def _statement(who: str, mac: str, phone: str, mac_nonce: str, phone_nonce: str) -> bytes:
-    """What `who` ("mac" or "phone") signs. No part can hold a line break."""
-    return "\n".join((f"pcode mobile {who} 1", mac, phone, mac_nonce, phone_nonce)).encode()
+def _statement(who: str, session: bytes, *keys: str) -> bytes:
+    """What `who` signs: "mac" with its key, "phone" with the Mac's and its own."""
+    return "\n".join((f"pcode mobile {who} 2", *keys, _encoded(session))).encode()
 
 
-def _admit(answer: dict, mac: str, nonce: str) -> tuple[Phone | None, bytes]:
-    """The phone that `answer` is from, if it may come in, and what this Mac signs for it."""
-    parts = [answer.get(part, "") for part in ("key", "nonce", "signature", "name", "code")]
+def _admit(answer: dict, session: bytes) -> Phone | None:
+    """The phone that `answer` is from, if it may come in."""
+    parts = [answer.get(part, "") for part in ("key", "signature", "name", "code")]
     if answer.get("type") != "auth" or not all(isinstance(part, str) for part in parts):
-        return None, b""
-    key, phone_nonce, signature, name, proof = parts
-    if not (key + signature + proof).isascii() or not _is_nonce(phone_nonce):
-        return None, b""
-    statement = _statement("phone", mac, key, nonce, phone_nonce)
+        return None
+    key, signature, name, proof = parts
+    if not (key + signature + proof).isascii():
+        return None
+    statement = _statement("phone", session, public_key(), key)
     if not _is_signed(key, signature, statement):
-        return None, b""
+        return None
     with _locked():
         known, waiting = _read()
         used = next(
@@ -261,34 +262,29 @@ def _admit(answer: dict, mac: str, nonce: str) -> tuple[Phone | None, bytes]:
             phone = _add(known, key, name)
         if used:
             _write(known, [code for code in waiting if code is not used])
-    return phone, _statement("mac", mac, key, nonce, phone_nonce)
+    return phone
 
 
-def _is_nonce(text: str) -> bool:
+async def shake_hands(socket) -> tuple[Phone, Channel] | None:
+    """The phone at the other end, once it proved who it is, and the channel to it. None when
+    it may not come in."""
     try:
-        return len(base64.b64decode(text, validate=True)) == 32
-    except ValueError:
-        return False
-
-
-async def shake_hands(socket) -> Phone | None:
-    """The phone at the other end, once it proved who it is. None when it may not come in."""
-    mac, nonce = public_key(), _encoded(secrets.token_bytes(32))
-    await socket.send(json.dumps({"type": "challenge", "nonce": nonce}))
-    try:
-        message = await asyncio.wait_for(socket.recv(), HANDSHAKE_SECONDS)
+        async with asyncio.timeout(HANDSHAKE_SECONDS):
+            channel = await accept(socket)
+            signature = _mac_key().sign(_statement("mac", channel.session, public_key()))
+            await channel.send(json.dumps({"type": "mac", "signature": _encoded(signature)}))
+            message = await channel.recv()
         if len(message) > MAX_HANDSHAKE:
             return None
         answer = json.loads(message)
-    except TimeoutError, ValueError, RecursionError:
+    except TimeoutError, Broken, ValueError, RecursionError:
         return None
     if not isinstance(answer, dict):
         return None
-    phone, statement = await asyncio.to_thread(_admit, answer, mac, nonce)
+    phone = await asyncio.to_thread(_admit, answer, channel.session)
     if phone is None:
         reason = "code" if answer.get("code") else "phone"
-        await socket.send(json.dumps({"type": "refused", "reason": reason}))
+        await channel.send(json.dumps({"type": "refused", "reason": reason}))
         return None
-    signature = _encoded(_mac_key().sign(statement))
-    await socket.send(json.dumps({"type": "welcome", "signature": signature}))
-    return phone
+    await channel.send(json.dumps({"type": "welcome"}))
+    return phone, channel

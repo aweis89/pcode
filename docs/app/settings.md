@@ -137,6 +137,8 @@ Click **Show QR Code**, then tap **Scan the Code** in the iPhone app or point yo
 
 Every phone gets a key of its own, and **Phones** lists them with when each was last connected. Whoever has a connected phone can run commands on your Mac, so if you lose one, click **Remove…** beside it: it is cut off at once, and your other phones stay connected. **Reset Access** disconnects all of them.
 
+What your phone and Mac say to each other is end-to-end encrypted: only the two of them can read it, not the network in between. Each checks that the other is the one it was connected to by the code. If the app says your Mac needs an update, or can't reach it after you updated only one of the two, update the other as well.
+
 In the iPhone app, the mark beside your computer's name says whether you can control it right now: a green dot means it is connected and what you see is up to date. If it stops answering, the app says so within about half a minute, grays out what it last received and keeps trying. Tap the name to see all your computers, when each was last seen, and to **Ping** one or switch to it. The app can't wake a sleeping Mac, so turn on [**Keep Mac awake**](sessions.md) on one you want to reach from elsewhere.
 
 Tap **+** beside the message box to add screenshots and photos from your library, an image you copied, or any file up to 25 MB. Images go to the model with your message, and other files are saved on your Mac for it to read.

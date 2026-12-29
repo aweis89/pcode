@@ -50,33 +50,21 @@ struct PhoneKey {
 
     var publicKey: String { key.publicKey.rawRepresentation.base64EncodedString() }
 
-    /// The answer to a computer's challenge.
-    struct Answer {
-        let message: [String: String]
-        /// What the computer must have signed for this phone to believe it.
-        let expected: Data
+    /// What `who` signs, "mac" with its key and "phone" with the Mac's and its own. `session`
+    /// names the channel they are in, so it is of no use in another.
+    static func statement(_ who: String, in session: Data, _ keys: String...) -> Data {
+        Data((["pcode mobile \(who) 2"] + keys + [session.base64EncodedString()]).joined(separator: "\n").utf8)
     }
 
-    func answer(
-        to nonce: String, of computer: String, code: String?, name: String, own: String = Self.nonce()
-    ) -> Answer? {
-        // Anything else could shift what is signed from one part to the next.
-        guard Data(base64Encoded: nonce)?.count == 32 else { return nil }
-        func statement(_ who: String) -> Data {
-            Data(["pcode mobile \(who) 1", computer, publicKey, nonce, own].joined(separator: "\n").utf8)
-        }
-        let signed = statement("phone")
+    /// How this phone says who it is.
+    func introduction(in session: Data, to access: Access, name: String) -> [String: String]? {
+        let signed = Self.statement("phone", in: session, access.computer, publicKey)
         guard let signature = try? key.signature(for: signed) else { return nil }
         var message = [
-            "type": "auth", "key": publicKey, "nonce": own, "name": name,
-            "signature": signature.base64EncodedString(),
+            "type": "auth", "key": publicKey, "name": name, "signature": signature.base64EncodedString(),
         ]
-        if let code { message["code"] = Self.proof(of: code, for: signed) }
-        return Answer(message: message, expected: statement("mac"))
-    }
-
-    static func nonce() -> String {
-        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64EncodedString() }
+        if let code = access.code { message["code"] = Self.proof(of: code, for: signed) }
+        return message
     }
 
     static func proof(of secret: String, for message: Data) -> String {
