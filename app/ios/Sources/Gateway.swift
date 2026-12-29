@@ -39,8 +39,8 @@ final class Gateway {
     /// How often to make sure the computer is still there, and how long it may take to
     /// answer: longer while a conversation is coming in, which the answer waits behind.
     private static let pingSeconds = 10.0
-    private static let answerSeconds = 15.0
-    private static let loadingSeconds = 60.0
+    private let answerSeconds: Double
+    private var loadingSeconds: Double { 4 * answerSeconds }
     /// The most to wait between tries.
     private static let retrySeconds = 15.0
     /// A file goes in pieces this large, so pings get through between them, also over cellular.
@@ -84,6 +84,8 @@ final class Gateway {
     /// What is said over it, once both sides know who the other is.
     private var channel: SecureChannel?
     private var server: Server?
+    /// Whether the computer itself answers pings. Else only the socket's other end does.
+    private var answersPings = false
     /// The socket was closed here, as nothing came back.
     private var wentSilent = false
     /// Requests the Mac has not answered yet, by tag.
@@ -94,10 +96,11 @@ final class Gateway {
     var onAccess: (Server) -> Bool = { _ in true }
 
     init(
-        machines: Machines = Machines(), media: MediaStore = MediaStore(),
+        machines: Machines = Machines(), media: MediaStore = MediaStore(), answerSeconds: Double = 15,
         phoneKey: @escaping () -> PhoneKey? = { PhoneKey.load() }
     ) {
         self.machines = machines
+        self.answerSeconds = answerSeconds
         self.media = media
         self.phoneKey = phoneKey
         media.fetch = { [weak self] file, offset in
@@ -216,7 +219,7 @@ final class Gateway {
         }
         isTranscriptCurrent = false
         markRead(session)
-        send(["type": "open", "session": session])
+        send(["type": "open", "session": session, "appends": true])
     }
 
     /// Which group `session` is in, given what was read here.
@@ -482,11 +485,12 @@ final class Gateway {
         socket.maximumMessageSize = 64 * 1024 * 1024
         self.socket = socket
         channel = nil
+        answersPings = false
         wentSilent = false
         socket.resume()
         let watch = Task { [weak self] in
             // A computer that is asleep doesn't refuse, and the system would wait a minute.
-            try? await Task.sleep(for: .seconds(Self.answerSeconds))
+            try? await Task.sleep(for: .seconds(self?.answerSeconds ?? 0))
             while !Task.isCancelled, let self, self.socket === socket {
                 guard status == .connected else { return giveUp(on: socket) }
                 await pingSocket()
@@ -548,15 +552,9 @@ final class Gateway {
         guard let socket, let server else { return }
         let start = ContinuousClock.now
         let isLoading = !isListCurrent || (transcript != nil && !isTranscriptCurrent)
-        let deadline = isLoading ? Self.loadingSeconds : Self.answerSeconds
-        let answered = await withCheckedContinuation { continuation in
-            let once = Once(continuation)
-            socket.sendPing { once.resume($0 == nil) }
-            Task {
-                try? await Task.sleep(for: .seconds(deadline))
-                once.resume(false)
-            }
-        }
+        let deadline = isLoading ? loadingSeconds : answerSeconds
+        let answered = answersPings
+            ? await isAnswered(within: deadline) : await Self.isAnswered(over: socket, within: deadline)
         guard self.socket === socket else { return }
         if answered {
             machines.heard(from: server.id, after: Machines.milliseconds(since: start))
@@ -565,15 +563,39 @@ final class Gateway {
         }
     }
 
+    /// Ask the computer, in the encrypted channel: a relay can't answer in its place.
+    private func isAnswered(within seconds: Double) async -> Bool {
+        let asking = Task { await request(["type": "ping"]) }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(seconds))
+            asking.cancel()
+        }
+        defer { limit.cancel() }
+        return await asking.value.error == nil
+    }
+
+    /// Ask with the socket's own ping, for a pcode from before the other.
+    private static func isAnswered(over socket: URLSessionWebSocketTask, within seconds: Double) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let once = Once(continuation)
+            socket.sendPing { once.resume($0 == nil) }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                once.resume(false)
+            }
+        }
+    }
+
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit):
+        case .hello(let version, let uploadLimit, let pings):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
             }
             status = .connected
             self.uploadLimit = uploadLimit
+            answersPings = pings
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.

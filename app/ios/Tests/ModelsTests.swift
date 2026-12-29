@@ -9,6 +9,10 @@ struct ModelsTests {
         try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8))
     }
 
+    @Test func aMacSaysWhetherItAnswersPings() throws {
+        #expect(try decode(#"{"type": "hello", "version": 2, "pings": true}"#) == .hello(version: 2, pings: true))
+    }
+
     @Test func aMessageFromANewerServerIsIgnoredNotAnError() throws {
         #expect(try decode(#"{"type": "confetti", "amount": 3}"#) == .unknown)
         // Fields this app doesn't know are dropped too.
@@ -29,6 +33,25 @@ struct ModelsTests {
             """))
         #expect(transcript.rows.map(\.text) == ["hi", "Hello", "ls"])
         #expect(transcript.isLoaded)
+    }
+
+    @Test func whatIsAddedToARowGoesOnItsText() throws {
+        var transcript = Transcript(session: "s")
+        transcript.apply(try decode("""
+            {"type": "rows", "session": "s", "appended": {},
+             "rows": [{"id": "r1", "kind": "answer", "text": "Caf", "state": "running"}]}
+            """))
+        // The accent is a character of its own, sent after its letter.
+        for text in ["e", "\u{301} \u{1F468}", "\u{200D}\u{1F469}\r", "\n"] {
+            transcript.apply(.rows(session: "s", rows: [], appended: ["r1": text, "gone": "x"]))
+        }
+        #expect(transcript.rows.map(\.text) == ["Cafe\u{301} \u{1F468}\u{200D}\u{1F469}\r\n"])
+        transcript.apply(try decode("""
+            {"type": "rows", "session": "s", "appended": {"r1": "end"},
+             "rows": [{"id": "r2", "kind": "tool", "text": "ls"}]}
+            """))
+        #expect(transcript.rows.map(\.id) == ["r1", "r2"] && transcript.rows[0].text.hasSuffix("\r\nend"))
+        #expect(transcript.rows[0].state == "running")
     }
 
     @Test func anotherSessionsRowsAreNotMixedIn() throws {

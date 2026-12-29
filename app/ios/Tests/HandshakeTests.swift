@@ -13,6 +13,10 @@ private final class FakeMac: @unchecked Sendable {
     var isOld = false
     /// Someone in between changes the first message after the handshake.
     var spoils = false
+    /// It says that it answers pings, and whether it does. Its socket always answers its own,
+    /// as a relay would for a Mac that is asleep.
+    var saysItPings = false
+    var isAsleep = false
     private let listener: NWListener
     private let queue = DispatchQueue(label: "FakeMac")
     private let lock = NSLock()
@@ -25,7 +29,9 @@ private final class FakeMac: @unchecked Sendable {
     init() throws {
         signer = key
         let parameters = NWParameters.tcp
-        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let options = NWProtocolWebSocket.Options()
+        options.autoReplyPing = true
+        parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
         listener = try NWListener(using: parameters, on: .any)
     }
 
@@ -64,12 +70,26 @@ private final class FakeMac: @unchecked Sendable {
                 guard let data, let text = try? hearing.open(data),
                       let answer = try? JSONDecoder().decode([String: String].self, from: text) else { return }
                 lock.withLock { kept.append(answer) }
-                for message in [["type": "welcome"], ["type": "hello", "version": Gateway.version]] as [[String: Any]] {
+                let hello: [String: Any] = ["type": "hello", "version": Gateway.version, "pings": saysItPings]
+                for message in [["type": "welcome"], hello] as [[String: Any]] {
                     guard let text = try? JSONSerialization.data(withJSONObject: message),
                           var sealed = try? saying.seal(text) else { return }
                     if spoils, message["version"] != nil { sealed[0] ^= 1 }
                     send(sealed, over: connection)
                 }
+                func listen() {
+                    connection.receiveMessage { [self] data, _, _, _ in
+                        guard let data, let text = try? hearing.open(data),
+                              let asked = try? JSONDecoder().decode([String: String].self, from: text) else { return }
+                        let answer = ["type": "done", "tag": asked["tag"] ?? "", "error": ""]
+                        if asked["type"] == "ping", !isAsleep, let text = try? JSONEncoder().encode(answer),
+                           let sealed = try? saying.seal(text) {
+                            send(sealed, over: connection)
+                        }
+                        listen()
+                    }
+                }
+                listen()
             }
         }
     }
@@ -142,6 +162,38 @@ struct HandshakeTests {
         gateway.connect(to: server)
         try await until { gateway.status == .failed(.incompatible) }
         #expect(gateway.status == .failed(.incompatible) && mac.answers.isEmpty)
+        gateway.disconnect()
+    }
+
+    private func connected(to mac: FakeMac) async throws -> (Gateway, Server) {
+        let server = try #require(Server(address: try await mac.start(), access: Access(computer: mac.publicKey)))
+        let defaults = try #require(UserDefaults(suiteName: "test-\(UUID().uuidString)"))
+        let gateway = Gateway(machines: Machines(defaults: defaults), answerSeconds: 1, phoneKey: { PhoneKey() })
+        gateway.connect(to: server)
+        try await until { gateway.status == .connected }
+        #expect(gateway.status == .connected)
+        return (gateway, server)
+    }
+
+    @Test(arguments: [true, false]) func aMacThatIsThereAnswersAPing(saysItPings: Bool) async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        mac.saysItPings = saysItPings
+        let (gateway, server) = try await connected(to: mac)
+        await gateway.ping(server)
+        #expect(gateway.status == .connected && gateway.machines.latency[server.id] != nil)
+        gateway.disconnect()
+    }
+
+    @Test func aMacIsNotThereBecauseARelayAnswersForIt() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        (mac.saysItPings, mac.isAsleep) = (true, true)
+        let (gateway, server) = try await connected(to: mac)
+        await gateway.ping(server)
+        #expect(gateway.machines.latency[server.id] == nil)
+        try await until { gateway.status != .connected }
+        #expect(gateway.status == .failed(.lost))
         gateway.disconnect()
     }
 }
