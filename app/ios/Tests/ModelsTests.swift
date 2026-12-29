@@ -592,6 +592,7 @@ struct ModelsTests {
         }
         #expect(try decode(#"{"type": "hello", "version": 2, "usage": true}"#) == .hello(version: 2, usage: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "read_sync": true}"#) == .hello(version: 2, readSync: true))
+        #expect(try decode(#"{"type": "hello", "version": 2, "pin_sync": true}"#) == .hello(version: 2, pinSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2}"#) == .hello(version: 2))
         // As `plan_usage` in `src/pcode/auto_model.py` writes it.
         let message = try decode(#"""
@@ -678,5 +679,25 @@ struct ModelsTests {
             updated: 70, host: nil, group: nil, mark: nil)
         #expect(SessionSection.sections(from: [legacyRunning, legacyUnread, legacyNeeds], group: reloaded.group(of:))
             .map(\.group) == [.needs, .unread, .running])
+
+        // Pinned read/unread sessions go in Pinned above Needs You; active status (Needs You, Running) wins over pins.
+        let pinnedRead = Session(
+            id: "p1", title: "Pinned read", project: "pcode", model: "", state: "idle", unseen: false,
+            updated: 90, host: nil, group: "read", mark: "1:complete", pinned: true)
+        let pinnedUnread = Session(
+            id: "p2", title: "Pinned unread", project: "pcode", model: "", state: "idle", unseen: true,
+            updated: 95, host: nil, group: "unread", mark: "2:complete", pinned: true)
+        let pinnedRunning = Session(
+            id: "p3", title: "Pinned running", project: "pcode", model: "", state: "working", unseen: false,
+            updated: 99, host: nil, group: "running", mark: "1:running", pinned: true)
+        let pinnedNeeds = Session(
+            id: "p4", title: "Pinned waiting", project: "pcode", model: "", state: "waiting", unseen: false,
+            updated: 98, host: nil, group: "needs", mark: "1:waiting", pinned: true)
+        let pinnedSections = SessionSection.sections(
+            from: [read, pinnedRead, pinnedUnread, pinnedRunning, pinnedNeeds], group: gateway.group(of:))
+        #expect(pinnedSections.map(\.group) == [.pinned, .needs, .running, .read])
+        #expect(pinnedSections[0].sessions.map(\.id) == ["p1", "p2"])
+        #expect(gateway.isUnread(pinnedUnread) && !gateway.isUnread(pinnedRead))
+        #expect(gateway.isPinned(pinnedRunning) && gateway.isPinned(pinnedNeeds))
     }
 }

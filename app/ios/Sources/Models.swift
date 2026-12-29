@@ -15,6 +15,8 @@ struct Session: Decodable, Identifiable, Hashable {
     var group: String?
     /// Changes with each turn, so it says which one this phone has seen.
     var mark: String?
+    /// Whether this session is pinned. Nil from an older pcode that doesn't sync pins.
+    var pinned: Bool?
 
     func isNamed(_ name: String) -> Bool { id == name || host == name }
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
@@ -22,12 +24,13 @@ struct Session: Decodable, Identifiable, Hashable {
 
 /// What a session is listed by, in the order they are shown (matching the Mac's Status view).
 enum SessionGroup: String, CaseIterable, Identifiable {
-    case needs, unread, running, read
+    case pinned, needs, unread, running, read
 
     var id: Self { self }
 
     var title: String {
         switch self {
+        case .pinned: "Pinned"
         case .needs: "Needs You"
         case .unread: "Unread"
         case .running: "Running"
@@ -143,11 +146,11 @@ struct UsagePlan: Decodable, Identifiable, Equatable {
 enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
     /// takes none. Without `pings` it doesn't answer a "ping" message, without `usage` a
-    /// "usage" one, and without `readSync` read state stays on this phone. `addresses` is
-    /// where the computer is, empty when it doesn't say.
+    /// "usage" one, without `readSync` read state stays on this phone, and without `pinSync`
+    /// pins aren't synced. `addresses` is where the computer is, empty when it doesn't say.
     case hello(
         version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
-        readSync: Bool = false, addresses: [String] = [])
+        readSync: Bool = false, pinSync: Bool = false, addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
@@ -184,6 +187,7 @@ enum ServerMessage: Decodable, Equatable {
         case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
         case usage, plans
         case readSync = "read_sync"
+        case pinSync = "pin_sync"
         case uploadLimit = "upload_limit"
     }
 
@@ -197,6 +201,7 @@ enum ServerMessage: Decodable, Equatable {
                 pings: try values.decodeIfPresent(Bool.self, forKey: .pings) ?? false,
                 usage: try values.decodeIfPresent(Bool.self, forKey: .usage) ?? false,
                 readSync: try values.decodeIfPresent(Bool.self, forKey: .readSync) ?? false,
+                pinSync: try values.decodeIfPresent(Bool.self, forKey: .pinSync) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))

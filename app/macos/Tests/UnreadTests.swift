@@ -633,6 +633,67 @@ extension UnreadTests {
         #expect(fired)
     }
 
+    @Test func historyStoreSharesPinnedAndAbsorbsMobilePins() async throws {
+        let suite = "PCodeHistoryPinned.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let appURL = folder.appendingPathComponent("app-pinned.json")
+        let mobileURL = folder.appendingPathComponent("mobile-pinned.json")
+
+        let mobile = HistoryStore.MobilePinned(sessions: [
+            "b": .init(pinned: true, updated: 201),
+            "a": .init(pinned: false, updated: 200),
+        ])
+        try JSONEncoder().encode(mobile).write(to: mobileURL, options: .atomic)
+
+        let store = HistoryStore(defaults: defaults, sharedPinned: appURL)
+        store.setStarred(true, sessionID: "a")
+        #expect(HistoryStore.SharedPinned.read(appURL) == nil)
+        #expect(store.pendingMobilePins().map(\.id) == ["a", "b"])
+
+        store.batchMobilePinApply(201) {
+            store.setStarred(false, sessionID: "a")
+            store.setStarred(true, sessionID: "b")
+        }
+        #expect(HistoryStore.SharedPinned.read(appURL) == nil)
+        #expect(store.mobilePinnedApplied == 201)
+        #expect(store.pendingMobilePins().isEmpty)
+
+        store.startSharingPinned()
+        let first = try #require(HistoryStore.SharedPinned.read(appURL))
+        #expect(first.sessions == ["b"])
+        #expect(first.mobileApplied == 201)
+
+        // Restarting with the same state leaves app-pinned.json untouched.
+        let reloaded = HistoryStore(defaults: defaults, sharedPinned: appURL)
+        reloaded.startSharingPinned()
+        #expect(HistoryStore.SharedPinned.read(appURL) == first)
+
+        // Pinning on Mac updates app-pinned.json right away.
+        reloaded.setStarred(true, sessionID: "c")
+        #expect(HistoryStore.SharedPinned.read(appURL)?.sessions == ["b", "c"])
+
+        // Watcher fires on immediate atomic write of mobile-pinned.json.
+        var fired = false
+        reloaded.startWatchingMobilePinned { fired = true }
+        let nextMobile = HistoryStore.MobilePinned(sessions: ["c": .init(pinned: false, updated: 202)])
+        try JSONEncoder().encode(nextMobile).write(to: mobileURL, options: .atomic)
+        for _ in 0..<100 where !fired {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(fired)
+
+        // Tests and other builds never write the real app-pinned.json.
+        #expect(HistoryStore.sharedPinnedURL() == nil)
+        #expect(HistoryStore.sharedPinnedURL(environment: [:], bundleIdentifier: "com.pcode.terminal.debug") == nil)
+        #expect(HistoryStore.sharedPinnedURL(environment: [:], bundleIdentifier: "com.pcode.terminal") != nil)
+    }
+
     @Test @MainActor func attentionReloadKeepsLiveFlagsAndDropsDismissedOnes() async throws {
         func flag(_ session: String, _ id: String) -> SessionAttention {
             SessionAttention(

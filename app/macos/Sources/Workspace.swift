@@ -633,6 +633,9 @@ final class Workspace: ObservableObject {
         if resources.hostsKnown, resources.readState.hasReconciled {
             resources.readState.pollMobileUnread()
         }
+        if resources.sessionHistory.hasLoaded {
+            resources.sessionHistory.pollMobilePinned()
+        }
         // Nobody sees the sidebar while the window is hidden; `syncOcclusion`
         // reloads when it shows again. Keep polling while unhosted CLI locks are
         // held so Keep Awake releases promptly once they finish with the display off.
@@ -1374,6 +1377,7 @@ final class Workspace: ObservableObject {
             }
         }
         shareUnreadOnceKnown()
+        sharePinnedOnceLoaded()
         presentations.first { $0.sidebarList.groupMode == .todo }?.sidebarList.startToDoIfNeeded()
         resources.sessionHistory.publish()
         syncWatchedTaskProjects()
@@ -1388,6 +1392,14 @@ final class Workspace: ObservableObject {
         resources.readState.startSharing()
         resources.readState.startWatchingMobileUnread { [weak self] in
             self?.applyMobileUnread()
+        }
+    }
+
+    private func sharePinnedOnceLoaded() {
+        applyMobilePinned()
+        resources.sessionHistory.startSharingPinned()
+        resources.sessionHistory.startWatchingMobilePinned { [weak self] in
+            self?.applyMobilePinned()
         }
     }
 
@@ -4593,7 +4605,7 @@ extension Workspace {
         let taskBoard = TaskBoardStore()
         let readState = ReadStateStore(sharedUnread: ReadStateStore.sharedUnreadURL())
         let attention = SessionAttentionStore()
-        let sessionHistory = HistoryStore()
+        let sessionHistory = HistoryStore(sharedPinned: HistoryStore.sharedPinnedURL())
         let terminals = TerminalStore()
         private var storeSubscriptions: Set<AnyCancellable> = []
 

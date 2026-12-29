@@ -24,9 +24,10 @@ from pcode.sessions import SessionError, SessionInfo, first_prompt, is_open, rea
 SESSION_LIMIT = 100
 # A failure older than this is no longer news.
 FAILURE_SECONDS = 3 * 86400.0
-# Cap saved phone read/unread overrides so the shared file stays small.
-_MOBILE_UNREAD_LIMIT = 1000
+# Cap saved phone read/unread and pin overrides so the shared files stay small.
+_MOBILE_STATE_LIMIT = 1000
 _mobile_unread_lock = threading.Lock()
+_mobile_pinned_lock = threading.Lock()
 
 NEEDS, UNREAD, RUNNING, READ = "needs", "unread", "running", "read"
 
@@ -94,9 +95,9 @@ def _record_mobile_unread(session_id: str, unread: bool, turns: int) -> None:
         # Strictly monotonic so Pcode.app can track absorbed marks with one high-water timestamp.
         updated = max(time.time(), newest + 0.001)
         marks[session_id] = _MobileMark(unread=unread, updated=updated, turns=turns)
-        if len(marks) > _MOBILE_UNREAD_LIMIT:
+        if len(marks) > _MOBILE_STATE_LIMIT:
             kept = sorted(marks.items(), key=lambda item: item[1].updated, reverse=True)
-            marks = dict(kept[:_MOBILE_UNREAD_LIMIT])
+            marks = dict(kept[:_MOBILE_STATE_LIMIT])
         payload = {
             "sessions": {
                 sid: {"unread": mark.unread, "updated": mark.updated, "turns": mark.turns}
@@ -149,6 +150,96 @@ class _Unread:
         )
 
 
+@dataclass(frozen=True)
+class _MobilePin:
+    """A pin or unpin choice sent by a phone, waiting for Pcode.app to absorb it."""
+
+    pinned: bool
+    updated: float
+
+
+def _mobile_pinned_path() -> Path:
+    return session_root().parent / "mobile-pinned.json"
+
+
+def _load_mobile_pinned() -> dict[str, _MobilePin]:
+    try:
+        saved = json.loads(_mobile_pinned_path().read_text())
+        sessions = saved["sessions"]
+        if not isinstance(sessions, dict):
+            return {}
+        marks: dict[str, _MobilePin] = {}
+        for session_id, item in sessions.items():
+            if (
+                isinstance(session_id, str)
+                and isinstance(item, dict)
+                and isinstance(item.get("pinned"), bool)
+            ):
+                try:
+                    marks[session_id] = _MobilePin(
+                        pinned=item["pinned"],
+                        updated=float(item["updated"]),
+                    )
+                except KeyError, TypeError, ValueError:
+                    continue
+        return marks
+    except OSError, ValueError, KeyError, TypeError:
+        return {}
+
+
+def _record_mobile_pinned(session_id: str, pinned: bool) -> None:
+    """Persist a phone's pin/unpin change for Pcode.app and every connected phone."""
+    path = _mobile_pinned_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.lock")
+    with _mobile_pinned_lock, open(lock_path, "a+") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        marks = _load_mobile_pinned()
+        newest = max((mark.updated for mark in marks.values()), default=0.0)
+        updated = max(time.time(), newest + 0.001)
+        marks[session_id] = _MobilePin(pinned=pinned, updated=updated)
+        if len(marks) > _MOBILE_STATE_LIMIT:
+            kept = sorted(marks.items(), key=lambda item: item[1].updated, reverse=True)
+            marks = dict(kept[:_MOBILE_STATE_LIMIT])
+        payload = {
+            "sessions": {
+                sid: {"pinned": mark.pinned, "updated": mark.updated} for sid, mark in marks.items()
+            }
+        }
+        temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        temp.write_text(json.dumps(payload, separators=(",", ":")))
+        os.replace(temp, path)
+
+
+@dataclass(frozen=True)
+class _Pinned:
+    """What Pcode.app has pinned (`HistoryStore.SharedPinned`), plus phone changes the app
+    has not absorbed yet (`mobile-pinned.json`)."""
+
+    sessions: frozenset[str] = frozenset()
+    mobile_applied: float = 0.0
+    mobile: dict[str, _MobilePin] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls) -> _Pinned:
+        mobile = _load_mobile_pinned()
+        try:
+            saved = json.loads((session_root().parent / "app-pinned.json").read_text())
+            return cls(
+                frozenset(saved["sessions"]),
+                float(saved.get("mobile_applied") or 0.0),
+                mobile,
+            )
+        except OSError, ValueError, KeyError, TypeError:
+            return cls(mobile=mobile)
+
+    def has(self, session: str) -> bool:
+        mark = self.mobile.get(session)
+        if mark is not None and mark.updated > self.mobile_applied:
+            return mark.pinned
+        return session in self.sessions
+
+
 class SessionIndex:
     """The sessions on this Mac, read again only where they changed."""
 
@@ -190,7 +281,7 @@ class SessionIndex:
         """The sessions to list, newest first."""
         with self._lock:
             infos, hosts = self._infos(), self._hosts()
-            unread = _Unread.load()
+            unread, pinned = _Unread.load(), _Pinned.load()
             idled = {entry.session_id: entry for entry in list_stopped()}
             running = {host.session_id for host in hosts}
             rows = [
@@ -198,6 +289,7 @@ class SessionIndex:
                     host,
                     info := infos.get(host.session_id),
                     unread.has(host, host.session_id, info.turns if info is not None else None),
+                    pinned.has(host.session_id),
                 )
                 for host in hosts
             ]
@@ -213,8 +305,9 @@ class SessionIndex:
             stopped.sort(key=lambda info: info.updated, reverse=True)
             for number, info in enumerate(stopped):
                 unseen = unread.has(idled.get(info.id), info.id, info.turns)
-                if number < SESSION_LIMIT or unseen:
-                    rows.append(self._row(None, info, unseen))
+                is_pinned = pinned.has(info.id)
+                if number < SESSION_LIMIT or unseen or is_pinned:
+                    rows.append(self._row(None, info, unseen, is_pinned))
         return sorted(rows, key=lambda row: row["updated"], reverse=True)
 
     def set_unread(self, identity: str, unread: bool) -> bool:
@@ -236,6 +329,19 @@ class SessionIndex:
         _record_mobile_unread(session, unread, turns)
         return True
 
+    def set_pinned(self, identity: str, pinned: bool) -> bool:
+        """Record that a phone pinned or unpinned `identity`. False if unknown."""
+        found = self.find(identity)
+        session = (
+            found.info.id
+            if found.info is not None
+            else (found.entry.session_id if found.entry is not None else "")
+        )
+        if not session:
+            return False
+        _record_mobile_pinned(session, pinned)
+        return True
+
     def find(self, identity: str) -> Found:
         """The session with this session or host ID, neither of which need be running."""
         with self._lock:
@@ -249,7 +355,13 @@ class SessionIndex:
             # Only a listed name becomes a path.
             return Found(entry, self._infos().get(session))
 
-    def _row(self, host: HostEntry | None, info: SessionInfo | None, unseen: bool) -> dict:
+    def _row(
+        self,
+        host: HostEntry | None,
+        info: SessionInfo | None,
+        unseen: bool,
+        pinned: bool = False,
+    ) -> dict:
         updated = host.updated if host else _timestamp(info.updated)
         status = info.status if info else "new"
         if host is not None:
@@ -286,6 +398,7 @@ class SessionIndex:
             "mark": f"{info.turns if info else 0}:{status}"
             + (f":{info.updated}" if failed else ""),
             "unseen": unseen,
+            "pinned": pinned,
             "updated": updated,
         }
 
