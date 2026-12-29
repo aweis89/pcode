@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 
 @testable import Pcode
@@ -425,6 +426,120 @@ import Testing
         _ = meter.frame(at: 10.125)
         _ = meter.frame(at: 10.2)
         #expect(meter.summary == "3 fps · input 25 ms · p95 25 ms")
+    }
+
+    @Test func addressStateKeepsSubmittedURLUntilNavigationCommitsOrCancels() {
+        var state = LiveBrowserAddressState()
+        let blankPage = LiveBrowser.Page(id: "t1", title: "", url: "about:blank")
+        let oldPage = LiveBrowser.Page(id: "t1", title: "Old", url: "https://old.example/docs")
+        let committedPage = LiveBrowser.Page(id: "t1", title: "New", url: "https://www.new.example/")
+        let otherTab = LiveBrowser.Page(id: "t2", title: "Other", url: "https://other.example/")
+
+        // Submitting from a blank tab shows the normalized submitted URL instead of blanking out.
+        #expect(state.submit("example.com", tabID: "t1") == "https://example.com")
+        #expect(state.shownAddress(page: blankPage, tabID: "t1", editing: false) == "example.com")
+        #expect(state.shownAddress(page: blankPage, tabID: "t1", editing: true) == "https://example.com")
+
+        // Initial about:blank announcement while navigating does not wipe out the pending URL.
+        state.pageURLDidChange(from: nil, to: "about:blank", tabID: "t1")
+        #expect(state.pending?.url == "https://example.com")
+
+        // Submitting from an existing page holds the new URL instead of snapping back to oldPage.
+        #expect(state.submit("new.example", tabID: "t1") == "https://new.example")
+        #expect(state.shownAddress(page: oldPage, tabID: "t1", editing: false) == "new.example")
+
+        // Once CDP commits (even after redirect), pending clears and the committed URL displays.
+        state.pageURLDidChange(from: oldPage.url, to: committedPage.url, tabID: "t1")
+        #expect(state.pending == nil)
+        #expect(state.shownAddress(page: committedPage, tabID: "t1", editing: false) == "www.new.example")
+
+        // Search queries also stay visible until commit, and switching tabs clears pending.
+        let searchURL = state.submit("swift concurrency", tabID: "t1")
+        #expect(searchURL?.contains("google.com/search?q=") == true)
+        #expect(state.shownAddress(page: committedPage, tabID: "t1", editing: false).contains("google.com/search?q="))
+        state.tabDidChange(to: "t2")
+        #expect(state.pending == nil)
+        #expect(state.shownAddress(page: otherTab, tabID: "t2", editing: false) == "other.example")
+
+        // Explicit cancel or blank submission clears pending and restores the committed URL.
+        _ = state.submit("localhost:3000/app", tabID: "t2")
+        #expect(state.shownAddress(page: otherTab, tabID: "t2", editing: false) == "localhost:3000/app")
+        state.clearPending()
+        #expect(state.shownAddress(page: otherTab, tabID: "t2", editing: false) == "other.example")
+        #expect(state.submit("   ", tabID: "t2") == nil)
+        #expect(state.pending == nil)
+    }
+
+    @Test func tabItemsKeepLegibleMinimumAndMaximumWidths() {
+        #expect(LiveBrowserTabs.minTabWidth >= 100)
+        #expect(LiveBrowserTabs.minTabWidth < LiveBrowserTabs.maxTabWidth)
+        let short = LiveBrowser.Page(id: "1", title: "Hi", url: "https://a.example")
+        let long = LiveBrowser.Page(id: "2", title: String(repeating: "Long Tab Title ", count: 8), url: "https://b.example")
+        let shortSize = NSHostingController(rootView: LiveBrowserTabItem(
+            page: short, selected: true, agents: false, show: {}, close: {}
+        )).sizeThatFits(in: CGSize(width: 400, height: 40))
+        let longSize = NSHostingController(rootView: LiveBrowserTabItem(
+            page: long, selected: true, agents: false, show: {}, close: {}
+        )).sizeThatFits(in: CGSize(width: 400, height: 40))
+        #expect(shortSize.width >= LiveBrowserTabs.minTabWidth - 0.5)
+        #expect(longSize.width <= LiveBrowserTabs.maxTabWidth + 0.5)
+    }
+
+    @Test func dialogShortcutsAnswerWithoutWebSurfaceFocus() throws {
+        let browser = try browser()
+        func sendKey(_ chars: String, code: UInt16, to window: NSWindow) throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+            return window.performKeyEquivalent(with: event)
+        }
+
+        final class AnswerBox {
+            var answers: [(Bool, String?)] = []
+        }
+
+        func exercise(_ dialog: LiveBrowser.Dialog, chars: String, code: UInt16) throws -> (handled: Bool, answers: [(Bool, String?)]) {
+            let box = AnswerBox()
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+                styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = NSHostingView(rootView: LiveBrowserDialog(browser: browser, dialog: dialog) { accept, text in
+                box.answers.append((accept, text))
+            }.frame(width: 420, height: 320))
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            // Focus is NOT on browser.surface.
+            #expect(window.firstResponder !== browser.surface)
+            let handled = try sendKey(chars, code: code, to: window)
+            return (handled, box.answers)
+        }
+
+        let alert = LiveBrowser.Dialog(["type": "alert", "message": "Saved", "url": "https://example.com"])
+        let alertReturn = try exercise(alert, chars: "\r", code: 36)
+        #expect(alertReturn.handled && alertReturn.answers.count == 1 && alertReturn.answers[0].0 == true)
+        let alertEsc = try exercise(alert, chars: "\u{1b}", code: 53)
+        #expect(alertEsc.handled && alertEsc.answers.count == 1 && alertEsc.answers[0].0 == true)
+
+        let confirm = LiveBrowser.Dialog(["type": "confirm", "message": "Proceed?", "url": "https://example.com"])
+        let confirmReturn = try exercise(confirm, chars: "\r", code: 36)
+        #expect(confirmReturn.handled && confirmReturn.answers.count == 1 && confirmReturn.answers[0].0 == true)
+        let confirmEsc = try exercise(confirm, chars: "\u{1b}", code: 53)
+        #expect(confirmEsc.handled && confirmEsc.answers.count == 1 && confirmEsc.answers[0].0 == false)
+
+        let leave = LiveBrowser.Dialog(["type": "beforeunload", "message": "", "url": "https://example.com"])
+        let leaveReturn = try exercise(leave, chars: "\r", code: 36)
+        #expect(leaveReturn.handled && leaveReturn.answers.count == 1 && leaveReturn.answers[0].0 == true)
+        let leaveEsc = try exercise(leave, chars: "\u{1b}", code: 53)
+        #expect(leaveEsc.handled && leaveEsc.answers.count == 1 && leaveEsc.answers[0].0 == false)
+
+        let prompt = LiveBrowser.Dialog(["type": "prompt", "message": "Name?", "defaultPrompt": "alice", "url": "https://example.com"])
+        let promptReturn = try exercise(prompt, chars: "\r", code: 36)
+        #expect(promptReturn.handled && promptReturn.answers.count == 1 && promptReturn.answers[0].0 == true && promptReturn.answers[0].1 == "alice")
+        let promptEsc = try exercise(prompt, chars: "\u{1b}", code: 53)
+        #expect(promptEsc.handled && promptEsc.answers.count == 1 && promptEsc.answers[0].0 == false && promptEsc.answers[0].1 == "alice")
     }
 }
 

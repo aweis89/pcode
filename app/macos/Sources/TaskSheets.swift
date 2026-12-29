@@ -298,6 +298,8 @@ struct TaskDetailSheet: View {
     @State private var transientNotice: String?
     @State private var isRefreshingJira: Bool = false
     @State private var jiraError: String?
+    @State private var confirmDiscard: Bool = false
+    @State private var confirmDelete: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -380,12 +382,32 @@ struct TaskDetailSheet: View {
     }
 
     private var hasUnsavedChanges: Bool {
-        title.trimmingCharacters(in: .whitespacesAndNewlines) != savedTask.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            || bodyText != savedTask.body
-            || model != savedTask.model
-            || effort != savedTask.effort
-            || done != savedTask.done
-            || blockedBy != Set(savedTask.blockedBy)
+        TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: savedTask,
+            title: title,
+            body: bodyText,
+            model: model,
+            effort: effort,
+            done: done,
+            blockedBy: blockedBy
+        )
+    }
+
+    private var closeShortcutEnabled: Bool {
+        TaskDetailSheetGuard.closeShortcutEnabled(isEditing: isEditing, hasUnsavedChanges: hasUnsavedChanges)
+    }
+
+    private var closeHelpText: String {
+        TaskDetailSheetGuard.closeHelp(isEditing: isEditing, hasUnsavedChanges: hasUnsavedChanges)
+    }
+
+    private func requestClose() {
+        switch TaskDetailSheetGuard.closeAction(hasUnsavedChanges: hasUnsavedChanges) {
+        case .dismiss:
+            onDismiss()
+        case .confirmDiscard:
+            confirmDiscard = true
+        }
     }
 
     private var statusBadge: (label: String, color: Color, icon: String?) {
@@ -444,6 +466,7 @@ struct TaskDetailSheet: View {
         .background(surfaceBackground)
         .background(TaskSheetWindowSizer(idealSize: NSSize(width: 780, height: 660), minSize: NSSize(width: 580, height: 460)))
         .preferredColorScheme(isDark ? .dark : .light)
+        .interactiveDismissDisabled(hasUnsavedChanges)
         .frame(
             minWidth: 580,
             idealWidth: 780,
@@ -565,7 +588,7 @@ struct TaskDetailSheet: View {
             )
 
             Button {
-                onDismiss()
+                requestClose()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .semibold))
@@ -574,8 +597,16 @@ struct TaskDetailSheet: View {
                     .background(Color.primary.opacity(isDark ? 0.07 : 0.05), in: Circle())
             }
             .buttonStyle(.plain)
-            .help("Close (Esc)")
-            .modifier(CancelShortcutIf(enabled: !isEditing && !hasUnsavedChanges))
+            .help(closeHelpText)
+            .modifier(CancelShortcutIf(enabled: closeShortcutEnabled))
+            .alert("Discard unsaved changes?", isPresented: $confirmDiscard) {
+                Button("Keep Editing", role: .cancel) {}
+                Button("Discard Changes", role: .destructive) {
+                    onDismiss()
+                }
+            } message: {
+                Text("Your edits to this task have not been saved.")
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
@@ -734,10 +765,19 @@ struct TaskDetailSheet: View {
     private var footerBar: some View {
         HStack(spacing: 10) {
             Button("Delete", role: .destructive) {
-                workspace.deleteTask(id: savedTask.id, projectPath: projectPath)
-                onDismiss()
+                confirmDelete = true
             }
             .controlSize(.regular)
+            .alert("Delete Task?", isPresented: $confirmDelete) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {
+                    workspace.deleteTask(id: savedTask.id, projectPath: projectPath)
+                    onDismiss()
+                }
+            } message: {
+                let name = savedTask.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                Text(name.isEmpty ? "This task will be permanently deleted." : "“\(name)” will be permanently deleted.")
+            }
 
             Button {
                 let draft = draftTask
@@ -878,6 +918,45 @@ struct TaskDetailSheet: View {
         let latest = TaskStore.get(id: saved.id, projectPath: projectPath) ?? saved
         syncFromSavedTask(latest)
         return latest
+    }
+}
+
+/// Pure UI decision helpers for `TaskDetailSheet`'s close/discard/shortcut guards.
+enum TaskDetailSheetGuard {
+    enum CloseAction: Equatable {
+        case dismiss
+        case confirmDiscard
+    }
+
+    static func hasUnsavedChanges(
+        saved: BoardTask,
+        title: String,
+        body: String,
+        model: String,
+        effort: String,
+        done: Bool,
+        blockedBy: Set<String>
+    ) -> Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines) != saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            || body != saved.body
+            || model != saved.model
+            || effort != saved.effort
+            || done != saved.done
+            || blockedBy != Set(saved.blockedBy)
+    }
+
+    static func closeShortcutEnabled(isEditing: Bool, hasUnsavedChanges: Bool) -> Bool {
+        !isEditing && !hasUnsavedChanges
+    }
+
+    static func closeHelp(isEditing: Bool, hasUnsavedChanges: Bool) -> String {
+        closeShortcutEnabled(isEditing: isEditing, hasUnsavedChanges: hasUnsavedChanges)
+            ? "Close (Esc)"
+            : "Close"
+    }
+
+    static func closeAction(hasUnsavedChanges: Bool) -> CloseAction {
+        hasUnsavedChanges ? .confirmDiscard : .dismiss
     }
 }
 
