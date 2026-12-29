@@ -145,8 +145,10 @@ struct TranscriptView: View {
                 top: geometry.visibleRect.minY + geometry.contentInsets.top)
         } action: { old, new in
             if new.room != old.room { lastResize = .now }
-            // A tap on the status bar: stopping only ever moved it down.
-            if held != nil, let start, new.offset < old.offset, new.top < start.y - Self.nearEnd { held = nil }
+            // A tap on the status bar: stopping only ever moved it down. More room (a keyboard
+            // put away, a rotation) moves it up too, but leaves less below.
+            if held != nil, let start, new.room == old.room, new.offset < old.offset, new.left > old.left,
+               new.top < start.y - Self.nearEnd { held = nil }
             guard isFollowing, hasLanded else { return }
             if new.text > old.text, let reading, stops(at: reading, in: new) {
                 stop(at: reading)
@@ -182,9 +184,9 @@ struct TranscriptView: View {
         .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
             if isLoaded, !hasLanded { land(on: items) }
         }
-        .onChange(of: items.map(\.id)) { _, ids in
-            // It was progress after all and is folded away: go on with the work.
-            if let held, !ids.contains(held) { followToEnd() }
+        .onChange(of: isHeldFolded(in: items)) { _, isFolded in
+            // It was progress after all: go on with the work.
+            if isFolded { scrollToEnd() }
         }
         .overlay {
             if let transcript, transcript.rows.isEmpty, transcript.ended == nil {
@@ -332,7 +334,10 @@ struct TranscriptView: View {
     /// Whether going on to the end would take the start of the answer off the top. Not when
     /// it is off already: the reader chose to be past it.
     private func stops(at reading: TranscriptItem.Reading, in extent: Extent) -> Bool {
-        guard reading.answer != passed, let start, start.id == reading.start else { return false }
+        guard reading.answer != passed, let start, start.id == reading.start,
+              // What grew may be a message below the answer, which is to be seen.
+              transcript?.queued.isEmpty != false, gateway.outgoing(to: session).isEmpty
+        else { return false }
         return extent.top <= start.y && extent.top + extent.left > start.y
     }
 
@@ -368,7 +373,23 @@ struct TranscriptView: View {
         }
     }
 
+    /// Whether the answer the view rests at has become a step of the work. One that is only
+    /// gone came back under another name when the phone reconnected.
+    private func isHeldFolded(in items: [TranscriptItem]) -> Bool {
+        guard let held else { return false }
+        return items.contains { item in
+            if case .work(let work) = item { work.steps.contains { $0.id == held } } else { false }
+        }
+    }
+
+    /// The reader asked for the end: the answer above it doesn't stop them on the way.
     private func followToEnd() {
+        let items = TranscriptItem.items(transcript?.rows ?? [], isWorking: transcript?.isWorking == true)
+        if let reading = TranscriptItem.reading(of: items) { passed = reading.answer }
+        scrollToEnd()
+    }
+
+    private func scrollToEnd() {
         isFollowing = true
         held = nil
         withAnimation { position.scrollTo(edge: .bottom) }
