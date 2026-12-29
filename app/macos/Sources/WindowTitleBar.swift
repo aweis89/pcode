@@ -634,8 +634,7 @@ private struct TitleBarLayout: Layout {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
     var trailingReserve: CGFloat = 0
-    /// Room the leading zone keeps when the title and controls press on it: enough for the
-    /// change counts and their mark.
+    /// Room the leading zone keeps when the title and controls press on it.
     var leadingKeeps: CGFloat = 120
     var spacing: CGFloat = 12
     var showsLabels = false
@@ -729,6 +728,7 @@ struct LabellingTitleBar<Zones: View>: View {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
     var trailingReserve: CGFloat = 0
+    var leadingKeeps: CGFloat = 120
     var leadingAlignment: CGFloat = 0
     var canvasLeadingInset: CGFloat? = nil
     var canvasTrailingInset: CGFloat = 0
@@ -742,6 +742,7 @@ struct LabellingTitleBar<Zones: View>: View {
             leadingInset: leadingInset,
             trailingInset: trailingInset,
             trailingReserve: trailingReserve,
+            leadingKeeps: leadingKeeps,
             showsLabels: showsLabels,
             labelWidth: labelWidth,
             leadingAlignment: leadingAlignment,
@@ -1285,7 +1286,7 @@ private struct ActiveSessionTitleContent: View {
                     .layoutPriority(0.5)
                 }
                 HStack(spacing: SessionOutputPill.spacing) {
-                    SteadyIdealWidth(minIdeal: 184, leaving: 100) {
+                    SteadyIdealWidth(minIdeal: 184, leaving: namesKeep) {
                         WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
                     }
                     SessionAssetsButton(workspace: workspace, pane: pane)
@@ -1293,6 +1294,21 @@ private struct ActiveSessionTitleContent: View {
                 .layoutPriority(1)
             }
         }
+    }
+
+    /// Enough for the change counts and their mark, and for the attachments when there are any.
+    private var leadingKeeps: CGFloat {
+        guard !workspace.namesPanes else { return 120 }
+        return 132 + (pane.sessionAssets.isEmpty ? 0 : 48) + ((watch.glance?.otherPullRequests ?? 0) > 0 ? 16 : 0)
+    }
+
+    /// What the project and branch keep before the status drops its words. Short names need
+    /// less, and must not cost it the words in a wide window: counting only their text stays
+    /// under what they take.
+    private var namesKeep: CGFloat {
+        let font = NSFont.systemFont(ofSize: 12)
+        let text = projectName + (branchLabel ?? "")
+        return min(100, (text as NSString).size(withAttributes: [.font: font]).width)
     }
 
     private var titleCluster: some View {
@@ -1372,6 +1388,7 @@ private struct ActiveSessionTitleContent: View {
                 trailingInset: trailingClearance,
                 trailingReserve: controls
                     ? WindowTitleBarMetrics.minControlsWidth(modelInTitleBar: placement == .titleBar) : 0,
+                leadingKeeps: leadingKeeps,
                 leadingAlignment: leadingAlignment,
                 canvasLeadingInset: canvasLeadingInset,
                 canvasTrailingInset: canvasTrailingInset

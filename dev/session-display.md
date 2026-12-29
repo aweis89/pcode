@@ -91,7 +91,7 @@ The line counts, then the pull request's or merge's status, are one item in the 
 - **The attachments sit right after it** in the same shape (`SessionOutputPill`): both are what came out of the session, while its name is only a name. They stay two buttons because they open different things: a card, and the full-window slideshow. The icon is a picture, not a paperclip, because most of them are the agent's own screenshots and drawings.
 - **In a session split** each column's name carries its own.
 - **In Peek** it leads the header, so the card doesn't list changes again. A closed session shows its pull requests, its tracked work and the changes pcode recorded, but not its edit events, which aren't loaded.
-- **Where it is tight** the names before it shorten first, then the status drops its words while about 100 pt of them is left. The counts and the mark stay.
+- **Where it is tight** the names before it shorten first, then the status drops its words, so the project and branch don't vanish for them. The counts, the mark and the attachments stay. A split's columns and Peek do the same below a set width.
 
 What a work type adds to the result is what its agent reports on the work item. A `WORK.md` is prose and declares no schema, so "work type specifics" are the item's phase, summary, next step and attachments, written as that brief asks.
 
