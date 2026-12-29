@@ -313,7 +313,7 @@ private struct ItemView: View {
         case .work(let work): WorkLine(work: work) { open(work) }
         case .answer(let row):
             VStack(alignment: .leading, spacing: 2) {
-                MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media)
+                MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media).equatable()
                 if row.state != "running", row.final != false {
                     AnswerActions(
                         markdown: row.text,

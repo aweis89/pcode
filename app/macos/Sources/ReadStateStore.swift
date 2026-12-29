@@ -10,6 +10,7 @@ final class ReadStateStore: ObservableObject {
     private static let lastSeenTurnsSeededKey = "PCodeWorkspaceLastSeenTurnsSeeded"
     private static let stoppedUnseenAbsorbedKey = "PCodeWorkspaceStoppedUnseenAbsorbed"
     private static let hostUnseenDismissedKey = "PCodeWorkspaceHostUnseenDismissed"
+    private static let mobileUnreadAppliedKey = "PCodeWorkspaceMobileUnreadApplied"
     private static let acknowledgedFailuresKey = "PCodeWorkspaceAcknowledgedFailures"
     private static let dismissedWarningsKey = "PCodeWorkspaceDismissedWarnings"
     private static let failuresSeededKey = "PCodeWorkspaceFailuresSeeded"
@@ -114,6 +115,14 @@ final class ReadStateStore: ObservableObject {
             }
         }
     }
+    /// Highest `updated` timestamp from `mobile-unread.json` already applied here.
+    private(set) var mobileApplied: Double {
+        didSet {
+            if mobileApplied != oldValue {
+                defaults.set(mobileApplied, forKey: Self.mobileUnreadAppliedKey)
+            }
+        }
+    }
 
     init(defaults: UserDefaults = .standard, sharedUnread: URL? = nil) {
         self.defaults = defaults
@@ -129,15 +138,43 @@ final class ReadStateStore: ObservableObject {
         stoppedUnseenAbsorbed = saved(Self.stoppedUnseenAbsorbedKey)
         lastSeenPositions = saved(Self.lastSeenKey)
         hostUnseenDismissed = saved(Self.hostUnseenDismissedKey)
+        mobileApplied = defaults.double(forKey: Self.mobileUnreadAppliedKey)
+    }
+
+    deinit {
+        mobileWatchSource?.cancel()
     }
 
     // MARK: Sharing with the phone
 
     /// `src/pcode/mobile_sessions.py` reads it. A response that finished after `updated` may
     /// not have been noticed here yet, so there the host's own flag still counts.
+    /// `mobileApplied` tells `pcode mobile` which phone read/unread changes are already folded in.
     struct SharedUnread: Codable, Equatable {
         let updated: Double
         let sessions: [String]
+        var mobileApplied: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case updated, sessions
+            case mobileApplied = "mobile_applied"
+        }
+
+        static func read(_ url: URL) -> Self? {
+            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+        }
+    }
+
+    /// Written by `pcode mobile` (`src/pcode/mobile_sessions.py`) when a phone marks a
+    /// session read or unread.
+    struct MobileUnread: Codable, Equatable {
+        struct Entry: Codable, Equatable {
+            let unread: Bool
+            let updated: Double
+            let turns: Int
+        }
+
+        let sessions: [String: Entry]
 
         static func read(_ url: URL) -> Self? {
             (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
@@ -154,26 +191,179 @@ final class ReadStateStore: ObservableObject {
         return SessionInfo.root.deletingLastPathComponent().appendingPathComponent("app-unread.json")
     }
 
+    var mobileUnreadURL: URL? {
+        sharedUnread?.deletingLastPathComponent().appendingPathComponent("mobile-unread.json")
+    }
+
     /// Whether what finished while the app was closed was looked at (`reconcileTurnCounts`).
     private(set) var hasReconciled = false
     private var isSharing = false
+    private var batchingShare = false
+    private var sharePending = false
+
+    private struct FileStamp: Equatable {
+        let inode: UInt64
+        let sec: Int
+        let nsec: Int
+        let size: Int64
+    }
+
+    private let mobileWatchQueue = DispatchQueue(label: "com.pcode.mobile-unread-watch", qos: .utility)
+    private var mobileWatchSource: DispatchSourceFileSystemObject?
+    private var mobileWatchPending = false
+    private var lastMobileStamp: FileStamp?
+    private var onMobileUnreadChanged: (() -> Void)?
 
     /// Share from now on: call once the hosts and the history were both taken in. Sharing
     /// earlier would pass off what finished while the app was closed as read.
     func startSharing() {
         guard !isSharing, let sharedUnread else { return }
         isSharing = true
+        let existing = SharedUnread.read(sharedUnread)
         // Left alone when it says the same: its time is when something was last read here.
-        if SharedUnread.read(sharedUnread).map({ Set($0.sessions) }) != unseenIDs { shareUnseen() }
+        if existing.map({ Set($0.sessions) }) != unseenIDs
+            || (existing?.mobileApplied ?? 0) < mobileApplied {
+            shareUnseen()
+        }
+    }
+
+    /// Phone read/unread changes newer than `mobileApplied`, oldest first.
+    func pendingMobileMarks() -> [(id: String, entry: MobileUnread.Entry)] {
+        guard let url = mobileUnreadURL, let saved = MobileUnread.read(url) else { return [] }
+        return saved.sessions
+            .filter { $0.value.updated > mobileApplied }
+            .sorted { $0.value.updated < $1.value.updated }
+            .map { (id: $0.key, entry: $0.value) }
+    }
+
+    /// Whether a phone's mark should still be applied given current turn counts and hosts.
+    /// A read mark is skipped if a newer turn or unseen response arrived after the phone read it.
+    /// An unread mark is skipped if a later turn was already read on this Mac.
+    static func shouldApplyMobileMark(
+        _ mark: MobileUnread.Entry,
+        diskTurns: Int?,
+        savedTurns: Int?,
+        liveHost: HostStatus?,
+        stoppedEntry: HostStatus.StoppedUnseenEntry?,
+        lastSeenTurns: Int? = nil
+    ) -> Bool {
+        if mark.unread {
+            if let seen = lastSeenTurns, seen > mark.turns { return false }
+            return true
+        }
+        // Prefer fresh disk turns over cached history turns (and never mix per-host turns here).
+        let currentTurns = diskTurns ?? savedTurns ?? 0
+        if currentTurns > mark.turns { return false }
+        if let host = liveHost, host.unseen, host.updated > mark.updated { return false }
+        if let stopped = stoppedEntry, stopped.updated > mark.updated { return false }
+        return true
+    }
+
+    /// Batch a set of phone changes into one `app-unread.json` write that also advances `mobileApplied`.
+    func batchMobileApply(_ maxUpdated: Double, apply: () -> Void) {
+        let wasBatching = batchingShare
+        batchingShare = true
+        defer {
+            batchingShare = wasBatching
+            if !wasBatching {
+                let advanced = maxUpdated > mobileApplied
+                if advanced { mobileApplied = maxUpdated }
+                if sharePending || advanced {
+                    sharePending = false
+                    shareUnseen()
+                }
+            }
+        }
+        apply()
+    }
+
+    /// Watch `mobile-unread.json` for changes made while the app is open.
+    func startWatchingMobileUnread(onChange: @escaping () -> Void) {
+        guard let url = mobileUnreadURL else { return }
+        let first = onMobileUnreadChanged == nil
+        onMobileUnreadChanged = onChange
+        guard first else { return }
+        mobileWatchQueue.async { [weak self] in
+            // Open the kqueue source before checking the current stamp so no write between
+            // initial apply and watcher setup can be missed.
+            self?.openMobileWatchSourceIfNeeded(for: url)
+            self?.checkMobileFileChanged(url)
+        }
+    }
+
+    /// Reopen the watcher if needed and notify on main when `mobile-unread.json` changed.
+    func pollMobileUnread() {
+        guard let url = mobileUnreadURL, onMobileUnreadChanged != nil else { return }
+        mobileWatchQueue.async { [weak self] in
+            self?.openMobileWatchSourceIfNeeded(for: url)
+            self?.checkMobileFileChanged(url)
+        }
+    }
+
+    private func openMobileWatchSourceIfNeeded(for fileURL: URL) {
+        guard mobileWatchSource == nil else { return }
+        let dir = fileURL.deletingLastPathComponent()
+        let fd = Darwin.open(dir.path, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: mobileWatchQueue)
+        source.setEventHandler { [weak self, weak source] in
+            guard let self else { return }
+            if let flags = source?.data, !flags.isDisjoint(with: [.delete, .rename]) {
+                source?.cancel()
+                self.mobileWatchSource = nil
+            }
+            self.scheduleMobileWatchCheck(fileURL)
+        }
+        source.setCancelHandler { Darwin.close(fd) }
+        source.resume()
+        mobileWatchSource = source
+    }
+
+    private func scheduleMobileWatchCheck(_ fileURL: URL) {
+        guard !mobileWatchPending else { return }
+        mobileWatchPending = true
+        mobileWatchQueue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.mobileWatchPending = false
+            self.checkMobileFileChanged(fileURL)
+        }
+    }
+
+    private func checkMobileFileChanged(_ fileURL: URL) {
+        let stamp = Self.fileStamp(fileURL)
+        guard stamp != lastMobileStamp else { return }
+        lastMobileStamp = stamp
+        guard stamp != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onMobileUnreadChanged?()
+        }
+    }
+
+    private static func fileStamp(_ url: URL) -> FileStamp? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return FileStamp(
+            inode: info.st_ino,
+            sec: info.st_mtimespec.tv_sec,
+            nsec: info.st_mtimespec.tv_nsec,
+            size: Int64(info.st_size))
     }
 
     private func shareUnseen() {
         guard isSharing, let sharedUnread else { return }
+        if batchingShare {
+            sharePending = true
+            return
+        }
         do {
             try FileManager.default.createDirectory(
                 at: sharedUnread.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(SharedUnread(updated: Date().timeIntervalSince1970, sessions: unseenIDs.sorted()))
-                .write(to: sharedUnread, options: .atomic)
+            try JSONEncoder().encode(SharedUnread(
+                updated: Date().timeIntervalSince1970,
+                sessions: unseenIDs.sorted(),
+                mobileApplied: mobileApplied > 0 ? mobileApplied : nil
+            )).write(to: sharedUnread, options: .atomic)
         } catch {
             NSLog("pcode: could not share unread sessions: %@", error.localizedDescription)
         }
@@ -337,5 +527,57 @@ final class ReadStateStore: ObservableObject {
         if !lastSeenTurnsSeeded { lastSeenTurnsSeeded = true }
         hasReconciled = true
         return reconciled.newlyUnseen
+    }
+}
+
+extension Workspace {
+    /// Fold read/unread changes recorded by `pcode mobile` (`mobile-unread.json`) into the Mac app.
+    func applyMobileUnread() {
+        if serviceOwner !== self { return serviceOwner.applyMobileUnread() }
+        let readState = resources.readState
+        let pending = readState.pendingMobileMarks()
+        guard !pending.isEmpty else { return }
+        let maxUpdated = pending.map(\.entry.updated).max() ?? readState.mobileApplied
+        readState.batchMobileApply(maxUpdated) {
+            for (id, mark) in pending {
+                let diskState = SessionInfo.diskReadState(sessionID: id)
+                if diskState?.archived == true
+                    || resources.sessionHistory.archivedHistory.contains(where: { $0.id == id }) {
+                    continue
+                }
+                let pane = panes.first(where: { $0.sessionID == id })
+                let liveHost = HostStatus.liveStatus(forSessionID: id)
+                let savedTurns = resources.sessionHistory.historyByID[id]?.turns
+                // Skip sessions deleted on disk so ghost IDs don't enter unseenIDs/lastSeenTurns.
+                guard diskState != nil || pane != nil || liveHost != nil || savedTurns != nil else { continue }
+                let stoppedEntry = liveHost == nil ? HostStatus.stoppedUnseenEntry(forSessionID: id) : nil
+                guard ReadStateStore.shouldApplyMobileMark(
+                    mark,
+                    diskTurns: diskState?.turns,
+                    savedTurns: savedTurns,
+                    liveHost: liveHost,
+                    stoppedEntry: stoppedEntry,
+                    lastSeenTurns: readState.lastSeenTurns[id]
+                ) else { continue }
+                if let pane {
+                    presentation(for: pane).setUnread(mark.unread, row: .pane(pane))
+                } else {
+                    let rowKey = Unread.key(sessionID: id, paneID: nil)
+                    for workspace in presentations {
+                        workspace.peek.clearHover(sessionID: id)
+                        workspace.sidebarList.releasePosition(of: rowKey)
+                    }
+                    if mark.unread {
+                        readState.markUnread(id)
+                    } else {
+                        MainActor.assumeIsolated { resources.attention.notificationWatcher.acknowledge(sessionID: id) }
+                        readState.markRead(id, savedTurns: savedTurns, liveHost: liveHost, rowTurns: mark.turns)
+                        for workspace in presentations {
+                            workspace.sidebarList.pruneExpandedActiveForkParents()
+                        }
+                    }
+                }
+            }
+        }
     }
 }

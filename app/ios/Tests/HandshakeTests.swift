@@ -20,6 +20,8 @@ private final class FakeMac: @unchecked Sendable {
     /// It says that it answers pings, and whether it does. Its socket always answers its own,
     /// as a relay would for a Mac that is asleep.
     var saysItPings = false
+    var saysReadSync = false
+    var initialSessions: [[String: Any]] = []
     var isAsleep = false
     /// What phones sent once they were in.
     private var asked: [String] = []
@@ -80,9 +82,14 @@ private final class FakeMac: @unchecked Sendable {
                       let answer = try? JSONDecoder().decode([String: String].self, from: text) else { return }
                 lock.withLock { kept.append(answer) }
                 let hello: [String: Any] = [
-                    "type": "hello", "version": Gateway.version, "pings": saysItPings, "addresses": addresses,
+                    "type": "hello", "version": Gateway.version, "pings": saysItPings,
+                    "read_sync": saysReadSync, "addresses": addresses,
                 ]
-                for message in [["type": "welcome"], hello] as [[String: Any]] {
+                var initial: [[String: Any]] = [["type": "welcome"], hello]
+                if !initialSessions.isEmpty {
+                    initial.append(["type": "sessions", "sessions": initialSessions])
+                }
+                for message in initial {
                     guard let text = try? JSONSerialization.data(withJSONObject: message),
                           var sealed = try? saying.seal(text) else { return }
                     if spoils, message["version"] != nil { sealed[0] ^= 1 }
@@ -92,11 +99,32 @@ private final class FakeMac: @unchecked Sendable {
                     connection.receiveMessage { [self] data, _, _, _ in
                         guard let data, let text = try? hearing.open(data) else { return }
                         lock.withLock { self.asked.append(String(decoding: text, as: UTF8.self)) }
-                        guard let asked = try? JSONDecoder().decode([String: String].self, from: text) else { return listen() }
-                        let answer = ["type": "done", "tag": asked["tag"] ?? "", "error": ""]
-                        if asked["type"] == "ping", !isAsleep, let text = try? JSONEncoder().encode(answer),
-                           let sealed = try? saying.seal(text) {
-                            send(sealed, over: connection)
+                        guard let object = try? JSONSerialization.jsonObject(with: text) as? [String: Any],
+                              let type = object["type"] as? String else { return listen() }
+                        let tag = object["tag"] as? String ?? ""
+                        var replies: [[String: Any]] = []
+                        if type == "ping", !isAsleep {
+                            replies.append(["type": "done", "tag": tag, "error": ""])
+                        } else if type == "read", let id = object["session"] as? String {
+                            let unread = object["unread"] as? Bool ?? false
+                            let updated = lock.withLock { () -> [[String: Any]] in
+                                initialSessions = initialSessions.map { row in
+                                    guard row["id"] as? String == id else { return row }
+                                    var next = row
+                                    next["group"] = unread ? "unread" : "read"
+                                    next["unseen"] = unread
+                                    return next
+                                }
+                                return initialSessions
+                            }
+                            replies.append(["type": "sessions", "sessions": updated])
+                            replies.append(["type": "done", "tag": tag, "error": ""])
+                        }
+                        for reply in replies {
+                            if let payload = try? JSONSerialization.data(withJSONObject: reply),
+                               let sealed = try? saying.seal(payload) {
+                                send(sealed, over: connection)
+                            }
                         }
                         listen()
                     }
@@ -204,6 +232,55 @@ struct HandshakeTests {
         gateway.open("s")
         try await until { !mac.requests.isEmpty }
         #expect(mac.requests.first?.contains(#""appends":true"#) == true)
+        gateway.disconnect()
+    }
+
+    @Test func readSyncUsesServerStateAndSendsMarkReadAndMarkUnread() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        mac.saysReadSync = true
+        mac.initialSessions = [[
+            "id": "s1", "title": "Synced", "project": "pcode", "model": "m",
+            "state": "idle", "unseen": true, "updated": 100.0, "group": "unread", "mark": "2:complete",
+        ]]
+        let server = try #require(Server(address: try await mac.start(), access: Access(computer: mac.publicKey)))
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Pre-populate legacy local seenTurns for the same mark: read_sync must trust the Mac instead.
+        defaults.set(["s1": "2:complete"], forKey: "seenTurns")
+        let gateway = Gateway(machines: Machines(defaults: defaults), answerSeconds: 1, defaults: defaults, phoneKey: { PhoneKey() })
+        gateway.connect(to: server)
+        try await until { gateway.isListCurrent }
+        #expect(gateway.syncsRead)
+        let first = try #require(gateway.sessions.first)
+        #expect(gateway.group(of: first) == .unread)
+
+        // Mark Read optimistically updates immediately and sends read(unread: false) to the Mac.
+        gateway.markRead(first)
+        #expect(gateway.group(of: first) == .read)
+        try await until { gateway.sessions.first?.group == "read" }
+        #expect(mac.requests.contains { $0.contains(#""type":"read""#) && $0.contains(#""unread":false"#) })
+
+        // Mark Unread sends read(unread: true) and moves it back to Unread on the same turn mark.
+        let readSession = try #require(gateway.sessions.first)
+        gateway.markUnread(readSession)
+        #expect(gateway.group(of: readSession) == .unread)
+        try await until { gateway.sessions.first?.group == "unread" }
+        #expect(mac.requests.contains { $0.contains(#""type":"read""#) && $0.contains(#""unread":true"#) })
+
+        // Opening the session marks it read once; a later Mac Mark as Unread on the same mark
+        // must not be undone while the transcript stays open.
+        gateway.open("s1")
+        try await until { gateway.sessions.first?.group == "read" }
+        let readCountAfterOpen = mac.requests.filter { $0.contains(#""type":"read""#) }.count
+        // Simulate Mac marking s1 unread again on the same mark ("2:complete") via another client.
+        gateway.markUnread(try #require(gateway.sessions.first))
+        try await until { gateway.sessions.first?.group == "unread" }
+        try await Task.sleep(for: .milliseconds(100))
+        // Exactly one request (our markUnread); autoReadOpen did not fire a read(unread: false) back.
+        #expect(mac.requests.filter { $0.contains(#""type":"read""#) }.count == readCountAfterOpen + 1)
+        #expect(gateway.sessions.first?.group == "unread")
         gateway.disconnect()
     }
 
