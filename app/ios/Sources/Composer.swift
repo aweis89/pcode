@@ -9,6 +9,7 @@ struct Composer: View {
     /// What it runs on, once known.
     let choice: ModelChoice?
     @Binding var isPicking: Bool
+    let isTyping: FocusState<Bool>.Binding
     let onSent: () -> Void
 
     @Environment(Gateway.self) private var gateway
@@ -49,6 +50,7 @@ struct Composer: View {
                     text: Binding { draft } set: { draft = $0 }, axis: .vertical)
                     .font(.body)
                     .lineLimit(1...8)
+                    .focused(isTyping)
                     .accessibilityIdentifier("message")
                 HStack(spacing: 10) {
                     if !hasEnded {

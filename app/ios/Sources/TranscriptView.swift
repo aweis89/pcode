@@ -17,6 +17,7 @@ struct TranscriptView: View {
 
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
+    @FocusState private var isTyping: Bool
     @State private var isPicking = false
     @State private var opened: Work?
     @State private var isShowingChanges = false
@@ -77,6 +78,9 @@ struct TranscriptView: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        // Return starts a new line, so the text above the box is what puts the keyboard away.
+        .scrollDismissesKeyboard(.interactively)
+        .simultaneousGesture(TapGesture().onEnded { isTyping = false })
         .onScrollGeometryChange(for: Bool.self) { geometry in
             Self.left(geometry) <= Self.nearEnd
         } action: { _, atEnd in
@@ -145,7 +149,7 @@ struct TranscriptView: View {
                 Composer(
                     session: session, isWorking: transcript.isWorking,
                     hasEnded: transcript.ended != nil, choice: transcript.choice,
-                    isPicking: $isPicking, onSent: followToEnd)
+                    isPicking: $isPicking, isTyping: $isTyping, onSent: followToEnd)
             }
         }
         .navigationTitle(title)

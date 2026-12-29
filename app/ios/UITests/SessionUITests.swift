@@ -129,6 +129,30 @@ final class SessionUITests: XCTestCase {
         XCTAssertFalse(field.exists)
     }
 
+    func testTheTranscriptPutsTheKeyboardAway() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText("Not sent yet")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        attach("typing")
+        let text = app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3))
+        text.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Not sent yet")
+        attach("tapped the transcript")
+
+        field.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        text.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.98)))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        attach("dragged the transcript")
+    }
+
     func testSendAMessageThenStopALongReply() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
