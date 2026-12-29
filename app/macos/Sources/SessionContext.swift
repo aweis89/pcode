@@ -1,8 +1,8 @@
 import Foundation
 
 /// What a session started with, as the host reports it (`session_context`): the
-/// instruction files, skills and MCP servers it loaded, and where it runs. The Files tab
-/// shows it while the session has no edits (`SessionStartView`).
+/// instruction files, skills and MCP servers it loaded, and where it runs. The title
+/// bar's session card shows it (`SessionInfoCard`).
 struct SessionContext: Equatable, Sendable {
     struct MCPServer: Equatable, Hashable, Sendable, Identifiable {
         var name: String

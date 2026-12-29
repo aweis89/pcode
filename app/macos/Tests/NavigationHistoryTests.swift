@@ -182,5 +182,17 @@ struct NavigationHistoryTests {
         #expect(pane.inspectorState.isOpen)
         #expect(pane.filesStore.activeBuffer?.text == "unsaved")
         #expect(pane.filesStore.activeBuffer?.highlightedLineRange == 2...3)
+
+        // Following moves the diff itself, so going back to it is not the user's pick.
+        let state = pane.inspectorState
+        state.openChanges()
+        state.focusedFilePath = "followed.swift"
+        let following = NavigationLocation.Inspector(pane)
+        state.openChanges(filePath: "picked.swift")
+        let picked = NavigationLocation.Inspector(pane)
+        following.restore(in: pane)
+        #expect(state.followAgent && state.focusedFilePath == "followed.swift")
+        picked.restore(in: pane)
+        #expect(!state.followAgent && state.focusedFilePath == "picked.swift")
     }
 }

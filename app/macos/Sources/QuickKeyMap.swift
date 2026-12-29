@@ -134,7 +134,7 @@ struct QuickKeyMap: Equatable {
         .init(scope: .workspace, keys: customPrefix, title: "Your commands"),
         .init(scope: .workspace, keys: "wn", title: "Open Space in new window"),
         .init(scope: .surface(.sessions), keys: "i", title: "Inspector"),
-        .init(scope: .surface(.sessions), keys: "e", title: "Thinking effort"),
+        .init(scope: .surface(.sessions), keys: "e", title: "Thinking"),
     ]
     static let customPrefix = "x"
     static let maximumLength = 3
@@ -221,8 +221,9 @@ struct QuickKeyMap: Equatable {
         .init(.surface(.sessions), "it", .app(.conversationTree), "Conversation tree"),
         .init(.surface(.sessions), "ie", .app(.expandInspector), "Expand"),
 
-        .init(.surface(.sessions), "ek", .app(.effortUp), "More"),
-        .init(.surface(.sessions), "ej", .app(.effortDown), "Less"),
+        .init(.surface(.sessions), "ek", .app(.effortUp), "More effort"),
+        .init(.surface(.sessions), "ej", .app(.effortDown), "Less effort"),
+        .init(.surface(.sessions), "et", .app(.toggleThinking), "Show or hide"),
     ]
 
     private static let terminal: [QuickBinding] = [
