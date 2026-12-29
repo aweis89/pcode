@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 import Testing
 @testable import Pcode
@@ -268,6 +269,31 @@ struct TypographyTests {
         #expect(!mono.isEmpty)
         #expect(all.allSatisfy { !$0.hasPrefix(".") })
         #expect(mono.contains("Menlo"))
+        #expect(Typography.cachedSystemFontFamilies != nil)
+    }
+
+    @Test func systemFontCacheScansOnceAndSupportsInvalidation() async {
+        let cache = Typography.SystemFontCache()
+        let scans = OSAllocatedUnfairLock(initialState: 0)
+        let scanner: @Sendable () -> (all: [String], monospace: [String]) = {
+            scans.withLock { $0 += 1 }
+            return (all: ["Avenir", "Menlo"], monospace: ["Menlo"])
+        }
+
+        #expect(cache.cached == nil)
+        let first = await cache.load(scanner: scanner)
+        let second = await cache.load(scanner: scanner)
+        let sync = cache.discover(scanner: scanner)
+        #expect(first == Typography.DiscoveredFontFamilies(all: ["Avenir", "Menlo"], monospace: ["Menlo"]))
+        #expect(second == first)
+        #expect(sync == first)
+        #expect(cache.cached == first)
+        #expect(scans.withLock { $0 } == 1)
+
+        cache.invalidate()
+        #expect(cache.cached == nil)
+        _ = cache.discover(scanner: scanner)
+        #expect(scans.withLock { $0 } == 2)
     }
 
     @Test func generatesGhosttyOverrideConfigText() {

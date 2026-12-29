@@ -75,6 +75,47 @@ struct PhoneAccessTests {
         isFixed.withLock { $0 = true }
         await store.poll()
         #expect(store.access?.reach.ready == true)
+        #expect(store.failure == nil)
+    }
+
+    @Test func initialStatusFailureRecoversOnRetryAndPoll() async {
+        let shouldSucceed = OSAllocatedUnfairLock(initialState: false)
+        let store = PhoneAccessStore { _ in
+            if shouldSucceed.withLock({ $0 }) {
+                return Self.state(codes: [])
+            }
+            return Self.output("", status: 1)
+        }
+        await store.refresh()
+        #expect(store.access == nil)
+        #expect(store.failure != nil)
+
+        // Polling recovery clears stale failure once status loads cleanly.
+        shouldSucceed.withLock { $0 = true }
+        await store.poll()
+        #expect(store.access?.reach.ready == true)
+        #expect(store.failure == nil)
+
+        // Retry via refresh also recovers from an initial load failure.
+        let retryStore = PhoneAccessStore { _ in
+            if shouldSucceed.withLock({ $0 }) {
+                return Self.state(codes: [])
+            }
+            return Self.output("", status: 1)
+        }
+        shouldSucceed.withLock { $0 = false }
+        await retryStore.refresh()
+        #expect(retryStore.access == nil && retryStore.failure != nil)
+        shouldSucceed.withLock { $0 = true }
+        await retryStore.refresh()
+        #expect(retryStore.access?.reach.ready == true && retryStore.failure == nil)
+    }
+
+    @Test func activationPollingRequiresAppearedPaneAndVisibleWindow() {
+        #expect(PhoneSettingsPane.shouldPollOnActivation(isAppeared: true, windowVisible: true))
+        #expect(!PhoneSettingsPane.shouldPollOnActivation(isAppeared: false, windowVisible: true))
+        #expect(!PhoneSettingsPane.shouldPollOnActivation(isAppeared: true, windowVisible: false))
+        #expect(!PhoneSettingsPane.shouldPollOnActivation(isAppeared: false, windowVisible: false))
     }
 
     @Test func aFixIsAnAppOrAPage() {

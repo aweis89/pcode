@@ -784,12 +784,82 @@ extension Workspace {
         conductorPane?.composer.showToast(msg)
     }
 
+    /// Resolve the model a running Conductor session should switch to when Settings saves
+    /// `configured` (empty means "Use Default Session Model", falling back to the profile's
+    /// or global default session model).
+    static func effectiveConductorModel(
+        _ configured: String,
+        profileID: UUID = Profile.defaultID,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if profileID != Profile.defaultID {
+            let profilePrefsURL = ProfileStore.defaultConfigDirURL(env: environment)
+                .appendingPathComponent("profiles", isDirectory: true)
+                .appendingPathComponent(profileID.uuidString.lowercased(), isDirectory: true)
+                .appendingPathComponent("preferences.json")
+            if let data = try? Data(contentsOf: profilePrefsURL),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let raw = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty, !raw.hasPrefix("team:"), raw != AutoPickInfo.spec
+            {
+                return raw
+            }
+        }
+        let dir = Conductor.directoryPath(profileID: profileID, environment: environment)
+        let seed = SessionSeed.load(
+            directory: dir,
+            projectPath: nil,
+            followsAuto: false,
+            environment: environment
+        )
+        let fallback = seed.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fallback.isEmpty, !fallback.hasPrefix("team:"), fallback != AutoPickInfo.spec else {
+            return ""
+        }
+        return fallback
+    }
+
     /// Apply a Conductor model or effort change made in Settings to a live Conductor session.
+    /// Passing `model: ""` resolves the effective default session model while keeping the
+    /// cleared `conductor_model` preference intact.
     @MainActor
     func applyConductorDefaults(model: String? = nil, effort: String? = nil) {
         guard let composer = resources.conductorPane?.composer else { return }
-        if let model, !model.isEmpty {
-            composer.selectModel(model)
+        Self.applyConductorDefaults(
+            to: composer,
+            model: model,
+            effort: effort,
+            profileID: effectiveConductorProfileID()
+        )
+    }
+
+    @MainActor
+    static func applyConductorDefaults(
+        to composer: ComposerSession,
+        model: String? = nil,
+        effort: String? = nil,
+        profileID: UUID = Profile.defaultID,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        if let model {
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effective = effectiveConductorModel(trimmed, profileID: profileID, environment: environment)
+            if !effective.isEmpty {
+                let previousGlobal = composer.isConductor ? Conductor.loadModel() : nil
+                composer.selectModel(effective)
+                if trimmed.isEmpty, Conductor.loadModel(environment: environment) != "" {
+                    // `ComposerSession.selectModel` persists `conductor_model` for Conductor sessions;
+                    // keep the cleared preference so Conductor continues following the default model.
+                    Conductor.saveModel("", environment: environment)
+                }
+                if let previousGlobal, environment != ProcessInfo.processInfo.environment,
+                   Conductor.loadModel() != previousGlobal
+                {
+                    Conductor.saveModel(previousGlobal)
+                }
+            }
         }
         if let effort, !effort.isEmpty {
             composer.setEffort(effort)

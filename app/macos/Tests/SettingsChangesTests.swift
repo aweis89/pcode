@@ -144,4 +144,56 @@ struct SettingsChangesTests {
         _ = scratch.changes()
         #expect((scratch.defaults.persistentDomain(forName: scratch.name) ?? [:]).isEmpty)
     }
+
+    @Test func windowAppearanceSystemNormalizedAsDefault() throws {
+        let scratch = try Scratch()
+        #expect(SettingsChanges.normalizedWindowAppearance(.system) == nil)
+        #expect(SettingsChanges.normalizedWindowAppearance(nil) == nil)
+        #expect(SettingsChanges.normalizedWindowAppearance(.light) == .light)
+        #expect(SettingsChanges.normalizedWindowAppearance(.dark) == .dark)
+
+        let type = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        type.canvasMode = .light
+        #expect(scratch.changes().map(\.entry.id) == ["appearance.windowAppearance"])
+        type.canvasMode = .system
+        #expect(scratch.changes() == [], "toggling System → Light → System must not show as changed")
+    }
+
+    @Test func resetRestoresIndividualSettingsAcrossStores() throws {
+        let scratch = try Scratch()
+        Preferences.set("sandbox", value: "on", environment: scratch.environment)
+        Conductor.saveModel("anthropic:claude-sonnet-4-6", environment: scratch.environment)
+        Typography(defaults: scratch.defaults, codeFamilyAvailable: true).size = 18
+        Typography(defaults: scratch.defaults, codeFamilyAvailable: true).canvasMode = .light
+        TranscriptPreferences(defaults: scratch.defaults).groupTools = false
+        Preferences.set("paced_scrollback", value: "off", environment: scratch.environment)
+        ViSettings(enabled: true, leader: " ", escapeSequence: "jj")
+            .save(over: ViSettings(), environment: scratch.environment)
+        SpeechPreferences(defaults: scratch.defaults).cleanup = false
+        ShortcutStore(defaults: scratch.defaults).set(nil, for: .openInEditor)
+        GlobalHotkeys(defaults: scratch.defaults, live: false).set(nil, for: .question)
+        QuickKeysStore(defaults: scratch.defaults).trigger = .option
+        try Data(#"{"max_concurrent": 0}"#.utf8)
+            .write(to: scratch.folder.appendingPathComponent(AgentSettings.filename))
+        Preferences.set(BrowserChoice.key, value: BrowserChoice.chromeApp, environment: scratch.environment)
+        LSPConfigStore.saveOverrides(
+            [LSPServerOverride(id: "go", isEnabled: false)],
+            defaults: scratch.defaults,
+            notificationCenter: NotificationCenter())
+        scratch.defaults.set(false, forKey: NotificationSettings.soundsKey)
+
+        let initial = scratch.changes()
+        #expect(initial.count >= 14)
+
+        // Reset one setting at a time and confirm each disappears without touching the rest.
+        for change in initial {
+            let beforeCount = scratch.changes().count
+            #expect(SettingsChanges.reset(change, defaults: scratch.defaults, environment: scratch.environment))
+            let remaining = scratch.changes()
+            #expect(!remaining.contains(where: { $0.id == change.id }), "\(change.id) should drop off after reset")
+            #expect(remaining.count < beforeCount)
+        }
+        #expect(scratch.changes().isEmpty)
+        #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).windowAppearance == nil)
+    }
 }

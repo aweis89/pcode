@@ -152,6 +152,54 @@ struct ProviderRow: View {
     }
 }
 
+/// Tracks a single in-flight save/verify attempt for `ProviderValuesForm` so clicking Cancel
+/// or dismissing the form cancels the task and ignores any late completion callback.
+@MainActor
+final class ProviderValuesSaveController: ObservableObject {
+    @Published private(set) var saving = false
+    @Published private(set) var error: String?
+
+    nonisolated(unsafe) private var saveTask: Task<Void, Never>?
+    private var generation = 0
+
+    var hasInFlightTask: Bool { saveTask != nil }
+
+    func start(
+        operation: @escaping @MainActor () async -> String?,
+        onSuccess: @escaping @MainActor () -> Void,
+        onFailure: @escaping @MainActor () -> Void
+    ) {
+        cancel()
+        generation += 1
+        let token = generation
+        saving = true
+        error = nil
+        saveTask = Task { @MainActor [weak self] in
+            let result = await operation()
+            guard let self, self.generation == token, !Task.isCancelled else { return }
+            self.saveTask = nil
+            self.saving = false
+            self.error = result
+            if result == nil {
+                onSuccess()
+            } else {
+                onFailure()
+            }
+        }
+    }
+
+    func cancel() {
+        generation += 1
+        saveTask?.cancel()
+        saveTask = nil
+        saving = false
+    }
+
+    deinit {
+        saveTask?.cancel()
+    }
+}
+
 /// The key, project or server address a provider needs. What is typed lives only here until
 /// it is saved, and the CLI checks a key with the provider before keeping it.
 private struct ProviderValuesForm: View {
@@ -161,8 +209,7 @@ private struct ProviderValuesForm: View {
     let close: () -> Void
 
     @State private var values: [String: String] = [:]
-    @State private var error: String?
-    @State private var saving = false
+    @StateObject private var saveController = ProviderValuesSaveController()
     @FocusState private var focused: String?
 
     private func trimmed(_ field: ProviderInfo.Field) -> String {
@@ -170,7 +217,7 @@ private struct ProviderValuesForm: View {
     }
 
     private var canSave: Bool {
-        !saving && provider.fields.contains { !trimmed($0).isEmpty }
+        !saveController.saving && provider.fields.contains { !trimmed($0).isEmpty }
             && provider.fields.allSatisfy { !$0.required || $0.source != nil || !trimmed($0).isEmpty }
     }
 
@@ -182,9 +229,9 @@ private struct ProviderValuesForm: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($focused, equals: field.name)
                     .onSubmit { save() }
-                    .disabled(saving)
+                    .disabled(saveController.saving)
             }
-            if let error {
+            if let error = saveController.error {
                 Text(error).settingsFooter(color: .red).textSelection(.enabled)
             }
             HStack(spacing: 8) {
@@ -193,11 +240,11 @@ private struct ProviderValuesForm: View {
                         .font(.caption)
                 }
                 Spacer(minLength: 0)
-                if saving {
+                if saveController.saving {
                     ProgressView().controlSize(.small)
                     Text("Checking…").font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Cancel", action: close)
+                Button("Cancel") { cancelAndClose() }
                     .controlSize(.small)
                 Button("Save") { save() }
                     .controlSize(.small)
@@ -212,7 +259,10 @@ private struct ProviderValuesForm: View {
             }
             focused = provider.fields.first?.name
         }
-        .onDisappear { values = [:] }
+        .onDisappear {
+            saveController.cancel()
+            values = [:]
+        }
     }
 
     @ViewBuilder private func input(_ field: ProviderInfo.Field) -> some View {
@@ -235,17 +285,24 @@ private struct ProviderValuesForm: View {
         return field.placeholder.isEmpty ? text : "\(text), such as \(field.placeholder)"
     }
 
+    private func cancelAndClose() {
+        saveController.cancel()
+        close()
+    }
+
     private func save() {
         guard canSave else { return }
-        saving = true
-        error = nil
         let entered = values.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        Task { @MainActor in
-            error = await store.connect(provider.id, values: entered, profileID: profileID)
-            saving = false
-            // Disabling the fields while checking dropped the focus; a rejected key is retyped here.
-            if error == nil { close() } else { focused = provider.fields.first?.name }
-        }
+        let store = store
+        let providerID = provider.id
+        let profileID = profileID
+        saveController.start(
+            operation: { await store.connect(providerID, values: entered, profileID: profileID) },
+            onSuccess: { close() },
+            onFailure: {
+                // Disabling the fields while checking dropped the focus; a rejected key is retyped here.
+                focused = provider.fields.first?.name
+            })
     }
 }
 
@@ -281,6 +338,7 @@ struct DefaultModelField: View {
     @State private var draft = ""
     @State private var error: String?
     @State private var saving = false
+    @State private var saveTask: Task<Void, Never>?
 
     private var saved: String { store.snapshots[profileID]?.defaultModel ?? "" }
 
@@ -328,8 +386,16 @@ struct DefaultModelField: View {
         .onAppear { draft = suggestion }
         .onChange(of: suggestion) { _, next in draft = next }
         .onChange(of: profileID) { _, _ in
+            saveTask?.cancel()
+            saveTask = nil
+            saving = false
             draft = suggestion
             error = nil
+        }
+        .onDisappear {
+            saveTask?.cancel()
+            saveTask = nil
+            saving = false
         }
         .task(id: store.snapshots[profileID]?.connected.map(\.id)) {
             await profiles.refreshFallbackCatalog(for: profileID).value
@@ -340,10 +406,16 @@ struct DefaultModelField: View {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         draft = model
         guard !model.isEmpty, model != saved else { return }
+        saveTask?.cancel()
         saving = true
-        Task { @MainActor in
-            error = await store.setDefaultModel(model, profileID: profileID)
+        let store = store
+        let profileID = profileID
+        saveTask = Task { @MainActor in
+            let result = await store.setDefaultModel(model, profileID: profileID)
+            guard !Task.isCancelled else { return }
+            error = result
             saving = false
+            saveTask = nil
         }
     }
 }

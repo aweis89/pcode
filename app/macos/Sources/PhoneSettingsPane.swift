@@ -95,16 +95,23 @@ final class PhoneAccessStore: ObservableObject {
         read(output)
     }
 
-    /// Look again without being asked to. What the last action said went wrong stays: a
-    /// plain status doesn't know it.
+    /// Look again without being asked to. Keeps an action's failure and reach detail only while
+    /// the same unready state persists; clears stale failures once status loads or recovers.
     func poll() async {
         guard running == nil, let output = await perform("status"),
               var now = Self.decode(PhoneAccess.self, from: output) else { return }
-        if let access, !access.reach.ready, !now.reach.ready,
-           (access.enabled, access.running) == (now.enabled, now.running) {
+        let keepingActionProblem = access.map {
+            !$0.reach.ready && !now.reach.ready && ($0.enabled, $0.running) == (now.enabled, now.running)
+        } ?? false
+        if keepingActionProblem, let access {
             now.reach = access.reach
         }
         access = now
+        if !now.error.isEmpty {
+            failure = now.error
+        } else if !keepingActionProblem {
+            failure = nil
+        }
         await renewCode()
     }
 
@@ -196,8 +203,15 @@ struct PhoneSettingsPane: View {
     @ObservedObject var store = PhoneAccessStore.shared
     @State private var confirmsReset = false
     @State private var removing: PhoneAccess.Device?
+    @State private var isAppeared = false
+    @State private var activationTask: Task<Void, Never>?
 
     private var access: PhoneAccess { store.access ?? PhoneAccess() }
+
+    /// Only refresh/poll when the Phone pane itself is mounted and its Settings window is visible.
+    static func shouldPollOnActivation(isAppeared: Bool, windowVisible: Bool) -> Bool {
+        isAppeared && windowVisible
+    }
 
     var body: some View {
         Form {
@@ -218,7 +232,14 @@ struct PhoneSettingsPane: View {
                     check(access.network, isDone: access.reach.ready, detail: access.reach.detail)
                 }
                 if let failure = store.failure {
-                    Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                        if store.access == nil {
+                            Spacer(minLength: 8)
+                            Button("Retry") { Task { await store.refresh() } }
+                                .disabled(store.isBusy)
+                        }
+                    }
                 }
             } footer: {
                 Text("See your sessions in the Pcode iPhone app, send messages and start new ones. "
@@ -230,14 +251,20 @@ struct PhoneSettingsPane: View {
             if access.enabled { resetSection }
         }
         .formStyle(.grouped)
+        .onAppear { isAppeared = true }
         .task {
+            isAppeared = true
             // Phones come and go while it is open.
             await store.refresh()
             while !Task.isCancelled {
                 // Someone is waiting for a code to be taken.
                 try? await Task.sleep(for: .seconds(store.link == nil ? 5 : 2))
+                guard !Task.isCancelled else { break }
                 // A closed Settings window is only hidden, and this goes on.
-                if SettingsController.shared.window?.isVisible == true {
+                if Self.shouldPollOnActivation(
+                    isAppeared: isAppeared,
+                    windowVisible: SettingsController.shared.window?.isVisible == true
+                ) {
                     await store.poll()
                 } else {
                     store.hideCode()
@@ -246,9 +273,19 @@ struct PhoneSettingsPane: View {
         }
         // Back from the app that was to be turned on.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await store.refresh() }
+            guard Self.shouldPollOnActivation(
+                isAppeared: isAppeared,
+                windowVisible: SettingsController.shared.window?.isVisible == true
+            ) else { return }
+            activationTask?.cancel()
+            activationTask = Task { await store.refresh() }
         }
-        .onDisappear { store.hideCode() }
+        .onDisappear {
+            isAppeared = false
+            activationTask?.cancel()
+            activationTask = nil
+            store.hideCode()
+        }
     }
 
     private var codeSection: some View {

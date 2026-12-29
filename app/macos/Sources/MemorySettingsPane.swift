@@ -92,6 +92,22 @@ struct MemorySettingsPane: View {
                     Text("Agents can't ask for these again unless you delete them here.").settingsFooter()
                 }
             }
+            Section {
+                SettingsResetRow(
+                    title: "Reset memory settings",
+                    detail: "Return memory saving preferences for every profile to their defaults. Saved lessons are kept.",
+                    disabled: Self.isSavingAtDefaults(profiles: store.profiles)
+                ) {
+                    for profile in store.profiles {
+                        if profile.memorySaving != .standard {
+                            store.setMemorySaving(.standard, for: profile.id)
+                        }
+                        if !profile.isDefault && profile.ownMemory {
+                            store.setOwnMemory(false, for: profile.id)
+                        }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         // Pinned, so Undo is in reach wherever the deleted row was.
@@ -108,6 +124,12 @@ struct MemorySettingsPane: View {
             if let id = editing, !ids.contains(id) { editing = nil }
         }
         .onDisappear { center.clearNotice() }
+    }
+
+    static func isSavingAtDefaults(profiles: [Profile]) -> Bool {
+        profiles.allSatisfy { profile in
+            profile.memorySaving == .standard && (profile.isDefault || !profile.ownMemory)
+        }
     }
 
     private var savingSection: some View {

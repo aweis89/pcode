@@ -198,4 +198,46 @@ struct AppPaletteTests {
         #expect(typography.fixedAppearance == .dark)
         #expect(typography.usage(of: .light, current: .dark) == "Not used while Appearance is Soft Dark")
     }
+
+    /// Opposite-appearance palette cards (e.g. a Light card in a Dark window) must resolve
+    /// prompt fills, selection accents, and on-accent inks using the card's own appearance.
+    @Test func oppositeAppearanceCardsAndPromptFillIgnoreHostDrawingAppearance() throws {
+        // Midnight has completely distinct light (navy) vs. dark (gold) accents.
+        let palette = AppPalette.midnight
+        let lightCanvas = AppCanvas(palette: palette, tone: .light)
+        let darkCanvas = AppCanvas(palette: palette, tone: .dark)
+        let lightTheme = PaletteCard.previewTheme(for: lightCanvas)
+        let darkTheme = PaletteCard.previewTheme(for: darkCanvas)
+        #expect(!lightTheme.isDark && darkTheme.isDark)
+
+        let expectedLightAccent = ThemeRGB(hex: palette.pair(.accent).light)
+        let expectedDarkAccent = ThemeRGB(hex: palette.pair(.accent).dark)
+
+        // Evaluate a Light theme's promptFill while AppKit's current drawing appearance is Dark.
+        var lightFillInDarkWindow: NSColor?
+        NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
+            lightFillInDarkWindow = lightTheme.promptFill(.rightPill, accent: palette.color(.accent))
+        }
+        let lightFillRGB = try #require(lightFillInDarkWindow.flatMap { ThemeRGB(nsColor: $0) })
+        #expect(lightFillRGB.hexString == expectedLightAccent.hexString)
+        #expect(abs((lightFillInDarkWindow?.alphaComponent ?? 0) - 0.08) < 0.001)
+
+        // Evaluate a Dark theme's promptFill while AppKit's current drawing appearance is Light.
+        var darkFillInLightWindow: NSColor?
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            darkFillInLightWindow = darkTheme.promptFill(.rightPill, accent: palette.color(.accent))
+        }
+        let darkFillRGB = try #require(darkFillInLightWindow.flatMap { ThemeRGB(nsColor: $0) })
+        #expect(darkFillRGB.hexString == expectedDarkAccent.hexString)
+        #expect(abs((darkFillInLightWindow?.alphaComponent ?? 0) - 0.16) < 0.001)
+
+        // PaletteCard's role colors and on-accent foreground follow card `isDark`, not host appearance.
+        var cardAccentInOppositeWindow: NSColor?
+        NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
+            cardAccentInOppositeWindow = PaletteCard.resolvedNSColor(.accent, palette: palette, isDark: false)
+        }
+        #expect(try #require(cardAccentInOppositeWindow.flatMap { ThemeRGB(nsColor: $0) }).hexString == expectedLightAccent.hexString)
+        #expect(try #require(ThemeRGB(nsColor: PaletteCard.onAccentNSColor(isDark: false))).hexString == "#ffffff")
+        #expect(try #require(ThemeRGB(nsColor: PaletteCard.onAccentNSColor(isDark: true))).hexString == ThemeRGB(hex: AppPalette.inkOnAccent).hexString)
+    }
 }
