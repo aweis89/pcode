@@ -128,24 +128,42 @@ final class Machines {
 
     // MARK: Asking
 
+    /// Asks at every address at once, which takes as long as the best of them.
+    private static func ask(_ server: Server) async -> (Check, Int) {
+        await withTaskGroup(of: (Check, Int).self) { group in
+            for address in server.addresses { group.addTask { await ask(address, of: server) } }
+            var last = (Check.failed(NoAnswer.other), 0)
+            for await answer in group {
+                if answer.0 == .answered {
+                    group.cancelAll()
+                    return answer
+                }
+                if last.0 != .refused { last = answer }
+            }
+            return last
+        }
+    }
+
     /// Asks without saying who this is. The answer proves which computer it is, and starts
     /// nothing there (`_screen` in `src/pcode/mobile.py`).
-    private static func ask(_ server: Server) async -> (Check, Int) {
+    static func ask(_ address: URL, of server: Server) async -> (Check, Int) {
         let start = ContinuousClock.now
         let challenge = UUID().uuidString
-        guard var parts = URLComponents(url: server.url, resolvingAgainstBaseURL: false) else {
+        guard var parts = URLComponents(url: address, resolvingAgainstBaseURL: false) else {
             return (.failed(NoAnswer.other), 0)
         }
-        parts.scheme = server.url.scheme == "wss" ? "https" : "http"
+        parts.scheme = address.scheme == "wss" ? "https" : "http"
         guard let url = parts.url else { return (.failed(NoAnswer.other), 0) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         request.setValue(challenge, forHTTPHeaderField: "X-Pcode-Identity")
         do {
             let (data, _) = try await URLSession.shared.data(for: request)
             let answer = String(decoding: data.prefix(200), as: UTF8.self)
-            return (read(answer, to: challenge, computer: server.access.computer), milliseconds(since: start))
+            let check = read(answer, to: challenge, computer: server.access.computer)
+            if server.hasRelay, case .failed = check { return (.failed(NoAnswer.absent), 0) }
+            return (check, milliseconds(since: start))
         } catch {
-            return (.failed(NoAnswer.reason(for: error)), 0)
+            return (.failed(NoAnswer.reason(for: error, hasRelay: server.hasRelay)), 0)
         }
     }
 
@@ -174,11 +192,18 @@ enum NoAnswer {
         access is on in its Pcode Settings.
         """
 
-    static func reason(for error: Error) -> String {
+    /// Of one that a relay reaches too, so Tailscale is not what is missing.
+    static let absent = """
+        It may be asleep or offline. Wake it, and check that it is online and that Phone access \
+        is on in its Pcode Settings.
+        """
+
+    static func reason(for error: Error, hasRelay: Bool = false) -> String {
         switch (error as? URLError)?.code {
+        case .notConnectedToInternet, .dataNotAllowed: "This phone is offline."
+        case _ where hasRelay: absent
         case .timedOut: silent
         case .cannotFindHost, .dnsLookupFailed: "This phone can't find it. Turn on Tailscale on this phone."
-        case .notConnectedToInternet, .dataNotAllowed: "This phone is offline."
         // Something at its address refused, so the computer itself is up.
         case .cannotConnectToHost, .badServerResponse: notPcode
         default: other

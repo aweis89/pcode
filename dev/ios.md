@@ -60,7 +60,7 @@ CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 `src/pcode/mobile_setup.py` does it all, for Pcode.app's Settings > Phone and for the
 command line alike: `pcode mobile status|on|off|link|remove|reset`, one JSON line each. `on` is a
 LaunchAgent, `com.pcode.mobile`, which restarts itself within a minute of a pcode update.
-`link` is what the QR code holds, `pcode://connect?name=&url=&key=&code=`, which the app
+`link` is what the QR code holds, `pcode://connect?name=&url=&relay=&key=&code=`, which the app
 scans itself and the iPhone's own camera opens in it. `key` is the Mac's public key and
 `code` lets in one phone, once, for 10 minutes.
 

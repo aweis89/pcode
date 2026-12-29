@@ -41,6 +41,9 @@ struct PhoneKeyTests {
         let server = try #require(URL(string: "\(link)&key=\(key)&code=a-_b").flatMap(Server.init(link:)))
         #expect(server.name == "Aaron's Mac+" && server.access == Access(computer: mac, code: "a-_b"))
         #expect(server.url.absoluteString == "ws://a.example.ts.net:8790")
+        let both = "\(link)&relay=wss%3A%2F%2Frelay.example.com%2Fphone%2Fk&key=\(key)&code=c"
+        #expect(URL(string: both).flatMap(Server.init(link:))?.addresses.map(\.absoluteString)
+            == ["ws://a.example.ts.net:8790", "wss://relay.example.com/phone/k"])
         for bad in [
             "\(link)&token=t", "\(link)&key=\(key)", "\(link)&key=AAAA&code=c",
             "pcode://other?url=ws%3A%2F%2Fa&key=\(key)&code=c",

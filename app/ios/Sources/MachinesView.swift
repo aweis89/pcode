@@ -202,7 +202,8 @@ private struct MachineRow: View {
         switch state {
         case .connected, .available:
             let latency = gateway.machines.latency[server.id].map { " · answered in \($0) ms" } ?? ""
-            Text(state == .connected ? "Connected, up to date\(latency)" : "Available\(latency)")
+            let way = state == .connected && gateway.isRelayed ? " through a relay" : ""
+            Text(state == .connected ? "Connected\(way), up to date\(latency)" : "Available\(latency)")
         default:
             HStack(spacing: 4) {
                 Text(state.title)

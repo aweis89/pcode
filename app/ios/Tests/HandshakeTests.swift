@@ -6,7 +6,11 @@ import Testing
 
 /// A Mac's side of `pcode mobile`, over a real socket, up to its first message.
 private final class FakeMac: @unchecked Sendable {
-    let key = Curve25519.Signing.PrivateKey()
+    let key: Curve25519.Signing.PrivateKey
+    /// It takes connections and says nothing, as one that is asleep.
+    var isMute = false
+    /// Where it says it is.
+    var addresses: [String] = []
     /// What signs in the Mac's name: `key`, or an impostor's.
     var signer: Curve25519.Signing.PrivateKey
     /// A pcode from before this was encrypted.
@@ -29,7 +33,8 @@ private final class FakeMac: @unchecked Sendable {
     /// The answers phones gave.
     var answers: [[String: String]] { lock.withLock { kept } }
 
-    init() throws {
+    init(key: Curve25519.Signing.PrivateKey = .init()) throws {
+        self.key = key
         signer = key
         let parameters = NWParameters.tcp
         let options = NWProtocolWebSocket.Options()
@@ -51,6 +56,7 @@ private final class FakeMac: @unchecked Sendable {
 
     private func serve(_ connection: NWConnection) {
         connection.start(queue: queue)
+        if isMute { return }
         if isOld { return send(Data(#"{"type": "challenge", "nonce": "AAAA"}"#.utf8), over: connection, as: .text) }
         connection.receiveMessage { [self] data, _, _, _ in
             guard let data else { return }
@@ -73,7 +79,9 @@ private final class FakeMac: @unchecked Sendable {
                 guard let data, let text = try? hearing.open(data),
                       let answer = try? JSONDecoder().decode([String: String].self, from: text) else { return }
                 lock.withLock { kept.append(answer) }
-                let hello: [String: Any] = ["type": "hello", "version": Gateway.version, "pings": saysItPings]
+                let hello: [String: Any] = [
+                    "type": "hello", "version": Gateway.version, "pings": saysItPings, "addresses": addresses,
+                ]
                 for message in [["type": "welcome"], hello] as [[String: Any]] {
                     guard let text = try? JSONSerialization.data(withJSONObject: message),
                           var sealed = try? saying.seal(text) else { return }
@@ -208,6 +216,107 @@ struct HandshakeTests {
         #expect(gateway.machines.latency[server.id] == nil)
         try await until { gateway.status != .connected }
         #expect(gateway.status == .failed(.lost))
+        gateway.disconnect()
+    }
+
+    /// One computer, directly and through what looks like a relay. Nil for a way that is shut.
+    private func ways(direct: FakeMac?, relay: FakeMac) async throws -> Server {
+        let direct = try await direct?.start() ?? "ws://127.0.0.1:9"
+        let through = try await relay.start() + "/phone/key"
+        return try #require(Server(
+            address: through, others: [direct], access: Access(computer: relay.publicKey, code: "c")))
+    }
+
+    private func gateway(answerSeconds: Double = 5) throws -> Gateway {
+        let defaults = try #require(UserDefaults(suiteName: "test-\(UUID().uuidString)"))
+        return Gateway(machines: Machines(defaults: defaults), answerSeconds: answerSeconds, phoneKey: { PhoneKey() })
+    }
+
+    @Test func theDirectWayIsTakenWhileItWorks() async throws {
+        let relay = try FakeMac(), direct = try FakeMac(key: relay.key)
+        defer { relay.stop(); direct.stop() }
+        let server = try await ways(direct: direct, relay: relay)
+        #expect(server.addresses.map(Server.isRelay) == [false, true])
+        let gateway = try gateway()
+        gateway.connect(to: server)
+        try await until { gateway.status == .connected }
+        #expect(gateway.status == .connected && !gateway.isRelayed && relay.answers.isEmpty)
+        gateway.disconnect()
+    }
+
+    @Test func aRelayIsTakenWithoutALongWaitWhenTheDirectWayIsShutOrSilent() async throws {
+        for isShut in [true, false] {
+            let relay = try FakeMac(), silent = try FakeMac(key: relay.key)
+            defer { relay.stop(); silent.stop() }
+            silent.isMute = true
+            let server = try await ways(direct: isShut ? nil : silent, relay: relay)
+            let gateway = try gateway(answerSeconds: 30)
+            let start = ContinuousClock.now
+            gateway.connect(to: server)
+            try await until { gateway.status == .connected }
+            #expect(gateway.status == .connected && gateway.isRelayed)
+            #expect(ContinuousClock.now - start < .seconds(isShut ? 1.4 : 5))
+            #expect(relay.answers.first?["code"] != nil)
+            gateway.disconnect()
+            #expect(!gateway.isRelayed)
+        }
+    }
+
+    @Test func aComputerNowhereToBeFoundIsNotBlamedOnTailscaleWhenItHasARelay() async throws {
+        let server = try #require(Server(
+            address: "ws://127.0.0.1:9", others: ["ws://127.0.0.1:9/phone/key"], access: Access(computer: "k")))
+        let gateway = try gateway()
+        gateway.connect(to: server)
+        try await until { gateway.status == .failed(.unreachable(NoAnswer.absent)) }
+        #expect(gateway.status == .failed(.unreachable(NoAnswer.absent)))
+        gateway.disconnect()
+    }
+
+    @Test func itLearnsWhereTheComputerIs() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        mac.addresses = ["ws://mac.example.ts.net:8790", "wss://relay.example.com/phone/key", "nonsense"]
+        let server = try #require(Server(address: try await mac.start(), access: Access(computer: mac.publicKey)))
+        let gateway = try gateway()
+        var kept: Server?
+        gateway.onAccess = { kept = $0; return true }
+        gateway.connect(to: server)
+        try await until { kept != nil }
+        #expect(kept?.addresses.map(\.absoluteString) == [server.url.absoluteString] + mac.addresses.dropLast())
+        #expect(kept?.id == server.id && gateway.status == .connected)
+        gateway.disconnect()
+    }
+
+    @Test func aStrangerAtOneOfItsAddressesIsNotTheEndOfIt() async throws {
+        // At the direct address is another computer, and the relay is away for a moment.
+        let stranger = try FakeMac(), relay = try FakeMac()
+        defer { stranger.stop(); relay.stop() }
+        let direct = try await stranger.start()
+        let server = try #require(Server(
+            address: direct, others: ["ws://127.0.0.1:9/phone/key"], access: Access(computer: relay.publicKey)))
+        let gateway = try gateway()
+        gateway.connect(to: server)
+        try await until { gateway.status == .failed(.unreachable(NoAnswer.absent)) }
+        #expect(gateway.status == .failed(.unreachable(NoAnswer.absent)) && stranger.answers.isEmpty)
+        // With the relay back, it gets through.
+        let whole = try #require(Server(
+            address: direct, others: [try await relay.start() + "/phone/key"], access: server.access))
+        gateway.connect(to: whole)
+        try await until { gateway.status == .connected }
+        #expect(gateway.status == .connected && gateway.isRelayed)
+        gateway.disconnect()
+    }
+
+    @Test func aDirectWayThatGoesSilentIsLeftForTheRelay() async throws {
+        let relay = try FakeMac(), direct = try FakeMac(key: relay.key)
+        defer { relay.stop(); direct.stop() }
+        (direct.saysItPings, direct.isAsleep, relay.saysItPings) = (true, true, true)
+        let gateway = try gateway(answerSeconds: 0.5)
+        gateway.connect(to: try await ways(direct: direct, relay: relay))
+        try await until { gateway.status == .connected }
+        #expect(!gateway.isRelayed)
+        try await until { gateway.isRelayed && gateway.status == .connected }
+        #expect(gateway.isRelayed && gateway.status == .connected && direct.answers.count == 1)
         gateway.disconnect()
     }
 }

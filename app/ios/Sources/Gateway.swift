@@ -83,7 +83,16 @@ final class Gateway {
     private let defaults: UserDefaults
 
     private var connection: Task<Void, Never>?
+    private var dialer: Dialer?
     private var socket: URLSessionWebSocketTask?
+    /// Whether the connection goes through a relay.
+    var isRelayed: Bool { address.map(Server.isRelay) ?? false }
+    private var address: URL?
+    /// The direct way opened and then went silent, so the relay goes first.
+    private var directStalls = false
+    /// The direct way was tried and didn't work, though the computer answered there.
+    private var foundNoWay = false
+    private var isLookingForWay = false
     /// What is said over it, once both sides know who the other is.
     private var channel: SecureChannel?
     private var server: Server?
@@ -114,9 +123,11 @@ final class Gateway {
         }
     }
 
-    /// Connect, and keep reconnecting until `disconnect`.
-    func connect(to server: Server) {
+    /// Connect, and keep reconnecting until `disconnect`. `again` when it is only over another
+    /// way that it goes on.
+    func connect(to server: Server, again: Bool = false) {
         disconnect()
+        if !again { (foundNoWay, directStalls) = (false, false) }
         self.server = server
         media.machine = server.id.uuidString
         connection = Task { [weak self] in
@@ -167,6 +178,9 @@ final class Gateway {
     func disconnect() {
         connection?.cancel()
         connection = nil
+        dialer?.cancel()
+        dialer = nil
+        address = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         status = .disconnected
@@ -499,32 +513,22 @@ final class Gateway {
             status = .failed(.unreachable("This phone's key can't be read. Unlock it and try again."))
             return true
         }
-        let socket = URLSession.shared.webSocketTask(with: server.url)
-        // A long conversation arrives as one message; the default limit is 1 MB.
-        socket.maximumMessageSize = 64 * 1024 * 1024
-        self.socket = socket
+        let dialer = Dialer(to: server, as: key, name: UIDevice.current.name, limit: answerSeconds, relayFirst: directStalls)
+        self.dialer = dialer
         channel = nil
         answersPings = false
         wentSilent = false
-        socket.resume()
-        let watch = Task { [weak self] in
-            // A computer that is asleep doesn't refuse, and the system would wait a minute.
-            try? await Task.sleep(for: .seconds(self?.answerSeconds ?? 0))
-            while !Task.isCancelled, let self, self.socket === socket {
-                guard status == .connected else { return giveUp(on: socket) }
-                await pingSocket()
-                try? await Task.sleep(for: .seconds(Self.pingSeconds))
-            }
-        }
-        defer {
-            watch.cancel()
-            socket.cancel(with: .goingAway, reason: nil)
-        }
+        var watch: Task<Void, Never>?
+        defer { watch?.cancel() }
         do {
-            let channel = try await SecureChannel.open(
-                over: socket, as: key, to: server.access, name: UIDevice.current.name)
-            guard !Task.isCancelled else { return false }
+            let opened = try await dialer.open()
+            let (socket, channel) = (opened.socket, opened.channel)
+            defer { socket.cancel(with: .goingAway, reason: nil) }
+            self.socket = socket
             self.channel = channel
+            address = opened.address
+            if !isRelayed { foundNoWay = false }
+            watch = Task { [weak self] in await self?.watch(socket) }
             if server.access.code != nil { forgetCode(of: server) }
             while true {
                 let message = try await channel.receive()
@@ -538,16 +542,52 @@ final class Gateway {
             return false
         } catch {
             guard !Task.isCancelled else { return false }
-            let refused = (socket.response as? HTTPURLResponse)?.statusCode == 401
-            if refused {
-                status = .failed(.refused)
-            } else if status == .connected {
+            if status == .connected {
                 status = .failed(.lost)
             } else {
-                status = .failed(.unreachable(wentSilent ? NoAnswer.silent : NoAnswer.reason(for: error)))
+                let unreachable = error as? Dialer.Unreachable
+                let isSilent = wentSilent || unreachable?.isSilent == true
+                status = .failed(.unreachable(NoAnswer.reason(
+                    for: isSilent ? URLError(.timedOut) : unreachable?.error ?? error, hasRelay: server.hasRelay)))
             }
             dropped()
-            return !refused
+            return true
+        }
+    }
+
+    private func watch(_ socket: URLSessionWebSocketTask) async {
+        try? await Task.sleep(for: .seconds(answerSeconds))
+        while !Task.isCancelled, self.socket === socket {
+            guard status == .connected else { return giveUp(on: socket) }
+            await pingSocket()
+            if isRelayed { Task { await goDirect() } }
+            try? await Task.sleep(for: .seconds(Self.pingSeconds))
+        }
+    }
+
+    /// Leave the relay once the computer can be reached without it.
+    private func goDirect() async {
+        guard let server, let socket, !foundNoWay, !directStalls, !isLookingForWay else { return }
+        isLookingForWay = true
+        defer { isLookingForWay = false }
+        let direct = server.addresses.filter { !Server.isRelay($0) }
+        for address in direct {
+            guard await Machines.ask(address, of: server).0 == .answered else { continue }
+            // Not under a request, which would fail, nor in place of a connection made since.
+            guard self.socket === socket, status == .connected, waiting.isEmpty, deliveries == 0 else { return }
+            // If it ends at the relay again, not before the network changes.
+            foundNoWay = true
+            return connect(to: server, again: true)
+        }
+    }
+
+    /// The phone has another network, or its VPN went on or off.
+    func networkChanged() {
+        (foundNoWay, directStalls) = (false, false)
+        guard status == .connected else { return retry() }
+        Task {
+            await pingSocket()
+            if isRelayed { await goDirect() }
         }
     }
 
@@ -559,9 +599,17 @@ final class Gateway {
         if onAccess(changed) { self.server = changed }
     }
 
+    /// Where the computer says it is, for the next time: a relay that was turned on, say.
+    private func learn(_ addresses: [String]) {
+        guard var changed = server else { return }
+        changed.learn(addresses, over: address)
+        if changed != server, onAccess(changed) { server = changed }
+    }
+
     private func giveUp(on socket: URLSessionWebSocketTask) {
         guard self.socket === socket else { return }
         wentSilent = true
+        directStalls = address != nil && !isRelayed && server?.hasRelay == true
         // `receive` ends with it, which reports it and reconnects.
         socket.cancel(with: .goingAway, reason: nil)
     }
@@ -607,7 +655,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings):
+        case .hello(let version, let uploadLimit, let pings, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -615,6 +663,7 @@ final class Gateway {
             status = .connected
             self.uploadLimit = uploadLimit
             answersPings = pings
+            learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.

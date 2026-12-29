@@ -11,19 +11,25 @@ iPhone ── wss /phone/KEY ──▶ room (a Durable Object) ◀── wss /ma
 ```
 
 A Mac waits in its room on one connection, and opens another for each phone that comes, which it
-joins to `pcode mobile` on loopback. The app needs nothing new: a relay is one more `wss://`
-address, and the same phone key works through it and through Tailscale.
+joins to `pcode mobile` on loopback. The same phone key works through it and through Tailscale.
+
+The app has one entry for each Mac (its public key), with every address of it. `Dialer.swift` tries
+the direct one first, and the relay as well after 1.5 seconds, or at once when the direct one fails.
+On the relay it looks for the direct way after each ping and when the network changes. The Mac says
+where it is in its encrypted `hello` (`addresses`), so a phone that is already connected learns of a
+relay, or that there is none any more, without a new code.
 
 ## Use it
 
+In Pcode.app, Settings > Phone > Relay, or:
+
 ```sh
 pcode mobile relay wss://pcode-relay.NAME.workers.dev   # the service picks it up by itself
-pcode mobile link --relay                               # what a QR code would hold
 pcode mobile relay off
 ```
 
-`pcode mobile relay` alone says whether the Mac can be reached through it. The app keeps a computer
-per address, so one that is also reached through Tailscale is listed twice.
+`pcode mobile status` says how it is, from what the service notes in `mobile-relay-state.json`. The
+QR code holds both ways to the Mac (`url` and `relay`), or the relay as `url` when it is the only one.
 
 ## Deploy it
 
@@ -36,8 +42,8 @@ npx wrangler deploy
 npx wrangler secret put MACS      # the Macs that may use it, with commas between
 ```
 
-Without `MACS` nobody gets in. A Mac is named by the last part of the `url` that
-`pcode mobile relay` prints. `*` lets in any Mac, which is for tests: on a public address it makes
+Without `MACS` nobody gets in. Settings and `pcode mobile status` name a Mac that the relay doesn't
+know. `*` lets in any Mac, which is for tests: on a public address it makes
 the relay free for anyone.
 
 ## Test it
@@ -78,6 +84,3 @@ A round trip took about 120 ms, against 1.4 ms on the Mac itself, and connecting
 - Places kept for phones the Mac knows. Whoever has a Mac's public key, which is in its QR code, can
   still hold all 8 places by connecting again every 15 seconds. They get no further than that.
 - Two Macs with the same key (a copied home folder) keep taking the place from each other.
-- Choosing it in Settings > Phone, with its own QR code, and one entry in the app for a Mac that is
-  reached both ways, taking the direct one when there is one.
-- The app says to check Tailscale when it can't reach a Mac, also when that is behind a relay.

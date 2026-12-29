@@ -93,6 +93,7 @@ def _state(running: bool) -> dict:
         "running": running,
         "network": mobile_network.current().name,
         "reach": mobile_network.Reach().as_dict(),
+        "relay": mobile_relay.state(running),
         "devices": phones,
         "codes": codes,
         "error": error,
@@ -148,22 +149,25 @@ def turn_off() -> dict:
     return status()
 
 
-def link(url: str | None = None, *, through_relay: bool = False) -> dict:
-    """What connects one phone. `code` is in the status until it is used or expires."""
-    if through_relay and not url:
-        if not (now := relay())["reach"]:
-            return {"link": "", "error": now["error"] or "The relay is off."}
-        url = now["url"]
-    if not url:
-        reach = status()["reach"]
-        if not reach["ready"]:
-            return {"link": "", "error": reach["detail"] or "Phone access is off."}
-        url = reach["url"]
+def link(url: str | None = None) -> dict:
+    """What connects one phone, with each way there is to this Mac, or only `url`. `code` is
+    in the status until it is used or expires."""
+    ways = {"url": url} if url else {}
+    if not ways:
+        now = status()
+        if now["relay"]["ready"]:
+            ways["relay"] = mobile_relay.phone_url(now["relay"]["address"])
+        if now["reach"]["ready"]:
+            ways["url"] = now["reach"]["url"]
+        elif ways:  # An app from before relays knows only this one.
+            ways = {"url": ways["relay"]}
+        else:
+            return {"link": "", "error": now["reach"]["detail"] or "Phone access is off."}
     code = mobile_access.new_code()
     query = urlencode(
         {
             "name": computer_name(),
-            "url": url,
+            **ways,
             "key": mobile_access.public_key(),
             "code": code.secret,
         },
@@ -177,21 +181,18 @@ def link(url: str | None = None, *, through_relay: bool = False) -> dict:
     }
 
 
-def relay(change: str | None = None) -> dict:
-    """The relay phones can come through, after `change`: its address, or "off"."""
-    if change == "":  # An unset variable, say.
+def relay(change: str) -> dict:
+    """Let phones come through the relay at address `change` too, or through none for "off"."""
+    if not change:  # An unset variable, say.
         raise ValueError("Say which relay, or off.")
-    if change is not None:
-        mobile_relay.save("" if change == "off" else change)
-    if not (chosen := mobile_relay.saved()):
-        return {"relay": "", "url": "", "reach": False, "error": ""}
-    url = mobile_relay.phone_url(chosen)
+    mobile_relay.save("" if change == "off" else change)
     # The service sees the change within seconds, and then has to get there.
-    deadline = time.monotonic() + (START_SECONDS if change else 0)
-    while not (reach := mobile_network.answers(url)) and time.monotonic() < deadline:
+    deadline = time.monotonic() + START_SECONDS
+    while (now := status())["running"] and time.monotonic() < deadline:
+        if not now["relay"]["address"] or now["relay"]["ready"]:
+            break
         time.sleep(0.5)
-    error = "" if reach else f"This Mac isn't there. Is Phone access on? See {_log_path()}"
-    return {"relay": chosen, "url": url, "reach": reach, "error": error}
+    return now
 
 
 def remove(phone: str) -> dict:
@@ -215,16 +216,14 @@ def _wait_until_running() -> bool:
     return False
 
 
-def run(
-    action: str, *, target: str | None = None, url: str | None = None, through_relay: bool = False
-) -> int:
+def run(action: str, *, target: str | None = None, url: str | None = None) -> int:
     actions = {
         "status": status,
         "on": turn_on,
         "off": turn_off,
-        "link": lambda: link(url, through_relay=through_relay),
+        "link": lambda: link(url),
         "remove": lambda: remove(target or ""),
-        "relay": lambda: relay(target),
+        "relay": lambda: relay(target or ""),
         "reset": reset,
     }
     try:

@@ -196,4 +196,29 @@ struct PhoneAccessTests {
         await store.remove(devices[1])
         #expect(ran.withLock { $0.last } == ["mobile", "remove", "a1"])
     }
+
+    @Test func theRelayIsTurnedOnAndOffAndAWrongAddressIsSaid() async {
+        let ran = OSAllocatedUnfairLock(initialState: [[String]]())
+        let store = PhoneAccessStore { arguments in
+            ran.withLock { $0.append(arguments) }
+            if arguments.last == "nonsense" { return Self.output(#"{"error": "Not an address."}"#, status: 1) }
+            let isOn = arguments.last?.hasPrefix("wss://") == true
+            return Self.output("""
+                {"enabled": true, "running": true, "network": "N", "error": "", "codes": [], "devices": [], \
+                "reach": {"ready": false, "detail": "", "fix_title": "", "fix_target": ""}, \
+                "relay": {"address": "\(isOn ? "wss://relay.example.com" : "")", "ready": \(isOn), "detail": ""}}
+                """)
+        }
+        #expect(await store.setRelay("wss://relay.example.com"))
+        #expect(store.access?.relay?.host == "relay.example.com" && store.access?.relay?.ready == true)
+        #expect(await store.setRelay("nonsense") == false)
+        #expect(store.relayFailure == "Not an address." && store.access?.relay?.ready == true)
+        await store.poll()
+        #expect(store.relayFailure == "Not an address.")
+        #expect(await store.setRelay(nil))
+        #expect(store.access?.relay?.address == "" && store.relayFailure == nil)
+        #expect(ran.withLock { $0.map { $0.suffix(2) } } == [
+            ["relay", "wss://relay.example.com"], ["relay", "nonsense"], ["mobile", "status"], ["relay", "off"],
+        ])
+    }
 }

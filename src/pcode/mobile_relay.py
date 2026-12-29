@@ -15,13 +15,14 @@ import json
 import logging
 import random
 import time
+from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from pcode import mobile_access
+from pcode import mobile_access, mobile_network
 from pcode.mobile_network import MAX_CHALLENGE, REFUSAL
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,56 @@ def save(relay: str) -> None:
         host = f"{host}:{port}"
     _path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _path().write_text(f"{parts.scheme}://{host}\n")
+
+
+def _state_path() -> Path:
+    return mobile_access.state_dir() / "mobile-relay-state.json"
+
+
+def _note(relay: str, detail: str = "", *, ready: bool = False) -> None:
+    """Keep how it goes for Settings, which must not ask the relay every few seconds."""
+    path = _state_path()
+    new = path.with_name(f"{path.name}.new")
+    try:
+        new.write_text(json.dumps({"address": relay, "ready": ready, "detail": detail}))
+        new.replace(path)
+    except OSError:
+        logger.exception("Could not note how the relay is")
+
+
+def state(running: bool) -> dict:
+    """The chosen relay ("" without one), whether phones can come through it now, and why not.
+    `running` is whether `pcode mobile` is, which alone knows."""
+    now = {"address": saved(), "ready": False, "detail": ""}
+    if not now["address"] or not running:
+        return now
+    try:
+        noted = json.loads(_state_path().read_text())
+        if noted["address"] == now["address"]:
+            return {**now, "ready": noted["ready"] is True, "detail": str(noted["detail"])}
+    except OSError, ValueError, KeyError, TypeError:
+        pass
+    return {**now, "detail": "Connecting to the relay."}
+
+
+def _why(error: Exception) -> str:
+    status = error.response.status_code if isinstance(error, InvalidStatus) else 0
+    if status == HTTPStatus.NOT_FOUND:
+        return f"The relay doesn't know this Mac. Whoever runs it has to add {_room()}"
+    if status == HTTPStatus.UNAUTHORIZED:
+        return "The relay doesn't believe this Mac. Is its clock right?"
+    return f"The relay can't be reached: {str(error) or type(error).__name__}"
+
+
+def addresses() -> list[str]:
+    """Where phones find this Mac, the direct way first."""
+    found = []
+    # A phone must get in though one of the files can't be read.
+    with contextlib.suppress(OSError, ValueError):
+        found.append(mobile_network.known_url())
+    with contextlib.suppress(OSError, ValueError):
+        found.append(phone_url(relay) if (relay := saved()) else "")
+    return [url for url in found if url]
 
 
 def _room() -> str:
@@ -170,19 +221,22 @@ async def _stay(relay: str, port: int) -> None:
     tasks: set[asyncio.Task] = set()
     try:
         while True:
-            started, control, problem = time.monotonic(), None, "it closed the connection"
+            started, control, problem = time.monotonic(), None, "The relay closed the connection."
             try:
                 async with _dial(relay) as control:
                     print(f"Phones can come through {relay}", flush=True)
+                    _note(relay, "Your phone can reach this Mac from anywhere.", ready=True)
                     said = ""
                     await _wait_for_phones(control, relay, port, tasks)
             except Exception as error:  # A proxy or a key can fail in many ways.
-                problem = str(error) or type(error).__name__
+                problem = _why(error)
             if time.monotonic() - started > MAX_WAIT_SECONDS:
                 wait = 1.0
             if control is not None and control.close_code == REPLACED:
                 # Coming back at once would only drive that one out in turn.
-                problem, wait = "another `pcode mobile` took this one's place", MAX_WAIT_SECONDS
+                problem = "Another Mac or `pcode mobile` with the same key took this one's place."
+                wait = MAX_WAIT_SECONDS
+            _note(relay, problem)
             if problem != said:  # Once, and not at every try.
                 logger.warning("Lost the relay %s: %s", relay, problem)
                 said = problem
@@ -197,6 +251,7 @@ async def _stay(relay: str, port: int) -> None:
 async def follow(port: int) -> None:
     """Keep to whichever relay is chosen, for `pcode mobile` on `port`."""
     relay, staying = "", None
+    _state_path().unlink(missing_ok=True)  # One that was killed left its own behind.
     try:
         while True:
             try:
@@ -210,6 +265,7 @@ async def follow(port: int) -> None:
                     if isinstance(ended, Exception):
                         logger.error("The relay's connection failed", exc_info=ended)
                 relay = wanted
+                _state_path().unlink(missing_ok=True)
                 staying = asyncio.create_task(_stay(relay, port)) if relay else None
             await asyncio.sleep(CONFIG_SECONDS)
     finally:

@@ -7,6 +7,7 @@ import json
 import os
 import time
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from mobile_phone import Phone, Refused, address
@@ -243,21 +244,85 @@ def test_only_a_relays_address_is_taken(given, kept):
     assert mobile_relay.saved() == (kept or "")
 
 
-def test_the_relay_is_set_and_linked_to_from_the_command_line(monkeypatch, capsys):
-    monkeypatch.setattr(mobile_network, "answers", lambda url, timeout=3: "/phone/" in url)
+@pytest.fixture
+def ways(monkeypatch):
+    """`pcode mobile status` with the service running, and Tailscale as `ways` has it."""
+    direct = {"ready": True, "url": "ws://mac.example.ts.net:8790", "detail": "Tailscale is off."}
+    monkeypatch.setattr(mobile_network, "answers", lambda url, timeout=3: True)
+    reach = SimpleNamespace(as_dict=lambda: direct)
+    network = SimpleNamespace(name="Tailscale", check=lambda port: reach)
+    monkeypatch.setattr(mobile_network, "current", lambda: network)
+    monkeypatch.setattr(mobile_setup, "START_SECONDS", 0.0)
+    return direct
 
+
+def test_one_link_has_every_way_there_is(ways, capsys):
     def said(*arguments) -> dict:
         mobile.main([*arguments])
         return json.loads(capsys.readouterr().out)
 
-    assert said("link", "--relay")["error"] == "The relay is off."
-    on = said("relay", "https://relay.example.com")
-    assert on["reach"] and on["url"].startswith("wss://relay.example.com/phone/")
-    assert "relay.example.com%2Fphone%2F" in said("link", "--relay")["link"]
+    def linked() -> dict:
+        values = parse_qs(urlsplit(said("link")["link"]).query)
+        return {name: value for name, [value] in values.items() if name in ("url", "relay")}
+
+    assert said("status")["relay"] == {"address": "", "ready": False, "detail": ""}
+    assert linked() == {"url": ways["url"]}
+    waiting = said("relay", "https://relay.example.com")["relay"]
+    assert waiting["address"] == "wss://relay.example.com" and not waiting["ready"]
+    assert linked() == {"url": ways["url"]}  # Not one that doesn't work yet.
+    mobile_relay._note("wss://relay.example.com", "Fine.", ready=True)
+    assert said("status")["relay"]["ready"]
+    through = mobile_relay.phone_url("wss://relay.example.com")
+    assert linked() == {"url": ways["url"], "relay": through}
+    ways["ready"] = False
+    assert linked() == {"url": through}
     assert "looks like" in said("relay", "http://relay.example.com")["error"]
     assert "Say which" in said("relay", "")["error"]
-    assert said("relay")["relay"] == "wss://relay.example.com"
-    assert said("relay", "off")["relay"] == "" and mobile_relay.saved() == ""
+    assert said("relay", "off")["relay"]["address"] == "" and mobile_relay.saved() == ""
+    assert said("link")["error"] == "Tailscale is off."
+
+
+def test_what_was_noted_of_another_relay_or_before_it_stopped_does_not_count():
+    mobile_relay.save("wss://relay.example.com")
+    mobile_relay._note("wss://other.example.com", "Fine.", ready=True)
+    assert not mobile_relay.state(running=True)["ready"]
+    mobile_relay._note("wss://relay.example.com", "Fine.", ready=True)
+    assert mobile_relay.state(running=True)["ready"]
+    assert not mobile_relay.state(running=False)["ready"]
+
+
+def test_settings_say_how_the_relay_is_and_what_to_do():
+    async def run():
+        async with reachable():
+            assert mobile_relay.state(running=True)["ready"]
+        async with relay() as (url, stand_in):
+            for status, words in ((404, mobile_relay._room()), (401, "clock"), (503, "503")):
+                error = InvalidStatus(SimpleNamespace(status_code=status))
+                assert words in mobile_relay._why(error)
+            assert "reached" in mobile_relay._why(OSError())
+
+    asyncio.run(run())
+
+
+def test_a_phone_is_told_every_way_to_this_mac():
+    async def hello(server) -> dict:
+        phone = scanned("ws://unused")
+        async with phone.connected(address(server)) as channel:
+            return json.loads(await channel.recv())
+
+    async def run():
+        mobile_network._remember_url("ws://mac.example.ts.net:8790")
+        async with mobile.listen(0, noted=True) as server:
+            assert (await hello(server))["addresses"] == ["ws://mac.example.ts.net:8790"]
+            mobile_relay.save("wss://relay.example.com")
+            through = mobile_relay.phone_url("wss://relay.example.com")
+            assert (await hello(server))["addresses"] == ["ws://mac.example.ts.net:8790", through]
+            mobile_relay._path().write_bytes(b"\xff")
+            assert (await hello(server))["addresses"] == ["ws://mac.example.ts.net:8790"]
+        async with mobile.listen(0) as server:
+            assert (await hello(server))["addresses"] == []
+
+    asyncio.run(run())
 
 
 def test_a_relay_that_can_never_work_is_tried_ever_more_seldom(monkeypatch, caplog):

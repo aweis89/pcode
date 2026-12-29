@@ -369,11 +369,80 @@ struct ModelsTests {
         let renewed = try #require(Server(name: "Home", address: "ws://home", access: Access(computer: "new")))
         #expect(store.add(renewed))
         #expect(open().servers == [renewed, work] && open().selected == renewed)
+        // A new code for the same computer keeps its place, with the messages that wait for it.
+        let before = store.selection
+        let moved = try #require(Server(name: "Home", address: "ws://moved", access: Access(computer: "new", code: "c")))
+        #expect(store.add(moved) && store.selected == moved.replacing(renewed))
+        #expect(store.selection.id == before.id && store.selection != before)
+        #expect(open().servers == [moved.replacing(renewed), work])
 
-        store.remove(renewed)
+        store.remove(moved.replacing(renewed))
         #expect(open().servers == [work] && open().selected == work)
         store.remove(work)
         #expect(open().selected == nil)
+    }
+
+    @MainActor @Test func aComputerThatWasListedTwiceIsListedOnce() throws {
+        let suite = "test-\(UUID().uuidString)", keychain = Keychain(service: suite)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // As the app from before kept them: the Mac directly, another one, and it again through a relay.
+        let ids = [UUID(), UUID(), UUID()]
+        let saved = [
+            ("Mac", "ws://mac.example.ts.net:8790"), ("Work", "ws://work.example.ts.net:8790"),
+            ("Mac (relay)", "wss://relay.example.com/phone/key"),
+        ]
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            let list = order.map { ["id": ids[$0].uuidString, "name": saved[$0].0, "address": saved[$0].1] }
+            defaults.set(try JSONSerialization.data(withJSONObject: list), forKey: "servers")
+            defaults.set(ids[2].uuidString, forKey: "selectedServer")
+            for (id, key) in zip(ids, ["k", "w", "k"]) {
+                #expect(keychain.write(Access(computer: key).saved, for: id.uuidString))
+            }
+            for _ in 0..<2 {  // The second time as it is kept now.
+                let store = ServerStore(defaults: defaults, keychain: keychain)
+                #expect(Set(store.servers.map(\.name)) == ["Mac", "Work"] && store.servers.count == 2)
+                #expect(store.selected?.id == ids[0])
+                #expect(store.selected?.addresses.map(\.absoluteString) == [saved[0].1, saved[2].1])
+            }
+            guard case .missing = keychain.read(ids[2].uuidString) else { return #expect(Bool(false), "still there") }
+        }
+        // Scanned again, it is the same one, at what the new code says.
+        let again = try #require(Server(name: "Mac", address: "ws://new.example.ts.net:8790", access: Access(computer: "k", code: "c")))
+        let store = ServerStore(defaults: defaults, keychain: keychain)
+        let kept = try #require(store.servers.first { $0.id == ids[0] })
+        #expect(store.add(again) && store.servers.count == 2 && store.selected == again.replacing(kept))
+        for id in [ids[0], ids[1]] { keychain.delete(id.uuidString) }
+    }
+
+    @MainActor @Test func twoComputersThatShareAnAddressAreBothKept() throws {
+        let suite = "test-\(UUID().uuidString)", keychain = Keychain(service: suite)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ServerStore(defaults: defaults, keychain: keychain)
+        let one = try #require(Server(address: "wss://r/phone/a", others: ["ws://name"], access: Access(computer: "a")))
+        let two = try #require(Server(address: "ws://two", access: Access(computer: "b")))
+        #expect(store.add(one) && store.add(two))
+        var learned = two
+        learned.learn(["ws://name"], over: nil)
+        #expect(store.update(learned))
+        #expect(ServerStore(defaults: defaults, keychain: keychain).servers == [one, learned])
+        for id in [one.id, two.id] { keychain.delete(id.uuidString) }
+    }
+
+    @Test func whatAComputerSaysOfItsAddressesTakesNoneThatWorkedAway() throws {
+        let start = try #require(Server(address: "ws://10.0.0.5:8790", others: ["wss://old/phone/k"], access: Access(computer: "k")))
+        func learning(_ texts: [String], over current: String?) -> [String] {
+            var server = start
+            server.learn(texts, over: current.flatMap(URL.init(string:)))
+            return server.addresses.map(\.absoluteString)
+        }
+        let given = ["ws://stale", "wss://new/phone/k"]
+        #expect(learning(given, over: "ws://10.0.0.5:8790") == ["ws://10.0.0.5:8790"] + given)
+        #expect(learning(given, over: "wss://old/phone/k") == ["ws://stale", "ws://10.0.0.5:8790", "wss://new/phone/k"])
+        #expect(learning(["ws://a"], over: nil) == ["ws://a", "ws://10.0.0.5:8790"])  // The relay was turned off.
+        #expect(learning([], over: nil) == start.addresses.map(\.absoluteString))
+        #expect(learning(["ws://a", "ws://b", "ws://c", "ws://d"], over: nil) == ["ws://a", "ws://b", "ws://c"])
     }
 
     @Test func theSameStepSeveralTimesInARowIsListedOnce() {
