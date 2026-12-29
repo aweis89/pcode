@@ -1176,9 +1176,10 @@ private struct ActiveSessionTitleContent: View {
             if placement == .titleBar {
                 ModelEffortControls(pane: pane, session: session)
                     .quickCornerBadge(.app(.modelPicker), in: workspace)
-                    .layoutPriority(1)
+                    // The pinned buttons fold before the model's name is cut short.
+                    .layoutPriority(1.5)
                 if pane.isBlank, !session.isConductor {
-                    CompareModelsControl(session: session).layoutPriority(1)
+                    CompareModelsControl(session: session).layoutPriority(1.5)
                 }
             }
             SessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer, showsSide: placement.showsSideInTitleBar(hasTitleControls: true))

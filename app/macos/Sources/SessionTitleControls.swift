@@ -108,12 +108,13 @@ struct SessionTitleControls: View {
     private var infoHoldsCard: Bool { card.map { !isPinned($0) } ?? false }
 
     /// `which` card, for the button it hangs from. A card closing because another took its
-    /// place must not close that one.
+    /// place, or because it moved to another button, must not close that one.
     private func shows(_ which: SessionTitleCard, fromPin: Bool = false) -> Binding<Bool> {
-        Binding(
-            get: { card == which && isPinned(which) == fromPin },
+        var held: Bool { card == which && isPinned(which) == fromPin }
+        return Binding(
+            get: { held },
             set: { shown in
-                if shown { card = which } else if card == which { card = nil }
+                if shown { card = which } else if held { card = nil }
             })
     }
 
