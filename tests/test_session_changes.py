@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import threading
 from contextlib import nullcontext
 
@@ -54,6 +55,17 @@ def test_commits_and_uncommitted_files_count_together(saved, tree):
     data = changes(saved, tree)
     assert files(data) == {"one.py": ("added", 3, 1), "new file.py": ("added", 1, 0)}
     assert data["uncommitted"] and not data["merged"]
+
+
+def test_a_rewrite_with_the_same_counts_is_a_new_record(saved, tree):
+    path = tree.path / "one.py"
+    path.write_text("a\n")
+    os.utime(path, ns=(1, 1))
+    first = changes(saved, tree)
+    assert changes(saved, tree) == first
+    path.write_text("b\n")
+    second = changes(saved, tree)
+    assert files(second) == files(first) and second != first
 
 
 def test_a_merge_in_the_middle_keeps_the_work_and_leaves_out_other_peoples(repo, saved, tree):

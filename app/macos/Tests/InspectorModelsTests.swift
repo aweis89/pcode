@@ -657,6 +657,17 @@ struct InspectorModelsTests {
         }
     }
 
+    @MainActor @Test func diffLeavesTheTreeForTheChangesWhenTheOpenFileHasNone() {
+        let state = InspectorState()
+        state.fileListFilter = .all
+        state.selectViewerMode(.diff, selectedFileHasDiff: true)
+        #expect(state.fileListFilter == .all && state.viewerMode == .diff)
+        state.selectViewerMode(.source, selectedFileHasDiff: false)
+        #expect(state.fileListFilter == .all && state.viewerMode == .source)
+        state.selectViewerMode(.diff, selectedFileHasDiff: false)
+        #expect(state.fileListFilter == .changed && state.viewerMode == .diff)
+    }
+
     @Test func viewerModeFallsBackToSourceWithoutADiff() {
         typealias Files = InspectorFiles
         // Changed: Diff is always there (it is every changed file).

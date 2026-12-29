@@ -38,7 +38,7 @@ final class HomeScreenActions: NSObject, UIWindowSceneDelegate, ObservableObject
 @main
 struct PcodeMobileApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var gateway = Gateway()
+    @State private var gateway = Gateway(reports: .launched())
     @State private var store = ServerStore.launched()
     /// One a scanned code asks to add, until the user agrees: any app or page can open a link.
     @State private var offered: Server?
@@ -95,6 +95,7 @@ struct PcodeMobileApp: App {
             }
             // iOS drops the socket of a suspended app, so start afresh on return.
             .onChange(of: scenePhase) {
+                gateway.trail.note("scene \(scenePhase)")
                 if scenePhase == .background {
                     gateway.leave()
                 } else {

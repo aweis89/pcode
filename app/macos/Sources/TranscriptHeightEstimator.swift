@@ -142,6 +142,11 @@ struct TranscriptHeightEstimator {
             let lineCount = Self.utf8LineCount(of: diff.patch, cap: 200)
             return DiffCardView.headerHeight + 40 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
         case .thinking(let thinking):
+            if let caption = thinking.caption {
+                let scale = ThinkingCardView.captionScale
+                let lines = Self.wrappedLineCount(of: caption, charsPerLine: charsPerLine(scale: scale), cap: 4)
+                return ThinkingCardView.captionTopPadding + CGFloat(lines) * typography.lineHeight(scale: scale)
+            }
             // Always shown in full, so long thoughts need an honest estimate.
             let lines = Self.wrappedLineCount(
                 of: thinking.text,

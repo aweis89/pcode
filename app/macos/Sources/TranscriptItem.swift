@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Markdown
 import QuartzCore
 import QuickLookUI
 import SwiftUI
@@ -11,6 +12,44 @@ struct ThinkingPayload: Equatable {
     var isStreaming: Bool = false
     /// Seconds the block took; nil for older transcripts that never recorded it.
     var elapsedSeconds: Double?
+
+    /// The title of a thought that is nothing else (`**Checking the tests**`), as some models
+    /// write one per step: a caption for the calls that follow. Told by the text, not the
+    /// model, and only by an explicit heading or strong span, so short sentences and richer
+    /// Markdown stay thoughts.
+    var caption: String? {
+        // Asked on every delta: turn long thoughts away before reading them.
+        guard text.utf8.count <= 400 else { return nil }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("**") || text.hasPrefix("__") || text.hasPrefix("#"),
+              !text.contains(where: \.isNewline) else { return nil }
+        if let title = Self.openTitle(text) { return title }
+        let blocks = Array(Document(parsing: text).children)
+        guard blocks.count == 1, let block = blocks.first else { return nil }
+        let title: any Markup
+        if let heading = block as? Heading {
+            title = heading
+        } else if block is Paragraph, block.childCount == 1, let strong = Array(block.children).first as? Strong {
+            title = strong
+        } else {
+            return nil
+        }
+        guard title.childCount == 1, let label = Array(title.children).first as? Markdown.Text,
+              label.string.count <= Self.maxCaptionLength else { return nil }
+        return label.string
+    }
+
+    private static let maxCaptionLength = 96
+
+    /// A strong span still arriving, or cut off there (`**Checking the`), so a title is set as
+    /// one from its first word instead of showing its asterisks and then changing size.
+    private static func openTitle(_ text: String) -> String? {
+        guard text.hasPrefix("**") else { return nil }
+        var title = text.dropFirst(2)
+        if title.hasSuffix("*"), !title.hasSuffix("**") { title = title.dropLast() }
+        guard !title.contains(where: { "*`[".contains($0) }), title.count <= maxCaptionLength else { return nil }
+        return String(title)
+    }
 }
 
 /// One flat, virtualized row in `TranscriptView`.

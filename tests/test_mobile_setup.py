@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from mobile_phone import Phone, address
 
-from pcode import mobile, mobile_access, mobile_network, mobile_setup
+from pcode import mobile, mobile_access, mobile_network, mobile_phones, mobile_setup
 from pcode.mobile_network import Reach, Tailscale
 
 
@@ -164,8 +164,8 @@ def test_on_says_so_when_one_already_runs_in_a_terminal(home, monkeypatch):
 
 def test_status_lists_each_phone_and_when_it_was_last_connected(monkeypatch):
     monkeypatch.setattr(mobile, "list_models", lambda: [])
-    monkeypatch.setattr(mobile, "SEEN_SECONDS", 0.0)
-    monkeypatch.setattr(mobile, "ACCESS_SECONDS", 0.01)
+    monkeypatch.setattr(mobile_phones, "SEEN_SECONDS", 0.0)
+    monkeypatch.setattr(mobile_phones, "ACCESS_SECONDS", 0.01)
     first, second = Phone(), Phone()
 
     def listed(running=True):

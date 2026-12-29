@@ -254,6 +254,8 @@ def _summary(
         # Speaks for the session's commits only while it has them all.
         "head": head if _has(at, tip, unlanded) else "",
         "uncommitted": bool(pending),
+        # A file rewritten with as many lines makes a new record too, so the app reads its patch.
+        "edited": max((_changed_at(at / f["path"]) for f in pending), default=0),
         "merged": merged,
         "pushed": pushed,
         "commits": commits,

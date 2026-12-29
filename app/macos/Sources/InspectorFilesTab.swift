@@ -403,13 +403,17 @@ struct InspectorFilesTabView: View {
             InspectorSegments(
                 segments: [
                     .init(
-                        value: FileViewerMode.diff, title: "Diff", isEnabled: isDiffAvailable,
+                        value: FileViewerMode.diff, title: "Diff", isEnabled: isDiffAvailable || !scopeFiles.isEmpty,
                         help: isDiffAvailable
                             ? "Show changes"
-                            : "This file has no changes in \(state.diffScope.displayTitle)"),
+                            : scopeFiles.isEmpty
+                                ? "No changes in \(state.diffScope.displayTitle)"
+                                : "Show every change in \(state.diffScope.displayTitle)"),
                     .init(value: FileViewerMode.source, title: "Source", help: "Show and edit the file"),
                 ],
-                selection: Binding(get: { viewerMode }, set: { state.viewerMode = $0 }),
+                selection: Binding(
+                    get: { viewerMode },
+                    set: { state.selectViewerMode($0, selectedFileHasDiff: sourceDiff != nil) }),
                 accessibilityLabel: "Viewer mode")
 
             if isSourceWithFile, showsSourceWrap, filesStore.activeBuffer?.hasOversizedLine != true,
