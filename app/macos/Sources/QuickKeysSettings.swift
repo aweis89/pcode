@@ -102,7 +102,12 @@ private struct QuickKeyRow: View {
                 .disabled(current == binding.defaultKeys)
             }
         } label: {
-            SettingLabel(title, detail: problem, detailColor: .orange)
+            SettingLabel(
+                title,
+                detail: problem,
+                detailColor: ShortcutsSettingsPane.warningColor,
+                detailSymbol: problem == nil ? nil : ShortcutsSettingsPane.warningSymbol
+            )
         }
         .onChange(of: current, initial: true) { _, keys in
             draft = keys
