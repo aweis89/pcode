@@ -9,6 +9,15 @@ struct Server: Equatable, Identifiable {
     let url: URL
     var access: Access
 
+    /// Initials for a display name, or the ends of a single word.
+    var monogram: String {
+        let words = name.split { $0.isWhitespace || $0 == "-" || $0 == "_" }
+        if words.count > 1 {
+            return (words[0].prefix(1) + words[words.count - 1].prefix(1)).uppercased()
+        }
+        return (name.prefix(1) + name.dropFirst().suffix(1)).uppercased()
+    }
+
     /// Nil unless `address` is a WebSocket URL. Without a name it goes by its host.
     init?(id: UUID = UUID(), name: String = "", address: String, access: Access) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
