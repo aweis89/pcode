@@ -264,9 +264,9 @@ extension Narration {
     /// Whether the answer that starts at `index` stands right below its turn's work: the
     /// finished turn's "Worked for" row, or the rows that one will stand for.
     static func followsWork(_ index: Int, in items: [TranscriptItem]) -> Bool {
-        // Right below another message, it signs that one off or goes on from it.
-        guard index > 0, messageID(for: items[index - 1]) == nil else { return false }
         for item in items[..<index].reversed() where item.depth == 0 {
+            // What is above belongs to another turn.
+            if ToolGrouper.Projection.startsSegment(item) { return false }
             if isToolLike(item) { return true }
             if let key = messageID(for: item) {
                 if isToUser(messageID: key) { return false }

@@ -257,7 +257,14 @@ extension TranscriptTests {
         #expect(!follows([Self.prompt("p")]))
         #expect(!follows([Self.prompt("p"), thought]))
         #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prompt("steer")]))
-        #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prose("fuller-b0")]))
+        // A progress note right above the answer folds with the work above it.
+        #expect(follows([Self.prompt("p"), Self.tool("t"), Self.prose("note-b0")]))
+        #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prose("host-told-1-b0")]))
+        // A finished job that opened a turn of its own: the work above is the last turn's.
+        let wake = TranscriptItem(
+            id: "wake", payload: .prompt(label: "", text: "Done", isSide: false),
+            isMainTurnPrompt: true, promptSource: "event_group")
+        #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prose("a-b0"), wake]))
         #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.row("n", .note(text: "Broke", tone: .error))]))
     }
 
