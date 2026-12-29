@@ -118,7 +118,8 @@ private final class FakeMac: @unchecked Sendable {
 @MainActor
 struct HandshakeTests {
     private func until(_ isDone: () -> Bool) async throws {
-        for _ in 0..<500 where !isDone() { try await Task.sleep(for: .milliseconds(20)) }
+        // Long enough for a busy machine.
+        for _ in 0..<1500 where !isDone() { try await Task.sleep(for: .milliseconds(20)) }
     }
 
     @Test func aPhoneProvesItselfWithTheCodeOnceAndThenWithItsKey() async throws {
@@ -227,9 +228,9 @@ struct HandshakeTests {
             address: through, others: [direct], access: Access(computer: relay.publicKey, code: "c")))
     }
 
-    private func gateway(answerSeconds: Double = 5) throws -> Gateway {
+    private func gateway(answerSeconds: Double = 5, headStart: Double = Dialer.headStart) throws -> Gateway {
         let defaults = try #require(UserDefaults(suiteName: "test-\(UUID().uuidString)"))
-        return Gateway(machines: Machines(defaults: defaults), answerSeconds: answerSeconds, phoneKey: { PhoneKey() })
+        return Gateway(machines: Machines(defaults: defaults), answerSeconds: answerSeconds, headStart: headStart, phoneKey: { PhoneKey() })
     }
 
     @Test func theDirectWayIsTakenWhileItWorks() async throws {
@@ -237,7 +238,7 @@ struct HandshakeTests {
         defer { relay.stop(); direct.stop() }
         let server = try await ways(direct: direct, relay: relay)
         #expect(server.addresses.map(Server.isRelay) == [false, true])
-        let gateway = try gateway()
+        let gateway = try gateway(answerSeconds: 30, headStart: 60)
         gateway.connect(to: server)
         try await until { gateway.status == .connected }
         #expect(gateway.status == .connected && !gateway.isRelayed && relay.answers.isEmpty)
@@ -250,12 +251,11 @@ struct HandshakeTests {
             defer { relay.stop(); silent.stop() }
             silent.isMute = true
             let server = try await ways(direct: isShut ? nil : silent, relay: relay)
-            let gateway = try gateway(answerSeconds: 30)
-            let start = ContinuousClock.now
+            // Shut, the direct way uses up none of its head start.
+            let gateway = try gateway(answerSeconds: 60, headStart: isShut ? 60 : 1.5)
             gateway.connect(to: server)
             try await until { gateway.status == .connected }
             #expect(gateway.status == .connected && gateway.isRelayed)
-            #expect(ContinuousClock.now - start < .seconds(isShut ? 1.4 : 5))
             #expect(relay.answers.first?["code"] != nil)
             gateway.disconnect()
             #expect(!gateway.isRelayed)
@@ -311,7 +311,7 @@ struct HandshakeTests {
         let relay = try FakeMac(), direct = try FakeMac(key: relay.key)
         defer { relay.stop(); direct.stop() }
         (direct.saysItPings, direct.isAsleep, relay.saysItPings) = (true, true, true)
-        let gateway = try gateway(answerSeconds: 0.5)
+        let gateway = try gateway(answerSeconds: 3, headStart: 60)
         gateway.connect(to: try await ways(direct: direct, relay: relay))
         try await until { gateway.status == .connected }
         #expect(!gateway.isRelayed)

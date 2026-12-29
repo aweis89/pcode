@@ -40,6 +40,7 @@ final class Gateway {
     /// answer: longer while a conversation is coming in, which the answer waits behind.
     private static let pingSeconds = 10.0
     private let answerSeconds: Double
+    private let headStart: Double
     private var loadingSeconds: Double { 4 * answerSeconds }
     /// The most to wait between tries.
     private static let retrySeconds = 15.0
@@ -109,11 +110,12 @@ final class Gateway {
 
     init(
         machines: Machines = Machines(), media: MediaStore = MediaStore(), answerSeconds: Double = 15,
-        defaults: UserDefaults = .standard,
+        headStart: Double = Dialer.headStart, defaults: UserDefaults = .standard,
         phoneKey: @escaping () -> PhoneKey? = { PhoneKey.load() }
     ) {
         self.machines = machines
         self.answerSeconds = answerSeconds
+        self.headStart = headStart
         self.media = media
         self.defaults = defaults
         self.seen = defaults.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
@@ -513,7 +515,9 @@ final class Gateway {
             status = .failed(.unreachable("This phone's key can't be read. Unlock it and try again."))
             return true
         }
-        let dialer = Dialer(to: server, as: key, name: UIDevice.current.name, limit: answerSeconds, relayFirst: directStalls)
+        let dialer = Dialer(
+            to: server, as: key, name: UIDevice.current.name, limit: answerSeconds, headStart: headStart,
+            relayFirst: directStalls)
         self.dialer = dialer
         channel = nil
         answersPings = false

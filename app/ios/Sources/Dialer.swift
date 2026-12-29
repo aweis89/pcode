@@ -31,11 +31,13 @@ final class Dialer {
     private let name: String
     /// How long one address may take.
     private let limit: Double
+    private let headStart: Double
     private let relayFirst: Bool
     private var sockets: [URLSessionWebSocketTask] = []
 
-    init(to server: Server, as key: PhoneKey, name: String, limit: Double, relayFirst: Bool = false) {
-        (self.server, self.key, self.name, self.limit, self.relayFirst) = (server, key, name, limit, relayFirst)
+    init(to server: Server, as key: PhoneKey, name: String, limit: Double, headStart: Double, relayFirst: Bool = false) {
+        (self.server, self.key, self.name) = (server, key, name)
+        (self.limit, self.headStart, self.relayFirst) = (limit, headStart, relayFirst)
     }
 
     /// End every try, and with it `open`.
@@ -66,7 +68,7 @@ final class Dialer {
                     group.addTask { await self.dial(address, over: socket) }
                     if !left.isEmpty {
                         group.addTask {
-                            try? await Task.sleep(for: .seconds(Self.headStart))
+                            try? await Task.sleep(for: .seconds(self.headStart))
                             return .waited
                         }
                     }
