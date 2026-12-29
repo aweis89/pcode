@@ -121,11 +121,22 @@ def test_usage_reader_dedupes_same_profile_and_shields_from_cancellation(tmp_pat
             ], ""
 
         reader = mobile_usage.UsageReader(refresher=refresh)
+        # Each read looks its profile up in a thread first, so one can arrive late.
+        joining = asyncio.Semaphore(0)
+        join = reader._refresh
+
+        async def joined(profile_id: str):
+            joining.release()
+            return await join(profile_id)
+
+        monkeypatch.setattr(reader, "_refresh", joined)
         first = asyncio.create_task(reader.read(DEFAULT_PROFILE_ID, refresh=True))
         second = asyncio.create_task(reader.read(DEFAULT_PROFILE_ID, refresh=True))
         other = asyncio.create_task(reader.read(WORK_ID, refresh=True))
         await started[DEFAULT_PROFILE_ID].wait()
         await started[WORK_ID].wait()
+        for _ in range(3):
+            await joining.acquire()
         # Cancelling one waiter must not cancel the shared refresh for the other.
         first.cancel()
         try:
