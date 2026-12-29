@@ -135,6 +135,8 @@ macOS asks separately before the phone service may read your **Desktop**, **Docu
 
 Click **Show QR Code**, then tap **Scan the Code** in the iPhone app or point your iPhone's camera at it. There is nothing to type. Each code connects one phone, works for 10 minutes and disappears once it was used, so click again for the next phone.
 
+**Relay** lets your iPhone in from anywhere without Tailscale, also over cellular. Enter the address of a relay and click **Connect**. There is no public one yet; for now you [run your own](https://github.com/aweis89/pcode/blob/master/dev/relay.md) on Cloudflare. Phones you connected before learn of it by themselves the next time they connect. The app uses the direct connection while it works and switches to the relay when it doesn't, and back.
+
 Every phone gets a key of its own, and **Phones** lists them with when each was last connected. Whoever has a connected phone can run commands on your Mac, so if you lose one, click **Remove…** beside it: it is cut off at once, and your other phones stay connected. **Reset Access** disconnects all of them.
 
 What your phone and Mac say to each other is end-to-end encrypted: only the two of them can read it, not the network in between. Each checks that the other is the one it was connected to by the code. If the app says your Mac needs an update, or can't reach it after you updated only one of the two, update the other as well.
