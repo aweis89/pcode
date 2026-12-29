@@ -3406,7 +3406,7 @@ struct TranscriptTests {
         let url = try #require(URL(string: "https://example.com"))
         let menu = doc.menus.contextMenu(
             for: .init(link: url), textResponder: doc)
-        // To the end: items don't keep their targets, and macOS 27.0 crashes on one that is gone.
+        // Items don't keep their targets.
         defer { withExtendedLifetime(doc) {} }
         // What AppKit does as a menu opens: ask each item's target whether it applies.
         menu.update()
@@ -7710,8 +7710,8 @@ struct TranscriptTests {
             width: 500,
             theme: darkTheme,
             selectedRange: nil)
-        let expectedScale = max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
-        let expectedHairline = 1.0 / expectedScale
+        // Not NSScreen.main's, which changes as other tests' windows take the focus.
+        let expectedHairline = 1.0 / DisplayScale.of(promptView)
         #expect(abs(promptView.topDivider.frame.height - expectedHairline) < 0.001)
         #expect(abs(promptView.bottomDivider.frame.height - expectedHairline) < 0.001)
 

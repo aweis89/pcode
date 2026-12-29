@@ -585,4 +585,76 @@ struct ModelsTests {
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "file": "~/a.png"}"#)
             == .done(tag: "t", error: "", session: nil, file: "~/a.png"))
     }
+
+    @MainActor @Test func sessionSectionsPutUnreadAboveRunningThenRead() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gateway = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
+
+        func make(_ id: String, title: String, project: String = "pcode", group: String, state: String = "idle", mark: String? = "1:complete") -> Session {
+            Session(
+                id: id, title: title, project: project, model: "claude:claude-opus-5-6",
+                state: state, unseen: group == "unread", updated: 100, host: nil, group: group, mark: mark)
+        }
+
+        let read = make("r1", title: "Already read", group: "read")
+        let running = make("run1", title: "Building app", group: "running", state: "working")
+        let unread1 = make("u1", title: "Finished first", group: "unread", mark: "2:complete")
+        let unread2 = make("u2", title: "Finished second", project: "docs", group: "unread", mark: "3:complete")
+        let needs = make("n1", title: "Needs approval", group: "needs", state: "waiting")
+
+        let all = [read, running, unread1, unread2, needs]
+        let sections = SessionSection.sections(from: all, group: gateway.group(of:))
+        #expect(sections.map(\.group) == [.needs, .unread, .running, .read])
+        #expect(sections[1].sessions.map(\.id) == ["u1", "u2"])
+
+        // Filtering omits groups with no matching sessions, and whitespace-only matches all.
+        let filtered = SessionSection.sections(from: all, matching: "docs", group: gateway.group(of:))
+        #expect(filtered.map(\.group) == [.unread])
+        #expect(filtered[0].sessions.map(\.id) == ["u2"])
+        #expect(SessionSection.sections(from: all, matching: "   ", group: gateway.group(of:)).map(\.group)
+            == [.needs, .unread, .running, .read])
+        #expect(SessionSection.sections(from: all, matching: "no-match", group: gateway.group(of:)).isEmpty)
+
+        // Marking an unread session read moves it into Read; marking the last removes Unread.
+        gateway.markRead(unread1)
+        let afterRead = SessionSection.sections(from: all, group: gateway.group(of:))
+        #expect(afterRead.map(\.group) == [.needs, .unread, .running, .read])
+        #expect(afterRead[1].sessions.map(\.id) == ["u2"])
+        #expect(afterRead[3].sessions.map(\.id) == ["r1", "u1"])
+
+        gateway.markRead(unread2)
+        let afterAllRead = SessionSection.sections(from: all, group: gateway.group(of:))
+        #expect(afterAllRead.map(\.group) == [.needs, .running, .read])
+        #expect(afterAllRead[2].sessions.map(\.id) == ["r1", "u1", "u2"])
+
+        // Saved seen marks persist across a new Gateway instance.
+        let reloaded = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
+        #expect(reloaded.group(of: unread1) == .read && reloaded.group(of: unread2) == .read)
+
+        // A later turn with a new mark becomes unread again.
+        let unread1Next = make("u1", title: "Finished first", group: "unread", mark: "3:complete")
+        #expect(reloaded.group(of: unread1Next) == .unread)
+
+        // Failed Needs You can be marked read; waiting Needs You stays in Needs You.
+        let failed = make("f1", title: "Failed run", group: "needs", state: "failed", mark: "1:failed:100")
+        #expect(reloaded.group(of: failed) == .needs && reloaded.group(of: needs) == .needs)
+        reloaded.markRead(failed)
+        reloaded.markRead(needs)
+        #expect(reloaded.group(of: failed) == .read && reloaded.group(of: needs) == .needs)
+
+        // Older servers without `group` or `mark` still bucket by state and unseen flag.
+        let legacyUnread = Session(
+            id: "l1", title: "Old unread", project: "pcode", model: "", state: "idle", unseen: true,
+            updated: 50, host: nil, group: nil, mark: nil)
+        let legacyRunning = Session(
+            id: "l2", title: "Old running", project: "pcode", model: "", state: "working", unseen: false,
+            updated: 60, host: nil, group: nil, mark: nil)
+        let legacyNeeds = Session(
+            id: "l3", title: "Old waiting", project: "pcode", model: "", state: "waiting", unseen: false,
+            updated: 70, host: nil, group: nil, mark: nil)
+        #expect(SessionSection.sections(from: [legacyRunning, legacyUnread, legacyNeeds], group: reloaded.group(of:))
+            .map(\.group) == [.needs, .unread, .running])
+    }
 }
