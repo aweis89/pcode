@@ -659,8 +659,35 @@ struct ModelsTests {
             Gateway.Reply(plans: [workPlan], profile: "WORK", profiles: [defaultProfile, workProfile]),
             requested: "WORK") == nil)
         #expect(gateway.plans == [workPlan] && gateway.hasLoadedUsage(for: "WORK"))
+
+        // A non-deleted error (e.g. direnv failure) preserves cached plans and reports the error.
+        let direnvError = gateway.applyUsageReply(
+            Gateway.Reply(error: "env failed", plans: [], profile: "WORK", profiles: [defaultProfile, workProfile]),
+            requested: "WORK")
+        #expect(direnvError == "env failed" && gateway.plans == [workPlan])
+
+        // A dropped connection reports the drop without touching cached plans or profiles.
+        #expect(gateway.applyUsageReply(Gateway.Reply(wasDropped: true), requested: "WORK") == "The connection dropped.")
+        #expect(gateway.plans == [workPlan] && gateway.usageProfiles == [defaultProfile, workProfile])
+
+        // An error-only reply lacking profile metadata does not wipe profiles or bump selection.
+        let versionBeforeError = gateway.usageSelectionVersion
+        let bareError = gateway.applyUsageReply(
+            Gateway.Reply(error: "Your Mac could not read your usage.", plans: []),
+            requested: "WORK")
+        #expect(bareError == "Your Mac could not read your usage.")
+        #expect(gateway.usageProfiles == [defaultProfile, workProfile])
+        #expect(gateway.selectedUsageProfile == "WORK" && gateway.usageSelectionVersion == versionBeforeError)
+        #expect(gateway.plans == [workPlan])
+
         gateway.selectUsageProfile("DEF")
         #expect(gateway.plans == [defaultPlan])
+
+        // Empty-but-loaded profile is distinguished from never-loaded.
+        #expect(gateway.applyUsageReply(
+            Gateway.Reply(plans: [], profile: "DEF", profiles: [defaultProfile, workProfile]),
+            requested: "DEF") == nil)
+        #expect(gateway.plans.isEmpty && gateway.hasLoadedUsage(for: "DEF"))
 
         // If Work is deleted on the Mac, an error with the updated list reconciles back to Default.
         gateway.selectUsageProfile("WORK")
@@ -674,7 +701,7 @@ struct ModelsTests {
         #expect(gateway.usageProfiles == [defaultProfile])
         #expect(gateway.selectedUsageProfile == "DEF")
         #expect(gateway.usageSelectionVersion == versionBeforeDelete + 1)
-        #expect(gateway.plans == [defaultPlan])
+        #expect(gateway.hasLoadedUsage(for: "DEF"))
 
         // Older Mac response (no profile/profiles) never lands under a named selection.
         let legacyError = gateway.applyUsageReply(
@@ -683,6 +710,12 @@ struct ModelsTests {
         #expect(legacyError == nil)
         #expect(gateway.usageProfiles.isEmpty && gateway.selectedUsageProfile == nil)
         #expect(gateway.plans == [workPlan])
+
+        // Upgrading from an older Mac to a profile-aware reply migrates cleanly.
+        #expect(gateway.applyUsageReply(
+            Gateway.Reply(plans: [defaultPlan], profile: "DEF", profiles: [defaultProfile, workProfile]),
+            requested: nil) == nil)
+        #expect(gateway.selectedUsageProfile == "DEF" && gateway.plans == [defaultPlan])
 
         // Switching computers clears all usage state.
         gateway.forget()

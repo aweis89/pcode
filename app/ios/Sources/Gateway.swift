@@ -547,6 +547,10 @@ final class Gateway {
         usageSelectionVersion += 1
     }
 
+    private static func sameProfile(_ a: String, _ b: String) -> Bool {
+        a.caseInsensitiveCompare(b) == .orderedSame
+    }
+
     /// Update cached plans for `profile` (or the default profile when nil): what the Mac last
     /// read, or with `refresh` what the providers say now, which can take half a minute.
     /// Nil once done, else why not.
@@ -557,7 +561,7 @@ final class Gateway {
         let reply = await request(message)
         // Another computer or profile may have been picked while this one was asking.
         guard !Task.isCancelled, server?.id == mac else { return nil }
-        if let profile, let current = selectedUsageProfile, current != profile {
+        if let profile, let current = selectedUsageProfile, !Self.sameProfile(current, profile) {
             return nil
         }
         return applyUsageReply(reply, requested: profile)
@@ -585,6 +589,13 @@ final class Gateway {
         }
         let isProfileAware = reply.profiles != nil || reply.profile != nil
         if !isProfileAware {
+            // An error-only reply without profile metadata shouldn't wipe known profiles.
+            if let error = reply.error {
+                if let requested, let current = selectedUsageProfile, !Self.sameProfile(current, requested) {
+                    return nil
+                }
+                return error
+            }
             // An older Mac doesn't support profiles: never file its answer under a named profile.
             if requested != nil || !usageProfiles.isEmpty {
                 usageProfiles = []
@@ -594,20 +605,25 @@ final class Gateway {
                     usageSelectionVersion += 1
                 }
             }
-            if reply.error == nil, let plans = reply.plans {
+            if let plans = reply.plans {
                 plansByProfile[""] = plans
             }
-            return reply.error
+            return nil
         }
         if let error = reply.error {
             if reconciledToFallback { return nil }
-            if let requested, let current = selectedUsageProfile, current != requested { return nil }
+            if let requested, let current = selectedUsageProfile, !Self.sameProfile(current, requested) {
+                return nil
+            }
             return error
         }
         if let plans = reply.plans {
             let returned = (reply.profile?.isEmpty == false ? reply.profile : nil) ?? selectedUsageProfile ?? ""
-            if let requested, !returned.isEmpty, returned.caseInsensitiveCompare(requested) != .orderedSame {
+            if let requested, !returned.isEmpty, !Self.sameProfile(returned, requested) {
                 return nil
+            }
+            if selectedUsageProfile == nil, !returned.isEmpty {
+                selectedUsageProfile = returned
             }
             plansByProfile[returned] = plans
         }

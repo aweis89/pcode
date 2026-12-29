@@ -107,15 +107,18 @@ struct UsageSheet: View {
     private func load() async {
         isLoading = true
         problem = nil
+        let version = gateway.usageSelectionVersion
         let initial = gateway.selectedUsageProfile
         var failure = gateway.hasLoadedUsage(for: initial)
             ? nil
             : await gateway.loadUsage(profile: initial, refresh: false)
-        if failure == nil, !Task.isCancelled {
+        // A deleted-profile fallback bumps `usageSelectionVersion`; let the new `.task` take over.
+        guard !Task.isCancelled, gateway.usageSelectionVersion == version else { return }
+        if failure == nil {
             let current = gateway.selectedUsageProfile
             failure = await gateway.loadUsage(profile: current, refresh: true)
+            guard !Task.isCancelled, gateway.usageSelectionVersion == version else { return }
         }
-        guard !Task.isCancelled else { return }
         problem = failure
         isLoading = false
     }

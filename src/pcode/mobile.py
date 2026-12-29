@@ -908,7 +908,7 @@ class _Connection:
             )
         except Exception:
             logger.exception("Could not read the plans' usage")
-            answer = {"error": "Your Mac could not read your usage.", "plans": []}
+            answer = {"error": "Your Mac could not read your usage.", "profile": "", "plans": []}
         await self.send(type="done", tag=str(message.get("tag", "")), **answer)
 
     async def _send_saved(self, identity: str, found: Found, working: bool) -> None:

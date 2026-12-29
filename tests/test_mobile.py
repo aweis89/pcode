@@ -994,6 +994,18 @@ def test_usage_websocket_returns_profiles_and_routes_by_profile(tmp_path, host_d
                 assert third["profile"] == "" and third["plans"] == []
                 assert [p["id"] for p in third["profiles"]] == [DEFAULT_PROFILE_ID, work_id]
 
+        class _BrokenReader(UsageReader):
+            async def read(self, profile=None, *, refresh: bool = False) -> dict:
+                raise RuntimeError("boom")
+
+        async with mobile.listen(0, usage=_BrokenReader()) as server:
+            async with phone_connected(server) as socket:
+                await socket.send(json.dumps({"type": "usage", "tag": "u4", "refresh": True}))
+                fourth = await receive(socket, "done")
+                assert fourth["tag"] == "u4"
+                assert fourth["error"] == "Your Mac could not read your usage."
+                assert fourth["profile"] == "" and fourth["plans"] == []
+
     monkeypatch.setattr(mobile, "list_models", lambda: [])
     asyncio.run(run())
     assert refreshed == [DEFAULT_PROFILE_ID, work_id]

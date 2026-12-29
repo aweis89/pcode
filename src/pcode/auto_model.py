@@ -115,8 +115,12 @@ def cache_path_for(profile_id: str | None = None) -> Path:
     if profile_id is None:
         return _cache_path()
     from pcode.antigravity import _state_dir
+    from pcode.profiles import is_valid_profile_id
 
-    return _state_dir() / f"usage-{profile_id.strip().upper()}.json"
+    cleaned = profile_id.strip()
+    if not is_valid_profile_id(cleaned):
+        raise ValueError(f"Invalid profile id: {profile_id!r}")
+    return _state_dir() / f"usage-{cleaned.upper()}.json"
 
 
 def _load_usage(path: Path | None = None) -> dict[str, dict]:
@@ -408,6 +412,11 @@ def plan_usage(
     """
     path = cache_path_for(profile_id)
     if refresh:
+        if profile_id is not None:
+            from pcode.profiles import active_profile_id
+
+            if profile_id.strip().upper() != active_profile_id():
+                raise ValueError("Cannot refresh usage for another profile in-process.")
         for reader in _start_reading(path, max_age):
             reader.join()
     usage, plans = _load_usage(path), []
