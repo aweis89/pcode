@@ -1308,6 +1308,30 @@ def test_a_usage_limit_is_not_reported_as_a_provider_failure():
     )
 
 
+def test_policy_rejections_share_the_content_filter_guidance():
+    from pydantic_ai.exceptions import ContentFilterError, ModelAPIError, ModelHTTPError
+
+    from pcode.live import error_message
+
+    expected = error_message(ContentFilterError("filtered"))
+    stream = ModelAPIError(
+        "openai",
+        "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+    )
+    azure = ModelHTTPError(
+        400, "azure", {"error": {"code": "content_filter", "message": "private"}}
+    )
+    anthropic = ModelHTTPError(
+        400,
+        "anthropic",
+        {"error": {"message": "This request was blocked by our content filtering policy."}},
+    )
+    for error in (stream, azure, anthropic):
+        assert error_message(error) == expected
+    invalid = ModelHTTPError(400, "m", {"message": "Invalid prompt: unknown content_filter option"})
+    assert "HTTP 400" in error_message(invalid)
+
+
 def test_a_content_filter_refusal_names_its_category_not_credentials():
     import json
 

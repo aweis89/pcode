@@ -50,13 +50,13 @@ from pcode.background_delegation import (
 from pcode.cache_warnings import CacheBustEvent
 from pcode.capability_notice import displayed_result
 from pcode.delegation import ChildActivity, ChildOutput
-from pcode.diagnostics import strip_controls
 from pcode.edit_preview import StreamingEditPreview
 from pcode.filesystem import FileChangeEvent
 from pcode.images import ImagesRefusedEvent
 from pcode.inspection import capture
 from pcode.models import OWN_LOOP_PROVIDERS
 from pcode.plan_preview import StreamingPlanPreview
+from pcode.refusals import refusal_text
 from pcode.response_boundary import ResponseEnded
 from pcode.runtime import (
     CacheBust,
@@ -129,26 +129,6 @@ def filtered_notice(messages: list) -> RunWarning | None:
         return None
     return RunWarning(
         refusal_text("The provider's content filter cut this reply off.", response.provider_details)
-    )
-
-
-def refusal_text(opening: str, details: dict | None) -> str:
-    """`opening`, the provider's stated reason and category, and what to do next."""
-    details = details or {}
-    text = opening
-    # The provider's own words, which pcode prints: no terminal controls.
-    # Strings only, capped: anything else could be a whole provider body.
-    reason, category = (
-        strip_controls(value).strip()[:500] if isinstance(value, str) else ""
-        for value in (details.get("refusal"), details.get("refusal_category"))
-    )
-    if reason or category:
-        text += "\n" + (f"{category}: " if category else "") + (reason or "no reason given")
-    # The classifier judges the conversation, so the same prompt again usually
-    # meets the same refusal.
-    return (
-        text + "\nRephrase rather than resend, branch from before this turn with /tree,"
-        " or switch model."
     )
 
 

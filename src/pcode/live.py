@@ -1,7 +1,6 @@
 """Translate Pydantic streams to UI-independent application events."""
 
 import asyncio
-import json
 import logging
 import re
 import warnings
@@ -29,7 +28,12 @@ from pydantic_ai import (
     ToolReturn,
 )
 from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
-from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError, UsageLimitExceeded
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    ModelAPIError,
+    ModelHTTPError,
+    UsageLimitExceeded,
+)
 from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -93,6 +97,7 @@ from pcode.planning import SizedPlanItem
 from pcode.preferences import SETTINGS, load_preferences
 from pcode.profiling import activity as profiled_activity
 from pcode.prompt_content import BRIEFED_REQUEST, model_content
+from pcode.refusals import content_filter_message, policy_rejection
 from pcode.response_boundary import ResponseBoundary
 from pcode.retries import RequestCheckpoint
 from pcode.review_policy import review_instruction
@@ -117,7 +122,7 @@ from pcode.sessions import SavedSession, SessionError, SessionInfo
 from pcode.shell_mode import ShellRun, reduce_result, shell_exchange
 from pcode.shell_tools import JobShell
 from pcode.steering import SIDE_STEERING_REMINDER, STEERING_REMINDER, Steering
-from pcode.stream_events import EventTranslator, refusal_text
+from pcode.stream_events import EventTranslator
 from pcode.token_accounting import TokenAccounting, TokenTotals
 from pcode.tool_display import label, target
 from pcode.turn import TurnContext
@@ -2515,25 +2520,6 @@ def _mcp_failure(error: BaseException) -> str | None:
     return found
 
 
-def content_filter_message(error: ContentFilterError) -> str:
-    """Name the refusal and its category from the response in `error.body`.
-
-    Only `provider_details`' refusal fields are read; the rest of the body
-    (the serialized response) stays in the diagnostics log.
-    """
-    details = None
-    try:
-        responses = json.loads(error.body or "")
-        details = responses[0].get("provider_details")
-    except Exception:  # noqa: BLE001 - describing an error must not raise (RecursionError too).
-        pass
-    return refusal_text(
-        "The provider's content filter refused this request. Not a login or connection "
-        "problem: it judged the conversation's content.",
-        details if isinstance(details, dict) else None,
-    )
-
-
 _MISSING_ENV = re.compile(r"Set the `([A-Z][A-Z0-9_]*)` environment variable")
 
 
@@ -2648,6 +2634,8 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
         return (
             "Antigravity's backend returned a transient error. See the saved session diagnostics."
         )
+    if isinstance(error, ModelAPIError) and policy_rejection(error):
+        return content_filter_message()
     status = getattr(error, "status_code", None)
     if status is not None:
         details = error_details(error)
