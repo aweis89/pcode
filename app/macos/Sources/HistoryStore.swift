@@ -32,6 +32,8 @@ final class HistoryStore: ObservableObject {
     private let defaults: UserDefaults
     private let sharedPinned: URL?
     private let mobilePinWatcher: MobileFileWatcher?
+    /// Nil where pins aren't shared either.
+    let doneShare: DoneShare?
     private var isSharingPinned = false
     private var batchingPinShare = false
     private var pinSharePending = false
@@ -39,6 +41,10 @@ final class HistoryStore: ObservableObject {
     init(defaults: UserDefaults = .standard, sharedPinned: URL? = nil) {
         self.defaults = defaults
         self.sharedPinned = sharedPinned
+        doneShare = sharedPinned.map { DoneShare(folder: $0.deletingLastPathComponent(), defaults: defaults) }
+        doneMarks = defaults.data(forKey: Self.doneMarksKey)
+            .flatMap { try? JSONDecoder().decode([String: DoneMark].self, from: $0) } ?? [:]
+        doneAfterDays = Self.savedDoneAfterDays(in: defaults)
         starredSessionIDs = Set(defaults.stringArray(forKey: Self.starredKey) ?? [])
         mobilePinnedApplied = defaults.double(forKey: Self.mobilePinnedAppliedKey)
         mobilePinWatcher = sharedPinned.map {
@@ -284,9 +290,12 @@ final class HistoryStore: ObservableObject {
     /// Every session that may still be to do, and those only just done, so the sessions
     /// `todoHistory` leaves out are all done ones.
     private func recentWorkIDs(now: Date = Date()) -> Set<String> {
-        Set(allHistory.lazy.filter {
-            SessionDone.isRecent(
-                mark: self.doneMarks[$0.id], lastActivity: $0.updatedDate, now: now, quietDays: self.doneAfterDays)
+        Set(allHistory.lazy.filter { info in
+            let mark = self.doneMarks[info.id]
+            let isMarked = mark.map { $0.done && info.turns <= $0.turns } ?? false
+            return SessionDone.isRecent(
+                mark: mark, lastActivity: info.updatedDate, now: now,
+                quietDays: isMarked && self.doneAfterDays == 0 ? Self.quietDaysBefore : self.doneAfterDays)
         }.map(\.id))
     }
 
@@ -662,37 +671,33 @@ final class HistoryStore: ObservableObject {
 
     private static let doneMarksKey = "PCodeWorkspaceDoneMarks"
     private static let doneAfterDaysKey = "PCodeWorkspaceDoneAfterDays"
-    private static let todoStartedKey = "PCodeWorkspaceToDoStarted"
+    private static let quietToKeepKey = "PCodeWorkspaceDoneQuietToKeep"
+    /// The rule everyone had until sessions stayed in To Do until marked.
+    private static let quietDaysBefore = 3
 
-    /// Whether the To Do view has had its starting marks (`SessionDone.starting`).
-    private var todoStarted = UserDefaults.standard.bool(forKey: todoStartedKey)
-    /// They need the saved sessions, and are given only once.
-    var needsToDoStart: Bool { hasLoaded && !todoStarted }
-
-    /// `open` are the sessions whose last turn may have ended since the index was loaded.
-    func startToDo(
-        read: some Sequence<SessionInfo>, needsAction: [String: Bool], open: Set<String>, now: Date = Date()
-    ) {
-        todoStarted = true
-        UserDefaults.standard.set(true, forKey: Self.todoStartedKey)
-        doneMarks = SessionDone.starting(doneMarks, read: read, needsAction: needsAction, now: now) {
-            open.contains($0.id) ? savedTurns($0.id) : $0.turns
-        }
+    /// The quiet rule was turned off: mark what it had put away, once, so that the whole
+    /// history doesn't come back to do. Waits for the saved sessions.
+    func keepQuietDone(now: Date = Date()) {
+        guard hasLoaded, doneAfterDays == 0 else { return }
+        let days = defaults.object(forKey: Self.quietToKeepKey) as? Int ?? Self.quietDaysBefore
+        guard days > 0 else { return }
+        defaults.set(0, forKey: Self.quietToKeepKey)
+        doneMarks = SessionDone.keepingQuiet(doneMarks, sessions: allHistory, quietDays: days, now: now)
     }
 
     /// Sessions marked done or reopened, for the To Do view (`SessionDone`).
-    @Published private(set) var doneMarks: [String: DoneMark] =
-        UserDefaults.standard.data(forKey: doneMarksKey)
-            .flatMap { try? JSONDecoder().decode([String: DoneMark].self, from: $0) } ?? [:]
-    {
+    @Published private(set) var doneMarks: [String: DoneMark] {
         didSet {
             guard doneMarks != oldValue else { return }
             if let data = try? JSONEncoder().encode(doneMarks) {
-                UserDefaults.standard.set(data, forKey: Self.doneMarksKey)
+                defaults.set(data, forKey: Self.doneMarksKey)
             }
+            doneShare?.write(doneMarks, afterDays: doneAfterDays)
             publish()
         }
     }
+
+    func startSharingDone() { doneShare?.start(doneMarks, afterDays: doneAfterDays) }
 
     static var savedDoneAfterDays: Int { savedDoneAfterDays(in: .standard) }
 
@@ -705,15 +710,22 @@ final class HistoryStore: ObservableObject {
         if let open {
             open.doneAfterDays = days
         } else {
-            UserDefaults.standard.set(days, forKey: doneAfterDaysKey)
+            save(doneAfterDays: days, was: savedDoneAfterDays, in: .standard)
         }
     }
 
-    /// Days without activity before the To Do view counts a session as done.
-    @Published var doneAfterDays = savedDoneAfterDays {
+    private static func save(doneAfterDays days: Int, was before: Int, in defaults: UserDefaults) {
+        defaults.set(days, forKey: doneAfterDaysKey)
+        if days == 0, before > 0 { defaults.set(before, forKey: quietToKeepKey) }
+    }
+
+    /// Days without activity before the To Do view counts a session as done, 0 for never.
+    @Published var doneAfterDays: Int {
         didSet {
             guard doneAfterDays != oldValue else { return }
-            UserDefaults.standard.set(doneAfterDays, forKey: Self.doneAfterDaysKey)
+            Self.save(doneAfterDays: doneAfterDays, was: oldValue, in: defaults)
+            keepQuietDone()
+            doneShare?.write(doneMarks, afterDays: doneAfterDays)
             publish()
         }
     }
@@ -734,19 +746,22 @@ final class HistoryStore: ObservableObject {
             delivery: doneMarks[sessionID]?.delivery)
     }
 
-    /// Read from disk too: a turn that just ended may not be in the loaded index yet, and
-    /// would then look like one that came after the mark.
-    /// Mark many sessions done by hand at once: every change to `doneMarks` saves and publishes.
-    func markDone(_ ids: [String], now: Date = Date()) {
+    /// Decide many sessions by hand at once: every change to `doneMarks` saves and publishes.
+    /// `needingAction` holds those that already need the user.
+    func setDone(_ decided: [String: Bool], needingAction: Set<String> = [], now: Date = Date()) {
         var marks = doneMarks
-        for id in ids {
+        for (id, done) in decided {
             marks[id] = DoneMark(
-                done: true, at: now, turns: savedTurns(id), automatic: false, needsAction: false,
-                delivery: marks[id]?.delivery)
+                done: done, at: now, turns: savedTurns(id), automatic: false,
+                needsAction: needingAction.contains(id), delivery: marks[id]?.delivery)
         }
         doneMarks = marks
+        // Written even when nothing changed: phones wait to hear that their choices arrived.
+        doneShare?.write(marks, afterDays: doneAfterDays)
     }
 
+    /// Read from disk too: a turn that just ended may not be in the loaded index yet, and
+    /// would then look like one that came after the mark.
     private func savedTurns(_ id: String) -> Int {
         max(historyByID[id]?.turns ?? 0, SessionInfo.diskTurnCount(sessionID: id) ?? 0)
     }

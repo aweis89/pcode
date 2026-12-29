@@ -78,7 +78,50 @@ struct SidebarTests {
         #expect(projects[1].id == "old")
     }
 
+    @Test @MainActor func toDoKeepsWhatWasReadUntilItIsDone() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gateway = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
+        func make(_ id: String, group: String, state: String = "idle", pinned: Bool = false, done: Bool?) -> Session {
+            Session(
+                id: id, title: id, project: "p", model: "", state: state, unseen: group == "unread",
+                updated: 1, host: nil, group: group, mark: "1:complete", pinned: pinned, done: done)
+        }
+        let all = [
+            make("read", group: "read", done: false), make("unread", group: "unread", done: false),
+            make("done", group: "read", done: true), make("pinned", group: "read", pinned: true, done: false),
+            make("pinned done", group: "read", pinned: true, done: true),
+            make("failed", group: "needs", state: "failed", done: false),
+            make("working", group: "running", state: "working", done: nil),
+        ]
+        func sections() -> [String: [String]] {
+            Dictionary(uniqueKeysWithValues: SessionSection.sections(from: all, group: gateway.group(of:))
+                .map { ($0.group.rawValue, $0.sessions.map(\.id)) })
+        }
+        // An older Mac has only Status, and nothing to mark.
+        gateway.receive(.hello(version: Gateway.version, readSync: true))
+        #expect(sections()["read"] == ["read", "done"] && gateway.doneTarget(all[0]) == nil)
+
+        gateway.receive(.hello(version: Gateway.version, readSync: true, doneSync: true))
+        #expect(sections() == [
+            "pinned": ["pinned"], "needs": ["failed"], "todo": ["read", "unread"],
+            "running": ["working"], "done": ["done", "pinned done"],
+        ])
+        #expect(gateway.isUnread(all[1]))
+        #expect(gateway.doneTarget(all[0]) == true && gateway.doneTarget(all[2]) == false)
+        #expect(gateway.doneTarget(all[6]) == nil)
+        // Shown at once, before the Mac answers.
+        gateway.setDone(true, for: [all[1], all[5]])
+        #expect(sections()["done"] == ["unread", "done", "pinned done", "failed"])
+
+        gateway.sidebarView = .status
+        #expect(sections()["unread"] == ["unread"] && gateway.doneTarget(all[0]) == nil)
+        #expect(Gateway(machines: Machines(defaults: defaults), defaults: defaults).sidebarView == .status)
+    }
+
     @Test func foldingIsRememberedAndNeedsYouNeverFolds() {
+        #expect(Sidebar.folded(Sidebar.foldedAtFirst) == [.done, .read])
         #expect(Sidebar.folded("read") == [.read])
         #expect(Sidebar.folded("needs,unread,later") == [.unread])
         let both = Sidebar.toggling(.pinned, in: "read")

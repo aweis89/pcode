@@ -17,6 +17,9 @@ struct Session: Decodable, Identifiable, Hashable {
     var mark: String?
     /// Whether this session is pinned. Nil from an older pcode that doesn't sync pins.
     var pinned: Bool? = nil
+    /// Whether it is done, for To Do. Nil while a turn runs or waits on the user, when that
+    /// can't be decided, and from an older pcode.
+    var done: Bool? = nil
     /// The session this one was forked from, when it is a fork.
     var forkedFrom: String? = nil
     /// What a running session is doing: `active`, `quiet` (nothing new for a while) or
@@ -29,7 +32,7 @@ struct Session: Decodable, Identifiable, Hashable {
     var projectPath: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, project, model, state, unseen, updated, host, group, mark, pinned
+        case id, title, project, model, state, unseen, updated, host, group, mark, pinned, done
         case activity, branch
         case forkedFrom = "forked_from"
         case projectPath = "project_path"
@@ -40,9 +43,21 @@ struct Session: Decodable, Identifiable, Hashable {
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
 }
 
-/// What a session is listed by, in the order they are shown (matching the Mac's Status view).
+/// How the list is grouped, as in the Mac's Sidebar View menu.
+enum SidebarView: String, CaseIterable, Identifiable {
+    /// What is left to do, above the sessions marked done.
+    case todo
+    /// By what is unread, above the sessions already read.
+    case status
+
+    var id: Self { self }
+    var title: String { self == .todo ? "To Do" : "Status" }
+}
+
+/// What a session is listed by, in the order they are shown. To Do has `todo` and `done`
+/// where Status has `unread` and `read`.
 enum SessionGroup: String, CaseIterable, Identifiable {
-    case pinned, needs, unread, running, read
+    case pinned, needs, todo, unread, running, read, done
 
     var id: Self { self }
 
@@ -50,9 +65,11 @@ enum SessionGroup: String, CaseIterable, Identifiable {
         switch self {
         case .pinned: "Pinned"
         case .needs: "Needs You"
+        case .todo: "To Do"
         case .unread: "Unread"
         case .running: "Running"
         case .read: "Read"
+        case .done: "Done"
         }
     }
 }
@@ -173,13 +190,13 @@ enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
     /// takes none. Without `pings` it doesn't answer a "ping" message, without `usage` a
     /// "usage" one, without `fork` a "fork" one, without `edit` prompts can't be edited,
-    /// without `readSync` read state stays on this phone, and without `pinSync` pins aren't
-    /// synced. Without `reports` it takes none of crashes. `addresses` is where the computer
+    /// without `readSync` read state stays on this phone, without `pinSync` pins aren't
+    /// synced, and without `doneSync` there is no To Do. Without `reports` it takes none of crashes. `addresses` is where the computer
     /// is, empty when it doesn't say.
     case hello(
         version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
         fork: Bool = false, edit: Bool = false, readSync: Bool = false, pinSync: Bool = false,
-        reports: Bool = false, addresses: [String] = [])
+        doneSync: Bool = false, reports: Bool = false, addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String], frequent: [String] = [])
@@ -218,6 +235,7 @@ enum ServerMessage: Decodable, Equatable {
         case usage, plans, fork, edit, draft, profile, profiles, reports
         case readSync = "read_sync"
         case pinSync = "pin_sync"
+        case doneSync = "done_sync"
         case uploadLimit = "upload_limit"
     }
 
@@ -234,6 +252,7 @@ enum ServerMessage: Decodable, Equatable {
                 edit: try values.decodeIfPresent(Bool.self, forKey: .edit) ?? false,
                 readSync: try values.decodeIfPresent(Bool.self, forKey: .readSync) ?? false,
                 pinSync: try values.decodeIfPresent(Bool.self, forKey: .pinSync) ?? false,
+                doneSync: try values.decodeIfPresent(Bool.self, forKey: .doneSync) ?? false,
                 reports: try values.decodeIfPresent(Bool.self, forKey: .reports) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":

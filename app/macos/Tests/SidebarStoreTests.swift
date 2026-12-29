@@ -267,7 +267,12 @@ struct SidebarStoreTests {
         let pane = fixture.panes[0]
         let id = try #require(pane.sessionID)
         let history = fixture.workspace.resources.sessionHistory
-        defer { history.forgetDone([id]) }
+        let quietDays = history.doneAfterDays
+        history.doneAfterDays = 3
+        defer {
+            history.doneAfterDays = quietDays
+            history.forgetDone([id])
+        }
         history.allHistory.append(try SessionSearchTests.info(id, name: "Quiet", workspace: fixture.one))
         history.publish()
         func section() -> SidebarFlatSectionKind? {

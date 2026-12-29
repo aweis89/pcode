@@ -255,10 +255,13 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **An answer being written is sent as what was added to it** (`appended` in a `rows` message),
   and whole once it is done, which is how it turned out. Only to an app that says it `appends`
   when it opens a session; an older one gets the whole row each time.
-- **The list separates the Mac's Status groups into sections.** Needs You sits first, then
-  Unread (tinted, bold title, blue dot and timestamp), then Running (with the Mac's running
-  dot), then Read (quieter, flush-left). Empty groups are omitted, and unread rows can be
-  swiped to mark read.
+- **The list is the Mac's To Do** (`SidebarView`): Pinned, Needs You, To Do, Running, then Done,
+  folded. Empty groups are omitted. A swipe or the checkmark in a session marks it done
+  (`finish`), which syncs like pins: the server writes `mobile-done.json` for Pcode.app to take
+  in, and reads the app's marks from `app-done.json`. The server decides what is done
+  (`_Done.has`, the same rules as `SessionDone.isDone`), so the phone needs none of them. The
+  other view is Status, with Unread and Read, and is all there is with a pcode that doesn't say
+  `done_sync`.
 - **What is unread comes from Pcode.app** (`app-unread.json` in the state directory, written by
   `ReadStateStore`). A host's `unseen` flag only says that nobody was attached when it finished,
   and the app is attached to every session it has open. The flag still counts for what finished

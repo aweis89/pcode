@@ -674,6 +674,7 @@ struct ModelsTests {
         #expect(try decode(#"{"type": "hello", "version": 2, "usage": true}"#) == .hello(version: 2, usage: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "read_sync": true}"#) == .hello(version: 2, readSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "pin_sync": true}"#) == .hello(version: 2, pinSync: true))
+        #expect(try decode(#"{"type": "hello", "version": 2, "done_sync": true}"#) == .hello(version: 2, doneSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "reports": true}"#) == .hello(version: 2, reports: true))
         #expect(try decode(#"{"type": "hello", "version": 2}"#) == .hello(version: 2))
         // As `plan_usage` in `src/pcode/auto_model.py` writes it.

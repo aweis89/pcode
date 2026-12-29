@@ -56,16 +56,18 @@ enum DoneAction: Equatable {
 
 /// The To Do view's rules, as pure functions.
 enum SessionDone {
-    /// Days without activity before a session counts as done.
-    static let quietDayOptions = [1, 3, 7, 14]
-    /// As long as an untouched session stays open (`Workspace.openIdleExpiry`).
-    static let defaultQuietDays = 3
+    /// Days without activity before a session counts as done, 0 for never: work can wait on
+    /// others for longer than any of them.
+    static let quietDayOptions = [0, 1, 3, 7, 14]
+    static let defaultQuietDays = 0
 
     static func quietDays(_ saved: Int) -> Int {
         quietDayOptions.contains(saved) ? saved : defaultQuietDays
     }
 
-    static func title(quietDays: Int) -> String { quietDays == 1 ? "1 Day" : "\(quietDays) Days" }
+    static func title(quietDays: Int) -> String {
+        quietDays == 0 ? "Never" : quietDays == 1 ? "1 Day" : "\(quietDays) Days"
+    }
 
     /// Running, waiting and failed sessions are never done. Unread has no say: it is a state of
     /// its own, so that reading a session never moves it. Otherwise the user's own
@@ -82,29 +84,28 @@ enum SessionDone {
         return marked || !isRecent(mark: mark, lastActivity: lastActivity, now: now, quietDays: quietDays)
     }
 
-    /// Used, marked or reopened within the quiet period.
+    /// Used, marked or reopened within the quiet period, which never ends when it is 0 days.
     static func isRecent(mark: DoneMark?, lastActivity: Date?, now: Date, quietDays: Int) -> Bool {
+        guard quietDays > 0 else { return true }
         guard let last = [mark?.at, lastActivity].compactMap({ $0 }).max() else { return false }
         return now.timeIntervalSince(last) <= TimeInterval(quietDays) * 86_400
     }
 
-    /// The marks the To Do view starts with the first time it is shown: every session already
-    /// `read` is done, so the list doesn't open on a backlog to clear by hand. A decision the
-    /// user has made since the session's last turn stands. Sessions older than any quiet period
-    /// are done without a mark.
-    static func starting(
-        _ marks: [String: DoneMark], read: some Sequence<SessionInfo>,
-        needsAction: [String: Bool] = [:], now: Date, turns: (SessionInfo) -> Int = \.turns
+    /// `marks` with one for every session that counts as done after `quietDays`, for when that
+    /// rule is turned off: what it had put away stays away.
+    static func keepingQuiet(
+        _ marks: [String: DoneMark], sessions: some Sequence<SessionInfo>, quietDays: Int, now: Date
     ) -> [String: DoneMark] {
         var marks = marks
-        for info in read {
-            let current = marks[info.id], turns = turns(info)
-            if let current, !current.automatic, turns <= current.turns { continue }
-            guard isRecent(mark: nil, lastActivity: info.updatedDate, now: now, quietDays: quietDayOptions.max() ?? 0)
+        for info in sessions {
+            let current = marks[info.id]
+            if let current, current.done, info.turns <= current.turns { continue }
+            guard !isRecent(mark: current, lastActivity: info.updatedDate, now: now, quietDays: quietDays)
             else { continue }
-            // Dated by its last use, so Done opens in a useful order.
+            // Automatic, so pins and what needs the user stay in To Do as they did. Dated by
+            // its last use, so Done keeps its order.
             marks[info.id] = DoneMark(
-                done: true, at: info.updatedDate ?? now, turns: turns, needsAction: needsAction[info.id],
+                done: true, at: info.updatedDate ?? .distantPast, turns: info.turns, automatic: true,
                 delivery: current?.delivery)
         }
         return marks

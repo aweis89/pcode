@@ -132,9 +132,9 @@ final class SessionUITests: XCTestCase {
         app.launch()
         let rows = app.buttons.matching(identifier: "session")
         XCTAssertTrue(row.waitForExistence(timeout: 20))
-        // A new install shows a single preview in Read, even with a long history.
-        if !rows.element(boundBy: 1).exists, app.buttons["group-read"].exists {
-            app.buttons["group-read"].tap()
+        // A new install folds Done.
+        if !rows.element(boundBy: 1).exists, app.buttons["group-done"].exists {
+            app.buttons["group-done"].tap()
         }
         XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 5))
         row.tap()
@@ -215,6 +215,53 @@ final class SessionUITests: XCTestCase {
         attach("dragged the transcript")
     }
 
+    /// Needs two sessions in To Do. Leaves them there.
+    func testMarkingDoneFromTheListAndTheSession() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        let header = app.buttons["group-todo"], undo = app.buttons["undo done"]
+        XCTAssertTrue(header.waitForExistence(timeout: 20))
+        let before = header.label
+        // The first row under the header.
+        let rows = app.buttons.matching(identifier: "session").allElementsBoundByIndex
+        guard let first = rows.first(where: { $0.frame.minY > header.frame.maxY }) else { return XCTFail("No row") }
+        let title = first.label
+        first.swipeLeft(velocity: .slow)
+        let done = app.buttons["Mark Done"].firstMatch
+        if done.waitForExistence(timeout: 2) {
+            attach("swiped")
+            done.tap()
+        }
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(header.label, before)
+        attach("marked done in the list")
+        undo.tap()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 5))
+        wait(for: [expectation(for: NSPredicate(format: "label == %@", before), evaluatedWith: header)], timeout: 10)
+
+        app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch.tap()
+        let mark = app.buttons["mark done"]
+        XCTAssertTrue(mark.waitForExistence(timeout: 20))
+        mark.tap()
+        // Back on the list.
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        attach("marked done in the session")
+        undo.tap()
+
+        // Coming back to To Do offers to clear it.
+        app.buttons["sidebar-more"].tap()
+        app.buttons["Status"].tap()
+        XCTAssertTrue(header.waitForNonExistence(timeout: 5))
+        app.buttons["sidebar-more"].tap()
+        app.buttons["To Do"].tap()
+        let keep = app.buttons["Keep Them"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        attach("start fresh")
+        keep.tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+    }
+
     /// Needs a first session with an answer in it, and a long one to be worth much: focus
     /// changes froze the app only under a conversation of several screens.
     func testForkingWhileTypingOpensTheFork() {
@@ -225,7 +272,10 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         field.tap()
         field.typeText("Stays with the source")
-        app.buttons["fork session"].tap()
+        app.buttons["session actions"].tap()
+        let fork = app.buttons["fork session"]
+        XCTAssertTrue(fork.waitForExistence(timeout: 10))
+        fork.tap()
         let message = app.descendants(matching: .any).matching(identifier: "fork message").firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         message.tap()

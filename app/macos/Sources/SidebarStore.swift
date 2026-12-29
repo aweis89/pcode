@@ -39,21 +39,20 @@ final class SidebarStore: ObservableObject {
     /// Named for the old Flat List / Project Folders setting; `SidebarGroupMode` keeps its values.
     private static let groupModeKey = "PCodeWorkspaceSidebarLayoutMode"
 
-    /// How the sidebar groups sessions: status sections (default), what is left to do, project
+    /// How the sidebar groups sessions: what is left to do (default), status sections, project
     /// folders, or none.
     @Published var groupMode: SidebarGroupMode = {
         if let raw = UserDefaults.standard.string(forKey: SidebarStore.groupModeKey),
            let parsed = SidebarGroupMode(rawValue: raw) {
             return parsed
         }
-        return .status
+        return .todo
     }() {
         didSet {
             if groupMode != oldValue {
                 UserDefaults.standard.set(groupMode.rawValue, forKey: Self.groupModeKey)
                 statusGroupSticky = selectedPane().flatMap { statusPosition(for: $0) }
                 orderWhenSelected = []
-                startToDoIfNeeded()
                 history.publish()
             }
         }
@@ -87,16 +86,16 @@ final class SidebarStore: ObservableObject {
     static let pinnedCollapsedKey = "PCodeSidebarPinnedCollapsed"
     static let unreadCollapsedKey = "PCodeSidebarUnreadCollapsed"
 
-    /// "pending" while the note about Status replacing To Do is due, "seen" once it is closed.
-    static let statusNoteKey = "PCodeSidebarStatusNote"
+    /// "pending" while the note about To Do replacing Status is due, "seen" once it is closed.
+    static let toDoNoteKey = "PCodeSidebarToDoNote"
 
-    /// The view a saved Space comes back in. Spaces recorded To Do while it was only the
-    /// default; with no view ever picked, those take Status, and the sidebar says so once.
+    /// The view a saved Space comes back in. Spaces recorded Status while it was only the
+    /// default; with no view ever picked, those take To Do, and the sidebar says so once.
     static func restoredGroupMode(_ saved: String?, defaults: UserDefaults = .standard) -> SidebarGroupMode? {
         guard let mode = saved.flatMap(SidebarGroupMode.init(rawValue:)) else { return nil }
-        guard mode == .todo, defaults.object(forKey: groupModeKey) == nil else { return mode }
-        if defaults.object(forKey: statusNoteKey) == nil { defaults.set("pending", forKey: statusNoteKey) }
-        return .status
+        guard mode == .status, defaults.object(forKey: groupModeKey) == nil else { return mode }
+        if defaults.object(forKey: toDoNoteKey) == nil { defaults.set("pending", forKey: toDoNoteKey) }
+        return .todo
     }
 
     func setGroupMode(_ mode: SidebarGroupMode) {
@@ -225,20 +224,6 @@ final class SidebarStore: ObservableObject {
     }
 
     // MARK: To Do
-
-    /// The first time To Do is shown, whatever has been read starts out done. Pins, unread
-    /// replies and sessions that are running, failed or waiting on the user stay.
-    func startToDoIfNeeded() {
-        guard groupMode == .todo, hostsKnown(), history.needsToDoStart else { return }
-        let facts = rowFacts()
-        let open = Dictionary(
-            facts.panes.compactMap { pane in pane.sessionID.map { ($0, pane) } }, uniquingKeysWith: { first, _ in first })
-        history.startToDo(read: history.allHistory.filter { info in
-            let row = open[info.id].map(SidebarRow.pane) ?? .recent(info)
-            return !history.isStarred(info.id) && !facts.isUnread(row)
-                && facts.activity(for: row) == .idle && facts.runningCommands(for: row) == 0
-        }, needsAction: facts.reviewItems.mapValues(\.snapshot.status.needsAction), open: Set(open.keys))
-    }
 
     /// What `row` offers in the To Do view: nothing while its turn runs or waits on
     /// the user. A question left after the turn ended doesn't count: marking it done answers that.

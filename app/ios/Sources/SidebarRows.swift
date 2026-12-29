@@ -64,7 +64,7 @@ struct SidebarHeader: View {
         switch group {
         case .needs: SessionGroupTint.needsText(for: scheme)
         case .unread: SessionGroupTint.unreadText(for: scheme)
-        case .pinned, .running, .read: .secondary
+        case .pinned, .todo, .running, .read, .done: .secondary
         }
     }
 }
@@ -88,11 +88,13 @@ struct SessionRow: View {
     @Environment(\.colorScheme) private var scheme
     private var model: String { ModelShorthand.name(session.model) }
     private var hasFailed: Bool { session.state == "failed" }
+    /// Read or done.
+    private var isPutAway: Bool { group == .read || group == .done }
     private var isEmphasized: Bool { isUnread || group == .needs }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if group != .read {
+            if !isPutAway {
                 StateMark(group: group, isUnread: isUnread, hasFailed: hasFailed, isLive: isLive,
                           activity: session.activity)
             }
@@ -132,14 +134,11 @@ struct SessionRow: View {
         .opacity(isLive ? 1 : 0.55)
         .animation(.easeInOut(duration: 0.25), value: isLive)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(group == .read ? "Read" : "")
+        .accessibilityValue(isPutAway ? group.title : "")
     }
 
     private var titleColor: Color {
-        switch group {
-        case .pinned, .needs, .unread, .running: .primary
-        case .read: Color.primary.opacity(scheme == .dark ? 0.72 : 0.75)
-        }
+        isPutAway ? Color.primary.opacity(scheme == .dark ? 0.72 : 0.75) : .primary
     }
 
     private var metadataColor: Color {
@@ -150,7 +149,7 @@ struct SessionRow: View {
         if isUnread { return SessionGroupTint.unreadText(for: scheme) }
         switch group {
         case .needs: return hasFailed ? .red : SessionGroupTint.needsText(for: scheme)
-        case .pinned, .unread, .running, .read: return .secondary
+        case .pinned, .todo, .unread, .running, .read, .done: return .secondary
         }
     }
 }
@@ -161,8 +160,7 @@ private struct DraftMark: View {
     @Environment(Gateway.self) private var gateway
 
     var body: some View {
-        if gateway.drafts[session]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            || gateway.attachments[session]?.isEmpty == false || gateway.quotes[session]?.isEmpty == false {
+        if gateway.hasDraft(session) {
             Image(systemName: "pencil")
                 .font(.caption.weight(.semibold))
                 .accessibilityLabel("Draft")
@@ -199,9 +197,9 @@ private struct StateMark: View {
         switch group {
         case .pinned: 11
         case .needs: 13
-        case .unread: 10
+        case .todo, .unread: 10
         case .running: isCommand ? 12 : 9
-        case .read: 9
+        case .read, .done: 9
         }
     }
 
@@ -210,7 +208,7 @@ private struct StateMark: View {
         case .pinned: "pin.fill"
         case .needs: hasFailed ? "xmark.circle.fill" : "exclamationmark.circle.fill"
         case .running: isCommand ? "hourglass" : activity == "quiet" ? "circle" : "circle.fill"
-        case .unread, .read: "circle.fill"
+        case .todo, .unread, .read, .done: "circle.fill"
         }
     }
 
@@ -218,9 +216,10 @@ private struct StateMark: View {
         switch group {
         case .pinned: isUnread ? .accentColor : .secondary
         case .needs: hasFailed ? .red : .orange
+        case .todo: isUnread ? .accentColor : .clear
         case .unread: .accentColor
         case .running: isSpinning ? .clear : isCommand && isLive ? RunningDot.ink(for: scheme) : .secondary
-        case .read: .clear
+        case .read, .done: .clear
         }
     }
 
@@ -228,6 +227,7 @@ private struct StateMark: View {
         switch group {
         case .pinned: isUnread ? "Pinned, not read" : "Pinned"
         case .needs: hasFailed ? "Failed" : "Waiting for you"
+        case .todo: isUnread ? "Finished, not read" : ""
         case .unread: "Finished, not read"
         case .running:
             switch activity {
@@ -236,7 +236,31 @@ private struct StateMark: View {
             default: "Working"
             }
         case .read: "Read"
+        case .done: "Done"
         }
+    }
+}
+
+/// Says a session was marked done, with the way back.
+struct UndoBar: View {
+    let undo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle").foregroundStyle(.green)
+            Text("Marked done")
+            Spacer(minLength: 24)
+            Button("Undo", action: undo)
+                .fontWeight(.semibold)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("undo done")
+        }
+        .padding(.horizontal, 20)
+        .frame(maxWidth: 380)
+        .glassEffect()
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 }
 
