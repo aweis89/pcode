@@ -142,11 +142,12 @@ struct UsagePlan: Decodable, Identifiable, Equatable {
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
 enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
-    /// takes none. Without `pings` it doesn't answer a "ping" message, nor without `usage` a
-    /// "usage" one. `addresses` is where
-    /// the computer is, empty when it doesn't say.
+    /// takes none. Without `pings` it doesn't answer a "ping" message, without `usage` a
+    /// "usage" one, and without `readSync` read state stays on this phone. `addresses` is
+    /// where the computer is, empty when it doesn't say.
     case hello(
-        version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false, addresses: [String] = [])
+        version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
+        readSync: Bool = false, addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
@@ -182,6 +183,7 @@ enum ServerMessage: Decodable, Equatable {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
         case usage, plans
+        case readSync = "read_sync"
         case uploadLimit = "upload_limit"
     }
 
@@ -194,6 +196,7 @@ enum ServerMessage: Decodable, Equatable {
                 uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit),
                 pings: try values.decodeIfPresent(Bool.self, forKey: .pings) ?? false,
                 usage: try values.decodeIfPresent(Bool.self, forKey: .usage) ?? false,
+                readSync: try values.decodeIfPresent(Bool.self, forKey: .readSync) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))

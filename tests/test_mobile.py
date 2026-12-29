@@ -652,6 +652,99 @@ def test_what_pcode_app_has_as_unread_is_unread_on_the_phone(tmp_path, host_dir)
     assert groups()["read there"] == "unread"
 
 
+def test_phone_read_and_unread_sync_with_pcode_app(tmp_path, host_dir):
+    saved = {
+        name: saved_session(tmp_path, title=name, turns=2, status="complete", updated=now())
+        for name in ("a", "b")
+    }
+    ids = {name: session.info.id for name, session in saved.items()}
+    app_path = tmp_path / "app-unread.json"
+    shared = time.time() - 10
+    app_path.write_text(json.dumps({"updated": shared, "sessions": [ids["a"]]}))
+    index = mobile.SessionIndex()
+
+    def groups() -> dict[str, str]:
+        return {row["title"]: row["group"] for row in index.rows()}
+
+    assert groups() == {"a": "unread", "b": "read"}
+
+    # Marking a read on the phone clears it right away and records mobile-unread.json.
+    assert index.set_unread(ids["a"], False)
+    assert groups() == {"a": "read", "b": "read"}
+
+    # Another session changing in app-unread.json before Pcode.app absorbs the mobile mark
+    # (mobile_applied still 0) must not flip a back to unread.
+    app_path.write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["a"]], "mobile_applied": 0})
+    )
+    assert groups()["a"] == "read"
+
+    # A new turn finishing while Pcode.app is still closed makes a unread again.
+    saved["a"].info.turns = 3
+    write_info(saved["a"].directory, saved["a"].info)
+    assert groups()["a"] == "unread"
+
+    # Marking b unread on the phone moves it into Unread right away.
+    assert index.set_unread(ids["b"], True)
+    assert groups()["b"] == "unread"
+
+    # Once Pcode.app absorbs mobile-unread.json and advances mobile_applied, it wins again.
+    mobile_saved = json.loads((tmp_path / "mobile-unread.json").read_text())
+    applied = max(item["updated"] for item in mobile_saved["sessions"].values())
+    app_path.write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["a"]], "mobile_applied": applied})
+    )
+    assert groups() == {"a": "unread", "b": "read"}
+
+    # One malformed entry in mobile-unread.json does not wipe valid ones.
+    mobile_saved["sessions"]["bad"] = {"unread": True, "updated": "not-a-number"}
+    (tmp_path / "mobile-unread.json").write_text(json.dumps(mobile_saved))
+    assert index.set_unread(ids["a"], False)
+    reloaded = json.loads((tmp_path / "mobile-unread.json").read_text())["sessions"]
+    assert ids["a"] in reloaded and ids["b"] in reloaded and "bad" not in reloaded
+
+
+def test_mobile_websocket_handles_read_and_unread(tmp_path, host_dir):
+    saved = saved_session(tmp_path, title="sync me", turns=2, status="complete", updated=now())
+    identity = saved.info.id
+
+    async def read_until_done(socket, tag: str) -> list[dict]:
+        seen = []
+        async with asyncio.timeout(5):
+            while True:
+                msg = json.loads(await socket.recv())
+                if msg["type"] in ("sessions", "done"):
+                    seen.append(msg)
+                if msg.get("type") == "done" and msg.get("tag") == tag:
+                    return seen
+
+    async def run():
+        async with mobile.listen(0) as server:
+            async with phone_connected(server) as socket:
+                [row] = (await receive(socket, "sessions"))["sessions"]
+                assert row["id"] == identity and row["group"] == "read"
+
+                # Mark unread: updated sessions arrives before done.
+                await socket.send(
+                    json.dumps({"type": "read", "session": identity, "unread": True, "tag": "u1"})
+                )
+                frames = await read_until_done(socket, "u1")
+                assert [f["type"] for f in frames] == ["sessions", "done"]
+                assert frames[0]["sessions"][0]["group"] == "unread"
+                assert frames[1] == {"type": "done", "tag": "u1", "error": ""}
+
+                # Mark read: updated sessions arrives before done.
+                await socket.send(
+                    json.dumps({"type": "read", "session": identity, "unread": False, "tag": "r1"})
+                )
+                frames = await read_until_done(socket, "r1")
+                assert [f["type"] for f in frames] == ["sessions", "done"]
+                assert frames[0]["sessions"][0]["group"] == "read"
+                assert frames[1] == {"type": "done", "tag": "r1", "error": ""}
+
+    asyncio.run(run())
+
+
 def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host_dir, monkeypatch):
     async def run():
         first = await start_host("bbbb2222", tmp_path, Script())

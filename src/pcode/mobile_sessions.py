@@ -8,11 +8,12 @@ session it has open, so what is unread comes from the app (`_Unread`). A phone a
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +24,9 @@ from pcode.sessions import SessionError, SessionInfo, first_prompt, is_open, rea
 SESSION_LIMIT = 100
 # A failure older than this is no longer news.
 FAILURE_SECONDS = 3 * 86400.0
+# Cap saved phone read/unread overrides so the shared file stays small.
+_MOBILE_UNREAD_LIMIT = 1000
+_mobile_unread_lock = threading.Lock()
 
 NEEDS, UNREAD, RUNNING, READ = "needs", "unread", "running", "read"
 
@@ -40,23 +44,106 @@ class Found:
 
 
 @dataclass(frozen=True)
+class _MobileMark:
+    """A read or unread choice sent by a phone, waiting for Pcode.app to absorb it."""
+
+    unread: bool
+    updated: float
+    turns: int
+
+
+def _mobile_unread_path() -> Path:
+    return session_root().parent / "mobile-unread.json"
+
+
+def _load_mobile_unread() -> dict[str, _MobileMark]:
+    try:
+        saved = json.loads(_mobile_unread_path().read_text())
+        sessions = saved["sessions"]
+        if not isinstance(sessions, dict):
+            return {}
+        marks: dict[str, _MobileMark] = {}
+        for session_id, item in sessions.items():
+            if (
+                isinstance(session_id, str)
+                and isinstance(item, dict)
+                and isinstance(item.get("unread"), bool)
+            ):
+                try:
+                    marks[session_id] = _MobileMark(
+                        unread=item["unread"],
+                        updated=float(item["updated"]),
+                        turns=int(item.get("turns", 0)),
+                    )
+                except KeyError, TypeError, ValueError:
+                    continue
+        return marks
+    except OSError, ValueError, KeyError, TypeError:
+        return {}
+
+
+def _record_mobile_unread(session_id: str, unread: bool, turns: int) -> None:
+    """Persist a phone's read/unread change for Pcode.app and every connected phone."""
+    path = _mobile_unread_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.lock")
+    with _mobile_unread_lock, open(lock_path, "a+") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        marks = _load_mobile_unread()
+        newest = max((mark.updated for mark in marks.values()), default=0.0)
+        # Strictly monotonic so Pcode.app can track absorbed marks with one high-water timestamp.
+        updated = max(time.time(), newest + 0.001)
+        marks[session_id] = _MobileMark(unread=unread, updated=updated, turns=turns)
+        if len(marks) > _MOBILE_UNREAD_LIMIT:
+            kept = sorted(marks.items(), key=lambda item: item[1].updated, reverse=True)
+            marks = dict(kept[:_MOBILE_UNREAD_LIMIT])
+        payload = {
+            "sessions": {
+                sid: {"unread": mark.unread, "updated": mark.updated, "turns": mark.turns}
+                for sid, mark in marks.items()
+            }
+        }
+        temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        temp.write_text(json.dumps(payload, separators=(",", ":")))
+        os.replace(temp, path)
+
+
+@dataclass(frozen=True)
 class _Unread:
-    """What Pcode.app has as unread (`ReadStateStore.SharedUnread`), and since when it does."""
+    """What Pcode.app has as unread (`ReadStateStore.SharedUnread`), plus phone changes
+    the app has not absorbed yet (`mobile-unread.json`)."""
 
     sessions: frozenset[str] = frozenset()
     updated: float = 0.0
+    mobile_applied: float = 0.0
+    mobile: dict[str, _MobileMark] = field(default_factory=dict)
 
     @classmethod
     def load(cls) -> _Unread:
+        mobile = _load_mobile_unread()
         try:
             saved = json.loads((session_root().parent / "app-unread.json").read_text())
-            return cls(frozenset(saved["sessions"]), float(saved["updated"]))
+            return cls(
+                frozenset(saved["sessions"]),
+                float(saved["updated"]),
+                float(saved.get("mobile_applied") or 0.0),
+                mobile,
+            )
         except OSError, ValueError, KeyError, TypeError:
-            return cls()  # The app never ran here, or is older than this.
+            return cls(mobile=mobile)  # The app never ran here, or is older than this.
 
-    def has(self, entry: HostEntry | None, session: str) -> bool:
-        """Whether `session` is unread, given its host. What finished unseen before the app
-        last wrote was the app's to list, so if it is not there it has been read."""
+    def has(self, entry: HostEntry | None, session: str, turns: int | None = None) -> bool:
+        """Whether `session` is unread, given its host and saved turn count. Unabsorbed phone
+        changes override Pcode.app until the app writes `mobile_applied` past them, unless a
+        newer turn finished after the phone read it."""
+        mark = self.mobile.get(session)
+        if mark is not None and mark.updated > self.mobile_applied:
+            if mark.unread:
+                return True
+            if entry and entry.unseen and entry.updated > mark.updated:
+                return True
+            current_turns = turns if turns is not None else (entry.turns if entry else 0)
+            return current_turns > mark.turns
         return session in self.sessions or bool(
             entry and entry.unseen and entry.updated > self.updated
         )
@@ -107,7 +194,11 @@ class SessionIndex:
             idled = {entry.session_id: entry for entry in list_stopped()}
             running = {host.session_id for host in hosts}
             rows = [
-                self._row(host, infos.get(host.session_id), unread.has(host, host.session_id))
+                self._row(
+                    host,
+                    info := infos.get(host.session_id),
+                    unread.has(host, host.session_id, info.turns if info is not None else None),
+                )
                 for host in hosts
             ]
             conductor = session_root().parent / "conductor"
@@ -121,10 +212,29 @@ class SessionIndex:
             ]
             stopped.sort(key=lambda info: info.updated, reverse=True)
             for number, info in enumerate(stopped):
-                unseen = unread.has(idled.get(info.id), info.id)
+                unseen = unread.has(idled.get(info.id), info.id, info.turns)
                 if number < SESSION_LIMIT or unseen:
                     rows.append(self._row(None, info, unseen))
         return sorted(rows, key=lambda row: row["updated"], reverse=True)
+
+    def set_unread(self, identity: str, unread: bool) -> bool:
+        """Record that a phone marked `identity` read or unread. False if unknown."""
+        found = self.find(identity)
+        session = (
+            found.info.id
+            if found.info is not None
+            else (found.entry.session_id if found.entry is not None else "")
+        )
+        if not session:
+            return False
+        # Prefer cumulative session turns over per-host turns (which diverge after /tree rewinds).
+        turns = (
+            found.info.turns
+            if found.info is not None
+            else (found.entry.turns if found.entry is not None else 0)
+        )
+        _record_mobile_unread(session, unread, turns)
+        return True
 
     def find(self, identity: str) -> Found:
         """The session with this session or host ID, neither of which need be running."""

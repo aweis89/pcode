@@ -630,6 +630,9 @@ final class Workspace: ObservableObject {
     @MainActor
     func reconcilePanes(now: Date = Date()) {
         hibernateIdlePanes(now: now)
+        if resources.hostsKnown, resources.readState.hasReconciled {
+            resources.readState.pollMobileUnread()
+        }
         // Nobody sees the sidebar while the window is hidden; `syncOcclusion`
         // reloads when it shows again. Keep polling while unhosted CLI locks are
         // held so Keep Awake releases promptly once they finish with the display off.
@@ -1380,7 +1383,12 @@ final class Workspace: ObservableObject {
 
     /// Hosts and history arrive in either order.
     private func shareUnreadOnceKnown() {
-        if resources.hostsKnown, resources.readState.hasReconciled { resources.readState.startSharing() }
+        guard resources.hostsKnown, resources.readState.hasReconciled else { return }
+        applyMobileUnread()
+        resources.readState.startSharing()
+        resources.readState.startWatchingMobileUnread { [weak self] in
+            self?.applyMobileUnread()
+        }
     }
 
     /// Reconcile per-row running/waiting entry timestamps so the conveyor-belt sections
