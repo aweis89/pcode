@@ -150,7 +150,9 @@ jobs:
   ios:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'ios-test'
     runs-on: xcode-27
-    timeout-minutes: 40
+    # It takes 4 to 8 minutes, or hangs: a booted simulator can overload this image for good
+    # (github.com/actions/runner-images/issues/15553). Don't hold up the next run for that.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - run: sudo xcode-select -s "$XCODE"

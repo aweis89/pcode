@@ -101,54 +101,14 @@ build() {
         -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$derived" "$@"
 }
 
-# On GitHub's Macs a booted simulator can keep the machine at a load of 300 or more for good, until
-# the tests crawl or the job runs out of time (github.com/actions/runner-images/issues/15553). So
-# keep services the tests don't use from ever starting, by writing launchd's list of disabled
-# ones before the first boot. Remove this and `settle` once their image is fixed.
-quiet() {
-    /usr/bin/python3 -I - "/private/var/tmp/com.apple.CoreSimulator.SimDevice.$device" <<'EOF'
-import pathlib, plistlib, sys
-services = """activitysharingd announced ap.adprivacyd ap.promotedcontentd appstored assistant_cdmd
-assistant_service assistantd biomed biomesyncd bird calaccessd chronod cloudd cloudphotod
-contacts.postersyncd contactsd corespeechd diagnosticextensionsd email.maild exchangesyncd
-findmy.findmylocated fitcore fitnesscoachingd fitnessintelligenced gamed gamesaved
-generativeexperiencesd geoanalyticsd geod healthappd healthcontentd healthd healthrecordsd homed
-homeeventsd imageplaygroundd intelligencecontextd intelligenceflowd intelligenceplatformd
-intelligencetasksd itunescloudd itunesstored knowledgeconstructiond linkd Maps.mapssyncd
-mediaanalysisd mlhostd modelcatalogd modelmanagerd nanotimekitcompaniond navd newsd parsec-fbf
-parsecd passd peopled photoanalysisd proactiveeventtrackerd remindd routined searchd shazamd
-siriactionsd siriinferenced siriknowledged sirittsd sleepd spotlightknowledged suggestd tipsd
-translationd triald voicebankingd weatherd""".split()
-folder = pathlib.Path(sys.argv[1])
-folder.mkdir(exist_ok=True)
-with open(folder / "disabled.plist", "wb") as file:
-    plistlib.dump({f"com.apple.{service}": True for service in services}, file)
-EOF
-}
-
-# Wait up to five minutes for the boot's own work to pass.
-settle() {
-    echo "booted, load $(sysctl -n vm.loadavg)"
-    tries=0
-    while [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -ge 30 ] && [ "$tries" -lt 20 ]; do
-        tries=$((tries + 1))
-        sleep 15
-    done
-    echo "testing, load $(sysctl -n vm.loadavg)"
-}
-
 case $command in
 test)
-    # Built before booting: a simulator's first minutes leave little of a small Mac for compiling.
-    build build-for-testing
-    # Booted before testing, so those minutes don't run into the tests' time limits.
-    [ -z "${GITHUB_ACTIONS:-}" ] || quiet
+    # Booted first, so its first minutes of work don't run into the tests' time limits.
     xcrun simctl bootstatus "$device" -b >/dev/null
-    [ -z "${GITHUB_ACTIONS:-}" ] || settle
     rm -rf "$derived/tests.xcresult"
     rc=0
     # Collecting diagnostics after a failure takes ten minutes and nobody reads them.
-    build test-without-building -only-testing:PcodeMobileTests -collect-test-diagnostics never \
+    build test -only-testing:PcodeMobileTests -collect-test-diagnostics never \
         -resultBundlePath "$derived/tests.xcresult" || rc=$?
     # `-quiet` names the tests that failed, but not why.
     [ "$rc" = 0 ] || xcrun xcresulttool get test-results summary --path "$derived/tests.xcresult" |
