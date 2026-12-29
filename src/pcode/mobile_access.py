@@ -109,6 +109,11 @@ def _encoded(data: bytes) -> str:
     return base64.b64encode(data).decode()
 
 
+def sign_for_relay(statement: str) -> str:
+    """Proof to a relay (`pcode.mobile_relay`), which nothing else signed can pass for."""
+    return _encoded(_mac_key().sign(f"pcode mobile relay 1\n{statement}".encode()))
+
+
 def sign_check(challenge: str) -> str:
     """Proof, to anyone who asks, that this is the Mac with `public_key`."""
     return _encoded(_mac_key().sign(_check(challenge)))
