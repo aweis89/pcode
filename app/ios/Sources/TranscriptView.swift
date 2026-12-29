@@ -145,7 +145,8 @@ struct TranscriptView: View {
             if transcript?.isLoaded == true, !gateway.isTranscriptCurrent { staleNotice }
         }
         .animation(.easeOut(duration: 0.15), value: isAtEnd)
-        .safeAreaInset(edge: .bottom) {
+        // A bar, so text fades out behind it.
+        .safeAreaBar(edge: .bottom) {
             if let transcript, transcript.isLoaded {
                 Composer(
                     session: session, isWorking: transcript.isWorking,
