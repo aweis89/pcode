@@ -1,4 +1,5 @@
 import AppKit
+import CodeEditSourceEditor
 import SwiftUI
 
 /// The Session Inspector's Files tab: one file list beside one viewer.
@@ -739,7 +740,7 @@ struct InspectorFilesTabView: View {
                     Section {
                         Button("Save") { _ = filesStore.saveFile(path: buffer.path) }
                             .disabled(!buffer.canEdit || !buffer.isDirty)
-                        Button("Close File") { filesStore.closeFile(path: buffer.path) }
+                        Button("Close File") { filesStore.requestCloseFile(path: buffer.path) }
                     }
                 }
             }
@@ -786,16 +787,49 @@ struct InspectorFilesTabView: View {
                 foregroundColor: foregroundColor
             )
         case .source:
-            SourceViewer(
-                state: state,
-                store: filesStore,
-                actions: actions,
-                typography: typography,
-                codeFont: codeFont,
-                surfaceBackground: surfaceBackground,
-                foregroundColor: foregroundColor
-            )
+            VStack(spacing: 0) {
+                if let saveError = filesStore.lastSaveError {
+                    saveErrorBanner(saveError)
+                    Divider().opacity(0.5)
+                }
+                SourceViewer(
+                    state: state,
+                    store: filesStore,
+                    actions: actions,
+                    typography: typography,
+                    codeFont: codeFont,
+                    surfaceBackground: surfaceBackground,
+                    foregroundColor: foregroundColor
+                )
+            }
         }
+    }
+
+    private func saveErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.red)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button {
+                filesStore.dismissSaveError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss save error")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.red.opacity(isDark ? 0.16 : 0.10))
     }
 
     // MARK: - Actions
@@ -903,5 +937,170 @@ extension DiffScope {
     var isOpenedFromTranscript: Bool {
         if case .commit = self { return true }
         return isSingleEdit
+    }
+}
+
+/// Clips the source editor's scroll view, keeps horizontal scrolling configured for unwrapped
+/// lines, and tracks trailing horizontal overflow so `SourceViewer` can draw a subtle edge cue.
+@MainActor
+final class SourceEditorClipCoordinator: TextViewCoordinator {
+    var backgroundColor: NSColor? {
+        didSet {
+            guard backgroundColor != oldValue,
+                  let scrollView = controller?.scrollView,
+                  let backgroundColor
+            else { return }
+            scrollView.drawsBackground = true
+            scrollView.backgroundColor = backgroundColor
+        }
+    }
+    var onOverflowChanged: ((Bool) -> Void)?
+    private(set) var hasTrailingOverflow = false
+
+    private weak var controller: TextViewController?
+    private var observers: [NSObjectProtocol] = []
+    private var flashedForCurrentController = false
+
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    static func hasHorizontalOverflow(
+        documentWidth: CGFloat,
+        visibleMaxX: CGFloat,
+        wrapLines: Bool,
+        tolerance: CGFloat = 2
+    ) -> Bool {
+        !wrapLines && documentWidth > visibleMaxX + tolerance
+    }
+
+    static func configureScrollView(
+        _ scrollView: NSScrollView,
+        wrapLines: Bool,
+        backgroundColor: NSColor?
+    ) {
+        scrollView.clipsToBounds = true
+        scrollView.hasHorizontalScroller = !wrapLines
+        scrollView.autohidesScrollers = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.contentView.postsFrameChangedNotifications = true
+        scrollView.documentView?.postsFrameChangedNotifications = true
+        if let backgroundColor {
+            scrollView.drawsBackground = true
+            scrollView.backgroundColor = backgroundColor
+        }
+    }
+
+    func prepareCoordinator(controller: TextViewController) {
+        self.controller = controller
+    }
+
+    func controllerDidAppear(controller: TextViewController) {
+        self.controller = controller
+        flashedForCurrentController = false
+        if let scrollView = controller.scrollView {
+            Self.configureScrollView(
+                scrollView,
+                wrapLines: controller.wrapLines,
+                backgroundColor: backgroundColor
+            )
+            installObservers(for: scrollView)
+        }
+        syncOverflow(forceNotify: true)
+    }
+
+    func controllerDidDisappear(controller: TextViewController) {
+        guard self.controller === controller else { return }
+        clearObservers()
+        self.controller = nil
+        flashedForCurrentController = false
+        updateTrailingOverflow(false)
+    }
+
+    func textViewDidChangeText(controller: TextViewController) {
+        syncOverflow()
+    }
+
+    func syncOverflow(forceNotify: Bool = false) {
+        guard let controller, let scrollView = controller.scrollView else { return }
+        let wrapLines = controller.wrapLines
+        if scrollView.hasHorizontalScroller != !wrapLines {
+            scrollView.hasHorizontalScroller = !wrapLines
+        }
+        let next = Self.hasHorizontalOverflow(
+            documentWidth: scrollView.documentView?.frame.width ?? 0,
+            visibleMaxX: scrollView.contentView.bounds.maxX,
+            wrapLines: wrapLines
+        )
+        if next, !flashedForCurrentController, scrollView.window != nil {
+            flashedForCurrentController = true
+            scrollView.flashScrollers()
+        }
+        updateTrailingOverflow(next, forceNotify: forceNotify)
+    }
+
+    func syncOverflow(in scrollView: NSScrollView, wrapLines: Bool) {
+        if scrollView.hasHorizontalScroller != !wrapLines {
+            scrollView.hasHorizontalScroller = !wrapLines
+        }
+        let next = Self.hasHorizontalOverflow(
+            documentWidth: scrollView.documentView?.frame.width ?? 0,
+            visibleMaxX: scrollView.contentView.bounds.maxX,
+            wrapLines: wrapLines
+        )
+        updateTrailingOverflow(next)
+    }
+
+    private func updateTrailingOverflow(_ next: Bool, forceNotify: Bool = false) {
+        guard forceNotify || next != hasTrailingOverflow else { return }
+        hasTrailingOverflow = next
+        onOverflowChanged?(next)
+    }
+
+    private func installObservers(for scrollView: NSScrollView) {
+        clearObservers()
+        let nc = NotificationCenter.default
+        let clipView = scrollView.contentView
+        observers.append(nc.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncOverflow() }
+        })
+        observers.append(nc.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncOverflow() }
+        })
+        if let documentView = scrollView.documentView {
+            observers.append(nc.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: documentView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncOverflow() }
+            })
+        }
+    }
+
+    private func clearObservers() {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers.removeAll()
+    }
+
+    func destroy() {
+        // An older TextViewController can deinit after a replacement controller has already
+        // attached to this shared coordinator; only tear down when no live controller remains.
+        guard controller == nil else { return }
+        clearObservers()
+        flashedForCurrentController = false
+        updateTrailingOverflow(false)
     }
 }

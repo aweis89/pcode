@@ -1,4 +1,5 @@
 import AppKit
+import CodeEditSourceEditor
 import Darwin
 import Foundation
 import SwiftUI
@@ -386,6 +387,7 @@ struct InspectorSplit<MainContent: View>: View {
     @State private var pollingChangesStore: SessionChangesStore?
     @State private var lastPaneID: UUID
     @State private var overlayBottomInset: CGFloat = 0
+    @State private var resignedFocusWhileExpanded = false
 
     init(
         pane: SessionPane,
@@ -419,6 +421,10 @@ struct InspectorSplit<MainContent: View>: View {
 
     private var inspectorBackground: Color {
         surfaceColors.background
+    }
+
+    private var isExpandedOverlay: Bool {
+        inspectorState.isOpen && !suppressInspector && !btwDrawer.isOpen && inspectorState.isExpanded
     }
 
     private func actions(isOverlay: Bool) -> InspectorActions {
@@ -746,6 +752,7 @@ struct InspectorSplit<MainContent: View>: View {
                 InspectorEscapeMonitor(
                     enabled: btwOpen || isOverlay || isExpanded || isQuickOpenActive || isFileListDropdownActive,
                     allowInTextView: !btwOpen && isFileListDropdownActive,
+                    allowInHiddenComposer: isExpanded,
                     paneID: pane.id
                 ) {
                     if btwOpen {
@@ -771,6 +778,19 @@ struct InspectorSplit<MainContent: View>: View {
         .onAppear {
             syncChangesStoreGitPolling()
         }
+        .onChange(of: isExpandedOverlay, initial: true) { oldExpanded, nowExpanded in
+            if nowExpanded {
+                if InspectorExpandedFocus.resignHiddenConversationFocus(for: pane) {
+                    resignedFocusWhileExpanded = true
+                }
+            } else if oldExpanded {
+                InspectorExpandedFocus.restoreConversationFocusIfAppropriate(
+                    for: pane,
+                    previouslyResigned: resignedFocusWhileExpanded
+                )
+                resignedFocusWhileExpanded = false
+            }
+        }
         .onChange(of: inspectorState.diffScope) { _ in
             syncChangesStoreGitPolling()
         }
@@ -795,6 +815,10 @@ struct InspectorSplit<MainContent: View>: View {
         .onChange(of: pane.id) { newID in
             lastPaneID = newID
             dragStartFraction = nil
+            resignedFocusWhileExpanded = false
+            if isExpandedOverlay {
+                resignedFocusWhileExpanded = InspectorExpandedFocus.resignHiddenConversationFocus(for: pane)
+            }
             syncChangesStoreGitPolling()
         }
     }
@@ -899,15 +923,106 @@ struct InspectorSplit<MainContent: View>: View {
     }
 }
 
+/// Manages first responder transitions when the Inspector expands full-width over the
+/// conversation so keystrokes never leak into the hidden composer and focus returns cleanly
+/// when un-expanding.
+@MainActor
+enum InspectorExpandedFocus {
+    @discardableResult
+    static func resignHiddenConversationFocus(for pane: SessionPane) -> Bool {
+        pane.composer.clearPendingFocus()
+        guard let window = pane.composer.textView?.window
+                ?? pane.workerEditor?.window
+                ?? pane.shownTranscript?.window,
+              pane.ownsFocus(window.firstResponder)
+        else { return false }
+        window.makeFirstResponder(nil)
+        return true
+    }
+
+    static func restoreConversationFocusIfAppropriate(
+        for pane: SessionPane,
+        previouslyResigned: Bool
+    ) {
+        guard previouslyResigned else { return }
+        guard let window = pane.composer.textView?.window
+                ?? pane.workerEditor?.window
+                ?? pane.shownTranscript?.window
+        else {
+            pane.focusInput()
+            return
+        }
+        // Only reclaim focus if no interactive control inside the inspector took it.
+        if window.firstResponder == nil || window.firstResponder === window {
+            pane.focusInput()
+        }
+    }
+}
+
 /// Window-scoped local key monitor that dismisses narrow-overlay or expanded Inspector on `Esc`
 /// even when focus stays in the Ghostty composer or an AppKit transcript/text view.
 struct InspectorEscapeMonitor: NSViewRepresentable {
     let enabled: Bool
     var allowInTextView: Bool = false
     var allowInWebView: Bool = true
+    /// True when the full-width expanded inspector covers the session's `ComposerTextView`,
+    /// so Escape still dismisses the expanded inspector if a hidden composer holds focus.
+    var allowInHiddenComposer: Bool = false
     /// The session this belongs to: in a split, only the focused column's takes Escape.
     var paneID: UUID?
     let onEscape: () -> Void
+
+    @MainActor
+    static func shouldHandleEscape(
+        firstResponder: NSResponder?,
+        allowInTextView: Bool,
+        allowInWebView: Bool,
+        allowInHiddenComposer: Bool = false
+    ) -> Bool {
+        // A live page or sandboxed app has uses of its own for Escape.
+        if firstResponder is LiveSurface { return false }
+        // Never swallow Escape during active IME composition.
+        if let inputClient = firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
+            return false
+        }
+        // Let active text-input fields (e.g. agent message draft, browser URL bar, or
+        // SourceViewer) handle Escape first, unless an overlay popover like the file-list
+        // dropdown is open on top of them, or the responder is a hidden ComposerTextView
+        // covered by the expanded inspector.
+        if !allowInTextView {
+            if let responder = firstResponder as? NSTextView, responder.isEditable {
+                let isHiddenComposer = allowInHiddenComposer && (responder is ComposerTextView)
+                if !isHiddenComposer {
+                    return false
+                }
+            } else if isEditableSourceEditor(firstResponder) {
+                return false
+            }
+        }
+        // Let focused web content handle Escape (closing web modals/dropdowns) when requested.
+        if !allowInWebView, let responderView = firstResponder as? NSView {
+            var cursor: NSView? = responderView
+            while let view = cursor {
+                if view is WKWebView {
+                    return false
+                }
+                cursor = view.superview
+            }
+        }
+        return true
+    }
+
+    @MainActor
+    private static func isEditableSourceEditor(_ responder: NSResponder?) -> Bool {
+        var cursor = responder
+        while let current = cursor {
+            if let controller = current as? TextViewController {
+                return controller.isEditable
+            }
+            cursor = current.nextResponder
+        }
+        return false
+    }
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
@@ -915,6 +1030,7 @@ struct InspectorEscapeMonitor: NSViewRepresentable {
         view.enabled = enabled
         view.allowInTextView = allowInTextView
         view.allowInWebView = allowInWebView
+        view.allowInHiddenComposer = allowInHiddenComposer
         view.onEscape = onEscape
         return view
     }
@@ -924,6 +1040,7 @@ struct InspectorEscapeMonitor: NSViewRepresentable {
         view.enabled = enabled
         view.allowInTextView = allowInTextView
         view.allowInWebView = allowInWebView
+        view.allowInHiddenComposer = allowInHiddenComposer
         view.onEscape = onEscape
     }
 
@@ -937,6 +1054,7 @@ struct InspectorEscapeMonitor: NSViewRepresentable {
         }
         var allowInTextView = false
         var allowInWebView = true
+        var allowInHiddenComposer = false
         var paneID: UUID?
         var onEscape: (() -> Void)?
         private var monitor: Any?
@@ -981,26 +1099,13 @@ struct InspectorEscapeMonitor: NSViewRepresentable {
                     || self.paneID.map({ workspace.sessionSplit.isSplit && $0 != workspace.selected }) == true {
                     return event
                 }
-                // A live page or sandboxed app has uses of its own for Escape.
-                if window.firstResponder is LiveSurface { return event }
-                // Never swallow Escape during active IME composition.
-                if let inputClient = window.firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
+                guard InspectorEscapeMonitor.shouldHandleEscape(
+                    firstResponder: window.firstResponder,
+                    allowInTextView: self.allowInTextView,
+                    allowInWebView: self.allowInWebView,
+                    allowInHiddenComposer: self.allowInHiddenComposer
+                ) else {
                     return event
-                }
-                // Let active text-input fields (e.g. agent message draft or search bar) handle Escape first,
-                // unless an overlay popover like the file-list dropdown is open on top of them.
-                if !self.allowInTextView, let responder = window.firstResponder as? NSTextView, responder.isEditable {
-                    return event
-                }
-                // Let focused web content handle Escape (closing web modals/dropdowns) when requested.
-                if !self.allowInWebView, let responderView = window.firstResponder as? NSView {
-                    var cursor: NSView? = responderView
-                    while let view = cursor {
-                        if view is WKWebView {
-                            return event
-                        }
-                        cursor = view.superview
-                    }
                 }
                 self.onEscape?()
                 return nil
