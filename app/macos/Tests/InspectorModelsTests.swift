@@ -38,13 +38,9 @@ struct InspectorModelsTests {
         #expect(InspectorState.shouldUseOverlay(containerWidth: 700))
         #expect(!InspectorState.shouldUseOverlay(containerWidth: 940))
 
-        let key = InspectorState.openByDefaultKey
-        let previous = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(previous, forKey: key) }
-        UserDefaults.standard.removeObject(forKey: key)
-
-        let state = InspectorState(windowWidth: 2000)
+        let state = InspectorState()
         #expect(!state.isOpen)
+        #expect(state.fileListFilter == .all)  // The files on disk, whatever the session has edited.
         #expect(state.diffScope == .session)
 
         state.toggleCollapsed(filePath: "a.swift")
@@ -66,119 +62,14 @@ struct InspectorModelsTests {
         #expect(!state.isExpanded)
     }
 
-    @Test @MainActor func userChoiceBecomesTheDefaultForNewInspectors() {
-        let key = InspectorState.openByDefaultKey
-        let previous = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(previous, forKey: key) }
-        UserDefaults.standard.removeObject(forKey: key)
-
-        // Code-driven opens and closes leave the default alone.
-        let state = InspectorState(windowWidth: 2000)
-        state.openChanges()
-        #expect(!InspectorState(windowWidth: 2000).isOpen)
-        state.close()
-
+    /// Opening the panel is for this session: the next one starts closed again.
+    @Test @MainActor func aNewSessionsPanelStartsClosed() {
+        let state = InspectorState()
         state.toggle()
         #expect(state.isOpen)
-        #expect(InspectorState(windowWidth: 2000).isOpen)
-        state.close()
-        #expect(InspectorState(windowWidth: 2000).isOpen)
-
-        state.setOpenByUser(false)
-        #expect(!InspectorState(windowWidth: 2000).isOpen)
-    }
-
-    /// The inspector starts closed in any window, and each size remembers its own choice.
-    @Test @MainActor func inspectorStartsClosedAndEachWindowSizeRemembersItsChoice() throws {
-        let suite = "PCodeInspectorOpenByDefaultTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        func state(_ width: CGFloat) -> InspectorState {
-            InspectorState(windowWidth: width, openDefaults: defaults)
-        }
-
-        let threshold = InspectorState.openByDefaultMinWindowWidth
-        for width in [1512, threshold - 1, threshold, 2560] { #expect(!state(width).isOpen) }
-        #expect(!InspectorState.opensByDefault(windowWidth: nil, defaults: defaults))
-
-        // Opening it in a wide window sticks there and leaves laptops alone, and vice versa.
-        state(2560).setOpenByUser(true)
-        #expect(state(threshold).isOpen)
-        #expect(!state(threshold - 1).isOpen)
-        state(1512).setOpenByUser(true)
-        state(2560).setOpenByUser(false)
-        #expect(state(1470).isOpen)
-        #expect(!state(1920).isOpen)
-    }
-
-    /// Resizing across the threshold opens or closes the inspector by the same rule.
-    @Test @MainActor func resizingAcrossTheThresholdAppliesThatSizesDefault() throws {
-        let suite = "PCodeInspectorResizeTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        defaults.set(true, forKey: InspectorState.openByDefaultKey)
-        let state = InspectorState(windowWidth: 1920, openDefaults: defaults)
-        state.isExpanded = true
-        #expect(state.isOpen)
-        state.windowSizeClassChanged(windowWidth: 1512)
+        #expect(!InspectorState().isOpen)
+        state.toggle()
         #expect(!state.isOpen)
-        #expect(!state.isExpanded)
-        state.windowSizeClassChanged(windowWidth: 1920)
-        #expect(state.isOpen)
-    }
-
-    /// A new session lists the workspace tree until its first edit, then its edits; a list
-    /// the user picked, or a file they opened to read, is left alone.
-    @Test @MainActor func newSessionListFollowsTheFirstEditUnlessTheUserChose() {
-        let state = InspectorState(windowWidth: 2000)
-        #expect(state.fileListFilter == .changed)
-        #expect(!state.fileListIsAutomatic)
-
-        state.beginAutomaticFileList()
-        #expect(state.fileListFilter == .all)
-        #expect(state.fileListIsAutomatic)
-        state.sessionEditsBegan(hasOpenFile: false)
-        #expect(state.fileListFilter == .changed)
-        #expect(state.diffScope == .session)
-        #expect(!state.fileListIsAutomatic)
-
-        // A file the agent's reads opened doesn't hold the list back; the diff is asked for.
-        let followed = InspectorState(windowWidth: 2000)
-        followed.beginAutomaticFileList()
-        followed.sessionEditsBegan(hasOpenFile: true)
-        #expect(followed.fileListFilter == .changed)
-
-        // A file the user opened as source does.
-        let reading = InspectorState(windowWidth: 2000)
-        reading.beginAutomaticFileList()
-        reading.viewerMode = .source
-        reading.sessionEditsBegan(hasOpenFile: true)
-        #expect(reading.fileListFilter == .all)
-        #expect(!reading.fileListIsAutomatic)
-
-        // Picking a list, even the one already shown, is a choice.
-        let chosen = InspectorState(windowWidth: 2000)
-        chosen.beginAutomaticFileList()
-        chosen.fileListFilter = .all
-        #expect(!chosen.fileListIsAutomatic)
-        chosen.sessionEditsBegan(hasOpenFile: false)
-        #expect(chosen.fileListFilter == .all)
-
-        // A relaunched host's pane carries on where the old one was, either way.
-        let waiting = InspectorState(windowWidth: 2000)
-        waiting.beginAutomaticFileList()
-        let relaunched = InspectorState(windowWidth: 2000)
-        relaunched.adoptFileList(from: waiting)
-        #expect(relaunched.fileListFilter == .all)
-        #expect(relaunched.fileListIsAutomatic)
-        relaunched.sessionEditsBegan(hasOpenFile: false)
-        #expect(relaunched.fileListFilter == .changed)
-
-        let relaunchedChosen = InspectorState(windowWidth: 2000)
-        relaunchedChosen.adoptFileList(from: chosen)
-        #expect(relaunchedChosen.fileListFilter == .all)
-        #expect(!relaunchedChosen.fileListIsAutomatic)
     }
 
     @Test func changeKindMapsOperationStrings() {
@@ -190,7 +81,7 @@ struct InspectorModelsTests {
     }
 
     @Test @MainActor func overlayDrawerWidthClampsNarrowAndWideContainers() {
-        let state = InspectorState(windowWidth: 1600)
+        let state = InspectorState()
         state.selectTab(.activity)
         // Very narrow container (< minSplitWidth 320): never overflows totalWidth.
         #expect(state.panelWidth(in: 240, isOverlay: true) == 240)
@@ -721,7 +612,7 @@ struct InspectorModelsTests {
     }
 
     @Test @MainActor func answerFocusDoesNotFollowOtherInspectorActions() {
-        let state = InspectorState(windowWidth: 2000)
+        let state = InspectorState()
         state.openAgent(callID: "a", focusAnswer: true)
         #expect(state.pendingAnswerAgentID == "a")
         state.openAgent(callID: "a")

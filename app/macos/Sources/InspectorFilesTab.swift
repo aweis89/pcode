@@ -12,10 +12,8 @@ struct InspectorFilesTabView: View {
     @ObservedObject var state: InspectorState
     @ObservedObject var changesStore: SessionChangesStore
     @ObservedObject var filesStore: InspectorFilesStore
-    /// The session the tab belongs to, for what its viewer shows before the first edit
-    /// (`SessionStartView`).
+    /// The session the tab belongs to.
     @ObservedObject var pane: SessionPane
-    let workspace: Workspace?
     let actions: InspectorActions
     let typography: TypographySnapshot
     let codeFont: NSFont
@@ -84,15 +82,6 @@ struct InspectorFilesTabView: View {
         state.diffScope == .branch
     }
 
-    private var showsSessionStart: Bool {
-        SessionStart.showsInViewer(
-            hasSessionEdits: !changesStore.files(for: .session).isEmpty || !changesStore.sessionStreamEdits.isEmpty,
-            filter: state.fileListFilter,
-            scope: state.diffScope,
-            viewerMode: viewerMode,
-            hasOpenFile: filesStore.activeBuffer != nil)
-    }
-
     private var branchState: BranchViewState {
         BranchViewState.resolve(
             hasLoadedGit: changesStore.hasLoadedGit,
@@ -140,7 +129,7 @@ struct InspectorFilesTabView: View {
     /// when the viewer isn't a diff.
     private func minDiffViewerWidth(tabWidth: CGFloat) -> CGFloat {
         typealias Files = InspectorFiles
-        guard tabWidth >= Files.listCollapseWidth, viewerMode == .diff, !showsSessionStart else { return 0 }
+        guard tabWidth >= Files.listCollapseWidth, viewerMode == .diff else { return 0 }
         let advance = max(6, ("M" as NSString).size(withAttributes: [.font: codeFont]).width)
         // No need to scan a patch when even the widest line we accommodate fits.
         let available = tabWidth - Files.listWidth(tabWidth: tabWidth) - 1 - Files.diffGutterAllowance
@@ -198,8 +187,13 @@ struct InspectorFilesTabView: View {
                         .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
                         .frame(height: 1)
                     HStack(spacing: 0) {
-                        viewer
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // With no room for the list and nothing open, the list is the page.
+                        if !showsColumn, viewerMode == .source, !hasOpenFile {
+                            fileList
+                        } else {
+                            viewer
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
 
                         if showsColumn {
                             Rectangle()
@@ -405,20 +399,17 @@ struct InspectorFilesTabView: View {
                 }
             }
 
-            // Nothing to flip between before the session's first edit.
-            if !showsSessionStart {
-                InspectorSegments(
-                    segments: [
-                        .init(
-                            value: FileViewerMode.diff, title: "Diff", isEnabled: isDiffAvailable,
-                            help: isDiffAvailable
-                                ? "Show changes"
-                                : "This file has no changes in \(state.diffScope.displayTitle)"),
-                        .init(value: FileViewerMode.source, title: "Source", help: "Show and edit the file"),
-                    ],
-                    selection: Binding(get: { viewerMode }, set: { state.viewerMode = $0 }),
-                    accessibilityLabel: "Viewer mode")
-            }
+            InspectorSegments(
+                segments: [
+                    .init(
+                        value: FileViewerMode.diff, title: "Diff", isEnabled: isDiffAvailable,
+                        help: isDiffAvailable
+                            ? "Show changes"
+                            : "This file has no changes in \(state.diffScope.displayTitle)"),
+                    .init(value: FileViewerMode.source, title: "Source", help: "Show and edit the file"),
+                ],
+                selection: Binding(get: { viewerMode }, set: { state.viewerMode = $0 }),
+                accessibilityLabel: "Viewer mode")
 
             if isSourceWithFile, showsSourceWrap, filesStore.activeBuffer?.hasOversizedLine != true,
                width >= (filesStore.activeBuffer?.isMarkdown == true ? 380 : 310) {
@@ -432,7 +423,7 @@ struct InspectorFilesTabView: View {
                 }
             }
 
-            if viewerMode == .diff && !showsSessionStart {
+            if viewerMode == .diff {
                 InspectorIconButton(
                     systemImage: InspectorFiles.wrapIcon,
                     label: "Wrap long lines",
@@ -778,26 +769,6 @@ struct InspectorFilesTabView: View {
 
     @ViewBuilder
     private var viewer: some View {
-        if showsSessionStart {
-            SessionStartView(
-                pane: pane,
-                changesStore: changesStore,
-                filesStore: filesStore,
-                workspace: workspace,
-                surfaceBackground: surfaceBackground,
-                onOpenFile: { openSource($0) },
-                onShowBranch: {
-                    state.fileListFilter = .changed
-                    setScope(.branch)
-                }
-            )
-        } else {
-            loadedViewer
-        }
-    }
-
-    @ViewBuilder
-    private var loadedViewer: some View {
         switch viewerMode {
         case .diff:
             DiffViewer(

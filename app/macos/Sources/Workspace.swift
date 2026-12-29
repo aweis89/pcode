@@ -2343,21 +2343,30 @@ final class Workspace: ObservableObject {
     /// Route ⇧⌘K to Conductor when it is focused (or in narrow overlay mode), to the
     /// currently peeked live session when Peek is showing, else to the active pane's composer.
     func togglePlanForActiveOrPeek() {
+        onActiveOrPeekComposer(inPeekIf: { !$0.state.plan.isEmpty }) { $0.togglePlan() }
+    }
+
+    /// Route ⌃⌘T the same way.
+    func toggleThinkingForActiveOrPeek() {
+        onActiveOrPeekComposer { $0.toggleThinking() }
+    }
+
+    private func onActiveOrPeekComposer(
+        inPeekIf applies: (ComposerSession) -> Bool = { _ in true }, _ act: (ComposerSession) -> Void
+    ) {
         guard !showingDirectoryPicker else { return }
         if (isConductorSplitOverlay || isConductorFocused), let composer = conductorPane?.composer {
-            composer.togglePlan()
-            return
+            return act(composer)
         }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
-               let composer = panes.first(where: { $0.id == paneID })?.composer,
-               !composer.state.plan.isEmpty {
+               let composer = panes.first(where: { $0.id == paneID })?.composer, applies(composer) {
                 peek.engage()
-                composer.togglePlan()
+                act(composer)
             }
             return
         }
-        selectedPane?.composer.togglePlan()
+        if let composer = selectedPane?.composer { act(composer) }
     }
 
     // MARK: Session Forking

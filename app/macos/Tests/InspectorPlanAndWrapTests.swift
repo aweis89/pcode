@@ -194,7 +194,7 @@ struct InspectorPlanAndWrapTests {
                 path: path, hunks: diff(path, lines: (0..<80).map { "\(path) \($0)" }).hunks,
                 lastModifiedAt: Date().addingTimeInterval(seconds))
         }
-        let state = InspectorState(windowWidth: 2000)
+        let state = InspectorState()
         let reading = file("reading.swift", at: -20)
         let old = file("other.swift", at: -10)
         let shown = Shown([old, reading])
@@ -256,7 +256,7 @@ struct InspectorPlanAndWrapTests {
     }
 
     @Test @MainActor func goingToAFileInTheDiffPausesFollow() {
-        let state = InspectorState(windowWidth: 2000)
+        let state = InspectorState()
         state.openChanges()
         #expect(state.followAgent)  // Asked for the changes, not for one of them.
         state.openChanges(filePath: "a.swift")
@@ -270,13 +270,11 @@ struct InspectorPlanAndWrapTests {
     // MARK: - One plan on screen
 
     @Test func inlinePlanIsVisibleOnlyOnItsOwnTabWithTheInspectorOpen() {
-        let both: Set<InlinePlanSurface> = [.activity, .files]
-        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .activity, mounted: both) == .activity)
-        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .files, mounted: both) == .files)
-        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .gui, mounted: both) == nil)
-        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: false, activeTab: .activity, mounted: both) == nil)
-        // Files after the first edit: no plan on that page.
-        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .files, mounted: [.activity]) == nil)
+        let mounted: Set<InlinePlanSurface> = [.activity]
+        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .activity, mounted: mounted) == .activity)
+        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .files, mounted: mounted) == nil)
+        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .gui, mounted: mounted) == nil)
+        #expect(PlanPlacement.visibleInlineSurface(inspectorOpen: false, activeTab: .activity, mounted: mounted) == nil)
     }
 
     @Test func planDrawerStepsAsideForTheInlinePlanAndFind() {
@@ -294,12 +292,10 @@ struct InspectorPlanAndWrapTests {
         // Activity: open a folded plan, fold an open one.
         #expect(P.toggleAction(inline: .activity, inlineExpanded: false) == .revealInline(.activity))
         #expect(P.toggleAction(inline: .activity, inlineExpanded: true) == .collapseInline)
-        // Files page: bring it into view.
-        #expect(P.toggleAction(inline: .files, inlineExpanded: true) == .revealInline(.files))
     }
 
     @Test @MainActor func inspectorStateTracksTheVisibleInlinePlan() {
-        let state = InspectorState(windowWidth: 1800, openDefaults: UserDefaults(suiteName: "plan-\(UUID())")!)
+        let state = InspectorState()
         state.isOpen = true
         state.activeTab = .activity
         #expect(state.visibleInlinePlan == nil)
@@ -308,29 +304,23 @@ struct InspectorPlanAndWrapTests {
         #expect(state.visibleInlinePlan == .activity)
         state.activeTab = .files
         #expect(state.visibleInlinePlan == nil)
-        state.setPlanSurface(.files, mounted: true)
-        #expect(state.visibleInlinePlan == .files)
+        state.activeTab = .activity
         state.close()
         #expect(state.visibleInlinePlan == nil)
         state.reveal()
-        #expect(state.visibleInlinePlan == .files)
+        #expect(state.visibleInlinePlan == .activity)
         // A new copy mounted first; an old copy disappearing must not resurrect the floating plan.
-        state.setPlanSurface(.files, mounted: true)
-        state.setPlanSurface(.files, mounted: false)
-        #expect(state.visibleInlinePlan == .files)
-        state.setPlanSurface(.files, mounted: false)
+        state.setPlanSurface(.activity, mounted: true)
+        state.setPlanSurface(.activity, mounted: false)
+        #expect(state.visibleInlinePlan == .activity)
+        state.setPlanSurface(.activity, mounted: false)
         #expect(state.visibleInlinePlan == nil)
 
         // Revealing opens a folded Activity plan and asks the view to point at it.
         state.isPlanExpanded = false
         let token = state.planRevealToken
-        state.revealInlinePlan(.activity)
+        state.revealInlinePlan()
         #expect(state.isPlanExpanded)
         #expect(state.planRevealToken == token &+ 1)
-        // The Files page has no fold; the fold stays as the reader left it.
-        state.isPlanExpanded = false
-        state.revealInlinePlan(.files)
-        #expect(!state.isPlanExpanded)
-        #expect(state.planRevealToken == token &+ 2)
     }
 }

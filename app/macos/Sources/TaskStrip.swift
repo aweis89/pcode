@@ -7,9 +7,7 @@ import SwiftUI
 /// - clicking it shows the checklist in a drawer at the top of the transcript
 ///   (`PlanDrawer.swift`);
 /// - the Session Inspector's Activity tab shows the checklist pinned above the agents
-///   and commands (`InspectorPlanSection`);
-/// - the Files tab's start page lists the steps until the session's first edit
-///   (`SessionStartView`).
+///   and commands (`InspectorPlanSection`).
 /// Fed by the host's `plan_changed` (`HostClientState.plan`); all hide with no plan.
 ///
 /// Counts, weights and glyphs follow the terminal's task list: `panel_title` (completed

@@ -642,8 +642,8 @@ struct NativeSessionPaneContent: View {
             } else {
                 session.planDrawerOpen.toggle()
             }
-        case .revealInline(let surface):
-            pane.inspectorState.revealInlinePlan(surface)
+        case .revealInline:
+            pane.inspectorState.revealInlinePlan()
         case .collapseInline:
             withAnimation(Motion.disclosure(reduceMotion: reduceMotion)) {
                 pane.inspectorState.isPlanExpanded = false
@@ -685,7 +685,7 @@ struct NativeSessionPaneContent: View {
 
     private func consumePendingPopover() {
         guard interactive, let pending = session.pendingPopover else { return }
-        if hasTitleControls && (pending == .sandbox || pending == .mcp) { return }
+        if hasTitleControls && pending.titleCard != nil { return }
         if overviewHidesComposer && pending != .mcp {
             pane.agentsStore.overview.setComposerVisibleWhileDocked(true)
             return
@@ -698,6 +698,7 @@ struct NativeSessionPaneContent: View {
             case .file: session.openFilePicker()
             case .sandbox: sandboxPopoverShown = true
             case .mcp: mcpPopoverShown = true
+            case .info: break  // Only the title bar has it.
             }
         }
     }

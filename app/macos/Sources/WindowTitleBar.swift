@@ -74,15 +74,11 @@ enum WindowTitleBarMetrics {
             + 3 * toggleWidth + 2 * toggleSpacing + 8
     }
 
-    /// The least the focused session's controls need: four icons, the panel switcher's, two
-    /// gaps and the compact model and effort pair, which brings Side with it.
+    /// The least the focused session's controls need: session info and the usage gauge, the
+    /// panel switcher's icons, two gaps and the compact model and effort pair, which brings
+    /// Side with it.
     static func minControlsWidth(modelInTitleBar: Bool) -> CGFloat {
-        4 * toggleWidth + PanelSwitcher.compactWidth + 12 + (modelInTitleBar ? 116 + toggleWidth + 6 : 0)
-    }
-
-    /// The same with the icons folded into one button beside the usage gauge.
-    static func foldedControlsWidth(modelInTitleBar: Bool) -> CGFloat {
-        2 * toggleWidth + PanelSwitcher.compactWidth + 12 + (modelInTitleBar ? 116 + 6 : 0)
+        2 * toggleWidth + PanelSwitcher.compactWidth + 12 + (modelInTitleBar ? 116 + toggleWidth + 6 : 0)
     }
 }
 
@@ -179,7 +175,7 @@ struct WindowTitleBar: View {
                     if let titles, let titleSpan {
                         SessionTitleStrip(
                             workspace: workspace, titles: titles, span: titleSpan,
-                            minControlsWidth: WindowTitleBarMetrics.foldedControlsWidth(
+                            minControlsWidth: WindowTitleBarMetrics.minControlsWidth(
                                 modelInTitleBar: modelPlacement == .titleBar)
                         ) {
                             ActiveSessionTitleContent(
@@ -577,34 +573,15 @@ enum TitleBarGeometry {
     }
 }
 
-/// A title-bar control's glyph, with its name beside it in the row under the folded button.
-struct TitleBarPillLabel: View {
+/// A title-bar control's glyph. Its button names it, in the tooltip and to VoiceOver.
+struct TitleBarGlyph: View {
     let symbol: String
-    let title: String
-    var showsLabel = false
-
-    private static let glyphWidth: CGFloat = 15
-    private static let spacing: CGFloat = 4
-    private static let padding: CGFloat = 7
-    /// Between neighbouring pills; bare icons sit flush.
-    static let gap: CGFloat = 3
 
     var body: some View {
-        HStack(spacing: Self.spacing) {
-            Image(systemName: symbol)
-                .font(showsLabel ? .system(size: 11.5, weight: .medium) : ChromeStyle.titleBarIconFont)
-                .frame(width: showsLabel ? Self.glyphWidth : ChromeStyle.titleBarIconWidth)
-            if showsLabel {
-                Text(title).font(ChromeStyle.titleBarPillFont).lineLimit(1).fixedSize()
-            }
-        }
-        .padding(.horizontal, showsLabel ? Self.padding : 0)
-        .frame(height: showsLabel ? 22 : ChromeStyle.titleBarControlHeight)
-        .background {
-            RoundedRectangle(cornerRadius: ChromeStyle.titleBarCornerRadius, style: .continuous)
-                .fill(Color.primary.opacity(showsLabel ? 0.05 : 0))
-        }
-        .contentShape(Rectangle())
+        Image(systemName: symbol)
+            .font(ChromeStyle.titleBarIconFont)
+            .frame(width: ChromeStyle.titleBarIconWidth, height: ChromeStyle.titleBarControlHeight)
+            .contentShape(Rectangle())
     }
 }
 
@@ -1005,170 +982,99 @@ private struct SessionTitleControls: View {
     @ObservedObject var drawer: Drawer
     /// Side is above the editor, except where the model is up here and that row comes and goes.
     let showsSide: Bool
-    @State private var sandboxShown = false
-    @State private var mcpShown = false
-    /// The row under the folded button.
-    private enum Row { case closed, hovering, pinned }
-    @State private var row = Row.closed
-    @State private var hoverOpen: Task<Void, Never>?
-    /// When the row, or a card hanging from the same button, last closed.
-    @State private var rowClosedAt = Date.distantPast
+    /// The one card hanging from the info button: the session's, or one it leads to.
+    @State private var card: SessionTitleCard?
 
-    private var access: String { session.sandboxState.label }
-    private var shield: String {
-        if session.sandboxState.locked { return "lock.shield.fill" }
-        return session.sandboxState.enabled ? "checkmark.shield" : "shield.slash"
-    }
-    private var thinking: String { pane.showsThinking ? "Hide thinking" : "Show thinking" }
-    private var side: String { drawer.isOpen ? "Hide side thread" : "Open side thread" }
     private var mcp: MCPState { session.mcpState }
 
-    private func accessButton(named: Bool = false) -> some View {
-        Button { sandboxShown.toggle() } label: {
-            TitleBarPillLabel(symbol: shield, title: access, showsLabel: named)
+    /// What needs attention wins over what is only good to know.
+    private var tint: Color? {
+        if mcp.shouldShowIndicator {
+            if mcp.tone == .error { return .red }
+            if mcp.tone == .warning { return .orange }
         }
-            .buttonStyle(TitleBarButtonStyle(accented: session.sandboxState.enabled, tint: .green))
-            .help("\(access) — change session access (/sandbox)")
-            .accessibilityLabel("Access")
-            .accessibilityValue(access)
+        return session.sandboxState.enabled ? .green : nil
     }
 
-    private func thinkingButton(named: Bool = false) -> some View {
-        Button { session.toggleThinking() } label: {
-            TitleBarPillLabel(symbol: pane.showsThinking ? "eye" : "eye.slash", title: "Thinking", showsLabel: named)
-        }
-            .buttonStyle(TitleBarButtonStyle(active: pane.showsThinking))
-            .help("\(thinking) (/show-thinking)")
-            .accessibilityLabel(thinking)
+    private var summary: String {
+        var parts = [session.sandboxState.label, pane.showsThinking ? "thinking shown" : "thinking hidden"]
+        if mcp.shouldShowIndicator { parts.append(mcp.pillLabel) }
+        return parts.joined(separator: " · ")
     }
 
-    private func sideButton(named: Bool = false) -> some View {
+    private var infoButton: some View {
+        Button { card = card == nil ? .info : nil } label: {
+            TitleBarGlyph(symbol: "info.circle")
+        }
+        .buttonStyle(TitleBarButtonStyle(active: card != nil, accented: tint != nil, tint: tint ?? .accentColor))
+        .help(ShortcutAction.sessionInfo.help("Session info") + "\n" + summary)
+        .accessibilityLabel("Session info")
+        .accessibilityValue(summary)
+        .floatingCard(isPresented: shows(.info), edge: .below, alignment: .trailing) {
+            SessionInfoCard(
+                pane: pane, session: session,
+                onAccess: { card = .sandbox }, onMCP: { card = .mcp }, onClose: { card = nil })
+        }
+        .floatingCard(isPresented: shows(.sandbox), edge: .below, alignment: .trailing) {
+            SandboxPopover(session: session)
+        }
+        .floatingCard(isPresented: shows(.mcp), edge: .below, alignment: .trailing) {
+            MCPPopover(session: session)
+        }
+    }
+
+    /// A card closing because another took its place must not close that one.
+    private func shows(_ which: SessionTitleCard) -> Binding<Bool> {
+        Binding(
+            get: { card == which },
+            set: { shown in
+                if shown { card = which } else if card == which { card = nil }
+            })
+    }
+
+    private var sideButton: some View {
         let status = session.composerStatus
+        let needsNotice = status.btwRunning > 0 || status.btwReady > 0
         let sideStatus = BtwStripPill.label(
             running: status.btwRunning, ready: status.btwReady, threadCount: session.btwThreadCount)
-        return Button {
-            row = .closed
-            session.toggleBtw()
-        } label: {
-            TitleBarPillLabel(symbol: "arrow.turn.down.right", title: "Side", showsLabel: named)
+        let side = drawer.isOpen ? "Hide side thread" : "Open side thread"
+        return Button { session.toggleBtw() } label: {
+            TitleBarGlyph(symbol: "arrow.turn.down.right")
         }
-            .buttonStyle(TitleBarButtonStyle(active: drawer.isOpen, accented: sideNeedsNotice, tint: .pcodeSideThread))
+            .buttonStyle(TitleBarButtonStyle(active: drawer.isOpen, accented: needsNotice, tint: .pcodeSideThread))
             .help("\(side) (⌃Q) · \(sideStatus)")
             .accessibilityLabel(side)
             .accessibilityValue(sideStatus)
             .quickCornerBadge(.quick(.sideChat), in: pane.commandWorkspace, pane: pane, rise: -2)
     }
 
-    private func mcpButton(named: Bool = false) -> some View {
-        Button { mcpShown.toggle() } label: {
-            TitleBarPillLabel(symbol: "server.rack", title: mcp.pillLabel, showsLabel: named)
-        }
-            .buttonStyle(TitleBarButtonStyle(
-                active: mcpShown, accented: mcpAlert != nil, tint: mcpAlert ?? .accentColor))
-            .help(mcp.tooltipText)
-            .accessibilityLabel(mcp.accessibilityLabel)
-    }
-
-    private var sideNeedsNotice: Bool {
-        showsSide && (session.composerStatus.btwRunning > 0 || session.composerStatus.btwReady > 0)
-    }
-
-    private var mcpAlert: Color? {
-        guard mcp.shouldShowIndicator else { return nil }
-        return switch mcp.tone {
-        case .error: .red
-        case .warning: .orange
-        default: nil
-        }
-    }
-
-    private var buttons: some View {
-        HStack(spacing: 0) {
-            accessButton()
-                .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
-                    SandboxPopover(session: session)
-                }
-            thinkingButton()
-            if showsSide { sideButton() }
-            if mcp.shouldShowIndicator {
-                mcpButton()
-                    .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
-                        MCPPopover(session: session)
-                    }
-            }
-        }
-    }
-
-    /// One button for all of them. Resting on it slides them out, named, in a row just below;
-    /// a click keeps the row open. It takes the color of whatever inside wants attention.
-    private var overflow: some View {
-        let alert = mcpAlert ?? (sideNeedsNotice ? .pcodeSideThread : nil)
-        return Button { row = row == .pinned ? .closed : .pinned } label: {
-            Image(systemName: "ellipsis")
-                .font(ChromeStyle.titleBarIconFont)
-                .frame(width: ChromeStyle.titleBarIconWidth, height: ChromeStyle.titleBarControlHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(TitleBarButtonStyle(
-            active: row != .closed, accented: alert != nil, tint: alert ?? .accentColor))
-        .accessibilityLabel("Session controls")
-        .accessibilityHint("Shows access, thinking and MCP")
-        .onHover { hovering in
-            hoverOpen?.cancel()
-            // A closing card uncovers the button, which reads as the pointer arriving on it.
-            guard hovering, row == .closed, Date().timeIntervalSince(rowClosedAt) > 0.4 else { return }
-            hoverOpen = Task { @MainActor in
-                // Not for a pointer on its way past, and never over a card already open.
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled, row == .closed, !FloatingCardController.isAnyOpen else { return }
-                row = .hovering
-            }
-        }
-        .onDisappear {
-            hoverOpen?.cancel()
-            row = .closed
-        }
-        .floatingCard(
-            isPresented: Binding(get: { row != .closed }, set: { if !$0 { row = .closed } }),
-            edge: .below, alignment: .trailing, hover: row == .hovering, onPin: { row = .pinned }
-        ) {
-            HStack(spacing: TitleBarPillLabel.gap) {
-                accessButton(named: true)
-                thinkingButton(named: true)
-                if showsSide { sideButton(named: true) }
-                if mcp.shouldShowIndicator { mcpButton(named: true) }
-            }
-            .padding(FloatingCard.listPadding + 1)
-        }
-        .onChange(of: sandboxShown || mcpShown) { _, shown in
-            // Their cards hang from the same button.
-            if shown { row = .closed } else { rowClosedAt = Date() }
-        }
-        .onChange(of: row) { _, row in
-            if row == .closed { rowClosedAt = Date() }
-        }
-    }
-
     var body: some View {
-        // A card consumes dismissal clicks inside its anchor. Only overflow shares one.
-        ViewThatFits(in: .horizontal) {
-            buttons
-            overflow
-                .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
-                    SandboxPopover(session: session)
-                }
-                .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
-                    MCPPopover(session: session)
-                }
+        HStack(spacing: 0) {
+            if showsSide { sideButton }
+            infoButton
         }
         .onChange(of: mcp.shouldShowIndicator) { _, visible in
-            if !visible { mcpShown = false }
+            if !visible, card == .mcp { card = nil }
         }
         .onChange(of: session.pendingPopover, initial: true) { _, pending in
-            guard pending == .sandbox || pending == .mcp else { return }
+            guard let wanted = pending?.titleCard else { return }
             session.pendingPopover = nil
-            sandboxShown = pending == .sandbox
-            mcpShown = pending == .mcp
+            // The shortcut also puts its own card away.
+            card = wanted == .info && card == .info ? nil : wanted
+        }
+    }
+}
+
+enum SessionTitleCard { case info, sandbox, mcp }
+
+extension ComposerSession.PendingPopover {
+    /// The title bar's card for this, where the session's controls are up there.
+    var titleCard: SessionTitleCard? {
+        switch self {
+        case .info: .info
+        case .sandbox: .sandbox
+        case .mcp: .mcp
+        case .model, .file: nil
         }
     }
 }
