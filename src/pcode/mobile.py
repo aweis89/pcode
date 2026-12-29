@@ -15,7 +15,8 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
 (`pcode.mobile_channel`). Messages are one JSON object each. From the server:
 
     {"type": "hello", "version": 2, "upload_limit": int,   # bytes in one attached file
-     "pings": true}                                     # it answers a "ping"
+     "pings": true,                                     # it answers a "ping"
+     "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
@@ -557,8 +558,15 @@ async def _projects() -> list[dict]:
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
-    def __init__(self, channel: Channel, keeper: _Keeper, index: SessionIndex) -> None:
+    def __init__(
+        self,
+        channel: Channel,
+        keeper: _Keeper,
+        index: SessionIndex,
+        addresses: list[str] | None = None,
+    ) -> None:
         self.channel = channel
+        self._addresses = addresses or []
         self._index = index
         self._keeper = keeper
         self._following: asyncio.Task | None = None
@@ -595,7 +603,10 @@ class _Connection:
         return asyncio.create_task(supervised())
 
     async def run(self) -> None:
-        await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True)
+        await self.send(
+            type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
+            addresses=self._addresses,
+        )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
         self._spawn(self._send_projects(projects))
@@ -1071,7 +1082,9 @@ async def listen(port: int = DEFAULT_PORT, keeper: _Keeper | None = None, *, not
             if known := await identify(socket):
                 phone, channel = known
                 with phones.connected(socket, phone.id):
-                    await _Connection(channel, keeper, index).run()
+                    # One run beside the service, on another port, is not at these.
+                    addresses = mobile_relay.addresses() if noted else []
+                    await _Connection(channel, keeper, index, addresses).run()
         except ConnectionClosed:
             pass
         except Broken as error:
@@ -1140,19 +1153,18 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "target", nargs="?", help="the id of the phone to remove; the relay's address, or off"
     )
-    parser.add_argument("--relay", action="store_true", help="for link: through the relay")
     parser.add_argument("--url", help="for link: the address to put in it, unchecked")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--service", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.action == "remove" and not args.target:
-        parser.error("remove takes the id of a phone")
+    if args.action in ("remove", "relay") and args.target is None:
+        parser.error("remove takes the id of a phone, and relay an address or off")
     if args.target and args.action not in ("remove", "relay"):
         parser.error(f"{args.action} takes nothing more")
     if args.action:
         from pcode.mobile_setup import run
 
-        return run(args.action, target=args.target, url=args.url, through_relay=args.relay)
+        return run(args.action, target=args.target, url=args.url)
     try:
         asyncio.run(_serve(args.port, args.service))
     except KeyboardInterrupt:

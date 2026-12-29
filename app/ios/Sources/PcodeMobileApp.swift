@@ -74,7 +74,7 @@ struct PcodeMobileApp: App {
                 Button("Connect") { saveFailed = !store.add(server) }
                 Button("Cancel", role: .cancel) {}
             } message: { server in
-                Text(store.servers.contains { $0.url == server.url }
+                Text(store.servers.contains { $0.isSameComputer(as: server) }
                     ? "This replaces how it was connected before. Only do this for a computer of your own."
                     : "It calls itself \(server.name). Only connect to a computer of your own.")
             }
@@ -91,7 +91,7 @@ struct PcodeMobileApp: App {
             }
             // Tailscale came on, or there is Wi-Fi again: no need to wait for the next try.
             .task {
-                for await path in NWPathMonitor() where path.status == .satisfied { gateway.retry() }
+                for await path in NWPathMonitor() where path.status == .satisfied { gateway.networkChanged() }
             }
             // iOS drops the socket of a suspended app, so start afresh on return.
             .onChange(of: scenePhase) {

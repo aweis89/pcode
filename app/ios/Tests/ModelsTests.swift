@@ -376,6 +376,38 @@ struct ModelsTests {
         #expect(open().selected == nil)
     }
 
+    @MainActor @Test func aComputerThatWasListedTwiceIsListedOnce() throws {
+        let suite = "test-\(UUID().uuidString)", keychain = Keychain(service: suite)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // As the app from before kept them: the Mac directly, another one, and it again through a relay.
+        let ids = [UUID(), UUID(), UUID()]
+        let saved = [
+            ("Mac", "ws://mac.example.ts.net:8790"), ("Work", "ws://work.example.ts.net:8790"),
+            ("Mac (relay)", "wss://relay.example.com/phone/key"),
+        ]
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            let list = order.map { ["id": ids[$0].uuidString, "name": saved[$0].0, "address": saved[$0].1] }
+            defaults.set(try JSONSerialization.data(withJSONObject: list), forKey: "servers")
+            defaults.set(ids[2].uuidString, forKey: "selectedServer")
+            for (id, key) in zip(ids, ["k", "w", "k"]) {
+                #expect(keychain.write(Access(computer: key).saved, for: id.uuidString))
+            }
+            for _ in 0..<2 {  // The second time as it is kept now.
+                let store = ServerStore(defaults: defaults, keychain: keychain)
+                #expect(Set(store.servers.map(\.name)) == ["Mac", "Work"] && store.servers.count == 2)
+                #expect(store.selected?.id == ids[0])
+                #expect(store.selected?.addresses.map(\.absoluteString) == [saved[0].1, saved[2].1])
+            }
+            guard case .missing = keychain.read(ids[2].uuidString) else { return #expect(Bool(false), "still there") }
+        }
+        // Scanned again, it is the same one, at what the new code says.
+        let again = try #require(Server(name: "Mac", address: "ws://new.example.ts.net:8790", access: Access(computer: "k", code: "c")))
+        let store = ServerStore(defaults: defaults, keychain: keychain)
+        #expect(store.add(again) && store.servers.count == 2 && store.selected == again)
+        for id in [again.id, ids[1]] { keychain.delete(id.uuidString) }
+    }
+
     @Test func theSameStepSeveralTimesInARowIsListedOnce() {
         let work = Work(id: "w", steps: [
             row("a", "tool"), row("a2", "tool"), row("said", "answer"), row("a3", "tool"), row("a4", "tool", state: "failed"),

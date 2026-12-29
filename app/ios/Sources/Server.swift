@@ -6,8 +6,44 @@ import Security
 struct Server: Equatable, Identifiable {
     let id: UUID
     let name: String
-    let url: URL
+    /// Where it is, at least one: the direct ways first, then through a relay.
+    private(set) var addresses: [URL]
     var access: Access
+
+    var url: URL { addresses[0] }
+    var hasRelay: Bool { addresses.contains(where: Self.isRelay) }
+
+    /// As `phone_url` in `src/pcode/mobile_relay.py` makes one.
+    static func isRelay(_ url: URL) -> Bool { url.path().hasPrefix("/phone/") }
+
+    private static func address(_ text: String) -> URL? {
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["ws", "wss"].contains(url.scheme), let host = url.host(), !host.isEmpty else { return nil }
+        return url
+    }
+
+    /// Takes those of `texts` that are addresses, in place of the ones before unless none is.
+    mutating func setAddresses(_ texts: [String]) {
+        let given = texts.compactMap(Self.address)
+        if !given.isEmpty { addresses = Self.ordered(given) }
+    }
+
+    private static func ordered(_ addresses: [URL]) -> [URL] {
+        var seen = Set<URL>()
+        let unique = addresses.filter { seen.insert($0).inserted }
+        return unique.filter { !isRelay($0) } + unique.filter(isRelay)
+    }
+
+    func isSameComputer(as other: Server) -> Bool {
+        access.computer == other.access.computer || addresses.contains(where: other.addresses.contains)
+    }
+
+    /// This one, also at the addresses of `other`.
+    func merged(with other: Server) -> Server {
+        var merged = self
+        merged.addresses = Self.ordered(addresses + other.addresses)
+        return merged
+    }
 
     /// Initials for a display name, or the ends of a single word.
     var monogram: String {
@@ -18,21 +54,21 @@ struct Server: Equatable, Identifiable {
         return (name.prefix(1) + name.dropFirst().suffix(1)).uppercased()
     }
 
-    /// Nil unless `address` is a WebSocket URL. Without a name it goes by its host.
-    init?(id: UUID = UUID(), name: String = "", address: String, access: Access) {
+    /// Nil unless `address` is a WebSocket URL, and `others` where else it is. Without a name
+    /// it goes by its host.
+    init?(id: UUID = UUID(), name: String = "", address: String, others: [String] = [], access: Access) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-              ["ws", "wss"].contains(url.scheme), let host = url.host(), !host.isEmpty
-        else { return nil }
+        guard let url = Self.address(address), let host = url.host() else { return nil }
         self.id = id
         self.name = name.isEmpty ? host : name
-        self.url = url
+        addresses = Self.ordered([url] + others.compactMap(Self.address))
         self.access = access
     }
 }
 
 extension Server {
-    /// What Pcode.app's QR code holds: `pcode://connect?name=…&url=…&key=…&code=…`.
+    /// What Pcode.app's QR code holds: `pcode://connect?name=…&url=…&key=…&code=…`,
+    /// and `relay=…` when it can be reached through one too.
     init?(link: URL) {
         guard link.scheme == "pcode", link.host() == "connect",
               let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems
@@ -42,7 +78,7 @@ extension Server {
         }
         guard PhoneKey.publicKey(value("key")) != nil, !value("code").isEmpty else { return nil }
         self.init(
-            name: value("name"), address: value("url"),
+            name: value("name"), address: value("url"), others: [value("relay")],
             access: Access(computer: value("key"), code: value("code")))
     }
 }
@@ -55,6 +91,8 @@ final class ServerStore {
         let id: UUID
         let name: String
         let address: String
+        /// Nil from an app that knew one address of each.
+        var others: [String]?
     }
 
     private static let serversKey = "servers"
@@ -91,7 +129,8 @@ final class ServerStore {
             switch keychain.read(item.id.uuidString) {
             case .found(let saved):
                 if let access = Access(saved: saved), let server = Server(
-                    id: item.id, name: item.name, address: item.address, access: access) {
+                    id: item.id, name: item.name, address: item.address, others: item.others ?? [],
+                    access: access) {
                     servers.append(server)
                 } else {
                     // It lets nobody in, so it has to be added again.
@@ -101,10 +140,27 @@ final class ServerStore {
             case .unreadable: unreadable.append(item)
             }
         }
+        var wanted = defaults.string(forKey: Self.selectedKey)
+        let before = servers.count
+        // An app that knew one address of each had a computer twice that has two.
+        for server in servers {
+            guard let kept = servers.first(where: { $0.isSameComputer(as: server) }), kept.id != server.id
+            else { continue }
+            // The one with a direct address was there first, and has the computer's own name.
+            let (first, second) = Self.isDirect(server) && !Self.isDirect(kept) ? (server, kept) : (kept, server)
+            servers.removeAll { $0.id == second.id }
+            servers = servers.map { $0.id == first.id ? first.merged(with: second) : $0 }
+            if wanted == second.id.uuidString { wanted = first.id.uuidString }
+            if selected?.id == second.id { selected = first }
+            keychain.delete(second.id.uuidString)
+        }
+        if let id = selected?.id { selected = servers.first { $0.id == id } }
+        defer { if servers.count < before { save() } }
         guard selected == nil else { return }
-        let wanted = defaults.string(forKey: Self.selectedKey)
         selected = servers.first { $0.id.uuidString == wanted } ?? servers.first
     }
+
+    private static func isDirect(_ server: Server) -> Bool { !Server.isRelay(server.url) }
 
     /// The app's store, with what `make ios-run` and `make ios-device` pass in the
     /// environment, so there is nothing to type.
@@ -126,12 +182,13 @@ final class ServerStore {
         return store
     }
 
-    /// Save `server` and switch to it, in place of one with the same address. False when
+    /// Save `server` and switch to it, in place of the same computer from before. False when
     /// the keychain refused it.
     func add(_ server: Server) -> Bool {
         guard keychain.write(server.access.saved, for: server.id.uuidString) else { return false }
-        if let index = servers.firstIndex(where: { $0.url == server.url }) {
-            keychain.delete(servers[index].id.uuidString)
+        if let index = servers.firstIndex(where: { $0.isSameComputer(as: server) }) {
+            let old = servers[index]
+            if old.id != server.id { keychain.delete(old.id.uuidString) }
             servers[index] = server
         } else {
             servers.append(server)
@@ -151,6 +208,7 @@ final class ServerStore {
               keychain.write(server.access.saved, for: server.id.uuidString) else { return false }
         servers[index] = server
         if selected?.id == server.id { selected = server }
+        save()
         return true
     }
 
@@ -168,9 +226,14 @@ final class ServerStore {
     }
 
     private func save() {
-        let saved = servers.map { Saved(id: $0.id, name: $0.name, address: $0.url.absoluteString) }
-            + unreadable
+        let saved = servers.map { server in
+            Saved(
+                id: server.id, name: server.name, address: server.url.absoluteString,
+                others: server.addresses.dropFirst().map(\.absoluteString))
+        } + unreadable
         defaults.set(try? JSONEncoder().encode(saved), forKey: Self.serversKey)
+        // Else it is one of those that can't be read yet.
+        guard selected != nil || unreadable.isEmpty else { return }
         defaults.set(selected?.id.uuidString, forKey: Self.selectedKey)
     }
 }

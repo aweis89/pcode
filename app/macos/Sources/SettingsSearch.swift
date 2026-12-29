@@ -328,6 +328,8 @@ enum SettingsSearch {
             return [
                 Entry(.phone, "phone.access", "Phone access", in: nil,
                       ["iphone", "mobile", "remote", "tailscale", "background"]),
+                Entry(.phone, "phone.relay", "Relay for phones", in: "Relay",
+                      ["iphone", "remote", "vpn", "cloudflare", "cellular", "without tailscale"]),
                 Entry(.phone, "phone.connect", "Connect a phone", in: "Connect",
                       ["qr code", "pair", "scan", "iphone"]),
                 Entry(.phone, "phone.devices", "Connected phones", in: "Phones",

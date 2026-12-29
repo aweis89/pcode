@@ -106,7 +106,7 @@ class Tailscale:
     def check(self, port: int) -> Reach:
         # Its command line can refuse (it wants an administrator) while all of it works,
         # so an address that answered before is tried first.
-        known = _known_url()
+        known = known_url()
         if known and answers(known):
             return Reach(True, known, f"Connected as {_host(known)}.")
         if self._command() is None:
@@ -166,7 +166,8 @@ def _url_path() -> Path:
     return state / "pcode" / "mobile-url"
 
 
-def _known_url() -> str:
+def known_url() -> str:
+    """Where a phone reached this Mac before, or ""."""
     try:
         return _url_path().read_text().strip()
     except OSError:

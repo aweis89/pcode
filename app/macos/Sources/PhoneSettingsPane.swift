@@ -19,6 +19,15 @@ struct PhoneAccess: Decodable, Equatable {
         }
     }
 
+    /// The relay phones can come through when they can't reach this Mac. No `address` without one.
+    struct Relay: Decodable, Equatable {
+        var address = ""
+        var ready = false
+        var detail = ""
+
+        var host: String { URL(string: address)?.host() ?? address }
+    }
+
     /// A phone that may connect.
     struct Device: Decodable, Equatable, Identifiable {
         let id: String
@@ -43,13 +52,15 @@ struct PhoneAccess: Decodable, Equatable {
     var running = false
     var network = ""
     var reach = Reach()
+    /// Nil from a pcode without relays.
+    var relay: Relay?
     /// The phones that may connect, and the IDs of codes nobody has used yet.
     var devices: [Device] = []
     var codes: [String] = []
     var error = ""
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, running, network, reach, devices, codes, error
+        case enabled, running, network, reach, relay, devices, codes, error
     }
 
     static func seen(_ time: Double, now: Date) -> String {
@@ -135,6 +146,14 @@ final class PhoneAccessStore: ObservableObject {
         read(output)
     }
 
+    /// Through the relay at `address`, or none. True when it was taken.
+    func setRelay(_ address: String?) async -> Bool {
+        hideCode()
+        guard let output = await perform("relay", address ?? "off") else { return false }
+        read(output)
+        return failure == nil
+    }
+
     func reset() async {
         hideCode()
         guard let output = await perform("reset") else { return }
@@ -203,6 +222,7 @@ struct PhoneSettingsPane: View {
     @ObservedObject var store = PhoneAccessStore.shared
     @State private var confirmsReset = false
     @State private var removing: PhoneAccess.Device?
+    @State private var relayAddress = ""
     @State private var isAppeared = false
     @State private var activationTask: Task<Void, Never>?
 
@@ -246,7 +266,8 @@ struct PhoneSettingsPane: View {
                     + "Whoever has a connected phone can run commands on this Mac.")
                     .settingsFooter()
             }
-            if access.reach.ready { codeSection }
+            if access.running, let relay = access.relay { relaySection(relay) }
+            if access.reach.ready || access.relay?.ready == true { codeSection }
             if !access.devices.isEmpty { devicesSection(access.devices) }
             if access.enabled { resetSection }
         }
@@ -288,6 +309,51 @@ struct PhoneSettingsPane: View {
         }
     }
 
+    private func relaySection(_ relay: PhoneAccess.Relay) -> some View {
+        Section {
+            if relay.address.isEmpty {
+                LabeledContent("Address") {
+                    HStack {
+                        TextField("Address", text: $relayAddress, prompt: Text("wss://relay.example.com"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                            .onSubmit(connectRelay)
+                        Button("Connect", action: connectRelay)
+                            .disabled(store.isBusy || relayAddress.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: relay.ready ? "checkmark.circle.fill" : "circle.dashed")
+                        .foregroundStyle(relay.ready ? .green : .secondary)
+                        .accessibilityLabel(relay.ready ? "Done" : "Not done")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(relay.host)
+                        Text(relay.detail).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button("Turn Off") { Task { _ = await store.setRelay(nil) } }.disabled(store.isBusy)
+                }
+            }
+        } header: {
+            Text("Relay").settingsAnchor("phone.relay")
+        } footer: {
+            Text("Lets your iPhone in from anywhere without \(access.network), which it still uses when it can. "
+                + "The relay passes on what the two say, encrypted, and can't read it. "
+                + "[Run your own](https://github.com/aweis89/pcode/blob/master/dev/relay.md)")
+                .settingsFooter()
+        }
+    }
+
+    private func connectRelay() {
+        let address = relayAddress.trimmingCharacters(in: .whitespaces)
+        guard !address.isEmpty, !store.isBusy else { return }
+        Task { if await store.setRelay(address) { relayAddress = "" } }
+    }
+
     private var codeSection: some View {
         Section {
             if let link = store.link, let image = Self.code(for: link) {
@@ -318,7 +384,9 @@ struct PhoneSettingsPane: View {
             Text("Connect").settingsAnchor("phone.connect")
         } footer: {
             Text("Each code connects one phone, within 10 minutes. "
-                + "Your iPhone needs the Pcode app, and \(access.network) on the same account.")
+                + (access.relay?.ready == true
+                    ? "Your iPhone needs the Pcode app."
+                    : "Your iPhone needs the Pcode app, and \(access.network) on the same account."))
                 .settingsFooter()
         }
     }

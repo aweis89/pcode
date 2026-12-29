@@ -93,8 +93,9 @@ struct MediaFile: Decodable, Equatable, Identifiable {
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
 enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
-    /// takes none. Without `pings` it doesn't answer a "ping" message.
-    case hello(version: Int, uploadLimit: Int? = nil, pings: Bool = false)
+    /// takes none. Without `pings` it doesn't answer a "ping" message. `addresses` is where
+    /// the computer is, empty when it doesn't say.
+    case hello(version: Int, uploadLimit: Int? = nil, pings: Bool = false, addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
@@ -128,7 +129,7 @@ enum ServerMessage: Decodable, Equatable {
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
-        case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended
+        case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
         case uploadLimit = "upload_limit"
     }
 
@@ -139,7 +140,8 @@ enum ServerMessage: Decodable, Equatable {
             self = .hello(
                 version: try values.decode(Int.self, forKey: .version),
                 uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit),
-                pings: try values.decodeIfPresent(Bool.self, forKey: .pings) ?? false)
+                pings: try values.decodeIfPresent(Bool.self, forKey: .pings) ?? false,
+                addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
         case "projects":
