@@ -140,8 +140,7 @@ final class QuestionPanel {
 
         private func place(height: CGFloat) {
             // Its display may have been unplugged since.
-            let screen = NSScreen.screens.first { $0 == anchor && !$0.isPcodeVirtualDisplay }
-                ?? NSScreen.userScreen()
+            let screen = NSScreen.physicalScreens.first { $0 == anchor } ?? NSScreen.userScreen()
             guard let visible = screen?.visibleFrame else { return }
             let top = visible.maxY - 8 + QuestionPanel.margin
             // In the corner it is out of the way of text, open or not.

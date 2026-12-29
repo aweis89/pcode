@@ -38,6 +38,7 @@ extension NSScreen {
     nonisolated static let pcodeVirtualVendorID: UInt32 = 0x5043  // "PC"
     nonisolated static let pcodeVirtualProductID: UInt32 = 0x4755  // "GU"
 
+    @MainActor
     static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
@@ -47,12 +48,14 @@ extension NSScreen {
             && CGDisplayModelNumber(id) == pcodeVirtualProductID
     }
 
+    @MainActor
     var isPcodeVirtualDisplay: Bool {
         Self.displayID(of: self).map(Self.isPcodeVirtualDisplay) ?? false
     }
 
     /// Real displays only, excluding Pcode's off-screen GUI Sandbox virtual display.
     /// Falls back to `NSScreen.screens` on a headless Mac where no physical display exists.
+    @MainActor
     static var physicalScreens: [NSScreen] {
         let real = screens.filter { !$0.isPcodeVirtualDisplay }
         return real.isEmpty ? screens : real
@@ -60,12 +63,13 @@ extension NSScreen {
 
     /// Index of the screen to place user-facing UI on: the physical screen holding `mouse`,
     /// else `preferred` (if physical), else `main` (if physical), else the first physical screen,
-    /// falling back to index 0 when only virtual displays exist.
+    /// falling back to index 0 when only virtual displays exist. `main` is evaluated lazily to
+    /// avoid a WindowServer round-trip when `mouse` or `preferred` already resolves.
     nonisolated static func preferredPhysicalIndex(
         screens: [(frame: CGRect, isVirtual: Bool)],
         mouse: CGPoint,
         preferred: Int? = nil,
-        main: Int? = nil
+        main: () -> Int? = { nil }
     ) -> Int? {
         if let underMouse = screens.firstIndex(where: { !$0.isVirtual && $0.frame.contains(mouse) }) {
             return underMouse
@@ -73,21 +77,22 @@ extension NSScreen {
         if let preferred, screens.indices.contains(preferred), !screens[preferred].isVirtual {
             return preferred
         }
-        if let main, screens.indices.contains(main), !screens[main].isVirtual {
-            return main
+        if let mainIndex = main(), screens.indices.contains(mainIndex), !screens[mainIndex].isVirtual {
+            return mainIndex
         }
         return screens.firstIndex(where: { !$0.isVirtual }) ?? (screens.isEmpty ? nil : 0)
     }
 
     /// The physical screen to show user-facing UI (alerts, floating panels) on, never picking
     /// Pcode's off-screen GUI Sandbox virtual display while a real display exists.
+    @MainActor
     static func userScreen(preferred: NSScreen? = nil, mouse: NSPoint = NSEvent.mouseLocation) -> NSScreen? {
         let all = screens
         let index = preferredPhysicalIndex(
             screens: all.map { ($0.frame, $0.isPcodeVirtualDisplay) },
             mouse: mouse,
             preferred: preferred.flatMap { all.firstIndex(of: $0) },
-            main: main.flatMap { all.firstIndex(of: $0) }
+            main: { main.flatMap { all.firstIndex(of: $0) } }
         )
         return index.map { all[$0] }
     }

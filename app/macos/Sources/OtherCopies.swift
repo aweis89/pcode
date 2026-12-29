@@ -81,22 +81,24 @@ extension NSAlert {
     }
 
     /// Run this alert modally on a physical display so an unparented alert never lands invisibly
-    /// on Pcode's off-screen GUI Sandbox virtual display.
-    @MainActor
+    /// on Pcode's off-screen GUI Sandbox virtual display. Must be called on the main thread,
+    /// matching `NSAlert.runModal()`.
     @discardableResult
     func runModalOnUserScreen() -> NSApplication.ModalResponse {
-        guard !AlertSound.isUnattended else { return runModal() }
-        return runModalKeepingOffVirtualDisplay(
-            needsRescue: { window in
-                guard let screen = window.screen else { return true }
-                return screen.isPcodeVirtualDisplay
-            },
-            targetVisibleFrame: {
-                guard let screen = NSScreen.userScreen(),
-                      !screen.isPcodeVirtualDisplay else { return nil }
-                return screen.visibleFrame
-            }
-        )
+        MainActor.assumeIsolated {
+            guard !AlertSound.isUnattended else { return runModal() }
+            return runModalKeepingOffVirtualDisplay(
+                needsRescue: { window in
+                    guard let screen = window.screen else { return true }
+                    return screen.isPcodeVirtualDisplay
+                },
+                targetVisibleFrame: {
+                    guard let screen = NSScreen.userScreen(),
+                          !screen.isPcodeVirtualDisplay else { return nil }
+                    return screen.visibleFrame
+                }
+            )
+        }
     }
 
     @MainActor
@@ -112,8 +114,8 @@ extension NSAlert {
         defer { modalActive = false }
 
         func rescueIfNeeded() {
-            guard modalActive, !rescuing, needsRescue(panel),
-                  let frame = targetVisibleFrame() else { return }
+            guard modalActive, !rescuing, NSApp.modalWindow === panel, panel.isVisible,
+                  needsRescue(panel), let frame = targetVisibleFrame() else { return }
             let origin = Self.centeredOrigin(for: panel.frame.size, in: frame)
             guard panel.frame.origin != origin else { return }
             rescuing = true
@@ -136,7 +138,7 @@ extension NSAlert {
         defer { observers.forEach { center.removeObserver($0) } }
         // `DispatchQueue.main` does not drain in `modalPanel` mode; schedule on the run loop so
         // this runs on the modal loop's first turn even when the app isn't key yet.
-        RunLoop.main.perform(inModes: [.common, .modalPanel]) {
+        RunLoop.main.perform(inModes: [.modalPanel]) {
             MainActor.assumeIsolated { rescueIfNeeded() }
         }
         return runModal()

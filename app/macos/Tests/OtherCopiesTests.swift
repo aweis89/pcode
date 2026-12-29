@@ -36,21 +36,30 @@ import Testing
 
         // Mouse and main both on the virtual display: never pick the virtual display.
         #expect(NSScreen.preferredPhysicalIndex(
-            screens: screens, mouse: CGPoint(x: 4500, y: -500), preferred: 2, main: 2) == 0)
+            screens: screens, mouse: CGPoint(x: 4500, y: -500), preferred: 2, main: { 2 }) == 0)
 
-        // Mouse on a physical display wins over main/preferred.
+        // Mouse on a physical display wins without querying `main`.
+        var queriedMain = false
         #expect(NSScreen.preferredPhysicalIndex(
-            screens: screens, mouse: CGPoint(x: 2000, y: 500), preferred: 0, main: 0) == 1)
+            screens: screens, mouse: CGPoint(x: 2000, y: 500), preferred: 0, main: {
+                queriedMain = true
+                return 0
+            }) == 1)
+        #expect(!queriedMain)
 
-        // Mouse on virtual display falls back to physical preferred, then physical main.
+        // Mouse on virtual display falls back to physical preferred (still lazy), then physical main.
         #expect(NSScreen.preferredPhysicalIndex(
-            screens: screens, mouse: CGPoint(x: 4500, y: -500), preferred: 1, main: 0) == 1)
+            screens: screens, mouse: CGPoint(x: 4500, y: -500), preferred: 1, main: {
+                queriedMain = true
+                return 0
+            }) == 1)
+        #expect(!queriedMain)
         #expect(NSScreen.preferredPhysicalIndex(
-            screens: screens, mouse: CGPoint(x: 4500, y: -500), preferred: 2, main: 1) == 1)
+            screens: screens, mouse: CGPoint(x: 4500, y: -500), preferred: 2, main: { 1 }) == 1)
 
         // Headless fallback: only virtual display connected.
         #expect(NSScreen.preferredPhysicalIndex(
-            screens: [(sandbox, true)], mouse: .zero, preferred: 0, main: 0) == 0)
+            screens: [(sandbox, true)], mouse: .zero, preferred: 0, main: { 0 }) == 0)
         #expect(NSScreen.preferredPhysicalIndex(screens: [], mouse: .zero) == nil)
     }
 
@@ -73,12 +82,16 @@ import Testing
     @Test func rescuesModalAlertOffVirtualDisplay() throws {
         // Keep the test alert inside TestDisplay's screen when available so running tests
         // never flashes a modal on the user's real monitor.
-        let container = try #require((TestDisplay.screen ?? NSScreen.main)?.visibleFrame)
+        guard let container = (TestDisplay.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else {
+            return
+        }
+        let padX = min(120, container.width * 0.1)
+        let padY = min(120, container.height * 0.1)
         let target = CGRect(
-            x: container.minX + 120,
-            y: container.minY + 120,
-            width: min(600, max(320, container.width - 240)),
-            height: min(420, max(240, container.height - 240))
+            x: container.minX + padX,
+            y: container.minY + padY,
+            width: max(1, min(600, container.width - padX * 2)),
+            height: max(1, min(420, container.height - padY * 2))
         )
         let alert = NSAlert()
         alert.messageText = "Test alert"
@@ -86,29 +99,58 @@ import Testing
 
         var observedOrigin: CGPoint?
         var expectedOrigin: CGPoint?
-        let dismiss = Timer(timeInterval: 0.05, repeats: false) { _ in
+        var rescuedDuringModal = false
+        let dismiss = Timer(timeInterval: 0.05, repeats: true) { timer in
             MainActor.assumeIsolated {
+                guard NSApp.modalWindow === alert.window, alert.window.isVisible else { return }
                 observedOrigin = alert.window.frame.origin
                 expectedOrigin = NSAlert.centeredOrigin(for: alert.window.frame.size, in: target)
+                timer.invalidate()
                 alert.buttons.first?.performClick(nil)
             }
         }
+        // Only in `.modalPanel` mode so the timer cannot fire before `runModal()` starts.
         RunLoop.main.add(dismiss, forMode: .modalPanel)
-        RunLoop.main.add(dismiss, forMode: .common)
         defer { dismiss.invalidate() }
 
         let response = alert.runModalKeepingOffVirtualDisplay(
             needsRescue: { window in
                 let expected = NSAlert.centeredOrigin(for: window.frame.size, in: target)
-                return abs(window.frame.origin.x - expected.x) > 1
+                let offTarget = abs(window.frame.origin.x - expected.x) > 1
                     || abs(window.frame.origin.y - expected.y) > 1
+                if offTarget { rescuedDuringModal = true }
+                return offTarget
             },
-            targetVisibleFrame: { target }
+            // Return nil before the modal session starts so pre-positioning cannot mask a broken
+            // post-`runModal()` rescue path.
+            targetVisibleFrame: { NSApp.modalWindow === alert.window ? target : nil }
         )
         #expect(response == .alertFirstButtonReturn)
+        #expect(rescuedDuringModal)
         let actual = try #require(observedOrigin)
         let expected = try #require(expectedOrigin)
         #expect(abs(actual.x - expected.x) <= 1)
         #expect(abs(actual.y - expected.y) <= 1)
+    }
+
+    @Test func modalAlertHandlesMissingTargetFrame() {
+        let alert = NSAlert()
+        alert.messageText = "Headless alert"
+        alert.addButton(withTitle: "OK")
+        let dismiss = Timer(timeInterval: 0.02, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard NSApp.modalWindow === alert.window else { return }
+                timer.invalidate()
+                alert.buttons.first?.performClick(nil)
+            }
+        }
+        RunLoop.main.add(dismiss, forMode: .modalPanel)
+        defer { dismiss.invalidate() }
+
+        let response = alert.runModalKeepingOffVirtualDisplay(
+            needsRescue: { _ in true },
+            targetVisibleFrame: { nil }
+        )
+        #expect(response == .alertFirstButtonReturn)
     }
 }

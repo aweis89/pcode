@@ -1605,7 +1605,7 @@ final class Workspace: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Project folder unavailable"
         alert.informativeText = path
-        if let window = alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        if let window = alertWindow { alert.beginSheetModal(for: window) } else { alert.runModalOnUserScreen() }
     }
 
     /// ⌘N: new session in the current session's project, or open the picker if none is open.
@@ -2624,7 +2624,7 @@ final class Workspace: ObservableObject {
             let alert = NSAlert()
             alert.messageText = "Could not \(verb) “\(schedule.title)”"
             alert.informativeText = ScheduleStore.failureReason(output)
-            if let window = self.alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+            if let window = self.alertWindow { alert.beginSheetModal(for: window) } else { alert.runModalOnUserScreen() }
         }
     }
 
@@ -2645,7 +2645,7 @@ final class Workspace: ObservableObject {
         if let window = alertWindow {
             alert.beginSheetModal(for: window, completionHandler: finish)
         } else {
-            finish(alert.runModal())
+            finish(alert.runModalOnUserScreen())
         }
     }
 
@@ -3343,7 +3343,7 @@ final class Workspace: ObservableObject {
                 let alert = NSAlert()
                 alert.messageText = action.failureTitle
                 alert.informativeText = message.isEmpty ? "pcode exited with status \(status)." : message
-                if let window = self.alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+                if let window = self.alertWindow { alert.beginSheetModal(for: window) } else { alert.runModalOnUserScreen() }
             }
         }
     }
