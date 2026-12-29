@@ -203,6 +203,39 @@ final class SessionUITests: XCTestCase {
         attach("dragged the transcript")
     }
 
+    /// Needs a first session with an answer in it, and a long one to be worth much: focus
+    /// changes froze the app only under a conversation of several screens.
+    func testForkingWhileTypingOpensTheFork() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText("Stays with the source")
+        app.buttons["fork session"].tap()
+        let message = app.descendants(matching: .any).matching(identifier: "fork message").firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        message.tap()
+        message.typeText("x")
+        message.typeText(XCUIKeyboardKey.delete.rawValue)
+        attach("fork sheet")
+        app.buttons["confirm fork"].tap()
+        XCTAssertTrue(app.buttons["confirm fork"].waitForNonExistence(timeout: 60))
+        attach("just forked")
+        // The source's box holds a draft; the fork's is empty.
+        let isFork = NSPredicate { [field] _, _ in field.exists && field.value as? String != "Stays with the source" }
+        wait(for: [expectation(for: isFork, evaluatedWith: nil)], timeout: 30)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "answer actions").firstMatch
+            .waitForExistence(timeout: 20))
+        attach("fork")
+        field.tap()
+        field.typeText("Still responds")
+        XCTAssertEqual(field.value as? String, "Still responds")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+    }
+
     func testSendAMessageThenStopALongReply() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()

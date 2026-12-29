@@ -49,12 +49,11 @@ struct MessageField: UIViewRepresentable {
         hint.sizeToFit()
         hint.isHidden = !text.isEmpty
         view.accessibilityLabel = placeholder
-        view.isEditable = context.environment.isEnabled
-        view.pasteImage = view.isEditable && attachments?.canAdd == true ? attachments?.paste(from:) : nil
+        let isEnabled = context.environment.isEnabled
+        context.coordinator.isEnabled = isEnabled
+        view.pasteImage = isEnabled && attachments?.canAdd == true ? attachments?.paste(from:) : nil
         if view.text != text { view.text = text }
-        if let focus, focus.wrappedValue != view.isFirstResponder {
-            if focus.wrappedValue { view.becomeFirstResponder() } else { view.resignFirstResponder() }
-        }
+        context.coordinator.settle(view)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MessageTextView, context: Context) -> CGSize? {
@@ -67,8 +66,39 @@ struct MessageField: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var field: MessageField
         let hint = UILabel()
+        var isEnabled = true
+        private var isSettling = false
 
         init(_ field: MessageField) { self.field = field }
+
+        /// Turn `view` on or off and give it the keyboard or take that away. What moves the
+        /// keyboard waits for SwiftUI's update to end. UIKit looks for the next responder on the
+        /// way, which asks SwiftUI for what it is still working out: under a long conversation
+        /// that never ended, and iOS killed the app.
+        func settle(_ view: MessageTextView) {
+            // Turning off a box that has the keyboard takes it away too.
+            if !view.isFirstResponder { view.isEditable = isEnabled }
+            guard !isSettling, view.isEditable != isEnabled || isFocusStale(view) else { return }
+            isSettling = true
+            Task { [weak self, weak view] in
+                guard let self else { return }
+                isSettling = false
+                guard let view else { return }
+                // As things are by now: a tap in the box can have come in between.
+                view.isEditable = isEnabled
+                guard isFocusStale(view) else { return }
+                if view.isFirstResponder {
+                    view.resignFirstResponder()
+                } else if isEnabled {
+                    view.becomeFirstResponder()
+                }
+            }
+        }
+
+        private func isFocusStale(_ view: MessageTextView) -> Bool {
+            guard let focus = field.focus else { return false }
+            return focus.wrappedValue != view.isFirstResponder
+        }
 
         func textViewDidChange(_ textView: UITextView) {
             field.text = textView.text

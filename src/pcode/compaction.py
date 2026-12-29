@@ -33,6 +33,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UploadedFile,
     UserPromptPart,
+    repair_messages,
 )
 from pydantic_ai.models import infer_model
 from pydantic_ai.models.wrapper import WrapperModel
@@ -334,6 +335,31 @@ class ClampedSummary(AbstractCapability):
         return replace(result, messages=[*result.messages[: result.kept_from], *tail])
 
 
+def with_whole_tail(given: list, candidate: list) -> list:
+    """`candidate`, as `compact_now` made it from `given`, with every message it meant to keep.
+
+    It counts the messages to keep on the history as core merges it, then takes that
+    many from the end of `given`. Where the two differ (a background job's notice is
+    a request right after a tool result's), it starts too late, which can leave a
+    result without its call. The merged messages themselves must not be kept: they
+    lose what pcode put on the originals.
+    """
+
+    def merged(messages) -> int:
+        return len(repair_messages(messages, repair_last_response=False))
+
+    kept = 0
+    while kept < min(len(given), len(candidate)) and candidate[-kept - 1] is given[-kept - 1]:
+        kept += 1
+    total = merged(given)
+    if not kept or candidate is given or total == len(given):
+        return candidate
+    start = len(given) - kept
+    while start > 0 and merged(given[:start]) > total - kept:
+        start -= 1
+    return [*candidate[: len(candidate) - kept], *given[start:]]
+
+
 def summary_settings(model, window: int | None) -> dict:
     """The summary request's settings: a bounded answer, and on Gemini little thinking.
 
@@ -450,13 +476,9 @@ async def summarize(
     # parent request; keep them from inheriting parent run_id or staying warm.
     try:
         with session_pool.one_shot():
-            candidate = await compact_now(
-                strategy,
-                lift_legacy_summaries(deepcopy(messages)),
-                model=model,
-                focus=focus,
-                usage=usage,
-            )
+            given = lift_legacy_summaries(deepcopy(messages))
+            candidate = await compact_now(strategy, given, model=model, focus=focus, usage=usage)
+            candidate = with_whole_tail(given, candidate)
     finally:
         if usage is not None and before_usage is not None:
             from pydantic_ai.usage import RequestUsage
