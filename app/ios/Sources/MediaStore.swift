@@ -61,13 +61,13 @@ final class MediaStore {
         states[file.id] = .ready(kept)
     }
 
-    func load(_ file: MediaFile) {
+    func load(_ file: MediaFile, automatically: Bool = false) {
         recall(file)
         if case .ready = states[file.id] { return }
         guard tasks[file.id] == nil else { return }
         states[file.id] = .loading(0)
         tasks[file.id] = Task {
-            let outcome = await download(file)
+            let outcome = await download(file, automatically: automatically)
             // Stopped, and maybe asked for again since.
             guard !Task.isCancelled else { return }
             tasks[file.id] = nil
@@ -87,7 +87,8 @@ final class MediaStore {
         states = [:]
     }
 
-    private func download(_ asked: MediaFile) async -> State {
+    private func download(_ asked: MediaFile, automatically: Bool) async -> State {
+        let tooLarge = State.failed("This file grew beyond the preview limit.")
         var file = asked
         let machine = machine
         do {
@@ -101,6 +102,7 @@ final class MediaStore {
                 if Task.isCancelled { return .waiting }
                 switch piece {
                 case .data(let data, let total):
+                    if automatically && total > Self.largestUnasked { return tooLarge }
                     guard !data.isEmpty else { return .failed("Your Mac did not send all of this file.") }
                     try handle.write(contentsOf: data)
                     offset += data.count
@@ -117,6 +119,7 @@ final class MediaStore {
                     file = now
                     hasRestarted = true
                     if let kept = cache.kept(file, on: machine) { return .ready(kept) }
+                    if automatically && (file.bytes ?? Int.max) > Self.largestUnasked { return tooLarge }
                     try handle.truncate(atOffset: 0)
                     offset = 0
                 }

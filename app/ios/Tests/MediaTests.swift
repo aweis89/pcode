@@ -253,6 +253,23 @@ struct MediaReferenceTests {
         #expect(store.state(of: MediaFile(path: file.path, stamp: "2")) == .waiting)
     }
 
+    @Test func aLargerReplacementNeedsATap() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = MediaFile(path: "/demo.mov", bytes: 100, stamp: "1")
+        let larger = MediaFile(path: clip.path, bytes: MediaStore.largestUnasked + 1, stamp: "2")
+        var requests: [MediaFile] = []
+        store.fetch = { file, _ in
+            requests.append(file)
+            return file == clip ? .refused("Changed", now: larger) : .data(Data("new".utf8), total: 3)
+        }
+        store.load(clip, automatically: true)
+        #expect(try await settled(clip) == .failed("This file grew beyond the preview limit."))
+        #expect(requests == [clip])
+        store.load(clip)
+        #expect(try contents(await settled(clip)) == "new")
+        #expect(requests == [clip, clip, larger])
+    }
+
     @Test func aFileThatChangedStartsOver() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         store.fetch = { file, offset in

@@ -272,7 +272,7 @@ struct PictureTile: View {
             // Here and not as it comes into sight: it can change while it is there. Also with one
             // that was here: iOS, or newer files, may have taken its room since.
             gateway.media.recall(file)
-            if state == .waiting, !isLarge { gateway.media.load(file) }
+            if state == .waiting, !isLarge { gateway.media.load(file, automatically: true) }
             guard let place else { return picture = nil }
             let pixels = Int(min(2400, max(size.width, size.height) * displayScale))
             let made = await Thumbnail.of(place, maxPixels: pixels)
@@ -431,7 +431,7 @@ private struct FileCard: View {
             .task(id: visible ? file.id : nil) {
                 guard visible, stopped != file.id, state == .waiting,
                       MediaStore.previewsVideo(file) else { return }
-                gateway.media.load(file)
+                gateway.media.load(file, automatically: true)
             }
             .task(id: visible ? video : nil) {
                 poster = nil
