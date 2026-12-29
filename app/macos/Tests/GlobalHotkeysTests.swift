@@ -84,4 +84,72 @@ struct GlobalHotkeysTests {
         #expect(GlobalHotkeys.action(forID: 0) == nil)
         #expect(GlobalHotkeys.action(forID: 99) == nil)
     }
+
+    @Test func resetAllRestoresDefaultsAndClearsCustomizations() {
+        let defaults = freshDefaults()
+        let hotkeys = GlobalHotkeys(defaults: defaults, live: false)
+        #expect(!hotkeys.hasCustomizations)
+
+        hotkeys.set(boardKey, for: .space(.board))
+        hotkeys.set(nil, for: .question)
+        #expect(hotkeys.hasCustomizations)
+        #expect(hotkeys.isCustomized(.space(.board)))
+        #expect(hotkeys.isCustomized(.question))
+
+        hotkeys.reset(.space(.board))
+        #expect(!hotkeys.isCustomized(.space(.board)))
+        #expect(hotkeys.hasCustomizations)
+
+        hotkeys.resetAll()
+        #expect(!hotkeys.hasCustomizations)
+        #expect(hotkeys.hotkey(for: .space(.board)) == nil)
+        #expect(hotkeys.hotkey(for: .question) == GlobalAction.question.defaultHotkey)
+
+        let reloaded = GlobalHotkeys(defaults: defaults, live: false)
+        #expect(!reloaded.hasCustomizations)
+        #expect(reloaded.hotkey(for: .question) == GlobalAction.question.defaultHotkey)
+    }
+
+    @Test func shortcutsResetCoversAppGlobalAndQuickKeys() throws {
+        let defaults = freshDefaults()
+        let shortcuts = ShortcutStore(defaults: defaults)
+        let globals = GlobalHotkeys(defaults: defaults, live: false)
+        let quickKeys = QuickKeysStore(defaults: defaults)
+
+        #expect(!ShortcutsSettingsPane.hasCustomizations(store: shortcuts, globals: globals, quickKeys: quickKeys))
+
+        // Only Quick Keys modified enables reset.
+        quickKeys.trigger = .option
+        #expect(ShortcutsSettingsPane.hasCustomizations(store: shortcuts, globals: globals, quickKeys: quickKeys))
+        ShortcutsSettingsPane.resetAll(store: shortcuts, globals: globals, quickKeys: quickKeys)
+        #expect(quickKeys.trigger == .control)
+        #expect(!ShortcutsSettingsPane.hasCustomizations(store: shortcuts, globals: globals, quickKeys: quickKeys))
+
+        // Only Global hotkeys modified enables reset.
+        globals.set(boardKey, for: .space(.board))
+        #expect(ShortcutsSettingsPane.hasCustomizations(store: shortcuts, globals: globals, quickKeys: quickKeys))
+        ShortcutsSettingsPane.resetAll(store: shortcuts, globals: globals, quickKeys: quickKeys)
+        #expect(globals.hotkey(for: .space(.board)) == nil)
+        #expect(!ShortcutsSettingsPane.hasCustomizations(store: shortcuts, globals: globals, quickKeys: quickKeys))
+
+        // All three modified together reset in one action.
+        shortcuts.set(nil, for: .openInEditor)
+        globals.set(boardKey, for: .space(.terminal))
+        globals.set(nil, for: .question)
+        quickKeys.delay = 1.0
+        quickKeys.showsHints = false
+        let binding = try #require(QuickKeyMap.defaults.first { $0.id == "sessions.y" })
+        #expect(quickKeys.set("~", for: binding) == nil)
+        #expect(ShortcutsSettingsPane.hasCustomizations(store: shortcuts, globals: globals, quickKeys: quickKeys))
+
+        ShortcutsSettingsPane.resetAll(store: shortcuts, globals: globals, quickKeys: quickKeys)
+        #expect(shortcuts.overrides.isEmpty)
+        #expect(!globals.hasCustomizations)
+        #expect(globals.hotkey(for: .question) == GlobalAction.question.defaultHotkey)
+        #expect(!quickKeys.hasCustomizations)
+        #expect(quickKeys.delay == QuickKeysStore.defaultDelay)
+        #expect(quickKeys.showsHints)
+        #expect(quickKeys.map.overrides.isEmpty)
+        #expect(!ShortcutsSettingsPane.hasCustomizations(store: shortcuts, globals: globals, quickKeys: quickKeys))
+    }
 }

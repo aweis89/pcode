@@ -1,9 +1,20 @@
 import AppKit
 import SwiftUI
 
+/// Coordinates ⌘F / Edit > Find requests from `SettingsController` to `SettingsView`.
+@MainActor
+final class SettingsSearchFocus: ObservableObject {
+    static let shared = SettingsSearchFocus()
+    @Published private(set) var requestCount = 0
+
+    func requestFocus() {
+        requestCount &+= 1
+    }
+}
+
 /// Presents the native macOS Pcode Settings window (⌘,).
 @MainActor
-final class SettingsController: NSWindowController, NSWindowDelegate {
+final class SettingsController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     static let shared = SettingsController()
 
     /// The window opens at this size and can grow; panes scroll rather than resize it.
@@ -99,6 +110,23 @@ final class SettingsController: NSWindowController, NSWindowDelegate {
 
     @IBAction func resetFontSize(_ sender: Any?) {
         Typography.shared.resetSize()
+    }
+
+    @IBAction func find(_ sender: Any?) {
+        SettingsSearchFocus.shared.requestFocus()
+    }
+
+    @objc func performFindPanelAction(_ sender: Any?) {
+        let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSControl)?.tag
+        guard tag == nil || tag == Int(NSTextFinder.Action.showFindInterface.rawValue) else { return }
+        SettingsSearchFocus.shared.requestFocus()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(performFindPanelAction(_:)) {
+            return menuItem.tag == Int(NSTextFinder.Action.showFindInterface.rawValue)
+        }
+        return true
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -251,8 +279,11 @@ struct SettingsView: View {
     @AppStorage(SettingsPane.storageKey) private var selectedTag = SettingsPane.general.rawValue
     var onPaneChange: (SettingsPane) -> Void = { _ in }
     @ObservedObject private var navigator = SettingsNavigator.shared
+    @ObservedObject private var searchFocus: SettingsSearchFocus
+    @StateObject private var lspModel = LSPSettingsModel()
 
     @State private var searchQuery = ""
+    @FocusState private var isSearchFocused: Bool
     @State private var resultSelection = SettingsResultSelection()
 
     /// Rebuild the dynamic index when typing, not again on every selection or highlight.
@@ -261,6 +292,15 @@ struct SettingsView: View {
     /// The Changed filter: list the settings that aren't at their defaults instead of the panes.
     @State private var showsChanges = false
     @State private var changes: [SettingsChange] = []
+
+    @MainActor
+    init(
+        onPaneChange: @escaping (SettingsPane) -> Void = { _ in },
+        searchFocus: SettingsSearchFocus = .shared
+    ) {
+        self.onPaneChange = onPaneChange
+        self.searchFocus = searchFocus
+    }
 
     private var visibleChanges: [SettingsChange] { SettingsChanges.matching(searchQuery, in: changes) }
 
@@ -281,7 +321,6 @@ struct SettingsView: View {
                 detail(for: pane)
                     .toggleStyle(.pcodeSettings)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .id(pane)
                     .task(id: navigator.request) { await reveal(navigator.request, proxy: proxy) }
             }
         }
@@ -291,11 +330,39 @@ struct SettingsView: View {
             minHeight: SettingsController.minimumContentSize.height,
             maxHeight: .infinity)
         .pcodePalette()
+        .background {
+            Button("Find") { focusSearch() }
+                .keyboardShortcut("f", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
         .onAppear { onPaneChange(pane) }
         .onChange(of: selectedTag) { _, next in
             let resolved = SettingsPane(tag: next)
             if resolved.rawValue != next { selectedTag = resolved.rawValue }
             onPaneChange(resolved)
+        }
+        .onChange(of: searchFocus.requestCount) { _, _ in
+            focusSearch()
+        }
+    }
+
+    private func focusSearch() {
+        isSearchFocused = true
+        guard !searchQuery.isEmpty else { return }
+        let expected = searchQuery
+        DispatchQueue.main.async {
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.string == expected {
+                editor.selectAll(nil)
+                return
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(30))
+                if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.string == expected {
+                    editor.selectAll(nil)
+                }
+            }
         }
     }
 
@@ -313,16 +380,36 @@ struct SettingsView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                SettingsSearchField(query: $searchQuery, move: { select(.move($0)) }, submit: { select(.submit) })
+                SettingsSearchField(
+                    query: $searchQuery,
+                    isFocused: $isSearchFocused,
+                    move: { select(.move($0)) },
+                    submit: { select(.submit) })
                 Toggle(isOn: $showsChanges) {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 4) {
+                        Image(systemName: showsChanges
+                            ? "line.3.horizontal.decrease.circle.fill"
+                            : "line.3.horizontal.decrease")
+                            .font(.system(size: 12, weight: showsChanges ? .semibold : .regular))
+                        if showsChanges, !changes.isEmpty {
+                            Text("\(changes.count)")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        }
+                    }
+                    .foregroundStyle(showsChanges ? Color.white : Color.secondary)
+                    .padding(.horizontal, showsChanges && !changes.isEmpty ? 7 : 0)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(showsChanges ? Color.accentColor : Color.clear)
+                    )
+                    .contentShape(Capsule(style: .continuous))
                 }
                 .toggleStyle(.button)
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .help(showsChanges ? "Show all settings" : "Show only settings changed from their defaults")
                 .accessibilityLabel("Changed settings only")
+                .accessibilityValue(showsChanges ? (changes.isEmpty ? "On" : "On, \(changes.count) changed") : "Off")
             }
             .padding(.horizontal, 10)
             .padding(.top, 10)
@@ -331,7 +418,11 @@ struct SettingsView: View {
                 SettingsChangeList(
                     changes: visibleChanges,
                     isSearching: !PickMatch.terms(searchQuery).isEmpty,
-                    selection: resultBinding)
+                    selection: resultBinding,
+                    onReset: { change in
+                        SettingsChanges.reset(change)
+                        reloadChanges()
+                    })
                     .onReceive(SettingsChanges.updates) {
                         // The window lives on after it closes; coming back to it is an update too.
                         if SettingsController.shared.window?.isVisible == true { reloadChanges() }
@@ -353,11 +444,12 @@ struct SettingsView: View {
     }
 
     private var paneList: some View {
-        List(selection: selection) {
+        let activePane = SettingsPane(tag: selectedTag)
+        return List(selection: selection) {
             ForEach(Array(SettingsPane.groups.enumerated()), id: \.offset) { _, group in
                 Section {
                     ForEach(group) { pane in
-                        SettingsSidebarRow(pane: pane).tag(pane)
+                        SettingsSidebarRow(pane: pane, isSelected: pane == activePane).tag(pane)
                     }
                 }
             }
@@ -422,7 +514,7 @@ struct SettingsView: View {
         case .extensions: ExtensionsSettingsPane()
         case .notifications: NotificationSettingsPane()
         case .phone: PhoneSettingsPane()
-        case .languageServers: LSPSettingsPane()
+        case .languageServers: LSPSettingsPane(model: lspModel)
         }
     }
 
@@ -431,10 +523,12 @@ struct SettingsView: View {
 /// A sidebar row: a white symbol on a coloured rounded tile, then the pane name.
 private struct SettingsSidebarRow: View {
     let pane: SettingsPane
+    let isSelected: Bool
 
     var body: some View {
         Label {
             Text(pane.title)
+                .fontWeight(isSelected ? .medium : .regular)
         } icon: {
             SettingsPaneIcon(pane: pane)
         }
@@ -488,6 +582,7 @@ struct SettingsSearchResultRow: View {
 /// clears the search before it can close the window.
 private struct SettingsSearchField: View {
     @Binding var query: String
+    var isFocused: FocusState<Bool>.Binding
     let move: (Int) -> Void
     let submit: () -> Void
 
@@ -498,6 +593,7 @@ private struct SettingsSearchField: View {
                 .accessibilityHidden(true)
             TextField("Search Settings", text: $query, prompt: Text("Search"))
                 .textFieldStyle(.plain)
+                .focused(isFocused)
                 .onSubmit(submit)
                 .onKeyPress(.downArrow) {
                     move(1)
