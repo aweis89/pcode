@@ -585,6 +585,25 @@ def test_a_new_session_replays_the_interrupted_request_too(fake_agy, tmp_path):
     assert latest == {"type": "text", "text": "after"}
 
 
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_prompt_the_session_never_got_is_sent_with_the_next(fake_agy, tmp_path, restarted):
+    async def go():
+        model = AcpModel("fake-neon")
+        first = await agent_for(model, tmp_path).run("one")
+        # "two" went to another model and was cancelled before any reply.
+        kept = interrupted(first.all_messages(), "two")
+        if restarted:
+            model = AcpModel("fake-neon")
+        return await agent_for(model, tmp_path).run("three", message_history=kept)
+
+    result = run(go())
+    assert len(fake_agy("session/new")) == 1
+    missed, latest = prompts(fake_agy)[-1]
+    assert "[User]\ntwo" in missed["text"] and "one" not in missed["text"]
+    assert latest == {"type": "text", "text": "three"}
+    assert result.all_messages()[-1].provider_response_id == "s-1#2"
+
+
 def test_two_cancels_in_a_row_still_continue_the_session(fake_agy, tmp_path):
     async def go():
         model = AcpModel("fake-neon")

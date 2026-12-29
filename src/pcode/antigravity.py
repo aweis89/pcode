@@ -103,6 +103,10 @@ COMPACT_COMMAND = "/compact"
 PLAN_MODE = "plan"
 AUTH_REQUIRED = -32000
 LOGIN_HINT = "Run `/login antigravity` (or `agy acp --login` in a terminal) to sign in."
+MISSED_INTRO = (
+    "These messages were sent in this conversation but never reached you, and got no reply. "
+    "Treat them as earlier context for the message that follows."
+)
 REPLAY_INTRO = (
     "This conversation started elsewhere; its earlier messages are replayed below as a "
     "transcript. Treat them as having happened and continue from the final message."
@@ -1641,6 +1645,14 @@ class AcpModel(Model):
         earlier_responses = sum(1 for m in earlier if isinstance(m, ModelResponse))
         session = self._session
         current_tools = self.tools.signature() if self.tools is not None else None
+        # What to send a session whose newest turn is the history's last reply:
+        # prompts after that never reached it (another model was asked, or the
+        # agent refused them), or the session would be ahead of the history.
+        missed: list[dict] = []
+        if interrupted and prompt_text is not None and not self._side:
+            budget = min(REPLAY_MAX_BYTES, PROMPT_BUDGET_BYTES - prompt_bytes)
+            text = replay_text(redact_value(earlier[-1:]), intro=MISSED_INTRO, max_bytes=budget)
+            missed = [{"type": "text", "text": text}] if text else []
         if session is not None:
             current = (session.session_id, session.turns)
             # The session's extra turns are the interrupted requests this
@@ -1682,6 +1694,7 @@ class AcpModel(Model):
                     session.interrupted = []
                     session.retry_turns = 0
                     session.retryable_interrupted = False
+                    return session, missed, False
                 return session, [], retrying_last
             await self._drop()
         resumable = (
@@ -1778,7 +1791,7 @@ class AcpModel(Model):
                 if current != PLAN_MODE
                 else next((m for m in available if m != PLAN_MODE), None)
             )
-        blocks: list[dict] = []
+        blocks: list[dict] = [] if replay else missed
         if replay and earlier:
             budget = min(REPLAY_MAX_BYTES, PROMPT_BUDGET_BYTES - prompt_bytes)
             intro = SIDE_REPLAY_INTRO if self._side else REPLAY_INTRO
