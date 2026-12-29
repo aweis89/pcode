@@ -98,7 +98,8 @@ private struct ChartDrawing: View {
                 }
                 ScrollView(.horizontal) {
                     HStack(spacing: 12) {
-                        legend
+                        // Empty, it would still push the names along.
+                        if spec.series.count > 1 || hovered != nil { legend }
                         names(of: unplaced)
                     }
                 }
