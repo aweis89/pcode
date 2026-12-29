@@ -80,10 +80,10 @@ changes the handshake changes `PROLOGUE` with it.
 **To replace Tailscale** (with a relay, say), write a class with `name`, `check` and
 `connect` in `src/pcode/mobile_network.py` and return it from `current`. The tab, the
 code and the iPhone app only see its name, its address and what it says is wrong. A
-relay can pass the WebSocket's messages on as they are. Three things are still between phone
-and network, not phone and Mac: the check for a computer's proof over HTTP
-(`mobile_network.answers`), the pings that find a Mac asleep, which a relay would answer
-itself, and the limit on connections that haven't said who they are.
+relay can pass the WebSocket's messages on as they are. Three things are still between one side
+and the network, not phone and Mac: the check for a computer's proof over HTTP
+(`mobile_network.answers`), the limit on connections that haven't said who they are, and how the
+Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it by closing.
 
 ## Decisions and why
 
@@ -181,6 +181,9 @@ itself, and the limit on connections that haven't said who they are.
   hasn't been allowed hangs until someone answers on the Mac. Trying raises that prompt, which
   outlives the try, so the phone can say to allow it. That Python is signed ad hoc, so expect
   macOS to ask again after an update of it.
+- **An answer being written is sent as what was added to it** (`appended` in a `rows` message),
+  and whole once it is done, which is how it turned out. Only to an app that says it `appends`
+  when it opens a session; an older one gets the whole row each time.
 - **The list is the Mac's Status groups with no headers.** The marks tell them apart: a spinner
   for running, a blue dot for unread, nothing for read. Running comes before unread, so the
   spinners stay together at the top; only what waits for you is above them.
@@ -195,7 +198,8 @@ itself, and the limit on connections that haven't said who they are.
 - **Each computer runs its own `pcode mobile`,** and the app connects to one at a
   time, so nothing has to be shared between them.
 - **Green means it answered** (`MachineState`). An open socket proves nothing: it stays
-  open when the Mac goes to sleep. So the app pings every 10 seconds, gives up after 15,
+  open when the Mac goes to sleep, and a relay would answer the WebSocket's pings by itself. So
+  the app sends a `ping` message through the encrypted channel every 10 seconds, gives up after 15,
   and is green only once this connection has also sent its session list. Other computers
   are asked, only while the Computers sheet is open, for the proof `mobile_network.answers`
   uses, which needs no connection and doesn't say who asks. They are blue, not green:
@@ -215,9 +219,7 @@ itself, and the limit on connections that haven't said who they are.
 
 1. Approvals and questions, asked of every device at once with the first answer
    winning.
-2. A relay in place of Tailscale. Before then: send a streaming
-   answer's new text only (each flush now repeats the whole row, which is fine on
-   loopback but not on cellular).
+2. A relay in place of Tailscale.
 3. Push notifications (needs a paid developer account).
 4. A stop that does nothing once the turn is over: tapped just too late, it now
    cancels a side question running beside it, as Ctrl+C does.

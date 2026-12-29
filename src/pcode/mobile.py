@@ -14,11 +14,14 @@ It listens on loopback and every connection first proves which phone it is, with
 that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
 (`pcode.mobile_channel`). Messages are one JSON object each. From the server:
 
-    {"type": "hello", "version": 2, "upload_limit": int}   # bytes in one attached file
+    {"type": "hello", "version": 2, "upload_limit": int,   # bytes in one attached file
+     "pings": true}                                     # it answers a "ping"
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
-    {"type": "rows", "session": id, "rows": [...]}      # new rows, or changed ones by id
+    {"type": "rows", "session": id, "rows": [...],      # new rows, or changed ones by id
+     "appended": {id: str}}                             # and what to add to the text of
+                                                        # others, for an app that "appends"
     {"type": "status", "session": id, "working": bool, "queued": [str]}
     {"type": "ended", "session": id, "message": str}
     {"type": "projects", "projects": [{"path", "name"}]}  # where a session can start
@@ -40,7 +43,9 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
 
 From the app:
 
-    {"type": "open", "session": id}                     # replaces the one open before
+    {"type": "ping", "tag": str}                        # a "done" at once. The WebSocket's
+                                                        # own pings only reach a relay
+    {"type": "open", "session": id, "appends": bool}    # replaces the one open before
     {"type": "close"}
     {"type": "send", "session": id, "tag": str, "text": str}
     {"type": "stop", "session": id, "tag": str}
@@ -150,6 +155,8 @@ LOOK_SECONDS = 1.0
 READ_SECONDS = 20.0
 # A phone answers a ping only after what was sent before it, which can be a long conversation.
 PONG_SECONDS = 60.0
+# How long a new session waits for the list of projects: a folder on a lost disk never answers.
+PROJECT_SECONDS = 30.0
 
 
 def _seen_path() -> Path:
@@ -541,6 +548,14 @@ class _Keeper:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def _projects() -> list[dict]:
+    try:
+        return await asyncio.to_thread(list_projects)
+    except Exception:
+        logger.exception("Could not list the projects")
+        return []  # The sessions still work.
+
+
 class _Connection:
     """One phone: the session list, and the transcript it has open."""
 
@@ -559,6 +574,9 @@ class _Connection:
         self._files = AnswerFiles("")
         self._looking = asyncio.Semaphore(4)
         self._looks: set[asyncio.Task] = set()
+        # Whether the app adds to a row by itself, and the rows still being written as it has them.
+        self._appends = False
+        self._written: dict[str, dict] = {}
 
     async def send(self, **message) -> None:
         await self.channel.send(json.dumps(message, ensure_ascii=False))
@@ -579,13 +597,10 @@ class _Connection:
         return asyncio.create_task(supervised())
 
     async def run(self) -> None:
-        await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES)
-        try:
-            projects = await asyncio.to_thread(list_projects)
-        except Exception:
-            logger.exception("Could not list the projects")
-            projects = []  # The sessions still work.
-        await self.send(type="projects", projects=projects)
+        await self.send(type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True)
+        # Not waited for: a folder can be slow to look at, and pings want an answer.
+        projects = asyncio.create_task(_projects())
+        self._spawn(self._send_projects(projects))
         sessions = self._spawn(self._watch_sessions())
         self._spawn(self._send_models())
         try:
@@ -598,12 +613,17 @@ class _Connection:
                     continue
                 if message.get("type") in ("open", "close"):
                     await self._stop_following()
-                if message.get("type") == "open":
+                if message.get("type") == "ping":
+                    # Not waited for: behind a long conversation on a slow link it would keep
+                    # the next message, which may be a stop, from being read.
+                    self._spawn(self.send(type="done", tag=str(message.get("tag", "")), error=""))
+                elif message.get("type") == "open":
+                    self._appends = message.get("appends") is True
                     identity = str(message.get("session", ""))
                     self._following = self._spawn(self._follow(identity))
                     self._following_changes = self._spawn(self._follow_changes(identity))
                 elif message.get("type") == "start":
-                    self._keeper.run(self._start(message, [p["path"] for p in projects]))
+                    self._keeper.run(self._start(message, projects))
                 elif message.get("type") == "diff":
                     self._spawn(self._send_diff(message))
                 elif message.get("type") == "file":
@@ -619,6 +639,9 @@ class _Connection:
             sessions.cancel()
             await asyncio.gather(sessions, return_exceptions=True)
             await self._stop_following()
+
+    async def _send_projects(self, projects: asyncio.Task[list[dict]]) -> None:
+        await self.send(type="projects", projects=await projects)
 
     async def _send_models(self) -> None:
         from pcode.preferences import EFFORTS
@@ -647,16 +670,18 @@ class _Connection:
         except OSError:
             logger.exception("Could not save a file from the phone")
             error = "Your Mac could not save the file."
-        await self.send(type="done", tag=str(message.get("tag", "")), error=error, file=file)
+        # Not waited for, as for a ping.
+        self._spawn(self.send(type="done", tag=str(message.get("tag", "")), error=error, file=file))
 
-    async def _start(self, message: dict, projects: list[str]) -> None:
+    async def _start(self, message: dict, projects: asyncio.Task[list[dict]]) -> None:
         """Start a session with its first message. A phone that goes away meanwhile
         finds it in its list, so this outlives the connection."""
         identity, error = "", ""
         text = message.get("text")
         model, effort = str(message.get("model") or ""), str(message.get("effort") or "")
         try:
-            if message.get("project") not in projects:
+            known = await asyncio.wait_for(asyncio.shield(projects), PROJECT_SECONDS)
+            if message.get("project") not in [project["path"] for project in known]:
                 error = "This project isn't on your Mac any more."
             elif not isinstance(text, str) or not text.strip():
                 error = "There was nothing to send."
@@ -670,6 +695,8 @@ class _Connection:
                     error = await self._act({"type": "send", "session": identity, "text": text})
         except StartError as failure:
             error = str(failure)
+        except TimeoutError:
+            error = "Your Mac took too long to answer."
         except Exception:
             logger.exception("Could not start a session")
             error = "pcode could not start a session."
@@ -895,6 +922,8 @@ class _Connection:
         shown = [(row, names) for row, names in shown if row["id"] in left]
         await self._look(identity, transcript, shown, transcript.rows)
         rows = transcript.rows
+        self._written = {}  # Another conversation can have rows of the same names.
+        self._note_written(rows)
         await self.send(type="transcript", session=identity, rows=rows, truncated=truncated)
 
     async def _send_changed(self, identity: str, transcript: Transcript) -> None:
@@ -903,7 +932,39 @@ class _Connection:
             await self._look(identity, transcript, files.take(rows), rows)
             # Else the conversation was replaced meanwhile, and these are of the old one.
             if files is self._files:
-                await self.send(type="rows", session=identity, rows=rows)
+                await self._send_rows(identity, rows)
+
+    async def _send_rows(self, identity: str, rows: list[dict]) -> None:
+        appended = self._take_appended(rows) if self._appends else {}
+        rows = [row for row in rows if row["id"] not in appended]
+        self._note_written(rows)
+        # Without what has nothing new: it was sent while its files were looked at.
+        if added := {row: text for row, text in appended.items() if text}:
+            await self.send(type="rows", session=identity, rows=rows, appended=added)
+        elif rows:
+            await self.send(type="rows", session=identity, rows=rows)
+
+    def _note_written(self, rows: list[dict]) -> None:
+        """Remember `rows` as they are sent, if they are still being written."""
+        for row in rows:
+            if row["kind"] == "answer" and row.get("state") == "running":
+                self._written[row["id"]] = dict(row)
+            else:
+                self._written.pop(row["id"], None)
+
+    def _take_appended(self, rows: list[dict]) -> dict[str, str]:
+        """What was added to the text of each of `rows` that changed in nothing else."""
+        appended = {}
+        for row in rows:
+            before = self._written.get(row["id"])
+            if (
+                before is not None
+                and row["text"].startswith(before["text"])
+                and before | {"text": row["text"]} == row
+            ):
+                appended[row["id"]] = row["text"][len(before["text"]) :]
+                before["text"] = row["text"]
+        return appended
 
     async def _look(
         self,
@@ -930,7 +991,7 @@ class _Connection:
                 return
             fill(row, names)
             if files is self._files and any(row is known for known in transcript.rows):
-                await self.send(type="rows", session=identity, rows=[row])
+                await self._send_rows(identity, [row])
 
         def start(answers: list[tuple[dict, list[str]]]) -> None:
             for name in {name for _, names in answers for name in names} - looks.keys():
