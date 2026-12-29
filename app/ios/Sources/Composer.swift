@@ -112,7 +112,7 @@ struct Composer: View {
                                     }
                                 } else { send() }
                             }
-                            .keyboardShortcut(.return, modifiers: .command)
+                            .keyboardShortcut(isTyping.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                             .disabled((voice.active ? !voice.listening : isEmpty) || isAttaching || hasEnded)
                         }
                     }

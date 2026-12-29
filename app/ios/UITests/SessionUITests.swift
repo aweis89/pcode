@@ -154,8 +154,13 @@ final class SessionUITests: XCTestCase {
         wait(for: [expectation(for: switched, evaluatedWith: field)], timeout: 10)
         app.typeKey(.leftArrow, modifierFlags: [.command, .control])
         wait(for: [expectation(for: draft, evaluatedWith: field)], timeout: 10)
+        field.tap()
         app.typeKey("k", modifierFlags: .command)
-        XCTAssertTrue(app.textFields["Title or project"].waitForExistence(timeout: 5))
+        let search = app.textFields["Title or project"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.typeText("a")
+        app.typeKey(.return, modifierFlags: .command)
+        XCTAssertEqual(field.value as? String, "A draft")
     }
 
     func testSearchSessions() {

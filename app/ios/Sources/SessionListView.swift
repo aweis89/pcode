@@ -67,7 +67,7 @@ struct SessionListView: View {
                                     isUnread: unread, isPinned: pinned, isLive: gateway.isListCurrent)
                             }
                             .listRowBackground(rowBackground(
-                                for: section.group, selected: selection == session.id,
+                                for: section.group, selected: selection.map(session.isNamed) == true,
                                 isUnread: unread, hasFailed: session.state == "failed"))
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if unread, section.group == .unread || section.group == .pinned,
