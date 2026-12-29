@@ -24,6 +24,7 @@ struct TranscriptView: View {
     }
 
     let session: String
+    var roomForInspector = false
     var onOpen: (String) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -31,9 +32,13 @@ struct TranscriptView: View {
     @Environment(ServerStore.self) private var store
     @State private var isTyping = false
     @State private var isPicking = false
-    @State private var opened: Work?
+    private enum Panel: Equatable {
+        case work(Work)
+        case changes
+    }
+
+    @State private var panel: Panel?
     @State private var picked: MessageQuote?
-    @State private var isShowingChanges = false
     @State private var forkTarget: ForkTarget?
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     /// Whether new text scrolls into view: only while the reader is at the end.
@@ -77,7 +82,7 @@ struct TranscriptView: View {
                         canEdit: gateway.canEdit && gateway.status == .connected
                             && transcript?.ended == nil && !gateway.isSubmittingEdit(for: session),
                         canQuote: transcript?.ended == nil,
-                        open: { opened = $0 },
+                        open: { panel = .work($0) },
                         fork: { row in forkTarget = makeForkTarget(turn: row.turn, excerpt: row.text) },
                         edit: { row in
                             guard let turn = row.turn, !turn.isEmpty else { return }
@@ -127,6 +132,8 @@ struct TranscriptView: View {
             // Full width even with no rows, or the overlay below is squeezed into none.
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
             .coordinateSpace(.named(Self.content))
         }
         .scrollPosition($position)
@@ -223,6 +230,7 @@ struct TranscriptView: View {
                     session: session, isWorking: transcript.isWorking,
                     hasEnded: transcript.ended != nil, choice: transcript.choice,
                     isPicking: $isPicking, isTyping: $isTyping, onSent: followToEnd)
+                    .frame(maxWidth: 760)
             }
         }
         .navigationTitle(title)
@@ -243,7 +251,7 @@ struct TranscriptView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let changes = transcript?.changes, !changes.isEmpty {
                     ChangesButton(changes: changes, isWorking: transcript?.isWorking == true) {
-                        isShowingChanges = true
+                        panel = .changes
                     }
                 }
                 if gateway.canFork, transcript?.ended == nil {
@@ -253,11 +261,6 @@ struct TranscriptView: View {
                     .disabled(gateway.status != .connected)
                     .accessibilityIdentifier("fork session")
                 }
-            }
-        }
-        .sheet(isPresented: $isShowingChanges) {
-            if let transcript, let changes = transcript.changes {
-                ChangesSheet(session: session, changes: changes, isWorking: transcript.isWorking)
             }
         }
         .sheet(item: $forkTarget) { target in
@@ -271,26 +274,48 @@ struct TranscriptView: View {
             await gateway.tune(session, to: ModelChoice(
                 model: new.model == transcript?.choice?.model ? "" : new.model, effort: new.effort))
         }
-        .sheet(item: $opened) { work in
-            // As it is now, while it is still going.
-            WorkSheet(work: items.compactMap { item in
-                if case .work(let now) = item, now.id == work.id { now } else { nil }
-            }.first ?? work)
-            .environment(\.quoteSource, .activity)
+        .inspector(isPresented: presentation(inColumn: true)) {
+            panelContent(items)
+                .inspectorColumnWidth(min: 320, ideal: 340, max: 400)
         }
+        .sheet(isPresented: presentation(inColumn: false)) { panelContent(items) }
         .environment(\.quoteSelection, transcript?.ended == nil ? $picked : nil)
         .onChange(of: picked) { _, quote in
             guard let quote else { return }
             picked = nil
             guard let transcript, transcript.ended == nil else { return }
             gateway.addQuote(quote, to: session)
-            opened = nil
+            panel = nil
             isTyping = true
         }
         .onAppear { gateway.open(session) }
         .onDisappear {
             hasLanded = false
             gateway.close(session)
+        }
+    }
+
+    private func presentation(inColumn: Bool) -> Binding<Bool> {
+        Binding { panel != nil && roomForInspector == inColumn } set: { presented in
+            if !presented, roomForInspector == inColumn { panel = nil }
+        }
+    }
+
+    @ViewBuilder private func panelContent(_ items: [TranscriptItem]) -> some View {
+        switch panel {
+        case .changes:
+            if let transcript, let changes = transcript.changes {
+                ChangesSheet(session: session, changes: changes, isWorking: transcript.isWorking)
+            } else {
+                ContentUnavailableView("No changes", systemImage: "doc")
+            }
+        case .work(let work):
+            // Keep following the selected turn as new steps arrive.
+            WorkSheet(work: items.compactMap { item in
+                if case .work(let now) = item, now.id == work.id { now } else { nil }
+            }.first ?? work)
+            .environment(\.quoteSource, .activity)
+        case nil: EmptyView()
         }
     }
 
@@ -583,6 +608,7 @@ struct PromptBubble: View {
                 }
             }
         }
+        .frame(maxWidth: 540, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 44)
     }

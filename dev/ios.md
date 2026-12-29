@@ -1,4 +1,4 @@
-# iPhone app
+# iPhone and iPad app
 
 Status (2026-12-28): it lists every session in the Status view's groups, follows one
 live, changes its model and effort, sends it messages with pictures and files, shows the files its answers name, shows what it changed and whether that is merged, stops it, starts new ones and forks them from any finished answer or from the latest turn, on any computer it was told
@@ -32,7 +32,15 @@ reply. It starts sessions in the first project and uses the first session listed
 and a saved session in a throwaway project. Record it with `xcrun simctl io <device>
 recordVideo`. `make ios-test` leaves these tests out.
 
-## On an iPhone
+For an 11-inch iPad simulator, set `PCODE_IOS_DEVICE` to its name or UDID.
+With two saved sessions on the throwaway server, run
+`ONLY=testSidebarSwitchPreservesDraft app/scripts/ios.sh ui-test` to check the
+landscape sidebar and keyboard shortcuts. If the first session has tool steps,
+it also opens and closes the Work inspector.
+
+## On an iPhone or iPad
+
+If more than one device is connected, set `PCODE_IOS_DEVICE` to its name or UDID.
 
 Once: sign in to Xcode with an Apple account (a free one will do), connect the
 phone by cable and tap Trust, turn on Settings > Privacy & Security > Developer

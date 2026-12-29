@@ -121,6 +121,43 @@ final class SessionUITests: XCTestCase {
         attach("sessions")
     }
 
+    /// Use a full-size iPad simulator and a throwaway server with two saved sessions.
+    func testSidebarSwitchPreservesDraft() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = original }
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        let rows = app.buttons.matching(identifier: "session")
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        XCTAssertLessThan(row.frame.maxX, field.frame.minX)
+        attach("landscape workspace")
+        let work = app.buttons["work"].firstMatch
+        if work.exists {
+            work.tap()
+            let done = app.buttons["Done"].firstMatch
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
+            XCTAssertLessThan(field.frame.maxX, done.frame.minX)
+            attach("work inspector")
+            done.tap()
+            XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        }
+        field.tap()
+        field.typeText("A draft")
+        app.typeKey(.rightArrow, modifierFlags: [.command, .control])
+        let draft = NSPredicate(format: "value == %@", "A draft")
+        let switched = NSCompoundPredicate(notPredicateWithSubpredicate: draft)
+        wait(for: [expectation(for: switched, evaluatedWith: field)], timeout: 10)
+        app.typeKey(.leftArrow, modifierFlags: [.command, .control])
+        wait(for: [expectation(for: draft, evaluatedWith: field)], timeout: 10)
+        app.typeKey("k", modifierFlags: .command)
+        XCTAssertTrue(app.textFields["Title or project"].waitForExistence(timeout: 5))
+    }
+
     func testSearchSessions() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()

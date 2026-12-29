@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Dictate messages on this iPhone. Audio stays on the device.</string>
+	<string>Dictate messages on this device. Audio stays on the device.</string>
 	<key>UIApplicationShortcutItems</key>
 	<array>
 		<dict>
@@ -35,7 +35,7 @@
 		</dict>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Scans the QR code that connects this phone to your Mac.</string>
+	<string>Scans the QR code that connects this device to your Mac.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

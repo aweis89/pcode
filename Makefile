@@ -100,13 +100,13 @@ app-build: ## Build Pcode.app without installing it (any checkout; fast incremen
 app-test: ## Run Pcode.app's Swift unit tests (any checkout; optional ONLY=FooTests)
 	@app/scripts/build.sh --test -- $(addprefix -only-testing:PcodeTests/,$(ONLY))
 
-ios-run: ## Build the iPhone app and open it in the simulator, connected to a running `pcode mobile`
+ios-run: ## Build the iOS app and open it in the simulator, connected to a running `pcode mobile`
 	@app/scripts/ios.sh run
 
-ios-device: ## Build the iPhone app, install it on a connected iPhone and open it, connected over Tailscale
+ios-device: ## Build the iOS app, install it on a connected iPhone or iPad and open it, connected over Tailscale
 	@app/scripts/ios.sh device
 
-ios-test: ## Run the iPhone app's unit tests in the simulator
+ios-test: ## Run the iOS app's unit tests in the simulator
 	@app/scripts/ios.sh test
 
 browser-check: ## Check the shared browser on the one you use (APP=/Applications/Other.app for another)

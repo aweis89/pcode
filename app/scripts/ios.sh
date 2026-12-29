@@ -1,8 +1,8 @@
 #!/bin/sh
-# Build the iPhone app (app/ios) and run or test it in the simulator, or on an iPhone.
+# Build the iPhone app (app/ios) and run or test it in the simulator, or on an iPhone or iPad.
 #
 #   ios.sh run    build, install and launch it, connected to `pcode mobile` on this Mac
-#   ios.sh device   sign it, install it on a paired iPhone and launch it, connected to
+#   ios.sh device   sign it, install it on a paired iPhone or iPad and launch it, connected to
 #                 `pcode mobile` through `tailscale serve` (dev/ios.md)
 #   ios.sh test   run its unit tests, locally unless PCODE_BUILD_ON requests GitHub
 #   ios.sh ui-test   tap through it against PCODE_MOBILE_URL. It sends messages to
@@ -45,15 +45,15 @@ wanted, found = sys.argv[2], {}
 for device in json.load(open(sys.argv[1]))["result"]["devices"]:
     hardware, connection = device["hardwareProperties"], device["connectionProperties"]
     name = device["deviceProperties"].get("name")
-    if (hardware.get("reality") != "simulated" and hardware.get("deviceType") == "iPhone"
+    if (hardware.get("reality") != "simulated" and hardware.get("deviceType") in ("iPhone", "iPad")
             and connection.get("pairingState") == "paired"
             and connection.get("tunnelState") != "unavailable"
             and wanted in ("", name, hardware["udid"])):
         found[hardware["udid"]] = name
 if len(found) > 1:
-    sys.exit(f"Several iPhones are connected. Set PCODE_IOS_DEVICE to one of: {found}")
+    sys.exit(f"Several devices are connected. Set PCODE_IOS_DEVICE to one of: {found}")
 if not found:
-    sys.exit("No paired iPhone" + (f" called {wanted}" if wanted else "") + ". Connect it and tap Trust.")
+    sys.exit("No paired iPhone or iPad" + (f" called {wanted}" if wanted else "") + ". Connect it and tap Trust.")
 print(*found)
 ' "$listing" "${PCODE_IOS_DEVICE:-}")
     team=${PCODE_IOS_TEAM:-$(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null |
@@ -133,7 +133,7 @@ ui-test)
     # Made last, as it soon expires. xcodebuild hands TEST_RUNNER_* to the tests, without the prefix.
     TEST_RUNNER_PCODE_MOBILE_LINK=$(mobile_link "$PCODE_MOBILE_URL")
     export TEST_RUNNER_PCODE_MOBILE_LINK
-    build test-without-building -only-testing:PcodeMobileUITests
+    build test-without-building "-only-testing:PcodeMobileUITests${ONLY:+/SessionUITests/$ONLY}"
     ;;
 run)
     build build

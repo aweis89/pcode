@@ -129,11 +129,15 @@ Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the 
 
 ## Phone
 
-**Settings > Phone** lets the Pcode iPhone app follow your sessions, message them and start new ones. Turn on **Phone access** and it keeps working in the background, also after you restart your Mac. A short checklist says what is missing, such as Tailscale being off.
+**Settings > Phone** lets the Pcode app on iPhone or iPad follow your sessions, message them and start new ones. Turn on **Phone access** and it keeps working in the background, also after you restart your Mac. A short checklist says what is missing, such as Tailscale being off.
 
 macOS asks separately before the phone service may read your **Desktop**, **Documents** or **Downloads** folder, even if Pcode.app already can. When you open a project in one of them from your phone, the app tells you to click **Allow** on your Mac; then try again.
 
-Click **Show QR Code**, then tap **Scan the Code** in the iPhone app or point your iPhone's camera at it. There is nothing to type. Each code connects one phone, works for 10 minutes and disappears once it was used, so click again for the next phone.
+Click **Show QR Code**, then tap **Scan the Code** in the app or point your device's camera at it. Each code connects one device, works for 10 minutes and disappears after use.
+
+On iPad, turn to landscape to keep the session list beside the conversation. Tap a turn's work or the changed files to inspect them alongside the transcript in a wide window. In a narrower window they open in a sheet.
+
+With a hardware keyboard, use `⌘N` to start a session, `⌘K` to search, `⌃⌘←` and `⌃⌘→` to move between sessions, and `⌘Return` to send. Return by itself inserts a newline.
 
 **Relay** lets your iPhone in from anywhere without Tailscale, also over cellular. Enter the address of a relay and click **Connect**. There is no public one yet; for now you [run your own](https://github.com/aweis89/pcode/blob/master/dev/relay.md) on Cloudflare. Phones you connected before learn of it by themselves the next time they connect. The app uses the direct connection while it works and switches to the relay when it doesn't, and back.
 
@@ -151,7 +155,7 @@ A message leaves the box as soon as you tap Send and shows faded until your Mac 
 
 At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Long lines wrap, and the button above the diff makes them scroll sideways instead.
 
-The iPhone app isn't in the App Store yet; for now you [build it from source](https://github.com/aweis89/pcode/blob/master/dev/ios.md).
+The iPhone and iPad app isn't in the App Store yet; for now you [build it from source](https://github.com/aweis89/pcode/blob/master/dev/ios.md).
 
 ## Language Servers
 

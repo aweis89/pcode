@@ -355,7 +355,7 @@ final class Gateway {
     func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
 
     func markRead(_ session: Session) {
-        // Older Macs (without `read_sync`) and failed sessions remember reads on this phone.
+        // Older Macs (without `read_sync`) and failed sessions remember reads on this device.
         if !syncsRead || session.state == "failed" {
             if let mark = session.mark, seen[session.id] != mark {
                 seen[session.id] = mark
@@ -846,7 +846,7 @@ final class Gateway {
         // While retrying, keep saying what went wrong.
         if case .failed = status {} else { status = .connecting }
         guard let key = phoneKey() else {
-            status = .failed(.unreachable("This phone's key can't be read. Unlock it and try again."))
+            status = .failed(.unreachable("This device's key can't be read. Unlock it and try again."))
             return true
         }
         let dialer = Dialer(

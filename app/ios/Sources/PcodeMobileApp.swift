@@ -104,6 +104,7 @@ struct PcodeMobileApp: App {
                 }
             }
         }
+        .commands { SessionCommands() }
     }
 
     private func reconnect() {
@@ -127,7 +128,7 @@ struct ConnectView: View {
                 Section {
                     step(1, "Open Pcode's Settings on your Mac, then Phone.")
                     step(2, "Turn on Phone access and click Show QR Code.")
-                    step(3, "Scan it with this phone.")
+                    step(3, "Scan it with this device.")
                     if CodeScanner.isSupported {
                         Button { isScanning = true } label: {
                             // Not a Label: a list tints its icon, and lines it up with the steps'.
@@ -142,7 +143,7 @@ struct ConnectView: View {
                         .listRowSeparator(.hidden)
                     }
                 } footer: {
-                    Text("This phone then has a key of its own for that Mac. You can remove it there at any time.")
+                    Text("This device then has a key of its own for that Mac. You can remove it there at any time.")
                 }
                 Section {
                     TextField("pcode://connect?…", text: $link)

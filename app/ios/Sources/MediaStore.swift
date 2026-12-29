@@ -127,7 +127,7 @@ final class MediaStore {
         } catch is CannotDraw {
             return .failed("This drawing can’t be shown.")
         } catch {
-            return .failed("This iPhone could not save the file.")
+            return .failed("This device could not save the file.")
         }
     }
 

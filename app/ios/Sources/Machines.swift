@@ -184,7 +184,7 @@ final class Machines {
 /// Why a computer did not answer, as far as the phone can tell, and what to do.
 enum NoAnswer {
     static let silent = """
-        It may be asleep or offline. Wake it, and check that Tailscale is on there and on this phone.
+        It may be asleep or offline. Wake it, and check that Tailscale is on there and on this device.
         """
     static let notPcode = "Pcode isn't answering there. On that Mac, turn on Phone access in Pcode's Settings, under Phone."
     static let other = """
@@ -200,10 +200,10 @@ enum NoAnswer {
 
     static func reason(for error: Error, hasRelay: Bool = false) -> String {
         switch (error as? URLError)?.code {
-        case .notConnectedToInternet, .dataNotAllowed: "This phone is offline."
+        case .notConnectedToInternet, .dataNotAllowed: "This device is offline."
         case _ where hasRelay: absent
         case .timedOut: silent
-        case .cannotFindHost, .dnsLookupFailed: "This phone can't find it. Turn on Tailscale on this phone."
+        case .cannotFindHost, .dnsLookupFailed: "This device can't find it. Turn on Tailscale on this device."
         // Something at its address refused, so the computer itself is up.
         case .cannotConnectToHost, .badServerResponse: notPcode
         default: other

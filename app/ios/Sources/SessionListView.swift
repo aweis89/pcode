@@ -1,11 +1,45 @@
 import SwiftUI
 
+private struct SessionActions {
+    let start: () -> Void
+    let canStart: Bool
+    let search: () -> Void
+    let move: (Int) -> Void
+}
+
+extension FocusedValues {
+    @Entry fileprivate var sessions: SessionActions?
+}
+
+struct SessionCommands: Commands {
+    @FocusedValue(\.sessions) private var sessions
+
+    var body: some Commands {
+        CommandMenu("Sessions") {
+            Button("New Session") { sessions?.start() }
+                .keyboardShortcut("n")
+                .disabled(sessions?.canStart != true)
+            Button("Search Sessions") { sessions?.search() }.keyboardShortcut("k")
+                .disabled(sessions == nil)
+            Button("Previous Session") { sessions?.move(-1) }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .control])
+                .disabled(sessions == nil)
+            Button("Next Session") { sessions?.move(1) }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .control])
+                .disabled(sessions == nil)
+        }
+    }
+}
+
 struct SessionListView: View {
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject private var shortcuts: HomeScreenActions
-    @State private var path: [String] = []
+    @State private var wide = false
+    @State private var selection: String?
+    @State private var visibility = NavigationSplitViewVisibility.automatic
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var search = ""
     @State private var isSearching = false
     @FocusState private var searchFocused: Bool
@@ -15,8 +49,8 @@ struct SessionListView: View {
 
     var body: some View {
         let sections = self.sections
-        NavigationStack(path: $path) {
-            List {
+        NavigationSplitView(columnVisibility: $visibility) {
+            List(selection: $selection) {
                 if isOffline, let server = store.selected {
                     Section {
                         ConnectionNotice(server: server)
@@ -33,7 +67,8 @@ struct SessionListView: View {
                                     isUnread: unread, isPinned: pinned, isLive: gateway.isListCurrent)
                             }
                             .listRowBackground(rowBackground(
-                                for: section.group, isUnread: unread, hasFailed: session.state == "failed"))
+                                for: section.group, selected: selection == session.id,
+                                isUnread: unread, hasFailed: session.state == "failed"))
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if unread, section.group == .unread || section.group == .pinned,
                                    gateway.syncsRead ? gateway.status == .connected : session.mark != nil {
@@ -97,6 +132,7 @@ struct SessionListView: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
             .listSectionSpacing(16)
             .contentMargins(.top, 8, for: .scrollContent)
             .scrollDismissesKeyboard(.immediately)
@@ -121,9 +157,7 @@ struct SessionListView: View {
             .navigationTitle("Sessions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(removing: isSearching ? nil : .title)
-            .navigationDestination(for: String.self) {
-                TranscriptView(session: $0) { forked in path = [forked] }
-            }
+            .navigationSplitViewColumnWidth(min: 270, ideal: 300, max: 350)
             .toolbar {
                 if isSearching {
                     ToolbarItem(placement: .principal) {
@@ -148,31 +182,47 @@ struct SessionListView: View {
                     }
                 } else {
                     ToolbarItem(placement: .topBarLeading) { computers }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        if gateway.hasUsage {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New Session", systemImage: "square.and.pencil") { isStarting = true }
+                            .disabled(!canStart)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Search", systemImage: "magnifyingglass") { isSearching = true }
+                    }
+                    if gateway.hasUsage {
+                        ToolbarItem(placement: .topBarTrailing) {
                             Button("Usage", systemImage: "gauge.medium") { isShowingUsage = true }
                         }
-                        Button("Search", systemImage: "magnifyingglass") { isSearching = true }
-                        Button("New Session", systemImage: "square.and.pencil") { isStarting = true }
-                            .disabled(gateway.status != .connected || gateway.projects.isEmpty)
                     }
                 }
             }
             .sheet(isPresented: Binding { store.isShowingComputers } set: { store.isShowingComputers = $0 }) {
                 MachinesView()
             }
+        } detail: {
+            if let selection {
+                TranscriptView(session: selection, roomForInspector: wide) { self.selection = $0 }
+                    .id(selection)
+            } else {
+                ContentUnavailableView("Select a session", systemImage: "text.bubble",
+                    description: Text("Choose a conversation from the sidebar or start a new session."))
+            }
         }
+        // Measure outside the split: opening the inspector shrinks the detail itself.
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 1120 } action: { wide = $0 }
+        .focusedSceneValue(\.sessions, SessionActions(
+            start: { isStarting = true }, canStart: canStart, search: beginSearch, move: move))
         .sheet(isPresented: $isStarting) {
             NewSessionView { session in
                 isStarting = false
-                path = [session]
+                selection = session
             }
         }
         .sheet(isPresented: $isShowingUsage) { UsageSheet() }
         .sheet(item: $forkTarget) { target in
             ForkSessionView(target: target) { forked in
                 forkTarget = nil
-                path = [forked]
+                selection = forked
             }
         }
         .onChange(of: shortcuts.pending, initial: true) { _, action in
@@ -182,24 +232,39 @@ struct SessionListView: View {
             store.isShowingComputers = false
             isShowingUsage = false
             forkTarget = nil
-            path = []
             switch action {
             case .newSession:
                 isStarting = true
             case .search:
                 // Don't throw away a first message already being written in the sheet.
-                isSearching = true
-                searchFocused = true
+                beginSearch()
             }
         }
         #if DEBUG
         // Opens a session with no tap, for screenshots from `simctl`.
         .onChange(of: gateway.sessions.isEmpty) {
-            if let id = ProcessInfo.processInfo.environment["PCODE_MOBILE_OPEN"], path.isEmpty {
-                path = [id]
+            if let id = ProcessInfo.processInfo.environment["PCODE_MOBILE_OPEN"], selection == nil {
+                selection = id
             }
         }
         #endif
+    }
+
+    private var canStart: Bool { gateway.status == .connected && !gateway.projects.isEmpty }
+
+    private func beginSearch() {
+        if sizeClass == .compact { selection = nil }
+        visibility = .all
+        isSearching = true
+        searchFocused = true
+    }
+
+    private func move(_ offset: Int) {
+        let sessions = sections.flatMap(\.sessions)
+        guard !sessions.isEmpty else { return }
+        let index = selection.flatMap { name in sessions.firstIndex { $0.isNamed(name) } }
+        let start = index ?? (offset > 0 ? -1 : 0)
+        selection = sessions[(start + offset + sessions.count) % sessions.count].id
     }
 
     /// What is listed is from before the connection was lost.
@@ -212,7 +277,7 @@ struct SessionListView: View {
         SessionSection.sections(from: gateway.sessions, matching: search, group: gateway.group(of:))
     }
 
-    private func rowBackground(for group: SessionGroup, isUnread: Bool, hasFailed: Bool) -> some View {
+    private func rowBackground(for group: SessionGroup, selected: Bool, isUnread: Bool, hasFailed: Bool) -> some View {
         let base = Color(.secondarySystemGroupedBackground)
         let tint: Color? = switch group {
         case .unread: Color.accentColor.opacity(scheme == .dark ? 0.16 : 0.11)
@@ -221,7 +286,7 @@ struct SessionListView: View {
         case .running, .read: nil
         }
         return base.overlay {
-            if let tint { tint }
+            if selected { Color.accentColor.opacity(0.18) } else if let tint { tint }
         }
     }
 
@@ -230,11 +295,13 @@ struct SessionListView: View {
         Button { store.isShowingComputers = true } label: {
             HStack(spacing: 5) {
                 if let server = store.selected {
-                    Image(systemName: "desktopcomputer")
+                    if sizeClass == .compact { Image(systemName: "desktopcomputer") }
                     Text(server.monogram).font(.subheadline.weight(.semibold)).lineLimit(1)
                     MachineMark(state: gateway.state(of: server))
                 }
-                Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                if sizeClass == .compact {
+                    Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                }
             }
         }
         .accessibilityIdentifier("Connection")
