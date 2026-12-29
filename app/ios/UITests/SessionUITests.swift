@@ -149,10 +149,11 @@ final class SessionUITests: XCTestCase {
             XCTAssertLessThan(field.frame.maxX, done.frame.minX)
             attach("work inspector")
             device.orientation = .portrait
-            XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 5))
-            XCTAssertTrue(done.exists)
+            // A page sheet doesn't always expose a Sheet element. Only its Done is in a navigation bar.
+            let sheetDone = app.navigationBars.buttons["Done"].firstMatch
+            XCTAssertTrue(sheetDone.waitForExistence(timeout: 5))
             device.orientation = .landscapeLeft
-            XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(sheetDone.waitForNonExistence(timeout: 5))
             XCTAssertTrue(done.waitForExistence(timeout: 5))
             done.tap()
             XCTAssertTrue(done.waitForNonExistence(timeout: 5))
