@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import json
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -223,6 +224,10 @@ def test_a_newer_one_takes_the_place_and_this_one_does_not_fight_for_it(monkeypa
         ("https://relay.example.com/", "wss://relay.example.com"),
         ("wss://relay.example.com", "wss://relay.example.com"),
         ("ws://127.0.0.1:8787", "ws://127.0.0.1:8787"),
+        ("wss://Relay.Example.com:443", "wss://relay.example.com"),
+        ("wss://relay.example.com:8443", "wss://relay.example.com:8443"),
+        ("wss://relay.example.com:99999", None),
+        ("wss://me:pass@relay.example.com", None),
         ("ws://relay.example.com", None),
         ("wss://relay.example.com/path", None),
         ("relay.example.com", None),
@@ -250,5 +255,100 @@ def test_the_relay_is_set_and_linked_to_from_the_command_line(monkeypatch, capsy
     assert on["reach"] and on["url"].startswith("wss://relay.example.com/phone/")
     assert "relay.example.com%2Fphone%2F" in said("link", "--relay")["link"]
     assert "looks like" in said("relay", "http://relay.example.com")["error"]
+    assert "Say which" in said("relay", "")["error"]
     assert said("relay")["relay"] == "wss://relay.example.com"
     assert said("relay", "off")["relay"] == "" and mobile_relay.saved() == ""
+
+
+def test_a_relay_that_can_never_work_is_tried_ever_more_seldom(monkeypatch, caplog):
+    tries = []
+
+    def dial(relay, phone=""):
+        tries.append(relay)
+        raise ImportError("no SOCKS here")
+
+    monkeypatch.setattr(mobile_relay, "_dial", dial)
+    monkeypatch.setattr(mobile_relay, "MAX_WAIT_SECONDS", 60)
+    mobile_relay.save("wss://relay.example.com")
+
+    async def run():
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(2.5):
+                await mobile_relay.follow(1)
+
+    asyncio.run(run())
+    assert 2 <= len(tries) <= 3 and caplog.text.count("no SOCKS here") == 1
+
+
+def test_a_relay_can_send_the_mac_nowhere_else():
+    from websockets.asyncio.server import serve
+    from websockets.datastructures import Headers
+    from websockets.http11 import Response
+
+    seen = []
+
+    def screen(connection, request):
+        seen.append(request.path)
+        return Response(302, "Found", Headers({"Location": "/elsewhere"}), b"")
+
+    async def run():
+        async with serve(lambda socket: None, "127.0.0.1", 0, process_request=screen) as server:
+            with pytest.raises(InvalidStatus):
+                await mobile_relay._dial(address(server))
+
+    asyncio.run(run())
+    assert len(seen) == 1
+
+
+def test_phones_that_will_not_leave_do_not_keep_others_out():
+    """Only the real relay counts them."""
+    if not REAL:
+        pytest.skip("Needs the real relay.")
+
+    async def run():
+        async with reachable() as (url, _, _):
+            strangers = []
+            for _ in range(8):
+                strangers.append(await connect(url))
+            with pytest.raises(InvalidStatus) as refused:
+                await connect(url)
+            assert refused.value.response.status_code == 429
+            for socket in strangers:
+                socket.transport.pause_reading()  # They never agree to close.
+                await socket.send("not a key")
+
+            async def has_room() -> bool:
+                try:
+                    async with scanned(url).connected(url) as phone:
+                        await ask(phone, "a")
+                        return True
+                except InvalidStatus:
+                    return False
+
+            await until(has_room)
+            for socket in strangers:
+                socket.transport.abort()
+
+    asyncio.run(run())
+
+
+def test_a_mac_that_sleeps_is_waited_for_only_once():
+    if not REAL:
+        pytest.skip("Needs the real relay.")
+
+    async def refused(url) -> float:
+        started = time.monotonic()
+        with pytest.raises(InvalidStatus) as refusal:
+            await connect(url, open_timeout=20)
+        assert refusal.value.response.status_code == 503
+        return time.monotonic() - started
+
+    async def run():
+        async with mobile_relay._dial(REAL) as mac:
+            url = mobile_relay.phone_url(REAL)
+            assert await refused(url) > 5
+            assert await refused(url) < 2
+            assert json.loads(await mac.recv())["phone"]
+            await cut_off(mac)
+
+    asyncio.run(run())

@@ -179,6 +179,8 @@ def link(url: str | None = None, *, through_relay: bool = False) -> dict:
 
 def relay(change: str | None = None) -> dict:
     """The relay phones can come through, after `change`: its address, or "off"."""
+    if change == "":  # An unset variable, say.
+        raise ValueError("Say which relay, or off.")
     if change is not None:
         mobile_relay.save("" if change == "off" else change)
     if not (chosen := mobile_relay.saved()):

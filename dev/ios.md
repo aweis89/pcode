@@ -219,7 +219,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 
 1. Approvals and questions, asked of every device at once with the first answer
    winning.
-2. A relay in place of Tailscale.
+2. The relay for everyone, in place of Tailscale: a prototype is in [relay.md](relay.md).
 3. Push notifications (needs a paid developer account).
 4. A stop that does nothing once the turn is over: tapped just too late, it now
    cancels a side question running beside it, as Ctrl+C does.

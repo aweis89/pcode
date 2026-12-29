@@ -23,6 +23,7 @@ const CLOCK_SECONDS = 300;
 // How long the Mac has to take a phone in.
 const WAIT_SECONDS = 10;
 const MAX_PHONES = 8;
+const MAX_CHECKS = 4;
 const MAX_CHALLENGE = 128;
 const ABSENT = "That Mac isn't connected.";
 
@@ -54,6 +55,11 @@ export default {
     // A browser always says where it is from, and no page has business here.
     if (request.headers.has("Origin")) return text(403, "Not for web pages.");
     if (side === "mac" && !(await isFromMac(request, url, key))) return text(401, "Not that Mac.");
+    if (side === "phone") {
+      const from = request.headers.get("CF-Connecting-IP") ?? "";
+      const { success } = await env.PHONES.limit({ key: `${key} ${from}` });
+      if (!success) return text(429, "Too often.");
+    }
     return env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(request);
   },
 };
@@ -71,6 +77,7 @@ function close(socket, code, reason) {
 export class Room extends DurableObject {
   // What requests wait for, by ID. They keep the room awake, so this lasts as long as they do.
   waiting = new Map();
+  checks = 0;
 
   async fetch(request) {
     const url = new URL(request.url);
@@ -101,12 +108,18 @@ export class Room extends DurableObject {
 
   // Tell the Mac something about `id`, and wait for what comes of it. Undefined if nothing does.
   async ask(id, message) {
+    const mac = this.open("mac");
     let timer;
     try {
       return await new Promise((resolve) => {
         this.waiting.set(id, resolve);
-        timer = setTimeout(resolve, WAIT_SECONDS * 1000);
-        this.open("mac").send(JSON.stringify(message));
+        timer = setTimeout(() => {
+          // Asleep, most likely, and its connection only looks open. Without it the next phone
+          // is told at once, and doesn't keep the room awake. The Mac comes back by itself.
+          close(mac, 4002, "No answer.");
+          resolve();
+        }, WAIT_SECONDS * 1000);
+        mac.send(JSON.stringify(message));
       });
     } catch {
       return undefined;
@@ -117,8 +130,10 @@ export class Room extends DurableObject {
   }
 
   isFull() {
-    const phones = this.ctx.getWebSockets().filter((socket) => this.ctx.getTags(socket)[0].endsWith(" phone"));
-    return phones.length + this.waiting.size >= MAX_PHONES;
+    // Not those that were closed: they stay listed until the other end agrees, if it ever does.
+    const phones = this.ctx.getWebSockets().filter(
+      (socket) => socket.readyState === WebSocket.OPEN && this.ctx.getTags(socket)[0].endsWith(" phone"));
+    return phones.length + this.waiting.size - this.checks >= MAX_PHONES;
   }
 
   async phone() {
@@ -132,9 +147,11 @@ export class Room extends DurableObject {
   async check(request) {
     const challenge = request.headers.get("X-Pcode-Identity") ?? "";
     if (!challenge || challenge.length > MAX_CHALLENGE) return text(400, "What is the question?");
-    if (this.waiting.size >= MAX_PHONES) return text(429, "Too many phones.");
+    if (this.checks >= MAX_CHECKS) return text(429, "Too many questions.");
     const id = crypto.randomUUID();
+    this.checks += 1;
     const answer = await this.ask(id, { check: id, challenge });
+    this.checks -= 1;
     return answer ? text(401, answer) : text(503, ABSENT);
   }
 
@@ -145,6 +162,7 @@ export class Room extends DurableObject {
   }
 
   webSocketMessage(socket, message) {
+    if (socket.readyState !== WebSocket.OPEN) return; // It was told to go.
     const [tag] = this.ctx.getTags(socket);
     if (tag !== "mac") {
       try {

@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, InvalidHandshake
+from websockets.exceptions import ConnectionClosed
 
 from pcode import mobile_access
 from pcode.mobile_network import MAX_CHALLENGE, REFUSAL
@@ -41,7 +41,11 @@ MAX_TASKS = 16
 # How the relay closes the connection when a newer one comes.
 REPLACED = 4000
 
-_PROBLEMS = OSError, TimeoutError, InvalidHandshake, ConnectionClosed
+
+class _Dial(connect):
+    def process_redirect(self, exc: Exception) -> Exception:
+        """The relay is the one that was chosen, and sends this Mac nowhere else."""
+        return exc
 
 
 def _path() -> Path:
@@ -61,12 +65,20 @@ def save(relay: str) -> None:
     if not relay:
         _path().unlink(missing_ok=True)
         return
-    parts = urlsplit(relay.replace("https://", "wss://", 1).rstrip("/"))
-    is_local = parts.scheme == "ws" and parts.hostname in ("127.0.0.1", "localhost")
-    if not parts.hostname or parts.path or not (parts.scheme == "wss" or is_local):
+    # As the relay sees its own address, which this Mac signs.
+    parts = urlsplit(relay.strip().replace("https://", "wss://", 1).rstrip("/"))
+    try:
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        host, port = "", None
+    is_local = parts.scheme == "ws" and host in ("127.0.0.1", "localhost")
+    extra = parts.path or parts.query or parts.fragment or "@" in parts.netloc
+    if not host or extra or not (parts.scheme == "wss" or is_local):
         raise ValueError("A relay's address looks like wss://relay.example.com.")
+    if port and port != (443 if parts.scheme == "wss" else 80):
+        host = f"{host}:{port}"
     _path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _path().write_text(f"{parts.scheme}://{parts.netloc}\n")
+    _path().write_text(f"{parts.scheme}://{host}\n")
 
 
 def _room() -> str:
@@ -79,14 +91,14 @@ def phone_url(relay: str) -> str:
     return f"{relay}/phone/{_room()}"
 
 
-def _dial(relay: str, phone: str = "") -> connect:
+def _dial(relay: str, phone: str = "") -> _Dial:
     """This Mac's place in its room, or the one beside `phone`."""
     now = str(int(time.time()))
     signature = mobile_access.sign_for_relay(
         "\n".join((urlsplit(relay).netloc, _room(), phone, now))
     )
     headers = {"X-Pcode-Time": now, "X-Pcode-Signature": signature}
-    return connect(
+    return _Dial(
         f"{relay}/mac/{_room()}" + (f"?phone={phone}" if phone else ""),
         additional_headers=headers,
         compression=None,
@@ -106,7 +118,8 @@ async def _join(relay: str, port: int, phone: str) -> None:
         local = connect(
             f"ws://127.0.0.1:{port}", compression=None, max_size=MAX_MESSAGE, proxy=None
         )
-        async with local as here, _dial(relay, phone) as there:
+        # The relay first: only for a phone that it has does this take a place there.
+        async with _dial(relay, phone) as there, local as here:
             ways = [
                 asyncio.create_task(_pass_on(there, here, QUIET_SECONDS)),
                 asyncio.create_task(_pass_on(here, there, None)),
@@ -117,12 +130,12 @@ async def _join(relay: str, port: int, phone: str) -> None:
                 for way in ways:
                     way.cancel()
                 await asyncio.gather(*ways, return_exceptions=True)
-    except _PROBLEMS as error:
+    except Exception as error:  # One phone's, which tries again.
         logger.info("A phone from the relay did not get through: %s", type(error).__name__)
 
 
 async def _answer(control: ClientConnection, check: str, challenge: str) -> None:
-    if 0 < len(challenge) <= MAX_CHALLENGE:
+    if 0 < len(challenge) <= MAX_CHALLENGE and challenge.isascii():
         answer = f"{REFUSAL} {mobile_access.sign_check(challenge)}"
         with contextlib.suppress(ConnectionClosed):
             await control.send(json.dumps({"check": check, "answer": answer}))
@@ -163,7 +176,7 @@ async def _stay(relay: str, port: int) -> None:
                     print(f"Phones can come through {relay}", flush=True)
                     said = ""
                     await _wait_for_phones(control, relay, port, tasks)
-            except _PROBLEMS as error:
+            except Exception as error:  # A proxy or a key can fail in many ways.
                 problem = str(error) or type(error).__name__
             if time.monotonic() - started > MAX_WAIT_SECONDS:
                 wait = 1.0

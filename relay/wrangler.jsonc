@@ -7,6 +7,8 @@
   "preview_urls": false,
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  // How often one address may knock at a Mac's room: 60 times a minute.
+  "ratelimits": [{ "name": "PHONES", "namespace_id": "8790", "simple": { "limit": 60, "period": 60 } }],
   // Its logs would keep the names of Macs and the addresses of phones.
   "observability": { "enabled": false }
 }
