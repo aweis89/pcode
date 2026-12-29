@@ -273,7 +273,8 @@ private struct ItemView: View {
         switch item {
         case .prompt(let row): PromptBubble(text: row.text)
         case .work(let work): WorkLine(work: work) { open(work) }
-        case .answer(let row): MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media)
+        case .answer(let row):
+            MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media).equatable()
         case .note(let row): NoteView(row: row).environment(\.quoteSource, .activity)
         }
     }
