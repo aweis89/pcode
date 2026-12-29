@@ -1,6 +1,76 @@
 import AppKit
 import SwiftUI
 
+/// How far Read is open. A level names what stays in view above it, not a height, so Read keeps
+/// filling the rest as sessions start, finish and are read.
+enum SidebarReadLevel: Int, CaseIterable {
+    /// Beside every row of the list (which ends in Unread) and of Running.
+    case belowRunning = 1
+    /// Over Running, which shrinks to its one line, with every row of the list still in view.
+    case belowList
+    /// Over the list too, as far as Read goes.
+    case full
+
+    /// Fewer rows than this aren't worth stopping at.
+    static let minimumRows = 4
+    /// Heights closer than this are one stop: a press has to visibly do something.
+    private static let minimumStep: CGFloat = 22
+
+    /// What Read shares the sidebar with.
+    struct Room {
+        let total: CGFloat
+        let list: CGFloat
+        /// As for `RunningTray.RowCount`: nil with nothing running, 0 while folded.
+        let runningRows: Int?
+        /// Read's height with all its rows in view.
+        let read: CGFloat
+
+        var full: CGFloat {
+            SidebarFooterLayout.maxResizableFooterHeight(
+                totalHeight: total, footerIdeal: read, hasMiddle: runningRows != nil, listIdeal: list)
+        }
+
+        /// The least Read opens to: a few rows, or all of them.
+        private var enough: CGFloat {
+            min(read, SidebarFooterLayout.trayHeaderHeight + RunningTray.rowsHeight(minimumRows))
+        }
+
+        /// What `level` leaves for Read, however little.
+        private func space(_ level: SidebarReadLevel) -> CGFloat {
+            switch level {
+            case .belowRunning: total - list - (runningRows.map { RunningTray.idealHeight($0) } ?? 0)
+            case .belowList: total - list - (runningRows == nil ? 0 : RunningTray.lineHeight)
+            case .full: full
+            }
+        }
+
+        /// Read's height at `level`. Once open it holds on to a few rows when what is above grows,
+        /// rather than going on to the next level: a new reply must not make Read cover Unread.
+        func height(_ level: SidebarReadLevel) -> CGFloat {
+            min(max(space(level), enough), full)
+        }
+
+        /// The levels a press can stop at.
+        private var stops: [SidebarReadLevel] {
+            SidebarReadLevel.allCases.filter { $0 == .full || space($0) >= enough - 0.5 }
+        }
+
+        /// The level one press up from `height`, which the user may have dragged to.
+        func level(above height: CGFloat) -> SidebarReadLevel {
+            stops.first { self.height($0) > height + minimumStep } ?? .full
+        }
+
+        /// The level one press down, or nil to fold.
+        func level(below height: CGFloat) -> SidebarReadLevel? {
+            let lower = stops.filter { self.height($0) < height - minimumStep }
+            // Of levels that are as high for now, the one that keeps more in view later.
+            return lower.last.flatMap { last in
+                lower.first { self.height(last) - self.height($0) < minimumStep }
+            }
+        }
+    }
+}
+
 /// The session list with pinned bottom sections (Running above Done in To Do or Read in
 /// Status, or Archived in other views).
 ///
@@ -12,7 +82,11 @@ import SwiftUI
 struct SidebarFooterLayout: Layout {
     var footerMaxFraction: CGFloat = 0.5
     var footerCustomHeight: CGFloat? = nil
+    /// Set while Read is open. Without a `footerCustomHeight` it gives Read's height, and Running
+    /// gives up its rows before the list does.
+    var readLevel: SidebarReadLevel? = nil
 
+    static let trayHeaderHeight: CGFloat = 31
     static let minimumTopHeight: CGFloat = 80
     /// Extra top budget preserved when the Running tray is also visible above Done.
     static let minimumTopHeightWithMiddle: CGFloat = 140
@@ -31,29 +105,32 @@ struct SidebarFooterLayout: Layout {
     static func maxResizableFooterHeight(
         totalHeight: CGFloat,
         footerIdeal: CGFloat,
-        hasMiddle: Bool = false
+        hasMiddle: Bool = false,
+        listIdeal: CGFloat = .infinity
     ) -> CGFloat {
         guard totalHeight > 0 else { return 0 }
         let desiredTop = hasMiddle ? minimumTopHeightWithMiddle : minimumTopHeight
-        let reservedTop = min(desiredTop, totalHeight * (hasMiddle ? 0.35 : 0.25))
+        let neededTop = listIdeal + (hasMiddle ? RunningTray.lineHeight : 0)
+        let reservedTop = min(desiredTop, neededTop, totalHeight * (hasMiddle ? 0.35 : 0.25))
         return min(footerIdeal, max(0, totalHeight - reservedTop))
     }
 
-    /// Resolve a user-initiated Done height resize (drag, arrow keys, or VoiceOver).
-    /// Returns `nil` to clear the custom height back to automatic half-height when Done's
-    /// content already fits inside the default half and the user drags up to full content.
+    /// Resolve a user-initiated tray height resize (drag, arrow keys, or VoiceOver).
+    /// Returns `nil` to clear the custom height back to the automatic one (half the sidebar
+    /// unless given) when the content already fits inside it and the user drags up to full content.
     static func resolvedCustomFooterHeight(
         proposed: CGFloat,
         totalHeight: CGFloat,
         footerIdeal: CGFloat,
         hasMiddle: Bool = false,
-        footerMaxFraction: CGFloat = 0.5
+        listIdeal: CGFloat = .infinity,
+        automaticHeight: CGFloat? = nil
     ) -> CGFloat? {
         let maxFooter = maxResizableFooterHeight(
-            totalHeight: totalHeight, footerIdeal: footerIdeal, hasMiddle: hasMiddle
+            totalHeight: totalHeight, footerIdeal: footerIdeal, hasMiddle: hasMiddle, listIdeal: listIdeal
         )
         guard maxFooter >= minimumResizableFooterHeight else { return nil }
-        if totalHeight > 0, footerIdeal <= totalHeight * footerMaxFraction, proposed >= footerIdeal - 0.5 {
+        if totalHeight > 0, footerIdeal <= (automaticHeight ?? totalHeight * 0.5) + 0.5, proposed >= footerIdeal - 0.5 {
             return nil
         }
         return min(max(proposed, minimumResizableFooterHeight), maxFooter)
@@ -65,14 +142,16 @@ struct SidebarFooterLayout: Layout {
         runningRows: Int?,
         footerIdeal: CGFloat,
         footerMaxFraction: CGFloat = 0.5,
-        footerCustomHeight: CGFloat? = nil
+        footerCustomHeight: CGFloat? = nil,
+        readLevel: SidebarReadLevel? = nil
     ) -> Heights {
         guard totalHeight > 0 else { return Heights(list: 0, middle: 0, footer: 0) }
         let hasMiddle = runningRows != nil
         let footerHeight: CGFloat
         if let custom = footerCustomHeight, footerIdeal > minimumResizableFooterHeight {
             let maxFooter = maxResizableFooterHeight(
-                totalHeight: totalHeight, footerIdeal: footerIdeal, hasMiddle: hasMiddle
+                totalHeight: totalHeight, footerIdeal: footerIdeal, hasMiddle: hasMiddle,
+                listIdeal: readLevel == nil ? .infinity : listIdeal
             )
             if maxFooter >= minimumResizableFooterHeight {
                 footerHeight = min(max(custom, minimumResizableFooterHeight), maxFooter)
@@ -80,6 +159,10 @@ struct SidebarFooterLayout: Layout {
                 let autoCap = max(totalHeight * footerMaxFraction, min(footerIdeal, compactFooterBarMaxHeight))
                 footerHeight = min(footerIdeal, max(0, autoCap))
             }
+        } else if let readLevel {
+            footerHeight = SidebarReadLevel.Room(
+                total: totalHeight, list: listIdeal, runningRows: runningRows, read: footerIdeal
+            ).height(readLevel)
         } else {
             let autoCap = max(totalHeight * footerMaxFraction, min(footerIdeal, compactFooterBarMaxHeight))
             footerHeight = min(footerIdeal, max(0, autoCap))
@@ -93,7 +176,9 @@ struct SidebarFooterLayout: Layout {
         let middleHalf = remaining / 2
         let middleFloor = min(middleIdeal, compactMiddleBarMaxHeight, remaining)
         let middleHeight: CGFloat
-        if middleIdeal > middleHalf {
+        if readLevel != nil, footerCustomHeight == nil {
+            middleHeight = min(middleIdeal, max(middleFloor, remaining - listIdeal))
+        } else if middleIdeal > middleHalf {
             middleHeight = max(middleFloor, min(middleIdeal, remaining - min(listIdeal, middleHalf)))
         } else {
             middleHeight = middleIdeal
@@ -117,14 +202,15 @@ struct SidebarFooterLayout: Layout {
         let footer = subviews[subviews.count - 1]
         let runningRows = middle.map { $0[RunningTray.RowCount.self] }
         let footerIdeal = footer.sizeThatFits(unbounded).height
-        let listIdeal = middle != nil ? list.sizeThatFits(unbounded).height : 0
+        let listIdeal = middle != nil || readLevel != nil ? list.sizeThatFits(unbounded).height : 0
         let heights = Self.resolveHeights(
             totalHeight: bounds.height,
             listIdeal: listIdeal,
             runningRows: runningRows,
             footerIdeal: footerIdeal,
             footerMaxFraction: footerMaxFraction,
-            footerCustomHeight: footerCustomHeight
+            footerCustomHeight: footerCustomHeight,
+            readLevel: readLevel
         )
         list.place(at: bounds.origin, proposal: .init(width: bounds.width, height: heights.list))
         if let middle {
@@ -138,6 +224,12 @@ struct SidebarFooterLayout: Layout {
     }
 }
 
+struct SidebarHeaderSteps {
+    let canExpand: Bool
+    let expand: () -> Void
+    let collapse: () -> Void
+}
+
 /// The title line of a bottom tray.
 struct SidebarSectionHeader<Icon: View>: View {
     let title: String
@@ -148,6 +240,8 @@ struct SidebarSectionHeader<Icon: View>: View {
     var arrivals = 0
     @Binding var collapsed: Bool
     var height: CGFloat = 28
+    /// Opens and folds a level at a time, in place of the fold arrow.
+    var steps: SidebarHeaderSteps?
     @ViewBuilder var icon: (_ hovering: Bool) -> Icon
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -155,6 +249,22 @@ struct SidebarSectionHeader<Icon: View>: View {
     private static var arrowWidth: CGFloat { 10 }
 
     var body: some View {
+        HStack(spacing: 0) {
+            foldButton
+            if let steps {
+                // Expand keeps its place at the end, where folded Read has it alone.
+                if !collapsed {
+                    SidebarStepButton(symbol: "chevron.down", label: "Show Less of \(title)", action: steps.collapse)
+                }
+                SidebarStepButton(symbol: "chevron.up", label: "Show More of \(title)", action: steps.expand)
+                    .disabled(!steps.canExpand)
+                    .padding(.trailing, 14 - (SidebarStepButton.width - Self.arrowWidth) / 2)
+            }
+        }
+        .frame(height: height)
+    }
+
+    private var foldButton: some View {
         Button { collapsed.toggle() } label: {
             HStack(spacing: 6) {
                 HStack(spacing: SidebarLayout.rowStatusGap) {
@@ -174,15 +284,17 @@ struct SidebarSectionHeader<Icon: View>: View {
                     UnreadDot(size: 6)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
-                    .frame(width: Self.arrowWidth)
+                if steps == nil {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+                        .frame(width: Self.arrowWidth)
+                }
             }
             .font(.system(size: 12, weight: .medium))
             // The icon and title sit in the columns of a session row's.
             .padding(.leading, 11)
-            .padding(.trailing, 14)
+            .padding(.trailing, steps == nil ? 14 : 0)
             .frame(height: height)
             .contentShape(Rectangle())
         }
@@ -191,6 +303,33 @@ struct SidebarSectionHeader<Icon: View>: View {
         .help("\(collapsed ? "Show" : "Hide") \(title.lowercased()) sessions")
         .accessibilityLabel("\(title), \(count) sessions" + (unread > 0 ? ", \(unread) unread" : ""))
         .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+    }
+}
+
+/// One of the two arrows that open and fold a tray a level at a time.
+private struct SidebarStepButton: View {
+    static let width: CGFloat = 22
+
+    let symbol: String
+    let label: String
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(hovering && isEnabled ? Color.primary.opacity(0.9) : Color.secondary)
+                .opacity(isEnabled ? 1 : 0.35)
+                .frame(width: Self.width)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
@@ -325,13 +464,16 @@ struct RunningGridButton: View {
 /// while the bottom tray is collapsed or absent.
 final class SidebarHeightCache {
     var height: CGFloat = 0
+    /// All the list's rows.
+    var list: CGFloat = 0
 }
 
 /// The section pinned below the list so its sessions stay out of the way: Done in To Do, Read
 /// in Status.
-/// Opened, it takes up to half the sidebar by default and its top edge can be dragged to resize.
+/// Opened, Done takes up to half the sidebar and Read what its level gives it
+/// (`SidebarReadLevel`), until the top edge is dragged to resize it.
 struct TrayFooter<Content: View, FoldedRow: View>: View {
-    private var headerHeight: CGFloat { 31 }
+    private var headerHeight: CGFloat { SidebarFooterLayout.trayHeaderHeight }
 
     let kind: SidebarFlatSectionKind
     let count: Int
@@ -344,6 +486,8 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
     @Binding var collapsed: Bool
     @Binding var customHeight: Double
     let containerHeight: CGFloat
+    /// Read's level and what it is up against; nil for Done, which only opens and folds.
+    var levels: Levels?
     let onResizeStateChange: (Bool) -> Void
     @ViewBuilder var content: () -> Content
     /// The row left in view while the tray is folded, if any.
@@ -354,14 +498,48 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
     @State private var contentHeight: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
 
+    struct Levels {
+        @Binding var level: SidebarReadLevel
+        let listHeight: CGFloat
+        let runningRows: Int?
+        /// The heights as they are now, also while Read is folded.
+        let measured: SidebarHeightCache
+    }
+
     private var footerIdealHeight: CGFloat { headerHeight + contentHeight }
+    private var listIdeal: CGFloat { levels?.listHeight ?? .infinity }
+
+    /// Opens Read at `level`, dropping a dragged height, or folds it.
+    private func open(at level: SidebarReadLevel?) {
+        if let level {
+            levels?.level = level
+            customHeight = 0
+        }
+        collapsed = level == nil
+    }
+
+    private var steps: SidebarHeaderSteps? {
+        guard let levels else { return nil }
+        return SidebarHeaderSteps(
+            canExpand: collapsed || renderedHeight < maxAllowedHeight - 1,
+            expand: { open(at: room(levels).level(above: collapsed ? 0 : renderedHeight)) },
+            collapse: { open(at: room(levels).level(below: renderedHeight)) })
+    }
+
+    private func room(_ levels: Levels) -> SidebarReadLevel.Room {
+        SidebarReadLevel.Room(
+            total: levels.measured.height, list: levels.measured.list, runningRows: levels.runningRows,
+            // Folded, its rows aren't there to measure.
+            read: collapsed ? headerHeight + RunningTray.rowsHeight(count) : footerIdealHeight)
+    }
 
     private var maxAllowedHeight: CGFloat {
         guard containerHeight > 0 else { return footerIdealHeight }
         return SidebarFooterLayout.maxResizableFooterHeight(
             totalHeight: containerHeight,
             footerIdeal: footerIdealHeight,
-            hasMiddle: hasRunningTray
+            hasMiddle: hasRunningTray,
+            listIdeal: listIdeal
         )
     }
 
@@ -392,7 +570,9 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
             proposed: proposed,
             totalHeight: containerHeight > 0 ? containerHeight : max(renderedHeight, footerIdealHeight),
             footerIdeal: footerIdealHeight,
-            hasMiddle: hasRunningTray
+            hasMiddle: hasRunningTray,
+            listIdeal: listIdeal,
+            automaticHeight: levels.map { room($0).height($0.level) }
         )
         customHeight = Double(resolved ?? 0)
     }
@@ -409,7 +589,9 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
                         .frame(height: 1)
                     SidebarSectionHeader(
                         title: kind.title, count: count, unread: unread, arrivals: arrivals,
-                        collapsed: $collapsed, height: 30
+                        collapsed: levels == nil ? $collapsed : Binding(
+                            get: { collapsed }, set: { $0 ? open(at: nil) : steps?.expand() }),
+                        height: 30, steps: steps
                     ) { hovering in
                         let opacity = hovering ? 0.95 : (colorScheme == .dark ? 0.78 : 0.85)
                         Image(systemName: kind == .done ? "checkmark.circle.fill" : SidebarRowLayout.markReadSymbol)

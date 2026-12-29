@@ -22,12 +22,13 @@ struct SidebarFooterLayoutTests {
         running: Int? = nil,
         footer: CGFloat,
         customFooterHeight: CGFloat? = nil,
+        readLevel: SidebarReadLevel? = nil,
         totalHeight: CGFloat = 600
     ) -> MeasuredFrames {
         var frames = MeasuredFrames()
         let space = "sidebar-footer-test"
         let host = NSHostingView(rootView: SidebarFooterLayout(
-            footerCustomHeight: customFooterHeight
+            footerCustomHeight: customFooterHeight, readLevel: readLevel
         ) {
             ScrollView(.vertical) { Color.clear.frame(height: list) }
                 .background(GeometryReader { geometry in
@@ -214,6 +215,99 @@ struct SidebarFooterLayoutTests {
         #expect(SidebarFooterLayout.resolvedCustomFooterHeight(
             proposed: 550, totalHeight: 600, footerIdeal: 500, hasMiddle: true
         ) == 460)
+    }
+
+    @Test func readOpensOneLevelAtATime() {
+        func read(_ level: SidebarReadLevel, running: Int? = 3, list: CGFloat = 150) -> MeasuredFrames {
+            measure(list: list, running: running, footer: 2000, readLevel: level, totalHeight: 800)
+        }
+        // Three runs take 166pt. Everything above Read shows in full, and Read has the rest.
+        let first = read(.belowRunning)
+        #expect(first.list.height == 150)
+        #expect(first.running.height == 166)
+        #expect(first.footer.height == 484)
+
+        // Running gives up its rows, and none of the room goes to a half share of them.
+        let second = read(.belowList, list: 300)
+        #expect(second.list.height == 300)
+        #expect(second.running.height == 28)
+        #expect(second.footer.height == 472)
+
+        let third = read(.full)
+        #expect(third.list.height == 112)
+        #expect(third.running.height == 28)
+        #expect(third.footer.height == 660)
+        // A list shorter than what is kept for it leaves no gap.
+        #expect(read(.full, list: 60).footer.height == 712)
+
+        // At the same level, Read grows as sessions leave Unread and as runs end.
+        #expect(read(.belowRunning, list: 104).footer.height == 530)
+        #expect(read(.belowRunning, running: nil).footer.height == 650)
+    }
+
+    @Test func openReadKeepsItsLevelAsSessionsMove() {
+        func read(_ list: CGFloat, running: Int, custom: CGFloat? = nil) -> MeasuredFrames {
+            measure(list: list, running: running, footer: 2000, customFooterHeight: custom,
+                    readLevel: .belowRunning, totalHeight: 800)
+        }
+        // Four sessions and the header take 221pt. With less room than that Read keeps them, first
+        // at Running's expense, and doesn't go on to cover the list.
+        #expect(read(413, running: 3).footer.height == 221)
+        let short = read(460, running: 3)
+        #expect(short.footer.height == 221)
+        #expect(short.list.height >= 460)
+        #expect(read(600, running: 3).footer.height == 221)
+
+        // More rows above never make Read taller.
+        let byList = stride(from: CGFloat(50), through: 700, by: 46).map { read($0, running: 3).footer.height }
+        #expect(byList == byList.sorted(by: >))
+        let byRuns = (1...12).map { read(300, running: $0).footer.height }
+        #expect(byRuns == byRuns.sorted(by: >))
+
+        // With fewer than four sessions, all of them are enough.
+        #expect(measure(list: 600, running: 3, footer: 120, readLevel: .belowRunning, totalHeight: 800).footer.height == 120)
+
+        // At a dragged height, Running keeps its share beside a long list.
+        #expect(read(600, running: 3, custom: 200).running.height == 166)
+    }
+
+    @Test func theArrowsStepBetweenLevelsThatDiffer() {
+        func room(list: CGFloat, running: Int?, read: CGFloat = 2000) -> SidebarReadLevel.Room {
+            .init(total: 800, list: list, runningRows: running, read: read)
+        }
+        let all = room(list: 200, running: 3)  // 434, 572, 660
+        #expect(all.level(above: 0) == .belowRunning)
+        #expect(all.level(above: 434) == .belowList)
+        #expect(all.level(above: 572) == .full)
+        #expect(all.full == 660)
+        #expect(all.level(below: 660) == .belowList)
+        #expect(all.level(below: 572) == .belowRunning)
+        #expect(all.level(below: 434) == nil)
+        // From a dragged height, to the nearest level either way.
+        #expect(all.level(above: 300) == .belowRunning)
+        #expect(all.level(below: 500) == .belowRunning)
+
+        // With nothing running, the first two levels are one, and it is the first.
+        let idle = room(list: 200, running: nil)  // 600, 600, 720
+        #expect(idle.level(above: 600) == .full)
+        #expect(idle.level(below: 720) == .belowRunning)
+        #expect(idle.level(below: 600) == nil)
+
+        // A press skips a level without room for four sessions.
+        let busy = room(list: 420, running: 5)  // 122, 352, 660
+        #expect(busy.level(above: 0) == .belowList)
+        #expect(busy.level(below: 660) == .belowList)
+        #expect(busy.level(below: 352) == nil)
+        #expect(room(list: 600, running: 3).level(above: 0) == .full)
+        // Unless there are only that many.
+        #expect(room(list: 420, running: 5, read: 120).level(above: 0) == .belowRunning)
+    }
+
+    @Test func draggingReadToAllItsRowsKeepsItAutomatic() {
+        #expect(SidebarFooterLayout.resolvedCustomFooterHeight(
+            proposed: 520, totalHeight: 800, footerIdeal: 500, listIdeal: 100, automaticHeight: 500) == nil)
+        #expect(SidebarFooterLayout.resolvedCustomFooterHeight(
+            proposed: 520, totalHeight: 800, footerIdeal: 500, listIdeal: 400, automaticHeight: 400) == 500)
     }
 
     @Test func tightContainersProtectCompactBarsAndHandleZeroHeight() {

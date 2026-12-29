@@ -25,6 +25,8 @@ enum RunningTray {
     /// One row beside "5 more" reads as the whole list with something odd under it.
     static let minimumRows = 2
 
+    static let collapsedKey = "PCodeSidebarRunningCollapsed"
+
     static func rowsHeight(_ rows: Int) -> CGFloat {
         rowsMargin + CGFloat(rows) * rowHeight + CGFloat(max(0, rows - 1)) * rowGap
     }
@@ -80,7 +82,7 @@ struct RunningFooter<Content: View>: View {
     @Binding var revealedRowKey: String?
     let workspace: Workspace
     @ViewBuilder var content: ([SidebarRowList.FolderRow]) -> Content
-    @AppStorage("PCodeSidebarRunningCollapsed") private var collapsed = false
+    @AppStorage(RunningTray.collapsedKey) private var collapsed = false
     @State private var card = RunningCardState.closed
     @State private var unfolding = false
 
