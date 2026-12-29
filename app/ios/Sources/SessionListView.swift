@@ -211,10 +211,20 @@ private struct SessionSectionHeader: View {
 
     private var titleColor: Color {
         switch group {
-        case .needs: .orange
-        case .unread: .accentColor
+        case .needs: SessionGroupTint.needsText(for: scheme)
+        case .unread: SessionGroupTint.unreadText(for: scheme)
         case .running, .read: .secondary
         }
+    }
+}
+
+private enum SessionGroupTint {
+    static func unreadText(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? .accentColor : Color(red: 0.0, green: 0.38, blue: 0.84)
+    }
+
+    static func needsText(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? .orange : Color(red: 0.72, green: 0.34, blue: 0.0)
     }
 }
 
@@ -257,6 +267,7 @@ private struct SessionRow: View {
         .opacity(isLive ? 1 : 0.55)
         .animation(.easeInOut(duration: 0.25), value: isLive)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(group == .read ? "Read" : "")
     }
 
     private var titleColor: Color {
@@ -275,8 +286,8 @@ private struct SessionRow: View {
 
     private var timeColor: Color {
         switch group {
-        case .unread: .accentColor
-        case .needs: hasFailed ? .red : .orange
+        case .unread: SessionGroupTint.unreadText(for: scheme)
+        case .needs: hasFailed ? .red : SessionGroupTint.needsText(for: scheme)
         case .running, .read: .secondary
         }
     }
