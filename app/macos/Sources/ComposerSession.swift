@@ -2247,6 +2247,7 @@ final class ComposerSession: ObservableObject {
     /// Drop any deferred focus request (used when passively hovering an unpinned live Peek
     /// so mounting the editor does not steal focus from `selectedPane` and auto-pin Peek).
     func clearPendingFocus() {
+        textView?.remountFocusWindow = nil
         wantsFocus = false
     }
 
@@ -2274,14 +2275,16 @@ final class ComposerSession: ObservableObject {
     }
 
     private func focusIfWanted() {
-        guard wantsFocus else { return }
         // Unlike a parked Conductor, a covered parent must discard the request.
         guard !isInputCovered else { return clearPendingFocus() }
-        guard editorMade, let window = editor.textView.window,
-              canTakeFocus?() ?? true
-        else { return }
+        guard let textView, let window = textView.window else { return }
+        // A remount may recover an abandoned keyboard, never take it from another control.
+        let restoring = textView.remountFocusWindow === window && window.firstResponder === window
+            && !textView.isHiddenOrHasHiddenAncestor
+        textView.remountFocusWindow = nil
+        guard wantsFocus || restoring, canTakeFocus?() ?? true else { return }
         wantsFocus = false
-        window.makeFirstResponder(editor.textView)
+        window.makeFirstResponder(textView)
     }
 
     // MARK: Keys
