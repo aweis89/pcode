@@ -1,12 +1,14 @@
 """Every session a phone can open, for `pcode mobile`: the running ones and the saved ones.
 
-They come in the groups of Pcode.app's Status view, worked out from what is on disk. What
-the user has read is the app's own knowledge, on the Mac as on the phone, so a phone gets
-a `mark` that changes with each turn and decides for itself whether it has seen that one.
+They come in the groups of Pcode.app's Status view, worked out from what is on disk. A host
+only knows that nobody was attached when it finished, and the app is attached to every
+session it has open, so what is unread comes from the app (`_Unread`). A phone also gets a
+`mark` that changes with each turn, and remembers itself which of them it has seen.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -35,6 +37,29 @@ class Found:
     @property
     def directory(self) -> Path:
         return session_root() / self.info.id
+
+
+@dataclass(frozen=True)
+class _Unread:
+    """What Pcode.app has as unread (`ReadStateStore.SharedUnread`), and since when it does."""
+
+    sessions: frozenset[str] = frozenset()
+    updated: float = 0.0
+
+    @classmethod
+    def load(cls) -> _Unread:
+        try:
+            saved = json.loads((session_root().parent / "app-unread.json").read_text())
+            return cls(frozenset(saved["sessions"]), float(saved["updated"]))
+        except OSError, ValueError, KeyError, TypeError:
+            return cls()  # The app never ran here, or is older than this.
+
+    def has(self, entry: HostEntry | None, session: str) -> bool:
+        """Whether `session` is unread, given its host. What finished unseen before the app
+        last wrote was the app's to list, so if it is not there it has been read."""
+        return session in self.sessions or bool(
+            entry and entry.unseen and entry.updated > self.updated
+        )
 
 
 class SessionIndex:
@@ -78,9 +103,13 @@ class SessionIndex:
         """The sessions to list, newest first."""
         with self._lock:
             infos, hosts = self._infos(), self._hosts()
-            unseen = {entry.session_id for entry in list_stopped()}
+            unread = _Unread.load()
+            idled = {entry.session_id: entry for entry in list_stopped()}
             running = {host.session_id for host in hosts}
-            rows = [self._row(host, infos.get(host.session_id), host.unseen) for host in hosts]
+            rows = [
+                self._row(host, infos.get(host.session_id), unread.has(host, host.session_id))
+                for host in hosts
+            ]
             conductor = session_root().parent / "conductor"
             stopped = [
                 info
@@ -92,8 +121,9 @@ class SessionIndex:
             ]
             stopped.sort(key=lambda info: info.updated, reverse=True)
             for number, info in enumerate(stopped):
-                if number < SESSION_LIMIT or info.id in unseen:
-                    rows.append(self._row(None, info, info.id in unseen))
+                unseen = unread.has(idled.get(info.id), info.id)
+                if number < SESSION_LIMIT or unseen:
+                    rows.append(self._row(None, info, unseen))
         return sorted(rows, key=lambda row: row["updated"], reverse=True)
 
     def find(self, identity: str) -> Found:

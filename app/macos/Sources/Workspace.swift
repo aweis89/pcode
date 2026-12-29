@@ -524,6 +524,7 @@ final class Workspace: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.resources.hostsKnown = true
+                self.shareUnreadOnceKnown()
                 self.presentations.first { $0.sidebarList.groupMode == .todo }?.sidebarList.startToDoIfNeeded()
             }
         resources.taskBoard.start(
@@ -1369,11 +1370,17 @@ final class Workspace: ObservableObject {
                 readState.markUnread(id)
             }
         }
+        shareUnreadOnceKnown()
         presentations.first { $0.sidebarList.groupMode == .todo }?.sidebarList.startToDoIfNeeded()
         resources.sessionHistory.publish()
         syncWatchedTaskProjects()
         resources.taskBoard.archiveSettledScheduleRuns()
         StartupTrace.mark("sidebar history set", once: true)
+    }
+
+    /// Hosts and history arrive in either order.
+    private func shareUnreadOnceKnown() {
+        if resources.hostsKnown, resources.readState.hasReconciled { resources.readState.startSharing() }
     }
 
     /// Reconcile per-row running/waiting entry timestamps so the conveyor-belt sections
@@ -4576,7 +4583,7 @@ extension Workspace {
     /// Presentations read and mutate these same collections, never copies.
     final class Resources: ObservableObject {
         let taskBoard = TaskBoardStore()
-        let readState = ReadStateStore()
+        let readState = ReadStateStore(sharedUnread: ReadStateStore.sharedUnreadURL())
         let attention = SessionAttentionStore()
         let sessionHistory = HistoryStore()
         let terminals = TerminalStore()

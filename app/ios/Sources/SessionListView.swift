@@ -10,6 +10,7 @@ struct SessionListView: View {
     @State private var isSearching = false
     @FocusState private var searchFocused: Bool
     @State private var isStarting = false
+    @State private var isShowingUsage = false
 
     var body: some View {
         let sections = self.sections
@@ -92,6 +93,9 @@ struct SessionListView: View {
                 } else {
                     ToolbarItem(placement: .topBarLeading) { computers }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if gateway.hasUsage {
+                            Button("Usage", systemImage: "gauge.medium") { isShowingUsage = true }
+                        }
                         Button("Search", systemImage: "magnifyingglass") { isSearching = true }
                         Button("New Session", systemImage: "square.and.pencil") { isStarting = true }
                             .disabled(gateway.status != .connected || gateway.projects.isEmpty)
@@ -108,11 +112,13 @@ struct SessionListView: View {
                 path = [session]
             }
         }
+        .sheet(isPresented: $isShowingUsage) { UsageSheet() }
         .onChange(of: shortcuts.pending, initial: true) { _, action in
             guard let action else { return }
             shortcuts.pending = nil
             store.isAdding = false
             store.isShowingComputers = false
+            isShowingUsage = false
             path = []
             switch action {
             case .newSession:

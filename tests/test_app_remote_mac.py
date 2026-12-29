@@ -185,6 +185,14 @@ def test_a_mac_got_by_asking_again_runs_the_build(github, capsys):
     assert cancelled(ran) == ["1"] and deletes_branch(ran[-1])
 
 
+def test_a_run_that_hangs_is_cancelled_so_the_caller_can_build(github):
+    ran, statuses = github
+    statuses[1] = {"status": "in_progress", "conclusion": None}
+    with pytest.raises(remote_mac.Unavailable, match="15 minutes"):
+        remote_mac.on_github("ios-test", "", 60)
+    assert cancelled(ran) == ["1"] and deletes_branch(ran[-1])
+
+
 def test_immediately_cancelled_run_is_retried_within_wait(github):
     ran, statuses = github
     statuses[1] = {"status": "completed", "conclusion": "cancelled"}

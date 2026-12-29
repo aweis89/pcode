@@ -190,9 +190,16 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   Unread (tinted, bold title, blue dot and timestamp), then Running (with the Mac's running
   dot), then Read (quieter, flush-left). Empty groups are omitted, and unread rows can be
   swiped to mark read.
-- **Read marks are the phone's own.** The Mac's (and To Do's done marks and pins) are
-  Pcode.app's own settings, so the phone remembers which turn it has seen of each session
-  instead (`mark`).
+- **What is unread comes from Pcode.app** (`app-unread.json` in the state directory, written by
+  `ReadStateStore`). A host's `unseen` flag only says that nobody was attached when it finished,
+  and the app is attached to every session it has open. The flag still counts for what finished
+  after the app last wrote the file, such as while the app is closed.
+- **Reading on the Mac marks a session read on the phone, not the other way round.** The phone
+  remembers which turn it has seen of each session (`mark`).
+- **Usage is the Mac's Plan Usage panel** (the gauge above the list, `UsageSheet`), with the same
+  bars (`app/shared/Usage`). The Mac answers a `usage` message from the readings `/model auto` and
+  Pcode.app keep on disk, then again once the providers were asked, which takes up to half a
+  minute. The button only shows for a pcode that says it has `usage`.
 - **A stopped session is shown from its journal** and starts again only when it is
   sent something. A look starts nothing.
 - **`pcode mobile` keeps the sessions a phone uses running** for an hour after it
