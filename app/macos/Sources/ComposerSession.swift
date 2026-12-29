@@ -228,6 +228,8 @@ final class ComposerSession: ObservableObject {
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: ComposerDraftMode = .normal
+    /// Active Vi editing mode when Vi keybindings are enabled, or nil in default/Emacs mode.
+    @Published private(set) var viMode: ViEngine.Mode?
     /// Transcript text the next message asks about, shown above the editor.
     @Published var quotes: [ComposerQuote] = []
     /// The pictures the draft names, shown above the editor.
@@ -513,6 +515,7 @@ final class ComposerSession: ObservableObject {
         let resolvedSeed = seed ?? SessionSeed.load(directory: directory, projectPath: projectPath)
         sendMode = Self.sendModes.contains(resolvedSeed.sendMode) ? resolvedSeed.sendMode : "steering"
         initialSandbox = resolvedSeed.sandbox
+        viMode = ViSettings.load().enabled ? .insert : nil
         var initialState = HostClientState()
         initialState.model = resolvedSeed.model
         initialState.rateLimitFallbackFrom = resolvedSeed.rateLimitFallbackFrom
@@ -2056,6 +2059,163 @@ final class ComposerSession: ObservableObject {
         }
     }
 
+    /// Update the published Vi mode indicator when the editor enables, disables, or changes Vi mode.
+    func setViMode(_ mode: ViEngine.Mode?) {
+        if viMode != mode { viMode = mode }
+    }
+
+    /// Clear a leader hint toast when the pending leader sequence is cancelled.
+    func dismissLeaderToast() {
+        guard toast?.hasPrefix("Leader:") == true else { return }
+        toastWork?.cancel()
+        toast = nil
+    }
+
+    /// Canonical absolute path matching `pcode.sandbox.real` (`~` expanded, symlinks resolved).
+    static func canonicalSandboxPath(_ path: String) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// Candidate project keys for this session in `sandbox.json["projects"]`.
+    private func sandboxProjectKeys() -> Set<String> {
+        var keys = Set<String>()
+        for raw in [projectPath, state.workspace, directory].compactMap({ $0 }) where !raw.isEmpty {
+            let canonical = Self.canonicalSandboxPath(raw)
+            keys.insert(canonical)
+            if let range = canonical.range(of: "/.worktrees/") {
+                let mainCheckout = String(canonical[..<range.lowerBound])
+                if !mainCheckout.isEmpty { keys.insert(Self.canonicalSandboxPath(mainCheckout)) }
+            }
+        }
+        return keys
+    }
+
+    /// Revoke a persistent (`project` or `global`) write grant from `sandbox.json` and update
+    /// live sandbox state immediately. `pcode.sandbox` reloads `sandbox.json` on every tool call.
+    /// Session-only grants live in host memory and cannot be revoked here without a restart.
+    @discardableResult
+    func revokeSandboxWrite(
+        _ path: String,
+        scope: SandboxGrantScope,
+        configURL: URL? = nil
+    ) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, scope != .session, !sandboxState.locked else { return false }
+
+        let targetURL: URL
+        if let configURL {
+            targetURL = configURL
+        } else if !sandboxState.configPath.isEmpty {
+            targetURL = URL(fileURLWithPath: sandboxState.configPath)
+        } else {
+            targetURL = Preferences.url()
+                .deletingLastPathComponent()
+                .appendingPathComponent("sandbox.json")
+        }
+
+        let targetCanonical = Self.canonicalSandboxPath(trimmed)
+        let projectKeys = sandboxProjectKeys()
+        let dir = targetURL.deletingLastPathComponent()
+        let lockPath = targetURL.path + ".lock"
+        let lockFD = Darwin.open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard lockFD >= 0 else { return false }
+        defer { Darwin.close(lockFD) }
+        guard Darwin.flock(lockFD, LOCK_EX) == 0 else { return false }
+        defer { Darwin.flock(lockFD, LOCK_UN) }
+
+        guard FileManager.default.fileExists(atPath: targetURL.path),
+              let existing = try? Data(contentsOf: targetURL),
+              var data = try? JSONSerialization.jsonObject(with: existing) as? [String: Any]
+        else { return false }
+
+        switch scope {
+        case .global:
+            guard var write = data["write"] as? [String] else { return false }
+            let before = write.count
+            write.removeAll { Self.canonicalSandboxPath($0) == targetCanonical || $0 == trimmed }
+            guard write.count != before else { return false }
+            if write.isEmpty {
+                data.removeValue(forKey: "write")
+            } else {
+                data["write"] = write
+            }
+        case .project:
+            guard let projects = data["projects"] as? [String: Any] else { return false }
+            var updatedProjects: [String: Any] = [:]
+            var removedAny = false
+            for (rawKey, rawValue) in projects {
+                if projectKeys.contains(Self.canonicalSandboxPath(rawKey)),
+                   let entries = rawValue as? [String]
+                {
+                    let filtered = entries.filter {
+                        Self.canonicalSandboxPath($0) != targetCanonical && $0 != trimmed
+                    }
+                    if filtered.count != entries.count { removedAny = true }
+                    if !filtered.isEmpty { updatedProjects[rawKey] = filtered }
+                } else {
+                    updatedProjects[rawKey] = rawValue
+                }
+            }
+            guard removedAny else { return false }
+            if updatedProjects.isEmpty {
+                data.removeValue(forKey: "projects")
+            } else {
+                data["projects"] = updatedProjects
+            }
+        case .session:
+            return false
+        }
+
+        guard let encoded = try? JSONSerialization.data(
+            withJSONObject: data,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        ) else { return false }
+        var payload = encoded
+        payload.append(0x0A)
+        let tempURL = dir.appendingPathComponent(".sandbox.\(UUID().uuidString).tmp")
+        let tempFD = Darwin.open(tempURL.path, O_CREAT | O_WRONLY | O_TRUNC, 0o600)
+        guard tempFD >= 0 else { return false }
+        let written: Bool = payload.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return false }
+            var remaining = raw.count
+            var offset = 0
+            while remaining > 0 {
+                let n = Darwin.write(tempFD, base.advanced(by: offset), remaining)
+                if n <= 0 { return false }
+                offset += n
+                remaining -= n
+            }
+            return true
+        }
+        Darwin.close(tempFD)
+        guard written, Darwin.rename(tempURL.path, targetURL.path) == 0 else {
+            try? FileManager.default.removeItem(at: tempURL)
+            return false
+        }
+
+        var optimistic = sandboxState
+        switch scope {
+        case .project:
+            optimistic.projectGrants.removeAll { Self.canonicalSandboxPath($0) == targetCanonical || $0 == trimmed }
+        case .global:
+            optimistic.globalGrants.removeAll { Self.canonicalSandboxPath($0) == targetCanonical || $0 == trimmed }
+        case .session:
+            break
+        }
+        let stillGranted = optimistic.sessionGrants.contains { Self.canonicalSandboxPath($0) == targetCanonical }
+            || optimistic.projectGrants.contains { Self.canonicalSandboxPath($0) == targetCanonical }
+            || optimistic.globalGrants.contains { Self.canonicalSandboxPath($0) == targetCanonical }
+        if !stillGranted && !projectKeys.contains(targetCanonical) {
+            optimistic.writable.removeAll { Self.canonicalSandboxPath($0) == targetCanonical || $0 == trimmed }
+        }
+        var next = currentState
+        next.sandbox = optimistic
+        setState(next)
+        showToast("Removed \(scope.label.lowercased()) write access: \(trimmed)")
+        return true
+    }
+
     /// Grant write access to an extra path for this session, this project, or globally.
     func allowSandboxWrite(_ path: String, scope: SandboxGrantScope = .session) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2263,6 +2423,9 @@ final class ComposerSession: ObservableObject {
             sendDraft(interrupt: true)
             return true
         case .clearOrCancel:
+            if textView.cancelPendingVi() {
+                return true
+            }
             // As the terminal editor: never discard a draft and interrupt in one keypress.
             if promptEdit != nil {
                 cancelPromptEdit()
