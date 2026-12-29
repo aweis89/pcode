@@ -209,15 +209,13 @@ def env_list(resolved: ResolvedProfile) -> int:
 
 def fallback_catalog(resolved: ResolvedProfile) -> int:
     """Available models, `/chain`s, and `/team`s for `resolved`, for Pcode.app's Settings."""
+    from pcode import account_models
     from pcode.fallback_chains import list_chains
     from pcode.models import PROVIDERS, active_providers, latest_models, model_catalog
     from pcode.teams import list_teams
 
     providers = active_providers(None)
-    if "grok" in providers:
-        from pcode import grok_models
-
-        grok_models.refresh()
+    account_models.refresh(providers)
     catalog = model_catalog(providers, None)
     # Put the newest version of each family first while still letting search
     # match older snapshots or aliases.

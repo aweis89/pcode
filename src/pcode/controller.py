@@ -4135,7 +4135,7 @@ class SessionController:
         self.session_model.expand_team()
         if self._needs_runtime:
             # Beside startup, not in it: completions pick the list up when it lands.
-            threading.Thread(target=self.model_commands.refresh_grok, daemon=True).start()
+            threading.Thread(target=self.model_commands.refresh_offered, daemon=True).start()
             # A cancelled to_thread await does not stop its thread. Keep ownership
             # until it finishes so a late-created runtime cannot leak on exit.
             task = asyncio.create_task(asyncio.to_thread(self._create_runtime))

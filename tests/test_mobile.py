@@ -439,6 +439,21 @@ def test_a_session_is_kept_until_an_hour_after_its_last_turn(tmp_path, host_dir,
     asyncio.run(run())
 
 
+def test_a_phone_gets_the_models_known_then_those_the_account_offers_now(host_dir, monkeypatch):
+    known = [{"id": "antigravity:old", "detail": "", "effort": True}]
+    monkeypatch.setattr(mobile, "list_models", lambda: list(known))
+    monkeypatch.setattr(
+        mobile, "refresh_models", lambda: known.append(known[0] | {"id": "antigravity:new"})
+    )
+
+    async def run():
+        async with mobile.listen(0) as server, phone_connected(server) as socket:
+            assert len((await receive(socket, "models"))["models"]) == 1
+            assert len((await receive(socket, "models"))["models"]) == 2
+
+    asyncio.run(run())
+
+
 def test_a_phone_sees_and_changes_the_model(tmp_path, host_dir, monkeypatch):
     models = [{"id": "function:other", "detail": "", "effort": False}]
     monkeypatch.setattr(mobile, "list_models", lambda: models)

@@ -105,7 +105,7 @@ class ModelCommands:
         from pcode.teams import TEAM_PREFIX, list_teams
 
         providers = await asyncio.to_thread(active_providers, self.session_model.model)
-        await asyncio.to_thread(self.refresh_grok)
+        await asyncio.to_thread(self.refresh_offered)
         chains = await asyncio.to_thread(list_chains)
         chain_entries = [f"{CHAIN_PREFIX}{name}" for name in chains]
         if teams:
@@ -445,12 +445,10 @@ class ModelCommands:
             cached = self._suggestions = (self.session_model.model, monotonic(), models)
         return cached[2]
 
-    def refresh_grok(self) -> None:
-        """Learn what the Grok Build account offers, unless that is known. Blocks."""
+    def refresh_offered(self) -> None:
+        """Learn what the Antigravity and Grok Build accounts offer, unless known. Blocks."""
+        from pcode import account_models
         from pcode.models import active_providers
 
-        if "grok" in active_providers(self.session_model.model):
-            from pcode import grok_models
-
-            grok_models.refresh()
-            self.forget_suggestions()
+        account_models.refresh(active_providers(self.session_model.model))
+        self.forget_suggestions()

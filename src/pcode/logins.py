@@ -533,7 +533,6 @@ class Logins:
             self.view.note(
                 "Signed in to Antigravity. Next turn uses the new login; pcode stores nothing."
             )
-            return True
         except asyncio.CancelledError:
             self.view.flash("Antigravity sign-in cancelled.")
             raise
@@ -543,6 +542,8 @@ class Logins:
         except Exception:
             self.view.error("Antigravity sign-in failed. No credential details were logged.")
             return False
+        await self._relist_models("antigravity")
+        return True
 
     async def login_grok(self, cancel: str = "Ctrl+C cancels") -> bool:
         """Run Grok Build's own sign-in for `grok:` models."""
@@ -572,13 +573,16 @@ class Logins:
         self.view.note(
             "Signed in to Grok Build. Next turn uses the new login; pcode stores nothing."
         )
-        from pcode import grok_models
-
-        # The account may have changed, and with it the models it offers. Last, so
-        # cancelling the wait can't leave the old account's process in use.
-        await asyncio.to_thread(grok_models.refresh, force=True)
-        self.controller.model_commands.forget_suggestions()
+        await self._relist_models("grok")
         return True
+
+    async def _relist_models(self, provider: str) -> None:
+        """The account may have changed, and with it the models it offers. Call it last, so
+        cancelling the wait can't leave the old account's process in use."""
+        from pcode import account_models
+
+        await asyncio.to_thread(account_models.refresh, {provider}, force=True)
+        self.controller.model_commands.forget_suggestions()
 
     async def perform_logout(self) -> None:
         from pcode.accounts import remove_profile

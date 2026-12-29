@@ -246,6 +246,8 @@ def test_controller_login_antigravity_uses_read_secret_and_resets_model(monkeypa
     monkeypatch.setattr(al, "_open_browser", lambda _: None)
     agy = fake_agy(tmp_path)
     monkeypatch.setattr(al.shutil, "which", lambda _: agy)
+    listed = []
+    monkeypatch.setattr("pcode.account_models.fetch", lambda name: listed.append(name) or [])
 
     model = AcpModel("gemini-4-neon")
     model.reset = Mock()
@@ -272,6 +274,7 @@ def test_controller_login_antigravity_uses_read_secret_and_resets_model(monkeypa
     assert (tmp_path / "code").read_text().strip() == "pasted-code-123"
     assert app.controller.queue.waiting == []
     model.reset.assert_called_once_with()
+    assert "antigravity" in listed  # The new account's models, not the last one's.
     assert "Signed in to Antigravity." in buffer.getvalue()
     assert "pasted-code-123" not in buffer.getvalue()
 

@@ -33,7 +33,7 @@ struct SessionListView: View {
                     case .connected where gateway.isListCurrent:
                         ContentUnavailableView(
                             "No sessions yet", systemImage: "terminal",
-                            description: Text(gateway.projects.isEmpty
+                            description: isSearching ? nil : Text(gateway.projects.isEmpty
                                 ? "Start one in pcode on your Mac." : "Start one with the pencil above."))
                     case .connecting, .disconnected, .connected:
                         ProgressView("Connecting")
