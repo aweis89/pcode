@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -178,5 +179,55 @@ struct ShellTabsTests {
         workspace.activateSpace(spaceB)
         #expect(workspace.selectedPane === paneB)
         #expect(workspace.activeTerminalTab?.initialDirectory == rootB)
+    }
+
+    @Test @MainActor func closingLastTerminalTabWhileHiddenBehindMaximizedSessionsRemovesTerminalSplit() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = Workspace(ghostty: ghostty)
+        let spaceA = workspace.spaceStore.activeSpaceID
+        let spaceB = workspace.spaceStore.add(name: "Second").id
+        workspace.presentedSpaceID = spaceA
+        defer {
+            workspace.resources.spacePresentations[spaceA] = nil
+            workspace.resources.spacePresentations[spaceB] = nil
+            workspace.terminals.retireAll()
+        }
+
+        let tab = try #require(workspace.ensureTerminal())
+        workspace.spaceLayout.split(with: .terminal)
+        workspace.spaceLayout.activate(.sessions)
+        workspace.spaceLayout.maximize()
+        #expect(workspace.spaceLayout.maximized)
+        #expect(workspace.spaceLayout.visible == [.sessions])
+        #expect(workspace.spaceLayout.contains(.terminal))
+
+        // Closing the last terminal tab via Ghostty removes `.terminal` even while hidden behind maximized Sessions.
+        workspace.terminals.surfaceClosed(tab.surface, processAlive: false)
+        #expect(workspace.terminalTabs.isEmpty)
+        #expect(!workspace.spaceLayout.contains(.terminal))
+        #expect(!workspace.spaceLayout.maximized)
+        #expect(workspace.spaceLayout.visible == [.sessions])
+        #expect(!workspace.shellDrawerVisible)
+
+        // Saved background Space presentation with `.terminal` hidden behind maximized Sessions is also cleaned up.
+        var savedB = SpacePresentation()
+        savedB.layout.split(with: .terminal)
+        savedB.layout.activate(.sessions)
+        savedB.layout.maximize()
+        savedB.shellDrawerVisible = true
+        workspace.resources.spacePresentations[spaceB] = savedB
+
+        workspace.lastShellTabClosed(in: spaceB, hadFocus: false)
+        let updatedB = try #require(workspace.resources.spacePresentations[spaceB])
+        #expect(!updatedB.layout.contains(.terminal))
+        #expect(!updatedB.layout.maximized)
+        #expect(!updatedB.shellDrawerVisible)
+    }
+
+    @Test func terminalDrawerDividerControlsGrowUpwardAndShrinkDownward() {
+        #expect(DividerControls.Growth.up.step(for: .upArrow) == 20)
+        #expect(DividerControls.Growth.up.step(for: .downArrow) == -20)
+        #expect(DividerControls.Growth.up.step(for: .leftArrow) == nil)
+        #expect(DividerControls.Growth.up.step(for: .rightArrow) == nil)
     }
 }

@@ -69,6 +69,80 @@ enum SidebarReadLevel: Int, CaseIterable {
             }
         }
     }
+
+    /// Plain-language description of this level for VoiceOver labels and announcements.
+    var accessibilityDescription: String {
+        switch self {
+        case .belowRunning: return "below running sessions"
+        case .belowList: return "below session list"
+        case .full: return "full height"
+        }
+    }
+
+    /// VoiceOver value describing the Read tray's current expansion state and level.
+    static func accessibilityValue(
+        collapsed: Bool,
+        level: SidebarReadLevel,
+        hasCustomHeight: Bool,
+        renderedHeight: CGFloat? = nil
+    ) -> String {
+        if collapsed { return "Collapsed" }
+        if hasCustomHeight {
+            if let renderedHeight, renderedHeight > 0 {
+                return "Expanded, custom height, \(Int(renderedHeight.rounded())) points"
+            }
+            return "Expanded, custom height"
+        }
+        return "Expanded, \(level.accessibilityDescription)"
+    }
+
+    /// State transitions for Read tray level stepping, folding, and fork-link reveals.
+    /// Collapsing or revealing clears any temporary custom drag height so reopening uses
+    /// the intended level instead of snapping back to a stale dragged height.
+    struct TrayState: Equatable {
+        var level: SidebarReadLevel
+        var customHeight: Double
+        var collapsed: Bool
+
+        mutating func transition(to nextLevel: SidebarReadLevel?) {
+            if let nextLevel {
+                level = nextLevel
+            }
+            customHeight = 0
+            collapsed = nextLevel == nil
+        }
+
+        mutating func reopenForReveal() {
+            customHeight = 0
+            collapsed = false
+        }
+    }
+
+    /// Whether a bottom tray should show a subtle persistent resize grip along its top edge.
+    /// Read already has always-visible step chevrons; Done shows a persistent grip whenever
+    /// it is open and resizable so resizing is discoverable without hovering a thin strip.
+    static func showsPersistentResizeGrip(canResize: Bool, hasStepControls: Bool) -> Bool {
+        canResize && !hasStepControls
+    }
+
+    @MainActor
+    static func announceLevelChange(
+        title: String,
+        collapsed: Bool,
+        level: SidebarReadLevel
+    ) {
+        guard NSWorkspace.shared.isVoiceOverEnabled, let app = NSApp else { return }
+        let value = accessibilityValue(collapsed: collapsed, level: level, hasCustomHeight: false)
+        let element: Any = app.keyWindow ?? app
+        NSAccessibility.post(
+            element: element,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: "\(title), \(value)",
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
 }
 
 /// The session list with pinned bottom sections (Running above Done in To Do or Read in
@@ -226,6 +300,9 @@ struct SidebarFooterLayout: Layout {
 
 struct SidebarHeaderSteps {
     let canExpand: Bool
+    let accessibilityValue: String
+    let expandLabel: String
+    let collapseLabel: String
     let expand: () -> Void
     let collapse: () -> Void
 }
@@ -250,18 +327,51 @@ struct SidebarSectionHeader<Icon: View>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            foldButton
+            accessibleFoldButton
             if let steps {
                 // Expand keeps its place at the end, where folded Read has it alone.
                 if !collapsed {
-                    SidebarStepButton(symbol: "chevron.down", label: "Show Less of \(title)", action: steps.collapse)
+                    SidebarStepButton(
+                        symbol: "chevron.down",
+                        label: steps.collapseLabel,
+                        help: "Show Less of \(title)",
+                        accessibilityValue: steps.accessibilityValue,
+                        action: steps.collapse
+                    )
                 }
-                SidebarStepButton(symbol: "chevron.up", label: "Show More of \(title)", action: steps.expand)
+                SidebarStepButton(
+                    symbol: "chevron.up",
+                    label: steps.expandLabel,
+                    help: "Show More of \(title)",
+                    accessibilityValue: steps.accessibilityValue,
+                    action: steps.expand
+                )
                     .disabled(!steps.canExpand)
                     .padding(.trailing, 14 - (SidebarStepButton.width - Self.arrowWidth) / 2)
             }
         }
         .frame(height: height)
+    }
+
+    @ViewBuilder
+    private var accessibleFoldButton: some View {
+        let base = foldButton
+            .accessibilityLabel("\(title), \(count) sessions" + (unread > 0 ? ", \(unread) unread" : ""))
+            .accessibilityValue(steps?.accessibilityValue ?? (collapsed ? "Collapsed" : "Expanded"))
+        if let steps {
+            base.accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment:
+                    if steps.canExpand { steps.expand() }
+                case .decrement:
+                    if !collapsed { steps.collapse() }
+                @unknown default:
+                    break
+                }
+            }
+        } else {
+            base
+        }
     }
 
     private var foldButton: some View {
@@ -301,8 +411,6 @@ struct SidebarSectionHeader<Icon: View>: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help("\(collapsed ? "Show" : "Hide") \(title.lowercased()) sessions")
-        .accessibilityLabel("\(title), \(count) sessions" + (unread > 0 ? ", \(unread) unread" : ""))
-        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
     }
 }
 
@@ -312,6 +420,8 @@ private struct SidebarStepButton: View {
 
     let symbol: String
     let label: String
+    let help: String
+    let accessibilityValue: String
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.isEnabled) private var isEnabled
@@ -328,8 +438,9 @@ private struct SidebarStepButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(label)
+        .help(help)
         .accessibilityLabel(label)
+        .accessibilityValue(accessibilityValue)
     }
 }
 
@@ -480,8 +591,12 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
     let unread: Int
     /// Rows that have visibly moved here (`SidebarReadMove`).
     let arrivals: Int
+    /// Row key that just arrived from Unread, when `kind == .read`.
+    var arrivedKey: String? = nil
+    /// Currently selected session row key, to reveal an active arrival in expanded Read.
+    var selectedRowKey: String? = nil
     let hasRunningTray: Bool
-    /// Changes when a fork link asks to see the session it selected.
+    /// Changes when a fork link or keyboard navigation asks to see the session it selected.
     let revealSignal: Int
     @Binding var collapsed: Bool
     @Binding var customHeight: Double
@@ -496,7 +611,9 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
     @State private var dragStartHeight: CGFloat?
     @State private var renderedHeight: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
+    @State private var userScrolling = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     struct Levels {
         @Binding var level: SidebarReadLevel
@@ -509,21 +626,50 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
     private var footerIdealHeight: CGFloat { headerHeight + contentHeight }
     private var listIdeal: CGFloat { levels?.listHeight ?? .infinity }
 
-    /// Opens Read at `level`, dropping a dragged height, or folds it.
+    /// Opens Read at `level`, dropping any dragged height, or folds it.
     private func open(at level: SidebarReadLevel?) {
-        if let level {
-            levels?.level = level
-            customHeight = 0
+        guard let levels else {
+            collapsed = level == nil
+            return
         }
-        collapsed = level == nil
+        var state = SidebarReadLevel.TrayState(
+            level: levels.level,
+            customHeight: customHeight,
+            collapsed: collapsed
+        )
+        state.transition(to: level)
+        levels.level = state.level
+        customHeight = state.customHeight
+        collapsed = state.collapsed
+        SidebarReadLevel.announceLevelChange(
+            title: kind.title,
+            collapsed: state.collapsed,
+            level: state.level
+        )
     }
 
     private var steps: SidebarHeaderSteps? {
         guard let levels else { return nil }
+        let currentRoom = room(levels)
+        let nextUp = currentRoom.level(above: collapsed ? 0 : renderedHeight)
+        let nextDown = currentRoom.level(below: renderedHeight)
+        let value = SidebarReadLevel.accessibilityValue(
+            collapsed: collapsed,
+            level: levels.level,
+            hasCustomHeight: customHeight > 0,
+            renderedHeight: renderedHeight
+        )
+        let expandLabel = "Show more of \(kind.title), \(nextUp.accessibilityDescription)"
+        let collapseLabel = nextDown.map { "Show less of \(kind.title), \($0.accessibilityDescription)" }
+            ?? "Collapse \(kind.title)"
         return SidebarHeaderSteps(
             canExpand: collapsed || renderedHeight < maxAllowedHeight - 1,
+            accessibilityValue: value,
+            expandLabel: expandLabel,
+            collapseLabel: collapseLabel,
             expand: { open(at: room(levels).level(above: collapsed ? 0 : renderedHeight)) },
-            collapse: { open(at: room(levels).level(below: renderedHeight)) })
+            collapse: { open(at: room(levels).level(below: renderedHeight)) }
+        )
     }
 
     private func room(_ levels: Levels) -> SidebarReadLevel.Room {
@@ -559,9 +705,22 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
 
     /// Does nothing unless the selected row is in here. Two hops: the drawer takes its height
     /// from its content once that is measured.
-    private func revealSelected(in proxy: ScrollViewProxy) {
+    private func revealSelected(
+        in proxy: ScrollViewProxy,
+        animated: Bool = false,
+        respectingUserDrag: Bool = false
+    ) {
         DispatchQueue.main.async {
-            DispatchQueue.main.async { proxy.scrollTo(SidebarScrollTarget.selectedRowID) }
+            DispatchQueue.main.async {
+                if respectingUserDrag, userScrolling || dragStartHeight != nil { return }
+                if animated {
+                    withAnimation(.easeOut(duration: Motion.scaled(Motion.readArrivalDuration))) {
+                        proxy.scrollTo(SidebarScrollTarget.selectedRowID)
+                    }
+                } else {
+                    proxy.scrollTo(SidebarScrollTarget.selectedRowID)
+                }
+            }
         }
     }
 
@@ -579,6 +738,10 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
 
     var body: some View {
         let resizeActive = canResize && (resizeHovered || dragStartHeight != nil)
+        let showsPersistentGrip = SidebarReadLevel.showsPersistentResizeGrip(
+            canResize: canResize,
+            hasStepControls: levels != nil
+        )
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
@@ -608,6 +771,15 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
                         .allowsHitTesting(false)
                 }
 
+                if showsPersistentGrip {
+                    Capsule(style: .continuous)
+                        .fill(resizeActive ? Color.accentColor.opacity(0.85) : Color.secondary.opacity(0.35))
+                        .frame(width: 28, height: 3)
+                        .padding(.top, 2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
                 if canResize {
                     ResizeHandle(
                         orientation: .vertical,
@@ -627,7 +799,7 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
                             onResizeStateChange(false)
                         }
                     )
-                    .frame(height: 5)
+                    .frame(height: 6)
                     .modifier(DividerControls(
                         label: "\(kind.title) section height",
                         size: renderedHeight,
@@ -649,9 +821,21 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
                                 if abs(height - contentHeight) > 0.5 { contentHeight = height }
                             }
                     }
+                    .onScrollPhaseChange { _, phase in
+                        userScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
+                    }
                     // The link itself may have just opened the tray.
                     .onAppear { revealSelected(in: proxy) }
                     .onChange(of: revealSignal) { _, _ in revealSelected(in: proxy) }
+                    .onChange(of: arrivals) { _, _ in
+                        guard SidebarReadMove.shouldRevealExpandedArrival(
+                            arrivedKey: arrivedKey,
+                            selectedKey: selectedRowKey,
+                            trayExpanded: !collapsed,
+                            isUserDragging: dragStartHeight != nil || userScrolling
+                        ) else { return }
+                        revealSelected(in: proxy, animated: !reduceMotion, respectingUserDrag: true)
+                    }
                 }
             }
         }
@@ -659,7 +843,13 @@ struct TrayFooter<Content: View, FoldedRow: View>: View {
             if abs(height - renderedHeight) > 0.5 { renderedHeight = height }
         }
         .onChange(of: collapsed) { _, isCollapsed in
-            if isCollapsed { contentHeight = 0 }
+            if isCollapsed {
+                contentHeight = 0
+                userScrolling = false
+                if levels != nil, customHeight != 0 {
+                    customHeight = 0
+                }
+            }
         }
     }
 }

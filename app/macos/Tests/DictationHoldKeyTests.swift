@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -258,5 +259,54 @@ struct DictationHoldKeyTests {
         #expect(Model.move(first, by: -1, in: rows) == first)
         #expect(Model.move(first, by: 1, in: rows) == second)
         #expect(Model.move(second, by: 1, in: rows) == second)
+    }
+
+    @Test func panelLayoutCapsExpandedRowsAndClampsWithinScreen() {
+        // Few rows size naturally without scrolling.
+        let naturalThree = DictationPanelLayout.naturalListHeight(rowCount: 3)
+        #expect(naturalThree == 3 * DictationPanelLayout.rowHeight + 2 * DictationPanelLayout.rowSpacing)
+        #expect(DictationPanelLayout.listHeight(rowCount: 3) == naturalThree)
+        #expect(!DictationPanelLayout.needsScroll(rowCount: 3))
+
+        // Many rows (e.g. expanded project sessions) cap cleanly and enable scrolling.
+        #expect(DictationPanelLayout.listHeight(rowCount: 20) == DictationPanelLayout.maxListHeight)
+        #expect(DictationPanelLayout.needsScroll(rowCount: 20))
+
+        // Short displays shrink the list cap so header, toast, and footer remain inside visibleFrame.
+        let shortMaxList = DictationPanelLayout.maxListHeight(forScreenHeight: 500)
+        #expect(shortMaxList >= DictationPanelLayout.minListHeight)
+        #expect(shortMaxList < DictationPanelLayout.maxListHeight)
+
+        let visible = NSRect(x: 0, y: 40, width: 1440, height: 860)
+        let initial = DictationPanelLayout.initialFrame(
+            size: CGSize(width: DictationPanelLayout.panelWidth, height: 300), in: visible)
+        #expect(initial.height == 300)
+        #expect(initial.minY >= visible.minY + DictationPanelLayout.screenMargin)
+        #expect(initial.maxY <= visible.maxY - DictationPanelLayout.screenMargin)
+
+        // Growing on expand/toast keeps the top edge pinned when room exists below.
+        let grown = DictationPanelLayout.resizedFrame(from: initial, newHeight: 420, in: visible)
+        #expect(grown.height == 420)
+        #expect(abs(grown.maxY - initial.maxY) <= 1)
+        #expect(grown.minY >= visible.minY + DictationPanelLayout.screenMargin)
+
+        // Oversized heights clamp to screen bounds so toasts and footer never clip off-screen.
+        let clamped = DictationPanelLayout.resizedFrame(from: initial, newHeight: 1200, in: visible)
+        #expect(clamped.height <= DictationPanelLayout.maxPanelHeight(forScreenHeight: visible.height))
+        #expect(clamped.minY >= visible.minY + DictationPanelLayout.screenMargin)
+        #expect(clamped.maxY <= visible.maxY - DictationPanelLayout.screenMargin)
+    }
+
+    @Test @MainActor func panelViewGrowsForToastsWithoutClipping() {
+        let panel = DictationPanel()
+        let dictation = Dictation()
+        let baseline = NSHostingController(rootView: DictationPanelView(panel: panel, dictation: dictation))
+            .sizeThatFits(in: CGSize(width: DictationPanelLayout.panelWidth, height: 1000))
+        panel.dictationToast("Couldn't send yet: it may be busy or starting. Your text is still here.", seconds: 10)
+        #expect(panel.toast != nil)
+        let withToast = NSHostingController(rootView: DictationPanelView(panel: panel, dictation: dictation))
+            .sizeThatFits(in: CGSize(width: DictationPanelLayout.panelWidth, height: 1000))
+        #expect(withToast.height > baseline.height)
+        #expect(abs(withToast.width - DictationPanelLayout.panelWidth) <= 1)
     }
 }

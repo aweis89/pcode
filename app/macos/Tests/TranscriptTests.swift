@@ -9748,4 +9748,63 @@ extension TranscriptTests {
         #expect(doc.following.mode == .pinnedToBottom)
         #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
     }
+
+    @Test @MainActor func codeBlockShowsHorizontalOverflowCueWithoutChangingRowHeight() {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let typography = TypographySnapshot(style: .sansAndMono, size: 13, weight: .regular, codeFamilyAvailable: false)
+        let highlighter = PrismSyntaxHighlighter()
+        let width: CGFloat = 280
+        let shortCode = "let total = order.price"
+        let longCode = String(repeating: "order.discount / 100 + ", count: 16) + "order.total"
+
+        let shortView = CodeBlockView(frame: .zero)
+        let shortHeight = shortView.configure(
+            code: shortCode,
+            fullCopyCode: shortCode,
+            language: "swift",
+            showHeader: true,
+            width: width,
+            naturalWidth: CodeBlockView.naturalWidth(code: shortCode, typography: typography),
+            typography: typography,
+            theme: theme,
+            highlighter: highlighter,
+            documentView: nil,
+            selectedRange: nil)
+        #expect(!shortView.showsTrailingOverflowCue)
+        #expect(!shortView.showsLeadingOverflowCue)
+
+        let longView = CodeBlockView(frame: .zero)
+        let longHeight = longView.configure(
+            code: longCode,
+            fullCopyCode: longCode,
+            language: "swift",
+            showHeader: true,
+            width: width,
+            naturalWidth: CodeBlockView.naturalWidth(code: longCode, typography: typography),
+            typography: typography,
+            theme: theme,
+            highlighter: highlighter,
+            documentView: nil,
+            selectedRange: nil)
+        longView.frame = CGRect(x: 0, y: 0, width: width, height: longHeight)
+        longView.layoutSubtreeIfNeeded()
+
+        // Overflow cue is an overlay: it never alters single-line vertical row height.
+        #expect(abs(longHeight - shortHeight) < 0.5)
+        #expect(longView.showsTrailingOverflowCue)
+        #expect(!longView.showsLeadingOverflowCue)
+
+        // Scrolling right reveals the leading cue and clears the trailing cue at the end.
+        let maxScrollX = max(0, longView.textView.frame.width - longView.scrollView.frame.width)
+        #expect(maxScrollX > 40)
+        longView.scrollView.contentView.scroll(to: CGPoint(x: maxScrollX / 2, y: 0))
+        longView.scrollView.reflectScrolledClipView(longView.scrollView.contentView)
+        #expect(longView.showsLeadingOverflowCue)
+        #expect(longView.showsTrailingOverflowCue)
+
+        longView.scrollView.contentView.scroll(to: CGPoint(x: maxScrollX, y: 0))
+        longView.scrollView.reflectScrolledClipView(longView.scrollView.contentView)
+        #expect(longView.showsLeadingOverflowCue)
+        #expect(!longView.showsTrailingOverflowCue)
+    }
 }

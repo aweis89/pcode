@@ -14,6 +14,8 @@ struct GeneralSettingsPane: View {
     @AppStorage(HistoryStore.doneAfterReadingKey) private var doneAfterReading = false
     @State private var menuBarItem: Bool = StatusMenu.isEnabled
     @State private var conductorModel: String = Conductor.loadModel()
+    @State private var savedConductorModel: String = Conductor.loadModel()
+    @FocusState private var conductorModelFocused: Bool
     @State private var conductorEffort: String = Conductor.loadEffort()
     @State private var conductorProfileID: UUID = Conductor.loadProfileID()
     @State private var conductorModelChoices: [String] = []
@@ -75,7 +77,11 @@ struct GeneralSettingsPane: View {
                     ) {
                         TextField("Model", text: $conductorModel, prompt: Text("Default session model"))
                             .labelsHidden()
-                            .onSubmit { saveConductorModel(conductorModel) }
+                            .focused($conductorModelFocused)
+                            .onSubmit { commitConductorModel() }
+                            .onChange(of: conductorModelFocused) { _, focused in
+                                if !focused { commitConductorModel() }
+                            }
                     } choices: {
                         conductorModelChoiceButtons
                     }
@@ -100,6 +106,7 @@ struct GeneralSettingsPane: View {
                             Text(profile.name).tag(profile.id)
                         }
                     }
+                    .settingsAnchor("general.conductorProfile")
                     .onChange(of: conductorProfileID) { _, next in
                         Conductor.saveProfileID(next)
                         conductorModelChoices = Self.modelChoices(profileID: next)
@@ -153,9 +160,20 @@ struct GeneralSettingsPane: View {
                 Text(keepAwake.statusCaption)
                     .settingsFooter(color: keepAwake.problem == nil ? .secondary : .red)
             }
+
+            Section {
+                SettingsResetRow(
+                    title: "Reset general settings",
+                    detail: "Return session, Conductor, automation, and power settings to their defaults.",
+                    disabled: isAtDefaults,
+                    action: resetDefaults
+                )
+            }
         }
         .formStyle(.grouped)
         .onAppear(perform: reload)
+        .onDisappear { commitConductorModel() }
+        .onReceive(NotificationCenter.default.publisher(for: SettingsChanges.didReset)) { _ in reload() }
     }
 
     private var sandboxBinding: Binding<Bool> {
@@ -170,13 +188,13 @@ struct GeneralSettingsPane: View {
     @ViewBuilder private var conductorModelChoiceButtons: some View {
         Button("Use Default Session Model") {
             conductorModel = ""
-            saveConductorModel("")
+            commitConductorModel()
         }
         Divider()
         ForEach(conductorModelChoices, id: \.self) { choice in
             Button(choice) {
                 conductorModel = choice
-                saveConductorModel(choice)
+                commitConductorModel()
             }
         }
     }
@@ -201,12 +219,29 @@ struct GeneralSettingsPane: View {
         return modelAccess.mode == .full ? .orange : .secondary
     }
 
+    private var isAtDefaults: Bool {
+        sandboxDefaultOn == SandboxState.fromPreferences([:]).defaultEnabled
+            && menuBarItem == true
+            && doneAfterDays == SessionDone.defaultQuietDays
+            && !doneWhenDelivered
+            && !doneAfterReading
+            && conductorModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && conductorEffort == "default"
+            && conductorProfileID == Profile.defaultID
+            && modelAccess.mode == .off
+            && keepAwake.mode == .whileWorking
+            && keepAwake.onlyOnACPower
+    }
+
     private func reload() {
         keepAwake.start()
         keepAwake.refreshPowerSource()
+        menuBarItem = StatusMenu.isEnabled
         sandboxDefaultOn = SandboxState.fromPreferences().defaultEnabled
         doneAfterDays = HistoryStore.savedDoneAfterDays
-        conductorModel = Conductor.loadModel()
+        let loadedModel = Conductor.loadModel()
+        conductorModel = loadedModel
+        savedConductorModel = loadedModel
         conductorEffort = Conductor.loadEffort()
         profileStore.reload()
         let loadedProfile = Conductor.loadProfileID()
@@ -214,12 +249,64 @@ struct GeneralSettingsPane: View {
         conductorModelChoices = Self.modelChoices(profileID: conductorProfileID)
     }
 
-    private func saveConductorModel(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Returns the trimmed model to persist when `draft` differs from `lastSaved`, or `nil` if unchanged.
+    static func normalizedConductorModelEdit(draft: String, lastSaved: String) -> String? {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != lastSaved else { return nil }
+        return trimmed
+    }
+
+    private func commitConductorModel() {
+        let trimmed = conductorModel.trimmingCharacters(in: .whitespacesAndNewlines)
         conductorModel = trimmed
-        Conductor.saveModel(trimmed)
-        if !trimmed.isEmpty {
-            WorkspaceController.existing?.workspace.applyConductorDefaults(model: trimmed)
+        guard let next = Self.normalizedConductorModelEdit(draft: trimmed, lastSaved: savedConductorModel) else {
+            return
+        }
+        savedConductorModel = next
+        Conductor.saveModel(next)
+        WorkspaceController.existing?.workspace.applyConductorDefaults(model: next)
+    }
+
+    private func resetDefaults() {
+        let defaultSandbox = SandboxState.fromPreferences([:]).defaultEnabled
+        if sandboxDefaultOn != defaultSandbox {
+            sandboxDefaultOn = defaultSandbox
+            Preferences.set("sandbox", value: nil)
+        }
+        if !menuBarItem {
+            menuBarItem = true
+            StatusMenu.isEnabled = true
+        }
+        if doneAfterDays != SessionDone.defaultQuietDays {
+            doneAfterDays = SessionDone.defaultQuietDays
+            HistoryStore.saveDoneAfterDays(
+                SessionDone.defaultQuietDays,
+                open: WorkspaceController.existing?.workspace.resources.sessionHistory)
+        }
+        doneWhenDelivered = false
+        doneAfterReading = false
+        conductorModelFocused = false
+        conductorModel = ""
+        commitConductorModel()
+        if conductorEffort != "default" {
+            conductorEffort = "default"
+            Conductor.saveEffort("default")
+            WorkspaceController.existing?.workspace.applyConductorDefaults(effort: "default")
+        }
+        if conductorProfileID != Profile.defaultID {
+            conductorProfileID = Profile.defaultID
+            Conductor.saveProfileID(Profile.defaultID)
+            conductorModelChoices = Self.modelChoices(profileID: Profile.defaultID)
+            WorkspaceController.existing?.workspace.setConductorProfile(Profile.defaultID)
+        }
+        if modelAccess.mode != .off {
+            modelAccess.mode = .off
+        }
+        if keepAwake.mode != .whileWorking {
+            keepAwake.mode = .whileWorking
+        }
+        if !keepAwake.onlyOnACPower {
+            keepAwake.onlyOnACPower = true
         }
     }
 

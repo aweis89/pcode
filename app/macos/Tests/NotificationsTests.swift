@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import Pcode
@@ -539,5 +541,35 @@ struct NotificationsTests {
 
         let global = Conductor.summarizeInboxPrompt(projectName: nil)
         #expect(global.contains("across my projects"))
+    }
+
+    @Test @MainActor func notificationActionRowWrapsInNarrowWidthWithoutOverflow() {
+        func actionRowSize(width: CGFloat) -> CGSize {
+            let row = ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    Button("Peek") {}.fixedSize()
+                    Button("Open") {}.fixedSize()
+                    Spacer(minLength: 8)
+                    Button("Snooze") {}.fixedSize()
+                    Image(systemName: "bell").fixedSize()
+                }
+                ChipFlowLayout(spacing: 8) {
+                    Button("Peek") {}.fixedSize()
+                    Button("Open") {}.fixedSize()
+                    Button("Snooze") {}.fixedSize()
+                    Image(systemName: "bell").fixedSize()
+                }
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .frame(width: width)
+            return NSHostingView(rootView: row).fittingSize
+        }
+
+        let wide = actionRowSize(width: 340)
+        let narrow = actionRowSize(width: 110)
+        #expect(wide.width <= 340.5)
+        #expect(narrow.width <= 110.5)
+        #expect(narrow.height > wide.height)
     }
 }

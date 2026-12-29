@@ -510,13 +510,24 @@ final class TerminalPicker: ObservableObject {
         }
     }
 
+    /// Whether a key event matches `closeChord`, handling unshifted punctuation keys when Shift is held.
+    func matchesCloseChord(
+        characters: String?, modifiers: NSEvent.ModifierFlags, shortcutKey: String? = nil
+    ) -> Bool {
+        guard let closeChord else { return false }
+        let mods = modifiers.intersection([.command, .option, .control, .shift])
+        guard mods == closeChord.modifiers else { return false }
+        if let shortcutKey, shortcutKey.lowercased() == closeChord.key { return true }
+        return characters?.lowercased() == closeChord.key
+    }
+
     private func handleKey(_ event: NSEvent) -> NSEvent? {
         guard let field, field.hasKeyboard, event.window === field.window,
               let key = event.charactersIgnoringModifiers?.lowercased() else { return event }
         if onKey?(event) == true { return nil }
         // Not `.deviceIndependentFlagsMask`, which has Caps Lock and the function key.
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if let closeChord, key == closeChord.key, modifiers == closeChord.modifiers {
+        if matchesCloseChord(characters: key, modifiers: event.modifierFlags, shortcutKey: Shortcut.key(of: event)) {
             cancel()
             return nil
         }

@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreText
 import SwiftUI
 
 /// Immutable snapshot of typography settings for AppKit layout, TextKit 2 rendering,
@@ -738,20 +739,129 @@ final class Typography: ObservableObject {
 
     // MARK: - System font discovery
 
-    /// Discovers all user-facing font families and fixed-pitch (monospace) families in a single pass.
+    struct DiscoveredFontFamilies: Equatable, Sendable {
+        let all: [String]
+        let monospace: [String]
+    }
+
+    /// Thread-safe, one-shot cache for system font discovery so Settings › Appearance scans once
+    /// per launch and concurrent callers share the same in-flight scan.
+    final class SystemFontCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cachedValue: DiscoveredFontFamilies?
+        private var inFlightTask: Task<DiscoveredFontFamilies, Never>?
+        private var generation: UInt64 = 0
+
+        var cached: DiscoveredFontFamilies? {
+            lock.withLock { cachedValue }
+        }
+
+        func invalidate() {
+            let previous: Task<DiscoveredFontFamilies, Never>? = lock.withLock {
+                generation &+= 1
+                cachedValue = nil
+                let task = inFlightTask
+                inFlightTask = nil
+                return task
+            }
+            previous?.cancel()
+        }
+
+        func discover(
+            scanner: () -> (all: [String], monospace: [String])
+        ) -> DiscoveredFontFamilies {
+            let capturedGeneration: UInt64
+            if let existing = lock.withLock({ () -> DiscoveredFontFamilies? in
+                cachedValue
+            }) {
+                return existing
+            }
+            capturedGeneration = lock.withLock { generation }
+            let scanned = scanner()
+            let result = DiscoveredFontFamilies(all: scanned.all, monospace: scanned.monospace)
+            return lock.withLock {
+                if let existing = cachedValue { return existing }
+                if generation == capturedGeneration {
+                    cachedValue = result
+                }
+                return result
+            }
+        }
+
+        func load(
+            scanner: @escaping @Sendable () -> (all: [String], monospace: [String])
+        ) async -> DiscoveredFontFamilies {
+            if let existing = cached {
+                return existing
+            }
+            let task: Task<DiscoveredFontFamilies, Never> = lock.withLock {
+                if let existing = inFlightTask { return existing }
+                let capturedGeneration = generation
+                let created = Task.detached(priority: .userInitiated) { [weak self] in
+                    let scanned = scanner()
+                    let result = DiscoveredFontFamilies(all: scanned.all, monospace: scanned.monospace)
+                    guard let self else { return result }
+                    return self.lock.withLock {
+                        if self.generation != capturedGeneration {
+                            return result
+                        }
+                        if let existing = self.cachedValue {
+                            self.inFlightTask = nil
+                            return existing
+                        }
+                        self.cachedValue = result
+                        self.inFlightTask = nil
+                        return result
+                    }
+                }
+                inFlightTask = created
+                return created
+            }
+            return await task.value
+        }
+    }
+
+    private static let systemFontCache = SystemFontCache()
+
+    /// Cached font families if already scanned, or `nil` before the first scan completes.
+    static var cachedSystemFontFamilies: DiscoveredFontFamilies? {
+        systemFontCache.cached
+    }
+
+    /// Clears the cached system font list (for tests or after font registration changes).
+    static func invalidateSystemFontFamiliesCache() {
+        systemFontCache.invalidate()
+    }
+
+    /// Discovers all user-facing font families and fixed-pitch (monospace) families in a single pass,
+    /// caching the result so revisiting Settings › Appearance does not rescan system fonts.
     static func discoverSystemFontFamilies() -> (all: [String], monospace: [String]) {
-        let manager = NSFontManager.shared
-        let fixedPitchMask = NSFontTraitMask.fixedPitchFontMask.rawValue
-        let all = manager.availableFontFamilies
-            .filter { !$0.hasPrefix(".") }
+        let result = systemFontCache.discover(scanner: scanSystemFontFamilies)
+        return (all: result.all, monospace: result.monospace)
+    }
+
+    /// Returns cached system font families immediately if available, or scans once off the main
+    /// thread and caches the result for all future callers.
+    static func loadSystemFontFamilies() async -> DiscoveredFontFamilies {
+        await systemFontCache.load(scanner: scanSystemFontFamilies)
+    }
+
+    private static func scanSystemFontFamilies() -> (all: [String], monospace: [String]) {
+        let cfNames = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
+        let all = Array(Set(cfNames.filter { !$0.hasPrefix(".") }))
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         let mono = all.filter { family in
             if family == defaultCodeFamily { return true }
-            guard let members = manager.availableMembers(ofFontFamily: family),
-                  !members.isEmpty
+            let attrs = [kCTFontFamilyNameAttribute: family] as CFDictionary
+            let descriptor = CTFontDescriptorCreateWithAttributes(attrs)
+            guard let matches = CTFontDescriptorCreateMatchingFontDescriptors(descriptor, nil) as? [CTFontDescriptor],
+                  !matches.isEmpty
             else { return false }
-            return members.contains { entry in
-                entry.count >= 4 && ((entry[3] as? UInt) ?? 0) & fixedPitchMask != 0
+            return matches.contains { match in
+                guard let traits = CTFontDescriptorCopyAttribute(match, kCTFontTraitsAttribute) as? [CFString: Any],
+                      let symbolic = (traits[kCTFontSymbolicTrait] as? NSNumber)?.uint32Value
+                else { return false }
+                return (symbolic & CTFontSymbolicTraits.traitMonoSpace.rawValue) != 0
             }
         }
         return (all: all, monospace: mono)

@@ -41,9 +41,16 @@ struct TranscriptTheme: Equatable {
     }
 
     /// The wash behind a prompt in the transcript. A full-width band covers more, so it is fainter.
+    /// Resolves dynamic colors against `isDark` so light previews in dark windows (and vice versa)
+    /// paint with the theme's own appearance instead of the host window's.
     func promptFill(_ style: PromptStyle, accent: NSColor? = nil) -> NSColor {
         let alpha: CGFloat = style == .band ? (isDark ? 0.11 : 0.075) : (isDark ? 0.16 : 0.08)
-        return (accent ?? self.accent).withAlphaComponent(alpha)
+        let base = accent ?? self.accent
+        var resolved = base
+        NSAppearance(named: isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            resolved = base.usingColorSpace(.sRGB) ?? base
+        }
+        return resolved.withAlphaComponent(alpha)
     }
 
     /// An opaque control floating over the transcript.

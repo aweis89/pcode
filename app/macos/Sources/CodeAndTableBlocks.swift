@@ -4,10 +4,59 @@ import QuartzCore
 
 // MARK: - Code Block Row (Header + Copy + Horizontal Scroll + Async Prism Highlighting)
 
+/// Non-interactive edge fade indicating horizontal overflow inside a code block.
+private final class CodeOverflowFadeView: NSView {
+    enum Edge { case leading, trailing }
+
+    private let edge: Edge
+    private let gradientLayer = CAGradientLayer()
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init(edge: Edge) {
+        self.edge = edge
+        super.init(frame: .zero)
+        wantsLayer = true
+        gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        gradientLayer.actions = [
+            "position": NSNull(),
+            "bounds": NSNull(),
+            "frame": NSNull(),
+            "colors": NSNull(),
+            "opacity": NSNull(),
+            "hidden": NSNull(),
+        ]
+        layer?.addSublayer(gradientLayer)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func applyTheme(_ theme: TranscriptTheme) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let clear = theme.codeBackground.withAlphaComponent(0).cgColor
+            let solid = theme.codeBackground.withAlphaComponent(0.96).cgColor
+            gradientLayer.colors = edge == .trailing ? [clear, solid] : [solid, clear]
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        gradientLayer.frame = bounds
+    }
+}
+
 final class CodeBlockView: NSView, TranscriptRowHosting {
     let itemKind: TranscriptItem.Kind = .codeBlock
     let scrollView = HorizontalBlockScrollView()
     let textView = TextKit2BlockView()
+    private let leadingOverflowFade = CodeOverflowFadeView(edge: .leading)
+    private let trailingOverflowFade = CodeOverflowFadeView(edge: .trailing)
     private let headerView = NSView()
     private let languageLabel = NSTextField(labelWithString: "")
     let expandButton = BlockActionButton.widthExpandButton(symbolPointSize: 10)
@@ -32,6 +81,8 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
 
     var primaryTextView: TextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
+    var showsTrailingOverflowCue: Bool { !trailingOverflowFade.isHidden }
+    var showsLeadingOverflowCue: Bool { !leadingOverflowFade.isHidden }
     override var isFlipped: Bool { true }
 
     static let headerHeight: CGFloat = 28
@@ -60,7 +111,15 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         addSubview(headerView)
 
         scrollView.documentView = textView
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(codeScrolled), name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView)
         addSubview(scrollView)
+        leadingOverflowFade.isHidden = true
+        trailingOverflowFade.isHidden = true
+        addSubview(leadingOverflowFade, positioned: .above, relativeTo: scrollView)
+        addSubview(trailingOverflowFade, positioned: .above, relativeTo: scrollView)
     }
 
     @available(*, unavailable)
@@ -69,6 +128,7 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         highlightTask?.cancel()
     }
 
@@ -103,6 +163,8 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
         expandButton.isHidden = true
         expandButton.setWidthExpanded(false)
         scrollView.resetScrollOrigin()
+        leadingOverflowFade.isHidden = true
+        trailingOverflowFade.isHidden = true
         copyButton.cancelCopiedFlash()
         setQuoteBars(depth: 0, columnOffset: 0, extendAbove: 0, extendBelow: 0)
     }
@@ -284,6 +346,7 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
 
         let totalHeight = headerH + textHeight + verticalPad * 2
         applyLayerColors()
+        updateOverflowFades()
 
         if needsAsyncHighlight {
             highlightTask = Task { [weak self] in
@@ -323,6 +386,37 @@ final class CodeBlockView: NSView, TranscriptRowHosting {
             layer?.borderWidth = 1
             layer?.borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
             dividerLayer.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.10).cgColor
+        }
+        leadingOverflowFade.applyTheme(theme)
+        trailingOverflowFade.applyTheme(theme)
+    }
+
+    @objc private func codeScrolled() {
+        updateOverflowFades()
+    }
+
+    private func updateOverflowFades() {
+        let visibleWidth = scrollView.frame.width
+        let maxScrollX = max(0, textView.frame.width - visibleWidth)
+        let scrollX = scrollView.contentView.bounds.origin.x
+        let fadeWidth = min(28, max(0, visibleWidth * 0.25))
+        let showTrailing = maxScrollX > 1 && scrollX < maxScrollX - 1 && fadeWidth > 1
+        let showLeading = maxScrollX > 1 && scrollX > 1 && fadeWidth > 1
+        trailingOverflowFade.isHidden = !showTrailing
+        if showTrailing {
+            trailingOverflowFade.frame = CGRect(
+                x: scrollView.frame.maxX - fadeWidth,
+                y: scrollView.frame.minY,
+                width: fadeWidth,
+                height: scrollView.frame.height)
+        }
+        leadingOverflowFade.isHidden = !showLeading
+        if showLeading {
+            leadingOverflowFade.frame = CGRect(
+                x: scrollView.frame.minX,
+                y: scrollView.frame.minY,
+                width: fadeWidth,
+                height: scrollView.frame.height)
         }
     }
 

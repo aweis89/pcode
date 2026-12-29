@@ -78,6 +78,41 @@ struct GUISandboxInspectorView: View {
     }
 }
 
+/// Border state for the GUI Sandbox stage, matching Live Browser's `LiveStageBorder` rules.
+struct GUISandboxStageBorderState: Equatable {
+    let held: Bool
+    let agentActive: Bool
+
+    static func resolve(takenOver: Bool, paused: Bool, userDriving: Bool, agentActive: Bool) -> Self {
+        guard !takenOver else { return Self(held: false, agentActive: false) }
+        return Self(held: paused, agentActive: agentActive && !userDriving)
+    }
+}
+
+/// Adaptive toolbar density for `GUISandboxToolbar` so narrow Inspector splits (~360pt)
+/// keep the app title, driver control, and menu unclipped.
+struct GUISandboxToolbarLayout: Equatable {
+    /// Total toolbar width (including `PanelControls.width`) below which secondary badges hide
+    /// and optional actions move to the overflow menu.
+    static let compactThreshold: CGFloat = 440
+    /// Total toolbar width below which the recording indicator goes icon-only.
+    static let tightThreshold: CGFloat = 380
+
+    let compactDriver: Bool
+    let compactRecording: Bool
+    let showAllowTypingInBar: Bool
+
+    static func resolve(width: CGFloat) -> Self {
+        let compact = width > 0 && width < compactThreshold
+        let tight = width > 0 && width < tightThreshold
+        return Self(
+            compactDriver: compact,
+            compactRecording: tight,
+            showAllowTypingInBar: !compact
+        )
+    }
+}
+
 private struct GUISandboxSessionView: View {
     @ObservedObject var session: GUISandboxSession
     let fit: (CGFloat) -> Void
@@ -87,9 +122,18 @@ private struct GUISandboxSessionView: View {
 
     private var icon: NSImage? { session.apps.last.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.icon } }
 
+    private var borderState: GUISandboxStageBorderState {
+        GUISandboxStageBorderState.resolve(
+            takenOver: session.takenOver,
+            paused: session.paused,
+            userDriving: session.userDriving,
+            agentActive: session.agentActive
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
+            GUISandboxToolbar(session: session, icon: icon, refit: refit)
             ZStack {
                 LiveSurfaceHost(surface: session.surface)
                 if let recorder = session.recorder {
@@ -111,6 +155,9 @@ private struct GUISandboxSessionView: View {
                     GUISandboxOpening(name: session.apps.last?.name, icon: icon, hasWindows: session.hasWindows)
                 }
             }
+            .overlay {
+                LiveStageBorder(held: borderState.held, agentActive: borderState.agentActive)
+            }
         }
         .background { GUISandboxBackdrop(tint: tint) }
         .onReceive(session.$fitWidth) { width in
@@ -129,27 +176,54 @@ private struct GUISandboxSessionView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(surfaceColors.background)
     }
+}
 
-    private var toolbar: some View {
-        HStack(spacing: 8) {
+struct GUISandboxToolbar: View {
+    @ObservedObject var session: GUISandboxSession
+    let icon: NSImage?
+    let refit: (() -> Void)?
+    @State private var toolbarWidth: CGFloat = 0
+
+    private var layout: GUISandboxToolbarLayout {
+        GUISandboxToolbarLayout.resolve(width: toolbarWidth)
+    }
+
+    var body: some View {
+        HStack(spacing: layout.compactDriver ? 6 : 8) {
             if let icon {
                 Image(nsImage: icon).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
             }
             Text(session.apps.map(\.name).joined(separator: ", "))
-                .font(.callout.weight(.medium)).lineLimit(1)
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(minWidth: 0, alignment: .leading)
                 .help(session.apps.map { "\($0.name) (\($0.pid))" }.joined(separator: "\n"))
             Spacer(minLength: 4)
-            if let recorder = session.recorder { GUIRecordingControl(recorder: recorder) }
-            if session.inputLimited, !session.takenOver {
+            if let recorder = session.recorder {
+                GUIRecordingControl(recorder: recorder, compact: layout.compactRecording)
+            }
+            if layout.showAllowTypingInBar, session.inputLimited, !session.takenOver {
                 Button("Allow Typing…") { GUISandboxPermission.accessibility.openSettings() }
+                    .fixedSize()
                     .help("Only buttons and fields work here. \(GUISandboxPermission.accessibility.steps)")
             }
             if !session.takenOver {
                 LiveDriverControl(
-                    held: session.paused, userDriving: session.userDriving, agentActive: false,
-                    takeOver: { session.paused = true }, handBack: { session.paused = false })
+                    held: session.paused,
+                    userDriving: session.userDriving,
+                    agentActive: session.agentActive,
+                    compact: layout.compactDriver,
+                    takeOver: { session.paused = true },
+                    handBack: { session.paused = false }
+                )
+                .fixedSize()
             }
             Menu {
+                if !layout.showAllowTypingInBar, session.inputLimited, !session.takenOver {
+                    Button("Allow Typing…") { GUISandboxPermission.accessibility.openSettings() }
+                    Divider()
+                }
                 if !session.takenOver { Button("Move to My Screen") { GUISandbox.shared.takeOver(session) } }
                 if let refit { Button("Fit Panel to App", action: refit) }
                 Button("Rescue All Windows") { GUISandbox.shared.rescueAll() }
@@ -162,6 +236,9 @@ private struct GUISandboxSessionView: View {
         .controlSize(.small)
         .padding(.leading, 10)
         .panelControlsInset()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(toolbarWidth - width) > 0.5 { toolbarWidth = width }
+        }
     }
 }
 
@@ -249,12 +326,21 @@ private struct GUITakeOverOffer: View {
 /// Shows that the agent is recording, and stops it; the agent still gets what was recorded.
 private struct GUIRecordingControl: View {
     @ObservedObject var recorder: GUIRecorder
+    var compact = false
 
     var body: some View {
         if recorder.isRecording {
             Button { recorder.finish(note: "The user stopped it.") } label: {
-                Label("Stop Recording", systemImage: "record.circle").foregroundStyle(.red)
+                if compact {
+                    Image(systemName: "record.circle")
+                        .foregroundStyle(.red)
+                        .frame(width: 22, height: 22)
+                } else {
+                    Label("Stop Recording", systemImage: "record.circle").foregroundStyle(.red)
+                }
             }
+            .fixedSize()
+            .accessibilityLabel("Stop Recording")
             .help("The agent is recording. Your clicks and keys wait until it's done or you take over.")
         }
     }

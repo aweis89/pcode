@@ -119,34 +119,122 @@ struct TranscriptSettingsPane: View {
                 }
             }
 
-            if streamingPace != .off && (transcriptPrefs.revealBlurRise || transcriptPrefs.revealEdgeTint) {
-                Section("Effect Tuning") {
-                    revealSlider("Edge width", \.featherWidth, RevealEffectParams.featherWidthRange, step: 4) {
-                        "\(Int($0)) pt"
-                    }
-                    if transcriptPrefs.revealBlurRise {
-                        revealSlider("Blur", \.blurRadius, RevealEffectParams.blurRadiusRange, step: 0.5) {
-                            String(format: "%.1f pt", $0)
-                        }
-                        revealSlider("Rise", \.rise, RevealEffectParams.riseRange, step: 0.5) {
-                            String(format: "%+.1f pt", $0)
-                        }
-                    }
-                    if transcriptPrefs.revealEdgeTint {
-                        revealSlider("Tint", \.tintStrength, RevealEffectParams.tintStrengthRange, step: 0.05) {
-                            "\(Int(($0 * 100).rounded()))%"
-                        }
-                    }
-                    HStack {
-                        Spacer()
-                        Button("Reset Tuning") { transcriptPrefs.revealParams = RevealEffectParams() }
-                            .disabled(transcriptPrefs.revealParams == RevealEffectParams())
-                    }
+            let tuningActive = streamingPace != .off && (transcriptPrefs.revealBlurRise || transcriptPrefs.revealEdgeTint)
+            let blurRiseActive = streamingPace != .off && transcriptPrefs.revealBlurRise
+            let tintActive = streamingPace != .off && transcriptPrefs.revealEdgeTint
+            Section {
+                revealSlider("Edge width", \.featherWidth, RevealEffectParams.featherWidthRange, step: 4) {
+                    "\(Int($0)) pt"
+                }
+                .disabled(!tuningActive)
+                .opacity(tuningActive ? 1 : SettingsToggleDimming.disabledOpacity)
+                .settingsAnchor("transcript.effectEdgeWidth")
+                revealSlider("Blur", \.blurRadius, RevealEffectParams.blurRadiusRange, step: 0.5) {
+                    String(format: "%.1f pt", $0)
+                }
+                .disabled(!blurRiseActive)
+                .opacity(blurRiseActive ? 1 : SettingsToggleDimming.disabledOpacity)
+                .settingsAnchor("transcript.effectBlur")
+                revealSlider("Rise", \.rise, RevealEffectParams.riseRange, step: 0.5) {
+                    String(format: "%+.1f pt", $0)
+                }
+                .disabled(!blurRiseActive)
+                .opacity(blurRiseActive ? 1 : SettingsToggleDimming.disabledOpacity)
+                .settingsAnchor("transcript.effectRise")
+                revealSlider("Tint", \.tintStrength, RevealEffectParams.tintStrengthRange, step: 0.05) {
+                    "\(Int(($0 * 100).rounded()))%"
+                }
+                .disabled(!tintActive)
+                .opacity(tintActive ? 1 : SettingsToggleDimming.disabledOpacity)
+                .settingsAnchor("transcript.effectTint")
+                HStack {
+                    Spacer()
+                    Button("Reset Tuning") { transcriptPrefs.revealParams = RevealEffectParams() }
+                        .disabled(transcriptPrefs.revealParams == RevealEffectParams())
+                }
+            } header: {
+                Text("Effect Tuning")
+            } footer: {
+                if !tuningActive {
+                    Text("Turn on Streaming pace and Blur and rise or Accent tint above to tune the effect.")
+                        .settingsFooter()
+                }
+            }
+
+            Section {
+                SettingsResetRow(
+                    title: "Reset transcript",
+                    detail: "Return layout, grouping, spinner and streaming settings to their defaults.",
+                    disabled: isAtDefaults
+                ) {
+                    restoreDefaults()
                 }
             }
         }
         .formStyle(.grouped)
         .onAppear { streamingPace = StreamingPaceMode.loadDefaultFromPreferences() }
+        .onReceive(NotificationCenter.default.publisher(for: SettingsChanges.didReset)) { _ in
+            streamingPace = StreamingPaceMode.loadDefaultFromPreferences()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Preferences.didChange)) { _ in
+            streamingPace = StreamingPaceMode.loadDefaultFromPreferences()
+        }
+    }
+
+    private var isAtDefaults: Bool {
+        Self.isAtDefaults(
+            prefs: transcriptPrefs,
+            spinnerStyle: spinnerStyle,
+            streamingPace: streamingPace)
+    }
+
+    private func restoreDefaults() {
+        Self.restoreDefaults(
+            prefs: transcriptPrefs,
+            setSpinnerStyle: { spinnerStyle = $0 },
+            setStreamingPace: { streamingPace = $0 })
+    }
+
+    static func isAtDefaults(
+        prefs: TranscriptPreferences,
+        spinnerStyle: String,
+        streamingPace: StreamingPaceMode
+    ) -> Bool {
+        prefs.promptStyle == .defaultStyle
+            && ActivitySpinnerStyle.resolve(spinnerStyle) == .defaultStyle
+            && prefs.groupTools
+            && !prefs.foldSummaryFade
+            && !prefs.demoteNotes
+            && prefs.foldFinishedWork
+            && prefs.foldSections
+            && prefs.autoExpand.isEmpty
+            && streamingPace == StreamingPaceMode.loadDefaultFromPreferences([:])
+            && !prefs.revealBlurRise
+            && !prefs.revealEdgeTint
+            && !prefs.revealEffectOnBlocks
+            && prefs.revealParams == RevealEffectParams()
+    }
+
+    static func restoreDefaults(
+        prefs: TranscriptPreferences,
+        setSpinnerStyle: (String) -> Void,
+        setStreamingPace: (StreamingPaceMode) -> Void,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        prefs.promptStyle = .defaultStyle
+        setSpinnerStyle(ActivitySpinnerStyle.defaultStyle.rawValue)
+        prefs.groupTools = true
+        prefs.foldSummaryFade = false
+        prefs.demoteNotes = false
+        prefs.foldFinishedWork = true
+        prefs.foldSections = true
+        prefs.autoExpand = []
+        Preferences.set("paced_scrollback", value: nil, environment: environment)
+        setStreamingPace(StreamingPaceMode.loadDefaultFromPreferences([:]))
+        prefs.revealBlurRise = false
+        prefs.revealEdgeTint = false
+        prefs.revealEffectOnBlocks = false
+        prefs.revealParams = RevealEffectParams()
     }
 
     private var paceBinding: Binding<StreamingPaceMode> {

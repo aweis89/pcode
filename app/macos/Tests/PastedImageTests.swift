@@ -240,4 +240,31 @@ struct PastedImageTests {
         #expect(toast("~/notes.txt", imageInput: false) == "before")
         #expect(toast("\"~/my shot.PNG\"", imageInput: false)?.contains("zai:glm-5.3 does not accept images") == true)
     }
+
+    @Test @MainActor func explicitPasteImageShowsEmptyClipboardToastWhileImplicitPasteStaysSilent() {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let board = NSPasteboard(name: .init("pcode-empty-paste-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+
+        // Empty pasteboard: implicit ⌘V path stays silent so text pasting is unaffected.
+        board.clearContents()
+        #expect(!session.pasteImage(from: board))
+        #expect(session.toast == nil)
+
+        // Explicit `+ → Paste Image` shows the same toast as `/paste-image`.
+        #expect(!session.pasteImage(from: board, notifyIfEmpty: true))
+        #expect(session.toast == "The clipboard holds no image.")
+
+        // Text-only pasteboard also fails cleanly with the empty-clipboard toast when explicit.
+        board.clearContents()
+        board.setString("plain text", forType: .string)
+        session.showToast("other")
+        #expect(!session.pasteImage(from: board))
+        #expect(session.toast == "other")
+        #expect(!session.pasteImage(from: board, notifyIfEmpty: true))
+        #expect(session.toast == "The clipboard holds no image.")
+    }
 }

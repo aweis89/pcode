@@ -8,6 +8,7 @@ struct ShortcutsSettingsPane: View {
 
     @ObservedObject private var store = ShortcutStore.shared
     @ObservedObject private var globals = GlobalHotkeys.shared
+    @ObservedObject private var quickKeys = QuickKeysStore.shared
     /// Adding or removing one changes which shortcuts there are.
     @ObservedObject private var extensions = ExtensionStore.shared
     /// The recorder that is listening, if any.
@@ -70,11 +71,11 @@ struct ShortcutsSettingsPane: View {
             Section {
                 SettingsResetRow(
                     title: "Reset keyboard shortcuts",
-                    detail: "Return every shortcut to its default.",
-                    disabled: store.overrides.isEmpty
+                    detail: "Return all app shortcuts, global hotkeys, and Quick Keys settings to their defaults.",
+                    disabled: !Self.hasCustomizations(store: store, globals: globals, quickKeys: quickKeys)
                 ) {
                     recording = nil
-                    store.resetAll()
+                    Self.resetAll(store: store, globals: globals, quickKeys: quickKeys)
                 }
             } footer: {
                 Text("Ghostty's own menu shortcuts (such as ⌘N and ⌘W) and the composer's Ctrl chords "
@@ -93,6 +94,32 @@ struct ShortcutsSettingsPane: View {
             recording = nil
             globals.suspended = false
         }
+    }
+
+    /// Whether any shortcut shown in this pane (app, global, or Quick Keys) differs from its default.
+    @MainActor
+    static func hasCustomizations(
+        store: ShortcutStore,
+        globals: GlobalHotkeys,
+        quickKeys: QuickKeysStore,
+        includesGlobals: Bool = WorkspaceMode.enabled
+    ) -> Bool {
+        store.hasCustomizations
+            || (includesGlobals && globals.hasCustomizations)
+            || quickKeys.hasCustomizations
+    }
+
+    /// Reset all shortcuts shown in this pane (app, global, and Quick Keys) back to defaults.
+    @MainActor
+    static func resetAll(
+        store: ShortcutStore,
+        globals: GlobalHotkeys,
+        quickKeys: QuickKeysStore,
+        includesGlobals: Bool = WorkspaceMode.enabled
+    ) {
+        store.resetAll()
+        if includesGlobals { globals.resetAll() }
+        quickKeys.resetAll()
     }
 
     private var warnings: ShortcutWarnings {
@@ -143,6 +170,7 @@ struct ShortcutsSettingsPane: View {
 
     private func globalRow(_ action: GlobalAction) -> some View {
         let bound = globals.hotkey(for: action) != nil
+        let customized = globals.isCustomized(action)
         return LabeledContent {
             HStack(spacing: 6) {
                 ShortcutRecorder(
@@ -155,15 +183,27 @@ struct ShortcutsSettingsPane: View {
                         globals.set(hotkey, for: action)
                     })
                 // Same slot as the other rows' reset button, so the keycaps line up.
-                Button {
-                    globals.set(nil, for: action)
-                } label: {
-                    Image(systemName: "xmark.circle")
+                if let defaultHotkey = action.defaultHotkey {
+                    Button {
+                        globals.reset(action)
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Restore \(defaultHotkey.shortcut.label)")
+                    .opacity(customized ? 1 : 0)
+                    .disabled(!customized)
+                } else {
+                    Button {
+                        globals.set(nil, for: action)
+                    } label: {
+                        Image(systemName: "xmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove")
+                    .opacity(bound ? 1 : 0)
+                    .disabled(!bound)
                 }
-                .buttonStyle(.borderless)
-                .help("Remove")
-                .opacity(bound ? 1 : 0)
-                .disabled(!bound)
             }
         } label: {
             SettingLabel(action.title, detail: globalWarning(for: action), detailColor: .orange)

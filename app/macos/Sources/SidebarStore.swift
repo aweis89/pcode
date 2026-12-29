@@ -84,6 +84,8 @@ final class SidebarStore: ObservableObject {
 
     /// Whether Status's Read tray is folded, as it is until the user opens it.
     static let readCollapsedKey = "PCodeSidebarReadCollapsed"
+    static let pinnedCollapsedKey = "PCodeSidebarPinnedCollapsed"
+    static let unreadCollapsedKey = "PCodeSidebarUnreadCollapsed"
 
     /// "pending" while the note about Status replacing To Do is due, "seen" once it is closed.
     static let statusNoteKey = "PCodeSidebarStatusNote"
@@ -451,6 +453,21 @@ final class SidebarStore: ObservableObject {
         projectFilter = paths
         // Older sessions page across the projects shown.
         publishPages()
+    }
+
+    /// Clears every active sidebar view filter in one step.
+    func clearActiveFilters() {
+        let clearingProjects = !projectFilter.isEmpty
+        let clearingUnread = unreadFilterOn
+        let clearingHideInactive = groupMode == .project && hideInactiveProjects
+        guard clearingProjects || clearingUnread || clearingHideInactive else { return }
+        rowsWillMove()
+        if clearingUnread { unreadFilterOn = false }
+        if clearingHideInactive { hideInactiveProjects = false }
+        if clearingProjects {
+            projectFilter = []
+            publishPages()
+        }
     }
 
     /// Widen an active filter to a project the user just added or started a session in,

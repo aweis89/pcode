@@ -7,8 +7,8 @@ struct AppearanceSettingsPane: View {
     @ObservedObject private var typography: Typography = .shared
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var monoFamilies: [String] = []
-    @State private var allFamilies: [String] = []
+    @State private var monoFamilies: [String] = Typography.cachedSystemFontFamilies?.monospace ?? []
+    @State private var allFamilies: [String] = Typography.cachedSystemFontFamilies?.all ?? []
     /// Line width while its slider is dragged. Each change re-lays out every transcript,
     /// so the drag applies once, on release.
     @State private var proseWidthDraft: Double?
@@ -182,12 +182,11 @@ struct AppearanceSettingsPane: View {
         .formStyle(.grouped)
         // On the form: an offscreen row may not be mounted when search opens it.
         .settingsDisclosure(current.other.colorsAnchor, isExpanded: $showsOtherColors)
-        .onAppear {
-            if allFamilies.isEmpty {
-                let discovered = Typography.discoverSystemFontFamilies()
-                allFamilies = discovered.all
-                monoFamilies = discovered.monospace
-            }
+        .task {
+            guard allFamilies.isEmpty else { return }
+            let discovered = await Typography.loadSystemFontFamilies()
+            allFamilies = discovered.all
+            monoFamilies = discovered.monospace
         }
     }
 
@@ -205,13 +204,17 @@ struct AppearanceSettingsPane: View {
     }
 
     private var isAtDefaults: Bool {
+        Self.isAtDefaults(typography)
+    }
+
+    static func isAtDefaults(_ typography: Typography) -> Bool {
         typography.style == .sansAndMono
             && typography.size == Typography.defaultSize
             && typography.weight == .medium
             && typography.proseFamily == nil
             && typography.codeFamily == nil
             && typography.proseWidth == Typography.defaultProseWidth
-            && typography.windowAppearance == nil
+            && (typography.windowAppearance == nil || typography.windowAppearance == .system)
             && typography.palette == .standard
             && !typography.matchesModel
             && typography.proseColor == .defaultValue

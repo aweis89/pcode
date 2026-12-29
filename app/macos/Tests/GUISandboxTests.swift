@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -942,5 +943,68 @@ struct TestDisplayTests {
         window.orderFront(nil)
         guard let screen = TestDisplay.screen else { return }  // CI without a display: as before
         #expect(screen.frame.contains(window.frame))
+    }
+}
+
+@MainActor
+struct GUISandboxViewsTests {
+    @Test func stageBorderFollowsAgentActiveUserDrivingAndTakeOver() {
+        #expect(GUISandboxStageBorderState.resolve(
+            takenOver: false, paused: false, userDriving: false, agentActive: false)
+            == .init(held: false, agentActive: false))
+        #expect(GUISandboxStageBorderState.resolve(
+            takenOver: false, paused: false, userDriving: false, agentActive: true)
+            == .init(held: false, agentActive: true))
+        #expect(GUISandboxStageBorderState.resolve(
+            takenOver: false, paused: false, userDriving: true, agentActive: true)
+            == .init(held: false, agentActive: false))
+        #expect(GUISandboxStageBorderState.resolve(
+            takenOver: false, paused: true, userDriving: false, agentActive: true)
+            == .init(held: true, agentActive: true))
+        #expect(GUISandboxStageBorderState.resolve(
+            takenOver: true, paused: true, userDriving: false, agentActive: true)
+            == .init(held: false, agentActive: false))
+    }
+
+    @Test func toolbarLayoutAdaptsAtNarrowInspectorWidths() {
+        let wide = GUISandboxToolbarLayout.resolve(width: 520)
+        #expect(!wide.compactDriver && !wide.compactRecording && wide.showAllowTypingInBar)
+
+        let compact = GUISandboxToolbarLayout.resolve(width: 400)
+        #expect(compact.compactDriver && !compact.compactRecording && !compact.showAllowTypingInBar)
+
+        let narrow = GUISandboxToolbarLayout.resolve(width: 360)
+        #expect(narrow.compactDriver && narrow.compactRecording && !narrow.showAllowTypingInBar)
+    }
+
+    @Test func toolbarFitsNarrow360ptInspectorWithoutOverflow() {
+        let session = GUISandboxSession(id: "narrow-toolbar", directory: "/tmp")
+        session.admit(999_999, name: "VeryLongDevelopmentApplicationTitle")
+        session.inputLimited = true
+        session.agentActed()
+        #expect(session.agentActive)
+
+        final class Recorder {
+            var size: CGSize = .zero
+        }
+
+        for paused in [false, true] {
+            session.paused = paused
+            let recorder = Recorder()
+            let view = GUISandboxToolbar(session: session, icon: nil, refit: {})
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { recorder.size = $0 }
+                .frame(width: 360)
+            let controller = NSHostingController(rootView: view)
+            let window = NSWindow(
+                contentRect: NSRect(x: -20_000, y: -20_000, width: 360, height: 60),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = controller.view
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            #expect(recorder.size.width <= 360.5)
+            #expect(recorder.size.height > 0 && recorder.size.height <= PanelControls.rowHeight + 0.5)
+        }
     }
 }

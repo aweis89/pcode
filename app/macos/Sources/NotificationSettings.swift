@@ -83,6 +83,69 @@ struct NotificationSettings: Sendable {
         return kind == "info" || kind == "completed" ? 5 : 15
     }
 
+    static func isAtDefaults(in defaults: UserDefaults = .standard) -> Bool {
+        let current = NotificationSettings(defaults: defaults)
+        return current.inApp
+            && current.native
+            && current.questionPanel
+            && !defaults.bool(forKey: questionsCenteredKey)
+            && current.backgroundOnly
+            && current.sounds
+            && current.badge
+            && current.previews
+            && current.groupBySession
+            && current.allows("question")
+            && current.allows("failed")
+            && current.allows("completed")
+            && !current.allows("info")
+            && current.position == .topRight
+            && defaults.integer(forKey: durationKey) == 0
+    }
+
+    /// Migrates the legacy `PCodeNotificationMode` key into explicit `nativeKey`/`backgroundOnlyKey`
+    /// booleans once so `@AppStorage` toggles can always use constant `true` defaults and Reset works.
+    static func migrateLegacyMode(in defaults: UserDefaults = .standard) {
+        guard let legacy = defaults.string(forKey: "PCodeNotificationMode") else { return }
+        if defaults.object(forKey: nativeKey) == nil {
+            defaults.set(legacy != "inAppOnly", forKey: nativeKey)
+        }
+        if defaults.object(forKey: backgroundOnlyKey) == nil {
+            defaults.set(legacy != "always", forKey: backgroundOnlyKey)
+        }
+        defaults.removeObject(forKey: "PCodeNotificationMode")
+    }
+
+    static func resetDefaults(in defaults: UserDefaults = .standard) {
+        for key in [
+            inAppKey, nativeKey, questionPanelKey, questionsCenteredKey, backgroundOnlyKey,
+            soundsKey, badgeKey, previewsKey, groupKey, questionsKey, issuesKey,
+            completionsKey, infoKey, positionKey, durationKey, "PCodeNotificationMode",
+        ] {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    static func questionPanelDisabledReason(questions: Bool) -> String? {
+        questions ? nil : "Requires \"Questions and approvals\" below."
+    }
+
+    static func questionPositionDisabledReason(questions: Bool, questionPanel: Bool) -> String? {
+        if !questions { return "Requires \"Questions and approvals\" below." }
+        return questionPanel ? nil : "Requires \"Show questions over any app\" above."
+    }
+
+    static func backgroundOnlyDisabledReason(native: Bool) -> String? {
+        native ? nil : "Requires \"Send macOS notifications\" above."
+    }
+
+    static func inAppSectionDisabledReason(inApp: Bool) -> String? {
+        inApp ? nil : "Turn on \"Show in-app notifications\" above to customize in-app banners."
+    }
+
+    static func nativeSectionDisabledReason(native: Bool) -> String? {
+        native ? nil : "Turn on \"Send macOS notifications\" above to configure macOS alerts."
+    }
+
     @MainActor static func openPane() {
         SettingsController.shared.show(tab: NotificationSettingsPane.tab)
     }
@@ -93,10 +156,14 @@ struct NotificationSettingsPane: View {
     private typealias Settings = NotificationSettings
 
     @AppStorage(Settings.inAppKey) private var inApp = true
-    @AppStorage(Settings.nativeKey) private var native = Settings().native
+    @AppStorage(Settings.nativeKey) private var native = true
     @AppStorage(Settings.questionPanelKey) private var questionPanel = true
     @AppStorage(Settings.questionsCenteredKey) private var questionsCentered = false
-    @AppStorage(Settings.backgroundOnlyKey) private var backgroundOnly = Settings().backgroundOnly
+    @AppStorage(Settings.backgroundOnlyKey) private var backgroundOnly = true
+
+    init() {
+        Settings.migrateLegacyMode()
+    }
     @AppStorage(Settings.soundsKey) private var sounds = true
     @AppStorage(Settings.badgeKey) private var badge = true
     @AppStorage(Settings.previewsKey) private var previews = true
@@ -114,28 +181,43 @@ struct NotificationSettingsPane: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Show questions over any app", isOn: $questionPanel)
-                    .disabled(!questions)
-                    .settingsAnchor("notifications.questionPanel")
-                Picker("Position", selection: $questionsCentered) {
+                Toggle(isOn: $questionPanel) {
+                    SettingLabel(
+                        "Show questions over any app",
+                        detail: Settings.questionPanelDisabledReason(questions: questions))
+                }
+                .disabled(!questions)
+                .settingsAnchor("notifications.questionPanel")
+                Picker(selection: $questionsCentered) {
                     Text("Top right").tag(false)
                     Text("Top center").tag(true)
+                } label: {
+                    SettingLabel(
+                        "Position",
+                        detail: Settings.questionPositionDisabledReason(
+                            questions: questions, questionPanel: questionPanel))
                 }
                 .padding(.leading, 18)
                 .disabled(!questions || !questionPanel)
+                .opacity(questions && questionPanel ? 1 : SettingsToggleDimming.disabledOpacity)
                 .settingsAnchor("notifications.questionPosition")
             } footer: {
                 Text("A question from any session drops down as one line at the top of the screen. Point at it to answer without opening Pcode. Turn this off to get cards and macOS alerts instead.")
+                    .settingsFooter()
             }
             Section {
                 Toggle("Show in-app notifications", isOn: $inApp)
                     .settingsAnchor("notifications.inApp")
                 Toggle("Send macOS notifications", isOn: $native)
                     .settingsAnchor("notifications.native")
-                Toggle("Only when Pcode is in the background", isOn: $backgroundOnly)
-                    .padding(.leading, 18)
-                    .disabled(!native)
-                    .settingsAnchor("notifications.backgroundOnly")
+                Toggle(isOn: $backgroundOnly) {
+                    SettingLabel(
+                        "Only when Pcode is in the background",
+                        detail: Settings.backgroundOnlyDisabledReason(native: native))
+                }
+                .padding(.leading, 18)
+                .disabled(!native)
+                .settingsAnchor("notifications.backgroundOnly")
                 Toggle("Play sounds", isOn: $sounds)
                     .settingsAnchor("notifications.sounds")
                 Toggle("Show Dock badge", isOn: $badge)
@@ -143,10 +225,13 @@ struct NotificationSettingsPane: View {
             } footer: {
                 if native && backgroundOnly && inApp {
                     Text("After a minute away, macOS reminds you once about unread requests that still need you.")
+                        .settingsFooter()
                 } else if native && !backgroundOnly && inApp {
                     Text("Both Pcode and macOS show alerts while you’re working in Pcode.")
+                        .settingsFooter()
                 } else {
                     Text("You can always review recent notifications from the bell in the title bar.")
+                        .settingsFooter()
                 }
             }
             Section("Notify me about") {
@@ -159,10 +244,11 @@ struct NotificationSettingsPane: View {
                 Toggle("Informational updates", isOn: $info)
                     .settingsAnchor("notifications.info")
             }
-            Section("In-app banners") {
+            Section {
                 Picker("Position", selection: $position) {
                     ForEach(Settings.Position.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                .opacity(inApp ? 1 : SettingsToggleDimming.disabledOpacity)
                 .settingsAnchor("notifications.position")
                 Picker("Duration", selection: $seconds) {
                     Text("Automatic (5 or 15 seconds)").tag(0)
@@ -170,17 +256,27 @@ struct NotificationSettingsPane: View {
                         Text("\(value) seconds").tag(value)
                     }
                 }
+                .opacity(inApp ? 1 : SettingsToggleDimming.disabledOpacity)
                 .settingsAnchor("notifications.duration")
+            } header: {
+                Text("In-app banners")
+            } footer: {
+                if let reason = Settings.inAppSectionDisabledReason(inApp: inApp) {
+                    Text(reason).settingsFooter()
+                }
             }
-            Section("macOS notifications") {
+            .disabled(!inApp)
+            Section {
                 Picker("Previews", selection: $previews) {
                     Text("Use system setting").tag(true)
                     Text("Hidden").tag(false)
                 }
+                .opacity(native ? 1 : SettingsToggleDimming.disabledOpacity)
                 .settingsAnchor("notifications.previews")
                 Toggle("Group by session", isOn: $groupBySession)
                     .settingsAnchor("notifications.groupBySession")
                 LabeledContent("Permission", value: permission)
+                    .opacity(native ? 1 : SettingsToggleDimming.disabledOpacity)
                     .settingsAnchor("notifications.permission")
                 HStack {
                     Button("Open Notification Settings…") {
@@ -190,7 +286,27 @@ struct NotificationSettingsPane: View {
                     Button("Send Test Alert") { Task { await sendTest() } }
                         .disabled(testing)
                 }
-                if let testResult { Text(testResult).foregroundStyle(.secondary) }
+                .opacity(native ? 1 : SettingsToggleDimming.disabledOpacity)
+                if let testResult {
+                    Text(testResult)
+                        .foregroundStyle(.secondary)
+                        .opacity(native ? 1 : SettingsToggleDimming.disabledOpacity)
+                }
+            } header: {
+                Text("macOS notifications")
+            } footer: {
+                if let reason = Settings.nativeSectionDisabledReason(native: native) {
+                    Text(reason).settingsFooter()
+                }
+            }
+            .disabled(!native)
+            Section {
+                SettingsResetRow(
+                    title: "Reset notification settings",
+                    detail: "Return delivery, banner, and alert preferences to their defaults.",
+                    disabled: isAtDefaults,
+                    action: resetDefaults
+                )
             }
         }
         .formStyle(.grouped)
@@ -198,6 +314,32 @@ struct NotificationSettingsPane: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await refreshPermission() }
         }
+    }
+
+    private var isAtDefaults: Bool {
+        inApp && native && questionPanel && !questionsCentered && backgroundOnly
+            && sounds && badge && previews && groupBySession
+            && questions && issues && completions && !info
+            && position == .topRight && seconds == 0
+    }
+
+    private func resetDefaults() {
+        inApp = true
+        native = true
+        questionPanel = true
+        questionsCentered = false
+        backgroundOnly = true
+        sounds = true
+        badge = true
+        previews = true
+        groupBySession = true
+        questions = true
+        issues = true
+        completions = true
+        info = false
+        position = .topRight
+        seconds = 0
+        Settings.resetDefaults()
     }
 
     private func refreshPermission() async {

@@ -217,7 +217,12 @@ final class SessionSearchModel: ObservableObject {
             hits = []
             pending = 0
             queryChanged()
+            if isActive { focus() }
         }
+    }
+
+    nonisolated static func availableScopes(for projectPath: String?) -> [Scope] {
+        Scope.allCases.filter { $0 != .project || projectPath != nil }
     }
     @Published private(set) var hits: [HistorySearchHit] = []
     @Published private(set) var searching = false
@@ -745,16 +750,11 @@ struct SessionSearchPanel: View {
         let terms = SearchTerms(query: search.trimmedQuery)
         VStack(alignment: .leading, spacing: 0) {
             field
-            Picker("Scope", selection: $search.scope) {
-                ForEach(SessionSearchModel.Scope.allCases, id: \.self) { scope in
-                    if scope != .project || search.projectPath != nil {
-                        Text(scope.rawValue).tag(scope)
-                    }
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
+            SessionSearchScopePicker(
+                scopes: SessionSearchModel.availableScopes(for: search.projectPath),
+                selection: $search.scope,
+                onSelect: { search.focus() }
+            )
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
             if search.failed {
@@ -826,22 +826,29 @@ struct SessionSearchPanel: View {
             search.fieldFocused = false
         }
         // A new search has no preview yet, even while the previous hits are still listed.
-        .onChange(of: search.query) { dismissSearchPreview() }
-        .onChange(of: search.scope) { dismissSearchPreview() }
+        .onChange(of: search.query) { _, _ in dismissSearchPreview(restoreFocus: false) }
+        .onChange(of: search.scope) { _, _ in dismissSearchPreview(restoreFocus: false) }
         .onChange(of: search.failed) { _, failed in
             guard failed else { return }
             workspace.peek.cancelHoverOpen()
-            if workspace.peek.target?.searchMatch != nil { dismissSearchPreview() }
+            if workspace.peek.target?.searchMatch != nil { dismissSearchPreview(restoreFocus: !fieldFocused) }
         }
-        .onChange(of: search.focusRequest) { _ in fieldFocused = true }
-        .onChange(of: fieldFocused) { search.fieldFocused = $0 }
+        .onChange(of: search.focusRequest) { _, _ in restoreFieldFocus() }
+        .onChange(of: fieldFocused) { _, focused in search.fieldFocused = focused }
     }
 
-    private func dismissSearchPreview() {
+    private func restoreFieldFocus() {
+        fieldFocused = true
+        // AppKit segmented control clicks can resign the text field's editor after
+        // the binding updates in the same run-loop turn.
+        DispatchQueue.main.async {
+            if search.isActive { fieldFocused = true }
+        }
+    }
+
+    private func dismissSearchPreview(restoreFocus: Bool) {
         guard workspace.sessionSearch.isActive, workspace.peek.isShowing else { return }
-        // Clearing or switching scope can remove the focused Peek editor. When the
-        // reader is already typing in search, don't interrupt its field editor.
-        workspace.peek.dismiss(restoreFocus: !fieldFocused)
+        workspace.peek.dismiss(restoreFocus: restoreFocus)
     }
 
     private var field: some View {
@@ -852,10 +859,14 @@ struct SessionSearchPanel: View {
                 .textFieldStyle(.plain)
                 .focused($fieldFocused)
             if !search.query.isEmpty {
-                Button { search.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                Button {
+                    search.query = ""
+                    search.focus()
+                } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
                     .help("Clear")
+                    .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 8)
@@ -1094,6 +1105,83 @@ struct SessionSearchPanel: View {
             if !peek(selected, workspace: workspace, search: search) { NSSound.beep() }
         }
         return nil
+    }
+}
+
+/// Full-width native segmented control for switching session search scope.
+/// Spans the available width cleanly (matching the search bar) and notifies `onSelect`
+/// so focus immediately returns to the search text field while keeping VoiceOver and
+/// keyboard accessibility intact on the control itself.
+struct SessionSearchScopePicker: NSViewRepresentable {
+    let scopes: [SessionSearchModel.Scope]
+    @Binding var selection: SessionSearchModel.Scope
+    let onSelect: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(
+            labels: scopes.map(\.rawValue),
+            trackingMode: .selectOne,
+            target: context.coordinator,
+            action: #selector(Coordinator.changed(_:))
+        )
+        control.controlSize = .small
+        control.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        control.segmentDistribution = .fillEqually
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        control.setAccessibilityLabel("Search scope")
+        apply(to: control)
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.parent = self
+        apply(to: control)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {
+        let fitting = nsView.fittingSize
+        let width = proposal.width.map { max($0, 0) } ?? fitting.width
+        return CGSize(width: width, height: fitting.height)
+    }
+
+    private func apply(to control: NSSegmentedControl) {
+        let labels = scopes.map(\.rawValue)
+        let currentLabels = (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }
+        if currentLabels != labels {
+            control.segmentCount = labels.count
+            for (index, label) in labels.enumerated() {
+                control.setLabel(label, forSegment: index)
+            }
+        }
+        let targetIndex = scopes.firstIndex(of: selection) ?? -1
+        if control.selectedSegment != targetIndex {
+            control.selectedSegment = targetIndex
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var parent: SessionSearchScopePicker
+
+        init(parent: SessionSearchScopePicker) {
+            self.parent = parent
+        }
+
+        @objc func changed(_ sender: NSSegmentedControl) {
+            let index = sender.selectedSegment
+            if parent.scopes.indices.contains(index) {
+                let next = parent.scopes[index]
+                if parent.selection != next {
+                    parent.selection = next
+                }
+            }
+            parent.onSelect()
+        }
     }
 }
 

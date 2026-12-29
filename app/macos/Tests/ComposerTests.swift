@@ -2349,4 +2349,105 @@ struct ComposerTests {
         #expect(NativeSessionPaneContent.editorHeightAnimation(hasDraft: false, reduceMotion: false) == nil)
         #expect(NativeSessionPaneContent.editorHeightAnimation(hasDraft: false, reduceMotion: true) == nil)
     }
+
+    @Test @MainActor func sandboxPopoverRevokesPersistentGrantsAndProtectsBuiltInAndSessionRoots() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-sandbox-revoke-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let projectDir = tempRoot.appendingPathComponent("repo", isDirectory: true)
+        let otherProjectDir = tempRoot.appendingPathComponent("other-repo", isDirectory: true)
+        let projectGrantDir = tempRoot.appendingPathComponent("proj-extra", isDirectory: true)
+        let globalGrantDir = tempRoot.appendingPathComponent("global-extra", isDirectory: true)
+        let sessionGrantDir = tempRoot.appendingPathComponent("session-extra", isDirectory: true)
+        for dir in [projectDir, otherProjectDir, projectGrantDir, globalGrantDir, sessionGrantDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let canonicalProject = ComposerSession.canonicalSandboxPath(projectDir.path)
+        let canonicalOtherProject = ComposerSession.canonicalSandboxPath(otherProjectDir.path)
+        let canonicalProjectGrant = ComposerSession.canonicalSandboxPath(projectGrantDir.path)
+        let canonicalGlobalGrant = ComposerSession.canonicalSandboxPath(globalGrantDir.path)
+        let canonicalSessionGrant = ComposerSession.canonicalSandboxPath(sessionGrantDir.path)
+
+        let configURL = tempRoot.appendingPathComponent("sandbox.json")
+        let initialConfig: [String: Any] = [
+            "shell_sandbox": true,
+            "write": [canonicalGlobalGrant, "/tmp/keep-global"],
+            "projects": [
+                canonicalProject: [canonicalProjectGrant],
+                canonicalOtherProject: [canonicalProjectGrant],
+            ],
+        ]
+        let initialData = try JSONSerialization.data(withJSONObject: initialConfig, options: [.prettyPrinted])
+        try initialData.write(to: configURL)
+
+        let sandbox = SandboxState(
+            enabled: true,
+            defaultEnabled: true,
+            locked: false,
+            writable: [canonicalProject, canonicalSessionGrant, canonicalProjectGrant, canonicalGlobalGrant],
+            sessionGrants: [canonicalSessionGrant],
+            projectGrants: [canonicalProjectGrant],
+            globalGrants: [canonicalGlobalGrant],
+            configPath: configURL.path)
+
+        // Built-in roots, session-only grants, and locked sandboxes are non-removable.
+        #expect(SandboxPopover.removableGrantScope(for: canonicalProject, in: sandbox) == nil)
+        #expect(SandboxPopover.removableGrantScope(for: canonicalSessionGrant, in: sandbox) == nil)
+        #expect(SandboxPopover.removableGrantScope(for: canonicalProjectGrant, in: sandbox) == .project)
+        #expect(SandboxPopover.removableGrantScope(for: canonicalGlobalGrant, in: sandbox) == .global)
+        var lockedSandbox = sandbox
+        lockedSandbox.locked = true
+        #expect(SandboxPopover.removableGrantScope(for: canonicalProjectGrant, in: lockedSandbox) == nil)
+        #expect(SandboxPopover.removableGrantScope(for: canonicalGlobalGrant, in: lockedSandbox) == nil)
+
+        let session = ComposerSession(
+            directory: projectDir.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef",
+            projectPath: projectDir.path, history: PromptHistory(drafts: nil))
+        defer { session.stop() }
+        session.receive("session_state", [[
+            "workspace": canonicalProject,
+            "sandbox": [
+                "enabled": true,
+                "default_enabled": true,
+                "locked": false,
+                "writable": sandbox.writable,
+                "session_grants": sandbox.sessionGrants,
+                "project_grants": sandbox.projectGrants,
+                "global_grants": sandbox.globalGrants,
+                "config_path": configURL.path,
+            ],
+        ]], [:])
+
+        // Session-only grants refuse revocation rather than pretending to revoke.
+        #expect(!session.revokeSandboxWrite(canonicalSessionGrant, scope: .session, configURL: configURL))
+
+        // Revoking a project grant updates sandbox.json (leaving other projects intact) and live state.
+        #expect(session.revokeSandboxWrite(canonicalProjectGrant, scope: .project, configURL: configURL))
+        #expect(!session.sandboxState.projectGrants.contains(canonicalProjectGrant))
+        #expect(!session.sandboxState.writable.contains(canonicalProjectGrant))
+        #expect(session.toast?.contains("Removed project write access") == true)
+
+        let afterProject = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any])
+        #expect(afterProject["shell_sandbox"] as? Bool == true)
+        let projectsAfter = try #require(afterProject["projects"] as? [String: [String]])
+        #expect(projectsAfter[canonicalProject] == nil)
+        #expect(projectsAfter[canonicalOtherProject] == [canonicalProjectGrant])
+
+        // Revoking a global grant updates sandbox.json["write"] and live state.
+        #expect(session.revokeSandboxWrite(canonicalGlobalGrant, scope: .global, configURL: configURL))
+        #expect(!session.sandboxState.globalGrants.contains(canonicalGlobalGrant))
+        #expect(!session.sandboxState.writable.contains(canonicalGlobalGrant))
+        #expect(session.toast?.contains("Removed global write access") == true)
+
+        let afterGlobal = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any])
+        #expect(afterGlobal["write"] as? [String] == ["/tmp/keep-global"])
+        let attrs = try FileManager.default.attributesOfItem(atPath: configURL.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
 }
