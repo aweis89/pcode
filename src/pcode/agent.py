@@ -132,8 +132,8 @@ _FORMAT_INSTRUCTIONS = (
     "changed, compare MP4s cut to start together. Show a new screen as one image, a "
     "user flow as one MP4. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
-    "`bar | title | unit` (or `line`), then CSV (header; label column, then numbers), and "
-    "`mark: 14:00 | Deploy` lines for events at a label. "
+    "`bar | title | unit` (or `line`), then CSV (header; labels, then numbers). "
+    "`mark: 14:00 | Deploy` lines name events. "
     # Layout tags cost a model a third of an SVG's tokens or less, since it no longer works out
     # places; but laid out by rule, a tangle of arrows is hard to follow. Mermaid is only for
     # what the tags have no shape for. The names are `ThemedDrawing.colorNames`; a marker WebKit
@@ -145,10 +145,10 @@ _FORMAT_INSTRUCTIONS = (
     '<group title="Clients" id="c"><row><box>Mac</box><box>iPhone</box></row></group>\n'
     '<row><box id="r" color="accent">Relay | forwards only</box><box id="d">Disk</box></row>\n'
     '<arrow from="c" to="r">dials out</arrow>\n<arrow from="r" to="d"/>\n</svg>\n```\n'
-    "Things stack down, or across in a `<row>` (2 to 4 short boxes); `<col>` stacks inside a row, "
+    "Things stack down, or across in a `<row>` (2 to 4 short boxes); `<col>` stacks in a row, "
     "`<text>` is a caption. An arrow takes several ids, or a group's, and `color`, `dash` or "
-    "`both`. Write it straight down in reading order; don't work out positions or crossings. "
-    "Colors, for what matters only: accent, info, success, warning, danger, muted. "
+    "`both`. Write in reading order, without positions. "
+    "Colors, only for what matters: accent, info, success, warning, danger, muted. "
     "Write ordinary SVG only for a mockup, or a system with several loops and many arrows across "
     "groups: `viewBox` up to 710 wide, no background, system-ui text of 12px or more, a "
     "`<marker>` with its own fill per arrowhead, every color `{{text}}`, `{{line}}`, `{{card}}` "
@@ -161,8 +161,8 @@ _FORMAT_INSTRUCTIONS = (
     # Still mockups stay SVG: tried on three models, HTML ones looked no better, took up to four
     # times as long, and don't follow the reader's theme.
     "Show an HTML page the same way, for what no block above can do (a clickable mockup, 3D, "
-    "maps, other charts): one file, with no network but jsDelivr, unpkg, cdnjs, "
-    "Tailwind's CDN and Google Fonts. `width=390, height=844` in its viewport `<meta>` sizes it. "
+    "maps, other charts): one file, loading only from jsDelivr, unpkg, cdnjs, "
+    "Tailwind and Google Fonts. Viewport `<meta>` `width=390, height=844` sizes it. "
     "Ask for decisions with `ask_user`, not a page. "
     "Use tables for lookups, `> [!WARNING]` only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
