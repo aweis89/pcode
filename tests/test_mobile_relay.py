@@ -15,7 +15,7 @@ from relay_stand_in import StandIn
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from pcode import mobile, mobile_access, mobile_network, mobile_relay, mobile_setup
+from pcode import mobile, mobile_access, mobile_network, mobile_phones, mobile_relay, mobile_setup
 
 REAL = os.environ.get("PCODE_TEST_RELAY", "")
 
@@ -25,7 +25,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
     monkeypatch.setattr(mobile, "list_models", lambda: [])
-    monkeypatch.setattr(mobile, "ACCESS_SECONDS", 0.01)
+    monkeypatch.setattr(mobile_phones, "ACCESS_SECONDS", 0.01)
     monkeypatch.setattr(mobile_relay, "CONFIG_SECONDS", 0.05)
     monkeypatch.setattr(mobile_relay, "MAX_WAIT_SECONDS", 0.2)
 

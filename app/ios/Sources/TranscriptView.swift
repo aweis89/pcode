@@ -412,6 +412,7 @@ struct TranscriptView: View {
             try? await Task.sleep(for: .milliseconds(100))
             hasLanded = true
             isFollowing = isAtEnd
+            gateway.shown(session)
         }
     }
 

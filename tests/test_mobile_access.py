@@ -13,7 +13,7 @@ from mobile_phone import Phone, Refused, address, begin, encoded
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from pcode import mobile, mobile_access, mobile_network, mobile_setup
+from pcode import mobile, mobile_access, mobile_network, mobile_phones, mobile_setup
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +21,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
     monkeypatch.setattr(mobile, "list_models", lambda: [])
-    monkeypatch.setattr(mobile, "ACCESS_SECONDS", 0.01)
+    monkeypatch.setattr(mobile_phones, "ACCESS_SECONDS", 0.01)
     return tmp_path / "pcode"
 
 

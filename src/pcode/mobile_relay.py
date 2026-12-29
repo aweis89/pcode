@@ -224,7 +224,7 @@ async def _stay(relay: str, port: int) -> None:
             started, control, problem = time.monotonic(), None, "The relay closed the connection."
             try:
                 async with _dial(relay) as control:
-                    print(f"Phones can come through {relay}", flush=True)
+                    logger.info("Phones can come through %s", relay)
                     _note(relay, "Your phone can reach this Mac from anywhere.", ready=True)
                     said = ""
                     await _wait_for_phones(control, relay, port, tasks)
