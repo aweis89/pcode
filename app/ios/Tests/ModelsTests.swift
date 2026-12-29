@@ -602,10 +602,91 @@ struct ModelsTests {
                   "used_amount": 5.0, "limit_amount": 10.0, "currency": "USD"}]},
               {"provider": "grok", "name": "Grok", "at": 0, "error": "No answer.", "windows": [], "groups": []}]}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let plans?) = message else { Issue.record("no plans"); return }
+        guard case .done(_, _, _, _, _, _, _, let plans?, let profile, let profiles) = message else {
+            Issue.record("no plans"); return
+        }
         #expect(plans.map(\.name) == ["Claude", "Grok"])
         #expect(plans[0].windows.map { $0.titleBarValue(verbose: true) } == ["24%", "$5/$10"])
         #expect(plans[0].readAt == Date(timeIntervalSince1970: 100.5) && plans[1].readAt == nil)
+        #expect(profile == nil && profiles == nil)
+
+        // Newer servers also include the canonical profile ID and available profiles.
+        let withProfiles = try decode(#"""
+            {"type": "done", "tag": "t", "error": "", "profile": "DEF",
+             "profiles": [{"id": "DEF", "name": "Default"}, {"id": "WORK", "name": "Work"}],
+             "plans": []}
+            """#)
+        guard case .done(_, _, _, _, _, _, _, let emptyPlans?, let returnedProfile, let returnedProfiles) = withProfiles else {
+            Issue.record("no profile payload"); return
+        }
+        #expect(emptyPlans.isEmpty && returnedProfile == "DEF")
+        #expect(returnedProfiles == [UsageProfile(id: "DEF", name: "Default"), UsageProfile(id: "WORK", name: "Work")])
+    }
+
+    @MainActor @Test func usageCachesPlansPerProfileAndReconcilesRemovedProfiles() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gateway = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
+        let defaultProfile = UsageProfile(id: "DEF", name: "Default")
+        let workProfile = UsageProfile(id: "WORK", name: "Work")
+        let defaultPlan = UsagePlan(provider: "claude", name: "Claude", at: 10, error: "", windows: [], groups: [])
+        let workPlan = UsagePlan(provider: "grok", name: "Grok", at: 20, error: "", windows: [], groups: [])
+
+        // Initial unqualified response discovers profiles without bumping selection version.
+        let initialError = gateway.applyUsageReply(
+            Gateway.Reply(plans: [defaultPlan], profile: "DEF", profiles: [defaultProfile, workProfile]),
+            requested: nil)
+        #expect(initialError == nil)
+        #expect(gateway.usageProfiles == [defaultProfile, workProfile])
+        #expect(gateway.selectedUsageProfile == "DEF" && gateway.usageSelectionVersion == 0)
+        #expect(gateway.plans == [defaultPlan] && gateway.hasLoadedUsage(for: "DEF"))
+        #expect(!gateway.hasLoadedUsage(for: "WORK"))
+
+        // Switching profile shows its empty uncached state until its own reply arrives.
+        gateway.selectUsageProfile("WORK")
+        #expect(gateway.selectedUsageProfile == "WORK" && gateway.usageSelectionVersion == 1)
+        #expect(gateway.plans.isEmpty && !gateway.hasLoadedUsage(for: "WORK"))
+
+        // A mismatched reply for another profile is ignored.
+        #expect(gateway.applyUsageReply(
+            Gateway.Reply(plans: [defaultPlan], profile: "DEF", profiles: [defaultProfile, workProfile]),
+            requested: "WORK") == nil)
+        #expect(gateway.plans.isEmpty && !gateway.hasLoadedUsage(for: "WORK"))
+
+        // Work's reply populates only Work's bucket; switching back keeps Default cached.
+        #expect(gateway.applyUsageReply(
+            Gateway.Reply(plans: [workPlan], profile: "WORK", profiles: [defaultProfile, workProfile]),
+            requested: "WORK") == nil)
+        #expect(gateway.plans == [workPlan] && gateway.hasLoadedUsage(for: "WORK"))
+        gateway.selectUsageProfile("DEF")
+        #expect(gateway.plans == [defaultPlan])
+
+        // If Work is deleted on the Mac, an error with the updated list reconciles back to Default.
+        gateway.selectUsageProfile("WORK")
+        let versionBeforeDelete = gateway.usageSelectionVersion
+        let deleteError = gateway.applyUsageReply(
+            Gateway.Reply(
+                error: "That profile no longer exists on your Mac.",
+                plans: [], profile: "", profiles: [defaultProfile]),
+            requested: "WORK")
+        #expect(deleteError == nil)
+        #expect(gateway.usageProfiles == [defaultProfile])
+        #expect(gateway.selectedUsageProfile == "DEF")
+        #expect(gateway.usageSelectionVersion == versionBeforeDelete + 1)
+        #expect(gateway.plans == [defaultPlan])
+
+        // Older Mac response (no profile/profiles) never lands under a named selection.
+        let legacyError = gateway.applyUsageReply(
+            Gateway.Reply(plans: [workPlan], profile: nil, profiles: nil),
+            requested: "DEF")
+        #expect(legacyError == nil)
+        #expect(gateway.usageProfiles.isEmpty && gateway.selectedUsageProfile == nil)
+        #expect(gateway.plans == [workPlan])
+
+        // Switching computers clears all usage state.
+        gateway.forget()
+        #expect(gateway.usageProfiles.isEmpty && gateway.selectedUsageProfile == nil && gateway.plans.isEmpty)
     }
 
     @MainActor @Test func sessionSectionsPutUnreadAboveRunningThenRead() throws {

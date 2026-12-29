@@ -934,3 +934,66 @@ def test_side_questions_merged_with_no_turn_running_show_their_answers():
         transcript.call("user", [question], {})
         transcript.call(*event(Message(f"answer {question}")))
     assert finals(transcript) == [("answer one", True), ("answer two", True)]
+
+
+def test_usage_websocket_returns_profiles_and_routes_by_profile(tmp_path, host_dir, monkeypatch):
+    from pcode.mobile_usage import UNKNOWN_PROFILE_ERROR, UsageReader
+    from pcode.profiles import DEFAULT_PROFILE_ID, Profile, ProfilesConfig, save_profiles
+
+    work_id = "22222222-2222-2222-2222-222222222222"
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    save_profiles(
+        ProfilesConfig(
+            profiles=[
+                Profile(id=DEFAULT_PROFILE_ID, name="Default"),
+                Profile(id=work_id, name="Work"),
+            ]
+        )
+    )
+    refreshed = []
+
+    async def fake_refresh(profile_id: str):
+        refreshed.append(profile_id)
+        used = 15 if profile_id == DEFAULT_PROFILE_ID else 80
+        plan = {
+            "provider": "claude",
+            "name": "Claude",
+            "at": 100.0,
+            "error": "",
+            "windows": [{"key": "5h", "label": "5h", "used_percent": used, "reset_at": 200.0}],
+            "groups": [],
+        }
+        return [plan], ""
+
+    async def run():
+        async with mobile.listen(0, usage=UsageReader(refresher=fake_refresh)) as server:
+            async with phone_connected(server) as socket:
+                await socket.send(json.dumps({"type": "usage", "tag": "u1", "refresh": True}))
+                first = await receive(socket, "done")
+                assert first["tag"] == "u1" and first["error"] == ""
+                assert first["profile"] == DEFAULT_PROFILE_ID
+                assert [p["name"] for p in first["profiles"]] == ["Default", "Work"]
+                assert first["plans"][0]["windows"][0]["used_percent"] == 15
+
+                await socket.send(
+                    json.dumps({"type": "usage", "tag": "u2", "refresh": True, "profile": work_id})
+                )
+                second = await receive(socket, "done")
+                assert second["tag"] == "u2" and second["error"] == ""
+                assert second["profile"] == work_id
+                assert second["plans"][0]["windows"][0]["used_percent"] == 80
+
+                await socket.send(
+                    json.dumps(
+                        {"type": "usage", "tag": "u3", "refresh": False, "profile": "deleted"}
+                    )
+                )
+                third = await receive(socket, "done")
+                assert third["tag"] == "u3" and third["error"] == UNKNOWN_PROFILE_ERROR
+                assert third["profile"] == "" and third["plans"] == []
+                assert [p["id"] for p in third["profiles"]] == [DEFAULT_PROFILE_ID, work_id]
+
+    monkeypatch.setattr(mobile, "list_models", lambda: [])
+    asyncio.run(run())
+    assert refreshed == [DEFAULT_PROFILE_ID, work_id]

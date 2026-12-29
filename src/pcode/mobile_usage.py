@@ -1,0 +1,185 @@
+"""Profile-aware plan usage for `pcode mobile`.
+
+`pcode mobile --service` starts under launchd without direnv, so reading usage
+in-process misses `~/.envrc` (for example `CLAUDE_CONFIG_DIR`) and would also
+have to mutate the daemon's environment to read another profile. Cached reads
+stay cheap and in-process per profile cache file; refreshes run one short-lived
+child process per profile with `~`'s direnv environment and explicit
+`--profile <id>` isolation, shared across connected phones.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import logging
+import sys
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+from pcode.auto_model import plan_usage
+from pcode.profiles import ProfileNotFoundError, apply_profile_env, load_profiles
+
+logger = logging.getLogger(__name__)
+
+# Providers run in parallel (Claude 30s, Grok 25s); leave headroom for startup.
+REFRESH_SECONDS = 60.0
+UNKNOWN_PROFILE_ERROR = "That profile no longer exists on your Mac."
+_PROFILE_NOT_FOUND_EXIT = 2
+
+
+def list_profiles() -> list[dict[str, str]]:
+    """Configured profiles (id and name only), Default first."""
+    return [{"id": profile.id, "name": profile.name} for profile in load_profiles().profiles]
+
+
+def resolve_profile(requested: object) -> tuple[str | None, list[dict[str, str]], str]:
+    """Resolve `requested` (or Default when omitted) to its canonical ID and current list."""
+    config = load_profiles()
+    profiles = [{"id": profile.id, "name": profile.name} for profile in config.profiles]
+    if requested is None:
+        return config.default.id, profiles, ""
+    if not isinstance(requested, str):
+        return None, profiles, UNKNOWN_PROFILE_ERROR
+    if not requested.strip():
+        return config.default.id, profiles, ""
+    found = config.profile(requested)
+    if found is None:
+        return None, profiles, UNKNOWN_PROFILE_ERROR
+    return found.id, profiles, ""
+
+
+def _read_cached(profile_id: str) -> list[dict]:
+    return plan_usage(refresh=False, profile_id=profile_id)
+
+
+async def _terminate(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+
+
+async def _run_refresh_child(profile_id: str, *, max_age: float = 60.0) -> tuple[list[dict], str]:
+    """Refresh `profile_id`'s usage in a child process with `~`'s direnv applied."""
+    from pcode.remote import workspace_env
+
+    folder = Path.home()
+    env, problem = await asyncio.to_thread(workspace_env, folder)
+    if problem:
+        logger.warning("Could not load home environment for usage refresh: %s", problem)
+        return [], f"Your Mac's environment did not load: {problem}"
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-P",
+        "-m",
+        "pcode.mobile_usage",
+        "--profile",
+        profile_id,
+        "--max-age",
+        str(max_age),
+        cwd=folder,
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        output, _stderr = await asyncio.wait_for(process.communicate(), REFRESH_SECONDS)
+    except TimeoutError:
+        await _terminate(process)
+        return [], "Your Mac took too long to read your usage."
+    except asyncio.CancelledError:
+        await _terminate(process)
+        raise
+    if process.returncode == _PROFILE_NOT_FOUND_EXIT:
+        return [], UNKNOWN_PROFILE_ERROR
+    if process.returncode != 0:
+        logger.warning(
+            "Usage refresh child for profile %s exited %s", profile_id, process.returncode
+        )
+        return [], "Your Mac could not read your usage."
+    lines = [line for line in output.decode(errors="replace").splitlines() if line.strip()]
+    try:
+        reply = json.loads(lines[-1])
+    except ValueError, IndexError:
+        logger.warning("Usage refresh child for profile %s returned invalid output", profile_id)
+        return [], "Your Mac could not read your usage."
+    plans = reply.get("plans") if isinstance(reply, dict) else None
+    if not isinstance(plans, list):
+        return [], "Your Mac could not read your usage."
+    return plans, ""
+
+
+class UsageReader:
+    """Reads and refreshes plan usage per profile, sharing one in-flight refresh per profile."""
+
+    def __init__(
+        self,
+        *,
+        refresher: Callable[[str], Awaitable[tuple[list[dict], str]]] | None = None,
+    ) -> None:
+        self._refresher = refresher or _run_refresh_child
+        self._inflight: dict[str, asyncio.Task[tuple[list[dict], str]]] = {}
+
+    async def read(self, profile: str | None = None, *, refresh: bool = False) -> dict:
+        canonical_id, profiles, error = await asyncio.to_thread(resolve_profile, profile)
+        if error or canonical_id is None:
+            return {"error": error, "profile": "", "profiles": profiles, "plans": []}
+        if not refresh:
+            plans = await asyncio.to_thread(_read_cached, canonical_id)
+            return {"error": "", "profile": canonical_id, "profiles": profiles, "plans": plans}
+        plans, error = await self._refresh(canonical_id)
+        if error == UNKNOWN_PROFILE_ERROR:
+            profiles = await asyncio.to_thread(list_profiles)
+            return {"error": error, "profile": "", "profiles": profiles, "plans": []}
+        return {"error": error, "profile": canonical_id, "profiles": profiles, "plans": plans}
+
+    async def _run_refresh(self, profile_id: str) -> tuple[list[dict], str]:
+        try:
+            return await self._refresher(profile_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Could not read plan usage for profile %s", profile_id)
+            return [], "Your Mac could not read your usage."
+
+    async def _refresh(self, profile_id: str) -> tuple[list[dict], str]:
+        task = self._inflight.get(profile_id)
+        if task is None or task.done():
+            task = asyncio.create_task(self._run_refresh(profile_id))
+            self._inflight[profile_id] = task
+            task.add_done_callback(
+                lambda done, pid=profile_id: (
+                    self._inflight.pop(pid, None) if self._inflight.get(pid) is done else None
+                )
+            )
+        return await asyncio.shield(task)
+
+    async def close(self) -> None:
+        tasks = list(self._inflight.values())
+        self._inflight.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m pcode.mobile_usage")
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--max-age", type=float, default=60.0)
+    args = parser.parse_args(argv)
+    try:
+        apply_profile_env(profile_id=args.profile, strict=True)
+    except ProfileNotFoundError:
+        return _PROFILE_NOT_FOUND_EXIT
+    plans = plan_usage(refresh=True, max_age=args.max_age)
+    print(json.dumps({"plans": plans}, ensure_ascii=False), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

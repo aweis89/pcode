@@ -45,7 +45,9 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
                                                         # "bytes": how long all of it is;
                                                         # for usage, "plans": [{"provider",
                                                         # "name", "at", "error", "windows",
-                                                        # "groups"}] (`auto_model.plan_usage`)
+                                                        # "groups"}] (`auto_model.plan_usage`),
+                                                        # "profile": canonical id, and
+                                                        # "profiles": [{"id", "name"}]
 
 From the app:
 
@@ -64,7 +66,9 @@ From the app:
     {"type": "diff", "session": id, "tag": str, "file": id}       # one of its `changes`
     {"type": "file", "session": id, "tag": str, "path": str, "offset": int, "stamp": str}
                                                         # a piece of one of its `media`
-    {"type": "usage", "tag": str, "refresh": bool}      # as last read, or read again first
+    {"type": "usage", "tag": str, "refresh": bool, "profile": str}
+                                                        # as last read, or read again first;
+                                                        # "profile" is optional (default profile)
     {"type": "read", "session": id, "unread": bool, "tag": str}   # sync read/unread to the Mac
 
 The files an answer shows stay on the Mac until the phone asks for them. Once it is
@@ -125,6 +129,7 @@ from pcode.mobile_network import CHALLENGE, MAX_CHALLENGE, REFUSAL
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
+from pcode.mobile_usage import UsageReader
 from pcode.sessions import session_root
 
 logger = logging.getLogger(__name__)
@@ -578,11 +583,13 @@ class _Connection:
         keeper: _Keeper,
         index: SessionIndex,
         addresses: list[str] | None = None,
+        usage: UsageReader | None = None,
     ) -> None:
         self.channel = channel
         self._addresses = addresses or []
         self._index = index
         self._keeper = keeper
+        self._usage = usage or UsageReader()
         self._following: asyncio.Task | None = None
         # What the open session changed, once that was looked up.
         self._changes: SessionChanges | None = None
@@ -895,13 +902,14 @@ class _Connection:
         await self.send(type="done", tag=str(message.get("tag", "")), **answer)
 
     async def _send_usage(self, message: dict) -> None:
-        plans, error = [], ""
         try:
-            plans = await asyncio.to_thread(list_usage, message.get("refresh") is True)
+            answer = await self._usage.read(
+                message.get("profile"), refresh=message.get("refresh") is True
+            )
         except Exception:
             logger.exception("Could not read the plans' usage")
-            error = "Your Mac could not read your usage."
-        await self.send(type="done", tag=str(message.get("tag", "")), error=error, plans=plans)
+            answer = {"error": "Your Mac could not read your usage.", "plans": []}
+        await self.send(type="done", tag=str(message.get("tag", "")), **answer)
 
     async def _send_saved(self, identity: str, found: Found, working: bool) -> None:
         """The conversation of a session with no host."""
@@ -1108,11 +1116,18 @@ def _screen(connection, request):
 
 
 @contextlib.asynccontextmanager
-async def listen(port: int = DEFAULT_PORT, keeper: _Keeper | None = None, *, noted: bool = False):
+async def listen(
+    port: int = DEFAULT_PORT,
+    keeper: _Keeper | None = None,
+    *,
+    noted: bool = False,
+    usage: UsageReader | None = None,
+):
     """The server, as an async context manager. `noted` when Settings shows its phones."""
     from websockets.asyncio.server import serve
 
     keeper, index, phones = keeper or _Keeper(), SessionIndex(), _Phones(noted)
+    usage = usage or UsageReader()
     strangers: list = []  # Connections that have not said who they are, the oldest first.
 
     async def identify(socket) -> tuple[mobile_access.Phone, Channel] | None:
@@ -1134,7 +1149,7 @@ async def listen(port: int = DEFAULT_PORT, keeper: _Keeper | None = None, *, not
                 with phones.connected(socket, phone.id):
                     # One run beside the service, on another port, is not at these.
                     addresses = mobile_relay.addresses() if noted else []
-                    await _Connection(channel, keeper, index, addresses).run()
+                    await _Connection(channel, keeper, index, addresses, usage=usage).run()
         except ConnectionClosed:
             pass
         except Broken as error:
@@ -1153,6 +1168,7 @@ async def listen(port: int = DEFAULT_PORT, keeper: _Keeper | None = None, *, not
             finally:
                 watching.cancel()
     finally:
+        await usage.close()
         await keeper.close()
 
 

@@ -30,6 +30,8 @@ final class Gateway {
         var piece: ServerMessage.Piece?
         var media: MediaFile?
         var plans: [UsagePlan]?
+        var profile: String?
+        var profiles: [UsageProfile]?
         /// The connection went before the answer came.
         var wasDropped = false
     }
@@ -62,8 +64,16 @@ final class Gateway {
     private(set) var models: [Model] = []
     private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
-    /// What the plans on this Mac have used, as last asked for.
-    private(set) var plans: [UsagePlan] = []
+    /// Profiles on this Mac that usage can be read for, Default first. Empty for an older Mac.
+    private(set) var usageProfiles: [UsageProfile] = []
+    /// The profile currently shown in Usage, or nil before the Mac has named any.
+    private(set) var selectedUsageProfile: String?
+    /// Incremented when the active usage profile changes (user pick or deleted-profile fallback).
+    private(set) var usageSelectionVersion = 0
+    /// Plans cached per profile key ("" for an older Mac with no profile support).
+    private var plansByProfile: [String: [UsagePlan]] = [:]
+    /// What the selected profile's plans on this Mac have used, as last asked for.
+    var plans: [UsagePlan] { plansByProfile[selectedUsageProfile ?? ""] ?? [] }
     /// Whether this Mac's pcode is new enough to say.
     private(set) var hasUsage = false
     /// Whether this Mac syncs read/unread state both ways.
@@ -244,7 +254,10 @@ final class Gateway {
         sessions = []
         projects = []
         models = []
-        plans = []
+        usageProfiles = []
+        selectedUsageProfile = nil
+        usageSelectionVersion = 0
+        plansByProfile = [:]
         hasUsage = false
         syncsRead = false
         pendingUnread = [:]
@@ -522,14 +535,83 @@ final class Gateway {
         ]).error
     }
 
-    /// Update `plans`: what the Mac last read, or with `refresh` what the providers say now,
-    /// which can take half a minute. Nil once done, else why not.
-    func loadUsage(refresh: Bool) async -> String? {
+    /// Whether `profile` has received a usage response on this connection.
+    func hasLoadedUsage(for profile: String?) -> Bool {
+        plansByProfile[profile ?? ""] != nil
+    }
+
+    /// Switch the profile shown in Usage.
+    func selectUsageProfile(_ id: String) {
+        guard selectedUsageProfile != id else { return }
+        selectedUsageProfile = id
+        usageSelectionVersion += 1
+    }
+
+    /// Update cached plans for `profile` (or the default profile when nil): what the Mac last
+    /// read, or with `refresh` what the providers say now, which can take half a minute.
+    /// Nil once done, else why not.
+    func loadUsage(profile: String? = nil, refresh: Bool) async -> String? {
         let mac = server?.id
-        let reply = await request(["type": "usage", "refresh": refresh])
-        // Another computer may have been picked while this one was asking.
-        if let plans = reply.plans, reply.error == nil, server?.id == mac { self.plans = plans }
-        return reply.wasDropped ? "The connection dropped." : reply.error
+        var message: [String: Any] = ["type": "usage", "refresh": refresh]
+        if let profile { message["profile"] = profile }
+        let reply = await request(message)
+        // Another computer or profile may have been picked while this one was asking.
+        guard !Task.isCancelled, server?.id == mac else { return nil }
+        if let profile, let current = selectedUsageProfile, current != profile {
+            return nil
+        }
+        return applyUsageReply(reply, requested: profile)
+    }
+
+    /// Apply a decoded `usage` reply to the per-profile cache and reconcile profile selection.
+    func applyUsageReply(_ reply: Reply, requested: String?) -> String? {
+        if reply.wasDropped { return "The connection dropped." }
+        var reconciledToFallback = false
+        if let profiles = reply.profiles {
+            usageProfiles = profiles
+            let valid = Set(profiles.map(\.id))
+            plansByProfile = plansByProfile.filter { valid.contains($0.key) }
+            if let current = selectedUsageProfile {
+                if !valid.contains(current) {
+                    selectedUsageProfile = profiles.first?.id
+                    usageSelectionVersion += 1
+                    reconciledToFallback = true
+                }
+            } else if let returned = reply.profile, !returned.isEmpty, valid.contains(returned) {
+                selectedUsageProfile = returned
+            } else {
+                selectedUsageProfile = profiles.first?.id
+            }
+        }
+        let isProfileAware = reply.profiles != nil || reply.profile != nil
+        if !isProfileAware {
+            // An older Mac doesn't support profiles: never file its answer under a named profile.
+            if requested != nil || !usageProfiles.isEmpty {
+                usageProfiles = []
+                plansByProfile = [:]
+                if selectedUsageProfile != nil {
+                    selectedUsageProfile = nil
+                    usageSelectionVersion += 1
+                }
+            }
+            if reply.error == nil, let plans = reply.plans {
+                plansByProfile[""] = plans
+            }
+            return reply.error
+        }
+        if let error = reply.error {
+            if reconciledToFallback { return nil }
+            if let requested, let current = selectedUsageProfile, current != requested { return nil }
+            return error
+        }
+        if let plans = reply.plans {
+            let returned = (reply.profile?.isEmpty == false ? reply.profile : nil) ?? selectedUsageProfile ?? ""
+            if let requested, !returned.isEmpty, returned.caseInsensitiveCompare(requested) != .orderedSame {
+                return nil
+            }
+            plansByProfile[returned] = plans
+        }
+        return nil
     }
 
     /// Start a session in `project` with its first message.
@@ -761,12 +843,12 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let profile, let profiles):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
                 patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
-                plans: plans))
+                plans: plans, profile: profile, profiles: profiles))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true

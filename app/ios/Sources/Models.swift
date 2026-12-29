@@ -123,6 +123,12 @@ struct MediaFile: Decodable, Equatable, Identifiable {
     }
 }
 
+/// One profile on the Mac that usage can be read for (`pcode.profiles`).
+struct UsageProfile: Decodable, Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+}
+
 /// One subscription, and what it has used of its limits.
 struct UsagePlan: Decodable, Identifiable, Equatable {
     let provider: String
@@ -163,7 +169,8 @@ enum ServerMessage: Decodable, Equatable {
     /// For a piece of a file, `piece`; for one that changed since, `media` is what it is now.
     case done(
         tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil,
-        piece: Piece? = nil, media: MediaFile? = nil, plans: [UsagePlan]? = nil)
+        piece: Piece? = nil, media: MediaFile? = nil, plans: [UsagePlan]? = nil,
+        profile: String? = nil, profiles: [UsageProfile]? = nil)
     case changes(session: String, Changes)
     case unknown
 
@@ -182,7 +189,7 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
-        case usage, plans
+        case usage, plans, profile, profiles
         case readSync = "read_sync"
         case uploadLimit = "upload_limit"
     }
@@ -240,7 +247,9 @@ enum ServerMessage: Decodable, Equatable {
                     Piece(data: $0, total: try values.decode(Int.self, forKey: .bytes))
                 },
                 media: try values.decodeIfPresent(MediaFile.self, forKey: .media),
-                plans: try values.decodeIfPresent([UsagePlan].self, forKey: .plans))
+                plans: try values.decodeIfPresent([UsagePlan].self, forKey: .plans),
+                profile: try values.decodeIfPresent(String.self, forKey: .profile),
+                profiles: try values.decodeIfPresent([UsageProfile].self, forKey: .profiles))
         case "changes":
             self = .changes(
                 session: try values.decode(String.self, forKey: .session), try Changes(from: decoder))
