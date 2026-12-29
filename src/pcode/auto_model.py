@@ -363,6 +363,49 @@ def refresh(found: list[Candidate]) -> dict[str, threading.Thread]:
     return readers
 
 
+def _is_signed_out(error: str) -> bool:
+    """Whether a plan has no usage because it isn't used here, going by `UsageUnavailable`."""
+    text = error.lower()
+    return any(said in text for said in ("/login", "log in", "not logged in", "was not found"))
+
+
+def plan_usage(*, refresh: bool, max_age: float = 60.0) -> list[dict]:
+    """What each signed-in plan has used, for a person to look at.
+
+    As last read, unless `refresh` waits for those older than `max_age` to be read again.
+    """
+    path = _cache_path()
+    if refresh:
+        usage, now = _load_usage(path), time.time()
+        readers = [
+            threading.Thread(target=_read, args=(provider, path), daemon=True)
+            for provider in USAGE_PROVIDERS
+            if not 0 <= now - _number(usage.get(provider, {}).get("tried")) < max_age
+        ]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join()
+    usage, plans = _load_usage(path), []
+    for provider in USAGE_PROVIDERS:
+        entry = usage.get(provider, {})
+        windows, groups = entry.get("windows") or [], entry.get("groups") or []
+        error = str(entry.get("error") or "")
+        if _is_signed_out(error) or not (windows or groups or error):
+            continue
+        plans.append(
+            {
+                "provider": provider,
+                "name": _NAMES[provider],
+                "at": _number(entry.get("at")),
+                "error": error,
+                "windows": windows,
+                "groups": groups,
+            }
+        )
+    return plans
+
+
 def watch_budget(spec: str) -> Budget:
     """What `spec`'s plan had left when last read, starting a new reading when that is old.
 

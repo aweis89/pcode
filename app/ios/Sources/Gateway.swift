@@ -29,6 +29,7 @@ final class Gateway {
         var cut = false
         var piece: ServerMessage.Piece?
         var media: MediaFile?
+        var plans: [UsagePlan]?
         /// The connection went before the answer came.
         var wasDropped = false
     }
@@ -61,6 +62,10 @@ final class Gateway {
     private(set) var models: [Model] = []
     private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
+    /// What the plans on this Mac have used, as last asked for.
+    private(set) var plans: [UsagePlan] = []
+    /// Whether this Mac's pcode is new enough to say.
+    private(set) var hasUsage = false
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
     /// What is attached to them.
@@ -227,6 +232,8 @@ final class Gateway {
         sessions = []
         projects = []
         models = []
+        plans = []
+        hasUsage = false
         uploadLimit = nil
         transcript = nil
         media.leave()
@@ -462,6 +469,16 @@ final class Gateway {
         ]).error
     }
 
+    /// Update `plans`: what the Mac last read, or with `refresh` what the providers say now,
+    /// which can take half a minute. Nil once done, else why not.
+    func loadUsage(refresh: Bool) async -> String? {
+        let mac = server?.id
+        let reply = await request(["type": "usage", "refresh": refresh])
+        // Another computer may have been picked while this one was asking.
+        if let plans = reply.plans, reply.error == nil, server?.id == mac { self.plans = plans }
+        return reply.wasDropped ? "The connection dropped." : reply.error
+    }
+
     /// Start a session in `project` with its first message.
     func start(
         _ text: String, attaching files: [Attachment], in project: String, on choice: ModelChoice
@@ -655,7 +672,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -663,6 +680,7 @@ final class Gateway {
             status = .connected
             self.uploadLimit = uploadLimit
             answersPings = pings
+            hasUsage = usage
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
@@ -689,11 +707,12 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
-                patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media))
+                patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
+                plans: plans))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true

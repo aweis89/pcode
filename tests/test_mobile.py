@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import stat
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from test_session_host import Script, start_host, stop_host, until
 from test_session_host import host_dir as host_dir
 from websockets.exceptions import ConnectionClosed
 
-from pcode import mobile, mobile_uploads
+from pcode import auto_model, mobile, mobile_uploads
 from pcode.host_protocol import HostEntry, remember_stopped
 from pcode.mobile import Transcript
 from pcode.prompt_images import attach
@@ -502,6 +503,37 @@ def test_a_phone_sees_and_changes_the_model(tmp_path, host_dir, monkeypatch):
     asyncio.run(run())
 
 
+def test_usage_lists_the_plans_that_are_signed_in_and_reads_again_only_when_asked(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(auto_model, "_cache_path", lambda: tmp_path / "usage.json")
+    window = {"key": "5h", "label": "5h", "used_percent": 24, "reset_at": 1.0}
+    old = {"at": 5.0, "tried": 5.0, "error": "", "windows": [window], "groups": []}
+    (tmp_path / "usage.json").write_text(json.dumps({"claude": old}))
+    asked = []
+
+    def answer(provider: str) -> dict:
+        asked.append(provider)
+        if provider == "claude":
+            return {"windows": [{**window, "used_percent": 30}]}
+        if provider == "grok":
+            raise auto_model.UsageUnavailable("Grok did not answer in time.")
+        raise auto_model.UsageUnavailable(f"No {provider} login; run /login {provider}.")
+
+    monkeypatch.setattr(auto_model, "usage_summary", answer)
+    plans = mobile.list_usage(refresh=False)
+    assert asked == []
+    assert [(plan["name"], plan["windows"]) for plan in plans] == [("Claude", [window])]
+    plans = mobile.list_usage(refresh=True)
+    assert sorted(asked) == sorted(auto_model.USAGE_PROVIDERS)
+    assert [plan["provider"] for plan in plans] == ["claude", "grok"]  # Signed out of the others.
+    assert plans[0]["windows"][0]["used_percent"] == 30 and plans[0]["error"] == ""
+    assert plans[1]["error"] == "Grok did not answer in time." and plans[1]["at"] == 0
+    # Just read, so a second phone doesn't ask the providers once more.
+    mobile.list_usage(refresh=True)
+    assert len(asked) == len(auto_model.USAGE_PROVIDERS)
+
+
 def test_a_team_or_auto_is_the_choice_and_not_only_its_model():
     state = {"model": "claude:m", "effort": "high"}
     assert mobile.model_message(state) == {
@@ -558,6 +590,45 @@ def test_sessions_are_listed_in_the_groups_of_the_status_view(tmp_path, host_dir
     write_info(saved["read"].directory, saved["read"].info)
     assert {row["title"]: row for row in index.rows()}["read"]["mark"] == "3:complete"
     assert index.find("../../etc").info is None
+
+
+def test_what_pcode_app_has_as_unread_is_unread_on_the_phone(tmp_path, host_dir):
+    saved = {
+        name: saved_session(tmp_path, title=name, turns=2, status="complete", updated=now())
+        for name in ("open in the app", "read there", "finished since", "read")
+    }
+    ids = {name: session.info.id for name, session in saved.items()}
+    shared = time.time()
+    for name, host, finished in (
+        ("read there", "cccc3333", shared - 60),
+        ("finished since", "dddd4444", shared + 60),
+    ):
+        remember_stopped(
+            HostEntry(
+                host, 1, "m", str(tmp_path), session_id=ids[name], unseen=True, updated=finished
+            )
+        )
+
+    def groups() -> dict[str, str]:
+        return {row["title"]: row["group"] for row in mobile.SessionIndex().rows()}
+
+    # Without the app, or with one that doesn't share it, only the hosts say.
+    assert groups() == {
+        "open in the app": "read",
+        "read there": "unread",
+        "finished since": "unread",
+        "read": "read",
+    }
+    path = tmp_path / "app-unread.json"
+    path.write_text(json.dumps({"updated": shared, "sessions": [ids["open in the app"]]}))
+    assert groups() == {
+        "open in the app": "unread",
+        "read there": "read",
+        "finished since": "unread",
+        "read": "read",
+    }
+    path.write_text("[]")
+    assert groups()["read there"] == "unread"
 
 
 def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host_dir, monkeypatch):
