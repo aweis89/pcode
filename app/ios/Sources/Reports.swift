@@ -29,7 +29,9 @@ import MetricKit
     }
 
     func note(_ event: String) {
-        let line = "\(Date.now.formatted(.iso8601.time(includingFractionalSeconds: true))) \(event)"
+        // This phone's own time, to set beside the Mac's log.
+        let time = Date.now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .current))
+        let line = "\(time) \(event)"
         lines.append(line)
         if lines.count > Self.limit {
             lines.removeFirst(Self.limit / 2)
@@ -55,11 +57,6 @@ import MetricKit
     /// The Mac takes no more. A long one has a call stack for each of many threads.
     static let maxBytes = 5_000_000
     static let limit = 20
-
-    struct Report: Equatable {
-        let name: String
-        let data: Data
-    }
 
     let trail: Trail
     /// A new one came while the app runs.
@@ -89,26 +86,15 @@ import MetricKit
         let time = Date.now.formatted(.iso8601.dateSeparator(.omitted).timeSeparator(.omitted))
         let name = "\(time)-\(kind)-\(UUID().uuidString.prefix(8))"
         try? data.write(to: folder.appending(path: "\(name).json"), options: .atomic)
-        for old in files().dropLast(Self.limit) { try? FileManager.default.removeItem(at: old) }
+        for old in pending().dropLast(Self.limit) { remove(old) }
         onNew()
     }
 
-    /// The oldest first.
-    func pending() -> [Report] {
-        files().compactMap { file in
-            (try? Data(contentsOf: file)).map {
-                Report(name: file.deletingPathExtension().lastPathComponent, data: $0)
-            }
-        }
-    }
-
     /// A Mac has it.
-    func remove(_ report: Report) {
-        guard let folder else { return }
-        try? FileManager.default.removeItem(at: folder.appending(path: "\(report.name).json"))
-    }
+    func remove(_ report: URL) { try? FileManager.default.removeItem(at: report) }
 
-    private func files() -> [URL] {
+    /// The ones no Mac has, the oldest first.
+    func pending() -> [URL] {
         guard let folder else { return [] }
         let found = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         return (found ?? []).filter { $0.pathExtension == "json" }

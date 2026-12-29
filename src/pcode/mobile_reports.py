@@ -1,10 +1,11 @@
 """What the iPhone app tells about its own crashes and freezes, for finding out why.
 
 iOS hands the app a report when it next starts (`app/ios/Sources/Reports.swift`), and the app
-sends it here with what it was doing at the time. `dev/ios.md` says how to read one. None of
-it has any text of a conversation.
+sends it here with what it was doing at the time. `dev/ios.md` says how to read one. The app
+adds no text of a conversation. iOS's part is as it came, and a crash's message can have some.
 """
 
+import contextlib
 import re
 from pathlib import Path
 
@@ -36,7 +37,8 @@ def save(phone: str, name: str, data: bytes) -> Path:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.touch(mode=0o600)
     path.write_bytes(data)
-    kept = sorted(path.parent.glob("*.json"), key=lambda each: each.stat().st_mtime, reverse=True)
-    for old in kept[MAX_REPORTS:]:
-        old.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):  # Another phone's may be tidying up too.
+        kept = sorted(path.parent.glob("*.json"), key=lambda each: each.stat().st_mtime)
+        for old in kept[:-MAX_REPORTS]:
+            old.unlink(missing_ok=True)
     return path

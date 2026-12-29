@@ -416,6 +416,13 @@ async def resume_session(found: Found) -> HostEntry:
     return entry
 
 
+def _log_made(what: str, identity: str, error: str, started: float) -> None:
+    """Not the error itself: it can name a project's folder."""
+    outcome = "with a problem" if error else "without a problem"
+    seconds = time.monotonic() - started
+    logger.info("%s as %s in %.1f s, %s", what, identity or "nothing", seconds, outcome)
+
+
 async def fork_session(
     found: Found,
     *,
@@ -759,10 +766,7 @@ class _Connection:
         except Exception:
             logger.exception("Could not start a session")
             error = "pcode could not start a session."
-        logger.info(
-            "Started session %s in %.1f s%s", identity or "none",
-            time.monotonic() - started, f": {error}" if error else "",
-        )  # fmt: skip
+        _log_made("Started a session", identity, error, started)
         tag = str(message.get("tag", ""))
         with contextlib.suppress(ConnectionClosed):
             await self.send(type="done", tag=tag, error=error, session=identity)
@@ -811,10 +815,7 @@ class _Connection:
         except Exception:
             logger.exception("Could not fork a session")
             error = "pcode could not fork this session."
-        logger.info(
-            "Forked session %r into %s in %.1f s%s", message.get("session"), identity or "none",
-            time.monotonic() - started, f": {error}" if error else "",
-        )  # fmt: skip
+        _log_made(f"Forked session {message.get('session')!r}", identity, error, started)
         tag = str(message.get("tag", ""))
         reply = {"type": "done", "tag": tag, "error": error, "session": identity}
         if draft and not has_text:

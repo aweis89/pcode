@@ -174,6 +174,10 @@ final class Gateway {
     var trail: Trail { reports.trail }
     private var takesReports = false
     private var isSendingReports = false
+    /// Over this connection, and since the last one came.
+    private var hasOfferedReports = false
+    /// Small, as a ping waits behind one, and nobody asked for this on a slow link.
+    private static let reportPieceBytes = 32_000
     /// When the session on screen was asked for, until the reader sees it.
     private var opened: ContinuousClock.Instant?
 
@@ -197,7 +201,10 @@ final class Gateway {
         media.fetch = { [weak self] file, offset in
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
         }
-        reports.onNew = { [weak self] in Task { await self?.sendReports() } }
+        reports.onNew = { [weak self] in
+            self?.hasOfferedReports = false
+            self?.offerReports()
+        }
     }
 
     /// Connect, and keep reconnecting until `disconnect`. `again` when it is only over another
@@ -329,8 +336,10 @@ final class Gateway {
             openReadMark = nil
         }
         isTranscriptCurrent = false
-        trail.note("open \(session)")
-        opened = .now
+        // After a drop, with the conversation still on screen: it isn't laid out from nothing.
+        let isBack = transcript?.isLoaded == true
+        trail.note("\(isBack ? "reopen" : "open") \(session)")
+        opened = isBack ? nil : .now
         autoReadOpen(session)
         send(["type": "open", "session": session, "appends": true])
     }
@@ -856,21 +865,30 @@ final class Gateway {
         return reply
     }
 
-    /// Give the Mac what iOS said about crashes. One that didn't arrive goes the next time.
-    private func sendReports() async {
-        guard takesReports, status == .connected, !isSendingReports else { return }
+    /// Give the Mac what iOS said about crashes, once what the user waits for is here.
+    private func offerReports() {
+        guard takesReports, !hasOfferedReports, !isSendingReports, status == .connected, isListCurrent,
+              transcript == nil || isTranscriptCurrent else { return }
+        hasOfferedReports = true
         isSendingReports = true
-        defer { isSendingReports = false }
-        while let report = reports.pending().first {
-            let id = UUID().uuidString
-            for start in stride(from: 0, to: report.data.count, by: Self.pieceBytes) {
-                let piece = report.data[start..<min(start + Self.pieceBytes, report.data.count)]
-                let reply = await request(["type": "upload", "file": id, "data": piece.base64EncodedString()])
-                guard reply.error == nil else { return }
-            }
-            guard await request(["type": "report", "file": id, "name": report.name]).error == nil else { return }
-            reports.remove(report)
+        Task {
+            for report in reports.pending() where await send(report) { reports.remove(report) }
+            isSendingReports = false
         }
+    }
+
+    /// Whether the Mac has it now. Else it goes the next time.
+    private func send(_ report: URL) async -> Bool {
+        let read = Task.detached { try? Data(contentsOf: report) }
+        guard let data = await read.value else { return false }
+        let id = UUID().uuidString
+        for start in stride(from: 0, to: data.count, by: Self.reportPieceBytes) {
+            let piece = data[start..<min(start + Self.reportPieceBytes, data.count)]
+            let reply = await request(["type": "upload", "file": id, "data": piece.base64EncodedString()])
+            guard reply.error == nil else { return false }
+        }
+        let name = report.deletingPathExtension().lastPathComponent
+        return await request(["type": "report", "file": id, "name": name]).error == nil
     }
 
     private func request(_ message: [String: Any]) async -> Reply {
@@ -1068,7 +1086,7 @@ final class Gateway {
             syncsRead = readSync
             syncsPins = pinSync
             takesReports = reports
-            Task { await sendReports() }
+            hasOfferedReports = false
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
@@ -1090,6 +1108,7 @@ final class Gateway {
             }
             // Read as new turns arrive, while it is on screen.
             if let open = transcript?.session { autoReadOpen(open) }
+            offerReports()
         case .projects(let projects):
             self.projects = projects
             areProjectsCurrent = true
@@ -1114,6 +1133,7 @@ final class Gateway {
             }
             transcript?.apply(message)
             settle()
+            offerReports()
         }
         return true
     }

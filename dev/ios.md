@@ -71,7 +71,9 @@ and how long each fork, start and first transcript took. The app's own reports l
 (crashes, hangs) with `trail_before`, what the app did in the run that died, and `trail`, the run
 that sent it. In the trail, `open`, `transcript` and `shown` with the same ID say where a blank
 screen got stuck: no `transcript` is the Mac or the network, no `shown` is the phone laying it out.
-Neither has text of a conversation.
+A `reopen` is a reconnect with the conversation already on screen, so no `shown` follows it.
+The log and the trail have no text of a conversation, title or path. iOS's own diagnostics are
+kept as they came, and the message of a crash can have some.
 
 **Off the phone,** which needs it paired and in reach, but not the app to start:
 

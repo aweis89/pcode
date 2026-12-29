@@ -175,6 +175,8 @@ struct HandshakeTests {
             let mac = try FakeMac()
             defer { mac.stop() }
             mac.saysReports = takes
+            mac.initialSessions = [["id": "s1", "title": "T", "project": "p", "model": "m",
+                                    "state": "idle", "unseen": false, "updated": 100.0]]
             let address = try await mac.start()
             let server = try #require(Server(address: address, access: Access(computer: mac.publicKey, code: "c")))
             let gateway = Gateway(reports: reports, phoneKey: { key })

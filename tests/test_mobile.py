@@ -247,6 +247,11 @@ def test_a_crash_report_from_the_phone_is_kept_and_what_it_opened_is_logged(
     saved = saved_session(tmp_path, title="Secret title", status="complete", updated=now())
     folder = tmp_path / "state" / "pcode" / "phone-reports"
 
+    async def broken(folder: Path, *options: str) -> dict:
+        raise mobile.StartError("The folder /clients/secret is gone.")
+
+    monkeypatch.setattr(mobile, "_spawn_host", broken)
+
     async def run():
         async with mobile.listen(0) as server:
             async with phone_connected(server) as socket:
@@ -278,13 +283,16 @@ def test_a_crash_report_from_the_phone_is_kept_and_what_it_opened_is_logged(
 
                 await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
                 await receive(socket, "transcript")
+                await socket.send(json.dumps({"type": "fork", "session": saved.info.id}))
+                assert "/clients/secret" in (await receive(socket, "done"))["error"]
 
     with caplog.at_level("INFO", logger="pcode"):
         asyncio.run(run())
     lines = [record.getMessage() for record in caplog.records]
     assert sum(f"Sent session {saved.info.id}, " in line for line in lines) == 1
     assert any(line.endswith("connected") for line in lines)
-    assert "Secret title" not in caplog.text
+    assert any("as nothing" in line and "with a problem" in line for line in lines)
+    assert "Secret title" not in caplog.text and "/clients/secret" not in caplog.text
 
 
 def test_a_session_busy_outside_a_turn_can_be_stopped_and_one_that_never_started_says_so(
