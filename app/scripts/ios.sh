@@ -101,14 +101,40 @@ build() {
         -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$derived" "$@"
 }
 
+# On GitHub's Macs a booted simulator can keep the machine at a load of 300 for good, until the
+# tests crawl or the job runs out of time (github.com/actions/runner-images/issues/15553). So
+# switch off services the tests don't use, and wait for the load to fall. Remove this once
+# their image is fixed.
+settle() {
+    echo "booted: load $(sysctl -n vm.loadavg)"
+    for service in appstored assistant_cdmd assistantd biomed biomesyncd chronod cloudd contactsd \
+        diagnosticextensionsd findmy.findmylocated gamed generativeexperiencesd geod healthd homed \
+        intelligenceplatformd itunescloudd itunesstored modelcatalogd parsec-fbf parsecd passd \
+        photoanalysisd remindd searchd siri.context.service siriactionsd siriinferenced \
+        siriknowledged suggestd triald weatherd; do
+        for action in disable bootout; do
+            xcrun simctl spawn "$device" launchctl "$action" "system/com.apple.$service" >/dev/null 2>&1 || true
+        done
+    done
+    tries=0
+    while [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -ge 30 ] && [ "$tries" -lt 20 ]; do
+        tries=$((tries + 1))
+        sleep 15
+    done
+    echo "settled: load $(sysctl -n vm.loadavg)"
+}
+
 case $command in
 test)
-    # Booted first, so its first minutes of work don't run into the tests' time limits.
+    # Built before booting: a simulator's first minutes leave little of a small Mac for compiling.
+    build build-for-testing
+    # Booted before testing, so those minutes don't run into the tests' time limits.
     xcrun simctl bootstatus "$device" -b >/dev/null
+    [ -z "${CI:-}" ] || settle
     rm -rf "$derived/tests.xcresult"
     rc=0
     # Collecting diagnostics after a failure takes ten minutes and nobody reads them.
-    build test -only-testing:PcodeMobileTests -collect-test-diagnostics never \
+    build test-without-building -only-testing:PcodeMobileTests -collect-test-diagnostics never \
         -resultBundlePath "$derived/tests.xcresult" || rc=$?
     # `-quiet` names the tests that failed, but not why.
     [ "$rc" = 0 ] || xcrun xcresulttool get test-results summary --path "$derived/tests.xcresult" |
