@@ -96,6 +96,8 @@ if TYPE_CHECKING:
     from pcode.auto_model import AutoPick
     from pcode.teams import Team
 
+logger = logging.getLogger(__name__)
+
 # What the terminal handles itself. A skill or extension command may not take
 # one of these names (nor a session command's): built-ins win.
 TERMINAL_COMMANDS = frozenset(
@@ -2612,6 +2614,10 @@ class SessionController:
                 self.view.warning(cancelled)
             except Exception as error:
                 self.activity.finish_prompt("failed")
+                # On screen only until the next turn, and no turn failed to keep a record.
+                session = getattr(getattr(self.runtime, "session", None), "info", None)
+                session_id = getattr(session, "id", "unsaved")
+                logger.warning("%s in session %s", failed, session_id, exc_info=error)
                 self.view.error(error_message(error), title=failed)
             finally:
                 if success:

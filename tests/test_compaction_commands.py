@@ -24,7 +24,7 @@ from pcode.ui import create_prompt
     "outcome",
     ["success", "success-idle", "noop", "burst", "failure", "cancel", "early-cancel", "quit"],
 )
-def test_compact_cancellation_busy_gates_and_prompt_queue(outcome):
+def test_compact_cancellation_busy_gates_and_prompt_queue(outcome, caplog):
     async def run():
         started = asyncio.Event()
         finish = asyncio.Event()
@@ -132,6 +132,8 @@ def test_compact_cancellation_busy_gates_and_prompt_queue(outcome):
             assert "Nothing to compact" in text
         elif outcome == "failure":
             assert "Compaction failed" in text
+            if not app.hosted:
+                assert "Compaction failed in session" in caplog.text
         elif outcome == "quit" and app.hosted:
             # Quitting stopped the host, compaction and all.
             assert "Stopped the session host." in text
