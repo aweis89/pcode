@@ -337,6 +337,9 @@ final class ShortcutStore: ObservableObject, @unchecked Sendable {
 
     func isCustomized(_ action: ShortcutAction) -> Bool { overrides[action] != nil }
 
+    /// Whether any app shortcut differs from its built-in default.
+    var hasCustomizations: Bool { !overrides.isEmpty }
+
     /// `⌥⌘K`, or "" when unbound: for hints that drop the chord entirely.
     func label(_ action: ShortcutAction) -> String { shortcut(for: action)?.label ?? "" }
 

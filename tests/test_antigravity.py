@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestParameters
 
-from pcode import antigravity, antigravity_tools
+from pcode import account_models, antigravity, antigravity_tools
 from pcode.antigravity import AcpError, AcpModel, cached_models, replay_text
 from pcode.claude_sdk.workspace import CWD_SETTING
 
@@ -123,7 +124,7 @@ def test_one_turn_maps_text_thinking_tools_and_usage(fake_agy, tmp_path):
     }
     # pcode's own tools are never offered: the agent loop ends after one request.
     assert len(prompts(fake_agy)) == 1
-    assert cached_models() == ("fake-neon", "fake-flash", "fake-fixed")
+    assert cached_models() == OFFERED
 
 
 def test_follow_up_continues_the_session_and_a_new_model_resumes_it(fake_agy, tmp_path):
@@ -437,6 +438,52 @@ def test_a_crash_mid_turn_fails_it_and_the_next_turn_starts_over(fake_agy, tmp_p
     assert "[User]\none" in prompts(fake_agy)[-1][0]["text"]
 
 
+def _reply(text, provider, response_id=None):
+    return ModelResponse(
+        parts=[TextPart(text)], provider_name=provider, provider_response_id=response_id
+    )
+
+
+def test_a_session_joined_from_another_model_resumes_after_a_restart(
+    fake_agy, tmp_path, monkeypatch
+):
+    told = []
+    monkeypatch.setattr("pcode.claude_notices.tell", told.append)
+    earlier = [
+        ModelRequest(parts=[UserPromptPart("one " + "x" * 150_000)]),
+        _reply("from gpt", "openai-codex", "resp_1"),
+    ]
+
+    async def go():
+        first = await agent_for(AcpModel("fake-neon"), tmp_path).run("two", message_history=earlier)
+        assert len(told) == 1  # The switch itself has to replay, and trims.
+        # A new model object: pcode restarted, so no live process is left.
+        await agent_for(AcpModel("fake-neon"), tmp_path).run(
+            "three", message_history=first.all_messages()
+        )
+
+    run(go())
+    assert [e["params"]["sessionId"] for e in fake_agy("session/resume")] == ["s-1"]
+    assert len(fake_agy("session/new")) == 1
+    assert prompts(fake_agy)[-1] == [{"type": "text", "text": "three"}]
+    assert len(told) == 1
+
+
+def test_a_session_that_missed_another_models_turn_is_replayed(fake_agy, tmp_path):
+    antigravity._record_turn("s-old", 2)
+    earlier = [
+        ModelRequest(parts=[UserPromptPart("one")]),
+        _reply("ok", "antigravity", "s-old#1"),
+        ModelRequest(parts=[UserPromptPart("two")]),
+        _reply("from gpt", "openai-codex", "resp_1"),
+        ModelRequest(parts=[UserPromptPart("three")]),
+        _reply("ok", "antigravity", "s-old#2"),
+    ]
+    run(agent_for(AcpModel("fake-neon"), tmp_path).run("four", message_history=earlier))
+    assert fake_agy("session/resume") == []
+    assert "from gpt" in prompts(fake_agy)[-1][0]["text"]
+
+
 def test_a_session_that_cannot_resume_is_replayed(fake_agy, tmp_path):
     antigravity._record_turn("gone-1", 1)
     earlier = [
@@ -537,6 +584,25 @@ def test_a_new_session_replays_the_interrupted_request_too(fake_agy, tmp_path):
     replayed, latest = prompts(fake_agy)[-1]
     assert "[User]\nhalf-done ask" in replayed["text"]
     assert latest == {"type": "text", "text": "after"}
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_prompt_the_session_never_got_is_sent_with_the_next(fake_agy, tmp_path, restarted):
+    async def go():
+        model = AcpModel("fake-neon")
+        first = await agent_for(model, tmp_path).run("one")
+        # "two" went to another model and was cancelled before any reply.
+        kept = interrupted(first.all_messages(), "two")
+        if restarted:
+            model = AcpModel("fake-neon")
+        return await agent_for(model, tmp_path).run("three", message_history=kept)
+
+    result = run(go())
+    assert len(fake_agy("session/new")) == 1
+    missed, latest = prompts(fake_agy)[-1]
+    assert "[User]\ntwo" in missed["text"] and "one" not in missed["text"]
+    assert latest == {"type": "text", "text": "three"}
+    assert result.all_messages()[-1].provider_response_id == "s-1#2"
 
 
 def test_two_cancels_in_a_row_still_continue_the_session(fake_agy, tmp_path):
@@ -1507,9 +1573,9 @@ def test_antigravity_can_delegate_to_a_worker_on_another_provider(
     assert schema["properties"]["model"]["description"] == (
         "Any /model name as provider:model, such as: "
         "claude:fable, openai-codex:gpt. A bare model name (no provider:) resolves against "
-        "the session's provider first. Pass it only when the user asks for a specific model; "
-        "which one workers use otherwise is the user's setting. With continue_worker, omitting "
-        "it keeps the worker's model."
+        "the session's provider first. Pass it only when the user asks for a specific model, "
+        "or when the default one is not allowed; which one workers use otherwise is the user's "
+        "setting. With continue_worker, omitting it keeps the worker's model."
     )
     assert schema["required"] == ["task"]
 
@@ -2613,6 +2679,7 @@ def test_usage_update_ignores_malformed_and_handles_idle_updates(monkeypatch):
 def test_the_compact_cap_applies_to_antigravity_too():
     from types import SimpleNamespace
 
+    from pcode.context_limit import ContextLimit
     from pcode.controller import SessionController
     from pcode.session_model import SessionModel
 
@@ -2631,8 +2698,9 @@ def test_the_compact_cap_applies_to_antigravity_too():
     controller.runtime = runtime
     controller.startup_pending = False
     controller.startup_error = None
-    assert controller.compact_cap() == 100_000
-    assert "100k" in controller.autocompact_state()
+    controller.context_limit = ContextLimit(controller)
+    assert controller.context_limit.cap() == 100_000
+    assert "100k" in controller.context_limit.describe()
 
 
 def test_session_info_update_titles_antigravity_session_end_to_end(fake_agy, tmp_path, monkeypatch):
@@ -3922,6 +3990,80 @@ def test_non_antigravity_parent_can_delegate_to_antigravity_worker(fake_agy, tmp
     assert new_sessions[0]["params"]["mcpServers"] == []
 
 
+def test_a_refused_background_delegation_answers_the_bridged_call(fake_agy, tmp_path):
+    """The turn is one model request here, so a refusal queued behind a receipt came too late."""
+    from pydantic_ai_harness.sub_agents import SubAgent
+
+    from pcode import agent_policy
+    from pcode.background_delegation import BackgroundDelegation
+    from pcode.delegation import DelegationReporting
+    from pcode.isolated_delegation import WorkspaceSubAgents
+    from pcode.teams import TeamCapability
+
+    agent_policy.set_global("allowed_models", ["claude:claude-opus-5-5"])
+
+    async def go():
+        sub_agents = WorkspaceSubAgents(
+            workspace=tmp_path,
+            worker_factory=None,
+            agents=[SubAgent(Agent(None, name="worker"))],
+            agent_folders=None,
+        )
+        parent = Agent(
+            AcpModel("fake-neon"),
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=[
+                sub_agents,
+                DelegationReporting(),
+                BackgroundDelegation(),
+                TeamCapability(None, remind=False),
+            ],
+        )
+        arguments = {"task": "review", "run_in_background": True}
+        await streamed(parent, mcp_prompt("delegate_task", arguments))
+
+    run(go())
+    [answer] = [e["mcp_result"] for e in fake_agy() if "mcp_result" in e]
+    assert answer["result"]["isError"]
+    text = answer["result"]["content"][0]["text"]
+    assert "is not in allowed_models" in text and "Started in the background" not in text
+    assert len(prompts(fake_agy)) == 1
+
+
+def test_an_antigravity_worker_can_delegate_to_its_own_worker():
+    """Its bridged `delegate_task` rows reach the parent instead of crashing the worker."""
+    from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+
+    from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
+    from pcode.delegation import _parent, stream_child_activity
+    from pcode.runtime import ToolStarted, ToolSummary
+
+    emitted = []
+
+    async def emit(event):
+        emitted.append(event)
+
+    async def events():
+        args = {"agent_name": "worker", "task": "look", "purpose": "looking"}
+        yield BridgedToolStarted(call=ToolCallPart("delegate_task", args, tool_call_id="agy_1"))
+        yield BridgedToolFinished(
+            result=ToolReturnPart("delegate_task", "nested report", tool_call_id="agy_1")
+        )
+
+    async def go():
+        token = _parent.set(SimpleNamespace(tool_call_id="top", run_id="r", usage=None, emit=emit))
+        try:
+            await stream_child_activity(SimpleNamespace(usage=None), events())
+        finally:
+            _parent.reset(token)
+
+    run(go())
+    started, finished = [e.child for e in emitted if getattr(e, "child", None) is not None]
+    assert isinstance(started, ToolStarted) and isinstance(finished, ToolSummary)
+    assert started.call_id == finished.call_id == "top:agy_1"
+    assert started.task and not finished.failed and "nested report" in finished.result
+
+
 def test_continue_worker_reuses_antigravity_session_and_retires_on_switch(fake_agy, tmp_path):
     from pydantic_ai.models.function import FunctionModel
     from pydantic_ai_harness.sub_agents import ModelOption, SubAgent
@@ -4893,6 +5035,64 @@ def test_stale_list_models_cache_is_ignored(monkeypatch, tmp_path):
     cache.write_text('["gemini-4-neon-high", "gemini-4-neon-low"]')
     assert cached_models() == ()
     assert model_catalog({"antigravity"}) == ["antigravity:gemini-4-neon"]
+
+
+# Before the suite stubs it out.
+FETCH_MODELS = account_models.fetch
+OFFERED = ("fake-neon", "fake-flash", "fake-fixed", "fake-lead-neon")
+
+
+@pytest.fixture
+def lists_models(monkeypatch):
+    monkeypatch.setattr(account_models, "fetch", FETCH_MODELS)
+    monkeypatch.setattr(account_models, "_retry_at", {})
+
+
+def test_the_cli_lists_the_models_a_session_takes_before_there_is_one(fake_agy, lists_models):
+    account_models.refresh({"antigravity"})
+    assert cached_models() == OFFERED
+    assert not fake_agy("session/new")
+
+
+def test_a_signed_out_cli_keeps_the_models_known(fake_agy, lists_models, monkeypatch):
+    antigravity.remember_model_names(["fake-neon"])
+    monkeypatch.setenv("FAKE_AGY_SIGNED_OUT", "1")
+    account_models.refresh({"antigravity"})
+    assert cached_models() == ("fake-neon",)
+
+
+def test_a_sign_in_whose_listing_fails_is_followed_by_another(fake_agy, lists_models, monkeypatch):
+    account_models.refresh({"antigravity"})
+    monkeypatch.setattr(account_models, "fetch", lambda provider: [])
+    account_models.refresh({"antigravity"}, force=True)
+    assert cached_models() == OFFERED
+    assert antigravity.models_listed_at() == 0
+
+
+def test_a_slow_listing_does_not_hold_up_quitting(tmp_path):
+    code = (
+        "import threading, time\n"
+        "from pcode import account_models, antigravity\n"
+        "asked = threading.Event()\n"
+        "account_models.fetch = lambda provider: asked.set() or time.sleep(60)\n"
+        "ask = lambda: account_models.refresh({'antigravity'})\n"
+        "threading.Thread(target=ask, daemon=True).start()\n"
+        "assert asked.wait(20)\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=40)
+
+
+def test_a_list_a_session_contradicts_is_asked_for_again(fake_agy, lists_models, monkeypatch):
+    account_models.refresh({"antigravity"})
+    antigravity.remember_model_names(["something-else"])
+    monkeypatch.setattr(account_models, "_retry_at", {})
+    account_models.refresh({"antigravity"})
+    assert cached_models() == OFFERED
+    # Agreeing with it, a session leaves it as fresh as it was.
+    antigravity.remember_model_names(list(OFFERED))
+    monkeypatch.setattr(account_models, "_retry_at", {})
+    account_models.refresh({"antigravity"})
+    assert sum(entry.get("argv") == ["models"] for entry in fake_agy()) == 2
 
 
 def test_antigravity_tool_started_emits_while_tool_is_still_running(

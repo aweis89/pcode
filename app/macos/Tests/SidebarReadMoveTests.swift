@@ -34,4 +34,31 @@ struct SidebarReadMoveTests {
         move.sync(unread: ["d"], read: ["b", "c"])
         #expect(move.key == nil && move.arrivals == 0)
     }
+
+    @Test func expandedReadRevealsOnlyActiveArrivalAndRespectsUserDrag() {
+        let move = SidebarReadMove()
+        move.sync(unread: ["a", "b"], read: [])
+        move.sync(unread: ["b"], read: ["a"])
+        #expect(move.key == "a" && move.arrivals == 1)
+
+        // Expanded Read reveals the newly moved active row when not dragging/scrolling.
+        #expect(move.shouldRevealExpandedArrival(selectedKey: "a", trayExpanded: true, isUserDragging: false))
+
+        // Folded Read uses the folded row handoff instead of scrolling an expanded list.
+        #expect(!move.shouldRevealExpandedArrival(selectedKey: "a", trayExpanded: false, isUserDragging: false))
+
+        // Never fight an active user drag or scroll gesture.
+        #expect(!move.shouldRevealExpandedArrival(selectedKey: "a", trayExpanded: true, isUserDragging: true))
+
+        // Marking a non-selected row read must not jump the expanded Read scroll position.
+        #expect(!move.shouldRevealExpandedArrival(selectedKey: "b", trayExpanded: true, isUserDragging: false))
+        #expect(!move.shouldRevealExpandedArrival(selectedKey: nil, trayExpanded: true, isUserDragging: false))
+
+        // No single arrival -> no reveal.
+        move.sync(unread: [], read: ["a", "b"])
+        #expect(move.shouldRevealExpandedArrival(selectedKey: "b", trayExpanded: true, isUserDragging: false))
+        move.sync(unread: ["c", "d"], read: ["a", "b"])
+        move.sync(unread: [], read: ["a", "b", "c", "d"])
+        #expect(!move.shouldRevealExpandedArrival(selectedKey: "c", trayExpanded: true, isUserDragging: false))
+    }
 }

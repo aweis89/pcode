@@ -484,4 +484,23 @@ struct SidebarStoreTests {
         #expect(try await builds { list.groupMode = .project } > 0)
         #expect(try await builds { fixture.workspace.resources.readState.markUnread(fixture.ids[0]) } > 0)
     }
+
+    @Test func clearActiveFiltersResetsProjectUnreadAndHideInactiveFilters() throws {
+        let fixture = try Fixture(mode: .project)
+        defer { fixture.tearDown() }
+        let list = fixture.list
+        list.setProjectFilter([fixture.one])
+        list.unreadFilterOn = true
+        list.hideInactiveProjects = true
+
+        #expect(!list.activeProjectFilter.isEmpty)
+        #expect(list.unreadFilterOn)
+        #expect(list.hideInactiveProjects)
+
+        list.clearActiveFilters()
+
+        #expect(list.activeProjectFilter.isEmpty)
+        #expect(!list.unreadFilterOn)
+        #expect(!list.hideInactiveProjects)
+    }
 }

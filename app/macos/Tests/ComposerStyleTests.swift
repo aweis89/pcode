@@ -160,4 +160,15 @@ struct ComposerStyleTests {
             #expect(!ComposerPlacement(style: style, scale: 1, buttonsFit: true, hasEditor: false).unified)
         }
     }
+
+    @Test func classicLightModeUnfocusedBorderIsVisibleAndDistinguishesFocus() {
+        let lightUnfocused = Style.classic.borderOpacity(focused: false, isDark: false)
+        let lightFocused = Style.classic.borderOpacity(focused: true, isDark: false)
+        #expect(lightUnfocused >= 0.12 && lightUnfocused <= 0.16)
+        #expect(lightFocused > lightUnfocused)
+
+        // Dark mode keeps its subtle resting hairline and distinct focus ring.
+        #expect(Style.classic.borderOpacity(focused: false, isDark: true) == 0.04)
+        #expect(Style.classic.borderOpacity(focused: true, isDark: true) == 0.12)
+    }
 }

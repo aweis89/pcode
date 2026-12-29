@@ -86,6 +86,60 @@ struct SettingsPreviewTests {
         #expect(Set(categories) == Set(AutoExpand.allCases))
     }
 
+    @Test func transcriptPreviewStateReflectsFoldingCrossFadeAndSpinnerStyle() {
+        let folded = Model.state(
+            groupTools: true,
+            demoteNotes: false,
+            autoExpand: [],
+            foldFinishedWork: true,
+            foldSections: true,
+            foldSummaryFade: true,
+            spinnerStyle: .astrolabe)
+        #expect(folded.finishedRows == [.collapsed(summary: Model.finishedTurnSummary)])
+        #expect(folded.runningRows.first == .collapsed(summary: Model.note))
+        #expect(folded.runningRows.count == 2)
+        #expect(folded.usesSummaryCrossFade)
+        #expect(folded.spinnerStyle == .astrolabe)
+
+        let sectionsUnfolded = Model.state(
+            groupTools: true,
+            demoteNotes: false,
+            autoExpand: [],
+            foldFinishedWork: true,
+            foldSections: false,
+            foldSummaryFade: false,
+            spinnerStyle: .nebula)
+        #expect(sectionsUnfolded.finishedRows == [.collapsed(summary: Model.finishedTurnSummary)])
+        #expect(sectionsUnfolded.runningRows == Model.rows(groupTools: true, demoteNotes: false, autoExpand: []))
+        #expect(!sectionsUnfolded.usesSummaryCrossFade)
+        #expect(sectionsUnfolded.spinnerStyle == .nebula)
+
+        let finishedUnfolded = Model.state(
+            groupTools: false,
+            demoteNotes: false,
+            autoExpand: [],
+            foldFinishedWork: false,
+            foldSections: true,
+            foldSummaryFade: true,
+            spinnerStyle: .arc)
+        #expect(finishedUnfolded.finishedRows == Model.rows(groupTools: false, demoteNotes: false, autoExpand: []))
+        #expect(finishedUnfolded.runningRows.isEmpty)
+        // Cross-fade only applies when tool grouping is enabled.
+        #expect(!finishedUnfolded.usesSummaryCrossFade)
+        #expect(finishedUnfolded.spinnerStyle == .arc)
+
+        let summary = Model.accessibilitySummary(
+            promptStyle: .rightPill,
+            state: folded,
+            demoteNotes: false,
+            foldFinishedWork: true,
+            foldSections: true)
+        #expect(summary.contains("Astrolabe"))
+        #expect(summary.contains("finished work folded"))
+        #expect(summary.contains("earlier steps folded"))
+        #expect(summary.contains("summary cross-fade on"))
+    }
+
     // MARK: Editor
 
     @Test func emacsHintsHaveNoModeBadge() {

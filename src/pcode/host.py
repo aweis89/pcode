@@ -41,6 +41,7 @@ from pathlib import Path
 from pcode import remote_profile, stale_retry
 from pcode.activity import NOTICE_SECONDS
 from pcode.activity import ActivityState as Activity
+from pcode.context_limit import ContextLimitCalls
 from pcode.controller import INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
 from pcode.event_loop import new_event_loop
@@ -477,7 +478,7 @@ class _WorkCheck:
             self.done.set_result(outcome)
 
 
-class _Client:
+class _Client(ContextLimitCalls):
     """One attached terminal, and the calls it may make."""
 
     def __init__(self, host: "SessionHost", number: int) -> None:

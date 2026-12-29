@@ -9,6 +9,10 @@ struct ModelsTests {
         try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8))
     }
 
+    @Test func aMacSaysWhetherItAnswersPings() throws {
+        #expect(try decode(#"{"type": "hello", "version": 2, "pings": true}"#) == .hello(version: 2, pings: true))
+    }
+
     @Test func aMessageFromANewerServerIsIgnoredNotAnError() throws {
         #expect(try decode(#"{"type": "confetti", "amount": 3}"#) == .unknown)
         // Fields this app doesn't know are dropped too.
@@ -29,6 +33,25 @@ struct ModelsTests {
             """))
         #expect(transcript.rows.map(\.text) == ["hi", "Hello", "ls"])
         #expect(transcript.isLoaded)
+    }
+
+    @Test func whatIsAddedToARowGoesOnItsText() throws {
+        var transcript = Transcript(session: "s")
+        transcript.apply(try decode("""
+            {"type": "rows", "session": "s", "appended": {},
+             "rows": [{"id": "r1", "kind": "answer", "text": "Caf", "state": "running"}]}
+            """))
+        // The accent is a character of its own, sent after its letter.
+        for text in ["e", "\u{301} \u{1F468}", "\u{200D}\u{1F469}\r", "\n"] {
+            transcript.apply(.rows(session: "s", rows: [], appended: ["r1": text, "gone": "x"]))
+        }
+        #expect(transcript.rows.map(\.text) == ["Cafe\u{301} \u{1F468}\u{200D}\u{1F469}\r\n"])
+        transcript.apply(try decode("""
+            {"type": "rows", "session": "s", "appended": {"r1": "end"},
+             "rows": [{"id": "r2", "kind": "tool", "text": "ls"}]}
+            """))
+        #expect(transcript.rows.map(\.id) == ["r1", "r2"] && transcript.rows[0].text.hasSuffix("\r\nend"))
+        #expect(transcript.rows[0].state == "running")
     }
 
     @Test func anotherSessionsRowsAreNotMixedIn() throws {
@@ -211,6 +234,16 @@ struct ModelsTests {
         // An older pcode doesn't say which answer is final, so all are shown.
         let old = TranscriptItem.items([row("x", "answer"), row("y", "answer")], isWorking: false)
         #expect(old.map(\.id) == ["x", "y"])
+    }
+
+    @Test func computerMonograms() {
+        func mark(_ name: String) -> String? {
+            Server(name: name, address: "ws://localhost", access: Access(computer: "t"))?.monogram
+        }
+        #expect(mark("Studio MacBook Pro") == "SP")
+        #expect(mark("desk-2") == "D2")
+        #expect(mark("studio") == "SO")
+        #expect(mark("x") == "X")
     }
 
     @Test func aServerNeedsAWebSocketAddress() {
@@ -482,5 +515,77 @@ struct ModelsTests {
         #expect(try decode(#"{"type": "hello", "version": 2, "upload_limit": 9}"#) == .hello(version: 2, uploadLimit: 9))
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "file": "~/a.png"}"#)
             == .done(tag: "t", error: "", session: nil, file: "~/a.png"))
+    }
+
+    @MainActor @Test func sessionSectionsPutUnreadAboveRunningThenRead() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gateway = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
+
+        func make(_ id: String, title: String, project: String = "pcode", group: String, state: String = "idle", mark: String? = "1:complete") -> Session {
+            Session(
+                id: id, title: title, project: project, model: "claude:claude-opus-5-6",
+                state: state, unseen: group == "unread", updated: 100, host: nil, group: group, mark: mark)
+        }
+
+        let read = make("r1", title: "Already read", group: "read")
+        let running = make("run1", title: "Building app", group: "running", state: "working")
+        let unread1 = make("u1", title: "Finished first", group: "unread", mark: "2:complete")
+        let unread2 = make("u2", title: "Finished second", project: "docs", group: "unread", mark: "3:complete")
+        let needs = make("n1", title: "Needs approval", group: "needs", state: "waiting")
+
+        let all = [read, running, unread1, unread2, needs]
+        let sections = SessionSection.sections(from: all, group: gateway.group(of:))
+        #expect(sections.map(\.group) == [.needs, .unread, .running, .read])
+        #expect(sections[1].sessions.map(\.id) == ["u1", "u2"])
+
+        // Filtering omits groups with no matching sessions, and whitespace-only matches all.
+        let filtered = SessionSection.sections(from: all, matching: "docs", group: gateway.group(of:))
+        #expect(filtered.map(\.group) == [.unread])
+        #expect(filtered[0].sessions.map(\.id) == ["u2"])
+        #expect(SessionSection.sections(from: all, matching: "   ", group: gateway.group(of:)).map(\.group)
+            == [.needs, .unread, .running, .read])
+        #expect(SessionSection.sections(from: all, matching: "no-match", group: gateway.group(of:)).isEmpty)
+
+        // Marking an unread session read moves it into Read; marking the last removes Unread.
+        gateway.markRead(unread1)
+        let afterRead = SessionSection.sections(from: all, group: gateway.group(of:))
+        #expect(afterRead.map(\.group) == [.needs, .unread, .running, .read])
+        #expect(afterRead[1].sessions.map(\.id) == ["u2"])
+        #expect(afterRead[3].sessions.map(\.id) == ["r1", "u1"])
+
+        gateway.markRead(unread2)
+        let afterAllRead = SessionSection.sections(from: all, group: gateway.group(of:))
+        #expect(afterAllRead.map(\.group) == [.needs, .running, .read])
+        #expect(afterAllRead[2].sessions.map(\.id) == ["r1", "u1", "u2"])
+
+        // Saved seen marks persist across a new Gateway instance.
+        let reloaded = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
+        #expect(reloaded.group(of: unread1) == .read && reloaded.group(of: unread2) == .read)
+
+        // A later turn with a new mark becomes unread again.
+        let unread1Next = make("u1", title: "Finished first", group: "unread", mark: "3:complete")
+        #expect(reloaded.group(of: unread1Next) == .unread)
+
+        // Failed Needs You can be marked read; waiting Needs You stays in Needs You.
+        let failed = make("f1", title: "Failed run", group: "needs", state: "failed", mark: "1:failed:100")
+        #expect(reloaded.group(of: failed) == .needs && reloaded.group(of: needs) == .needs)
+        reloaded.markRead(failed)
+        reloaded.markRead(needs)
+        #expect(reloaded.group(of: failed) == .read && reloaded.group(of: needs) == .needs)
+
+        // Older servers without `group` or `mark` still bucket by state and unseen flag.
+        let legacyUnread = Session(
+            id: "l1", title: "Old unread", project: "pcode", model: "", state: "idle", unseen: true,
+            updated: 50, host: nil, group: nil, mark: nil)
+        let legacyRunning = Session(
+            id: "l2", title: "Old running", project: "pcode", model: "", state: "working", unseen: false,
+            updated: 60, host: nil, group: nil, mark: nil)
+        let legacyNeeds = Session(
+            id: "l3", title: "Old waiting", project: "pcode", model: "", state: "waiting", unseen: false,
+            updated: 70, host: nil, group: nil, mark: nil)
+        #expect(SessionSection.sections(from: [legacyRunning, legacyUnread, legacyNeeds], group: reloaded.group(of:))
+            .map(\.group) == [.needs, .unread, .running])
     }
 }

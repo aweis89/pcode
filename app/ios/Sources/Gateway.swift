@@ -39,8 +39,8 @@ final class Gateway {
     /// How often to make sure the computer is still there, and how long it may take to
     /// answer: longer while a conversation is coming in, which the answer waits behind.
     private static let pingSeconds = 10.0
-    private static let answerSeconds = 15.0
-    private static let loadingSeconds = 60.0
+    private let answerSeconds: Double
+    private var loadingSeconds: Double { 4 * answerSeconds }
     /// The most to wait between tries.
     private static let retrySeconds = 15.0
     /// A file goes in pieces this large, so pings get through between them, also over cellular.
@@ -56,6 +56,7 @@ final class Gateway {
     private(set) var sessions: [Session] = []
     /// Where a session can start. Empty for a pcode too old to start one from here.
     private(set) var projects: [Project] = []
+    private(set) var areProjectsCurrent = false
     /// What sessions can run on, and at which efforts.
     private(set) var models: [Model] = []
     private(set) var efforts: [String] = []
@@ -64,6 +65,7 @@ final class Gateway {
     var drafts: [String: String] = [:]
     /// What is attached to them.
     var attachments: [String: [Attachment]] = [:]
+    var quotes: [String: [MessageQuote]] = [:]
     /// Messages sent and not yet in the conversation, by session. Kept here, as its screen can
     /// go meanwhile.
     private(set) var outbox: [String: [Outgoing]] = [:]
@@ -77,13 +79,16 @@ final class Gateway {
     var problems: [String: String] = [:]
 
     /// The turn last seen on this phone (`Session.mark`), by session.
-    private var seen = UserDefaults.standard.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
+    private var seen: [String: String]
+    private let defaults: UserDefaults
 
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     /// What is said over it, once both sides know who the other is.
     private var channel: SecureChannel?
     private var server: Server?
+    /// Whether the computer itself answers pings. Else only the socket's other end does.
+    private var answersPings = false
     /// The socket was closed here, as nothing came back.
     private var wentSilent = false
     /// Requests the Mac has not answered yet, by tag.
@@ -94,11 +99,15 @@ final class Gateway {
     var onAccess: (Server) -> Bool = { _ in true }
 
     init(
-        machines: Machines = Machines(), media: MediaStore = MediaStore(),
+        machines: Machines = Machines(), media: MediaStore = MediaStore(), answerSeconds: Double = 15,
+        defaults: UserDefaults = .standard,
         phoneKey: @escaping () -> PhoneKey? = { PhoneKey.load() }
     ) {
         self.machines = machines
+        self.answerSeconds = answerSeconds
         self.media = media
+        self.defaults = defaults
+        self.seen = defaults.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
         self.phoneKey = phoneKey
         media.fetch = { [weak self] file, offset in
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
@@ -216,7 +225,7 @@ final class Gateway {
         }
         isTranscriptCurrent = false
         markRead(session)
-        send(["type": "open", "session": session])
+        send(["type": "open", "session": session, "appends": true])
     }
 
     /// Which group `session` is in, given what was read here.
@@ -237,12 +246,16 @@ final class Gateway {
     /// What `drafts` and `problems` know the session named `name` by.
     func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
 
-    private func markRead(_ name: String) {
-        guard let session = sessions.first(where: { $0.isNamed(name) }), let mark = session.mark,
-              seen[session.id] != mark else { return }
+    func markRead(_ session: Session) {
+        guard let mark = session.mark, seen[session.id] != mark else { return }
         seen[session.id] = mark
         if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
-        UserDefaults.standard.set(seen, forKey: "seenTurns")
+        defaults.set(seen, forKey: "seenTurns")
+    }
+
+    private func markRead(_ name: String) {
+        guard let session = sessions.first(where: { $0.isNamed(name) }) else { return }
+        markRead(session)
     }
 
     func close(_ session: String) {
@@ -253,12 +266,19 @@ final class Gateway {
         send(["type": "close"])
     }
 
+    func addQuote(_ quote: MessageQuote, to session: String) {
+        let key = key(session)
+        guard quotes[key]?.contains(where: { $0.text == quote.text && $0.source == quote.source }) != true else { return }
+        quotes[key, default: []].append(quote)
+    }
+
     /// Send `session` its draft and what is attached to it. Returns at once: the message is
     /// in `outbox` until the conversation has it.
     func sendDraft(to session: String) {
         let key = key(session)
         outbox[key, default: []].append(Outgoing(
-            text: drafts[key] ?? "", files: attachments[key] ?? [], server: server?.id))
+            text: drafts[key] ?? "", files: attachments[key] ?? [], server: server?.id,
+            quotes: quotes.removeValue(forKey: key) ?? []))
         drafts[key] = ""
         attachments[key] = []
         problems[key] = nil
@@ -301,6 +321,7 @@ final class Gateway {
         outbox[key]?.removeAll { $0.id == item.id }
         drafts[key] = [item.text, drafts[key] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments[key] = item.files + (attachments[key] ?? [])
+        quotes[key] = item.quotes + (quotes[key] ?? [])
         // It may have held up others.
         deliver(to: key)
     }
@@ -337,7 +358,7 @@ final class Gateway {
 
     private func deliver(_ item: Outgoing, to session: String) async {
         update(item.id) { $0.state = .sending }
-        let (message, problem) = await upload(item.files, with: item.text)
+        let (message, problem) = await upload(item.files, with: item.prompt)
         guard status == .connected else {
             // The message itself has not gone out, so it can go again.
             return update(item.id) { $0.state = .waiting }
@@ -459,6 +480,7 @@ final class Gateway {
 
     private func dropped() {
         isListCurrent = false
+        areProjectsCurrent = false
         isTranscriptCurrent = false
         let dropped = waiting.values
         waiting = [:]
@@ -482,11 +504,12 @@ final class Gateway {
         socket.maximumMessageSize = 64 * 1024 * 1024
         self.socket = socket
         channel = nil
+        answersPings = false
         wentSilent = false
         socket.resume()
         let watch = Task { [weak self] in
             // A computer that is asleep doesn't refuse, and the system would wait a minute.
-            try? await Task.sleep(for: .seconds(Self.answerSeconds))
+            try? await Task.sleep(for: .seconds(self?.answerSeconds ?? 0))
             while !Task.isCancelled, let self, self.socket === socket {
                 guard status == .connected else { return giveUp(on: socket) }
                 await pingSocket()
@@ -548,15 +571,9 @@ final class Gateway {
         guard let socket, let server else { return }
         let start = ContinuousClock.now
         let isLoading = !isListCurrent || (transcript != nil && !isTranscriptCurrent)
-        let deadline = isLoading ? Self.loadingSeconds : Self.answerSeconds
-        let answered = await withCheckedContinuation { continuation in
-            let once = Once(continuation)
-            socket.sendPing { once.resume($0 == nil) }
-            Task {
-                try? await Task.sleep(for: .seconds(deadline))
-                once.resume(false)
-            }
-        }
+        let deadline = isLoading ? loadingSeconds : answerSeconds
+        let answered = answersPings
+            ? await isAnswered(within: deadline) : await Self.isAnswered(over: socket, within: deadline)
         guard self.socket === socket else { return }
         if answered {
             machines.heard(from: server.id, after: Machines.milliseconds(since: start))
@@ -565,15 +582,39 @@ final class Gateway {
         }
     }
 
+    /// Ask the computer, in the encrypted channel: a relay can't answer in its place.
+    private func isAnswered(within seconds: Double) async -> Bool {
+        let asking = Task { await request(["type": "ping"]) }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(seconds))
+            asking.cancel()
+        }
+        defer { limit.cancel() }
+        return await asking.value.error == nil
+    }
+
+    /// Ask with the socket's own ping, for a pcode from before the other.
+    private static func isAnswered(over socket: URLSessionWebSocketTask, within seconds: Double) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let once = Once(continuation)
+            socket.sendPing { once.resume($0 == nil) }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                once.resume(false)
+            }
+        }
+    }
+
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit):
+        case .hello(let version, let uploadLimit, let pings):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
             }
             status = .connected
             self.uploadLimit = uploadLimit
+            answersPings = pings
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.
@@ -585,6 +626,7 @@ final class Gateway {
             for session in sessions {
                 guard let host = session.host, host != session.id else { continue }
                 if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
+                if let picked = quotes.removeValue(forKey: host) { quotes[session.id] = picked }
                 if let items = outbox.removeValue(forKey: host) { outbox[session.id, default: []] += items }
                 if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
@@ -593,6 +635,7 @@ final class Gateway {
             if let open = transcript?.session { markRead(open) }
         case .projects(let projects):
             self.projects = projects
+            areProjectsCurrent = true
         case .models(let models, let efforts):
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }

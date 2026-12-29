@@ -462,8 +462,9 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                 "description": (
                     "Any /model name as provider:model"
                     + (f", such as: {suggested}." if suggested else ".")
-                    + " Pass it only when the user asks for a specific model; which one "
-                    "workers use otherwise is the user's setting."
+                    + " Pass it only when the user asks for a specific model, or when the "
+                    "default one is not allowed; which one workers use otherwise is the "
+                    "user's setting."
                     + " A bare model name (no provider:) resolves against the session's "
                     "provider first. With continue_worker, omitting it keeps the "
                     "worker's model."
@@ -597,7 +598,10 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         handle.started = True
         handle.previous = None
         slots = self.worker_slots
-        handle.mark_started(QUEUED if slots is not None and slots.locked() else "Starting")
+        queued = slots is not None and slots.locked()
+        handle.mark_started(QUEUED if queued else "Starting")
+        if queued:
+            handle.admitted.set()  # The wait can be long, so the parent gets its receipt now.
         unread = 0
         try:
             await notify(handle, ctx, status="running", model=handle.model or None)
@@ -770,6 +774,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                 raise
             if handle is not None:
                 handle.worktree_task_id = record.task_id
+                handle.admitted.set()
         except WorktreeError as error:
             raise ModelRetry(str(error)) from error
         token = _outcome.set(None)
@@ -893,6 +898,8 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         )
         override_model = None
         handle = current_worker()
+        if handle is not None:
+            handle.admitted.set()
         if (native := unwrap(effective)) is not None:
             # Each Antigravity worker runs in its own isolated `agy` session,
             # never sharing the parent's (which holds `_lock` during its turn)

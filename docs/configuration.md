@@ -32,7 +32,7 @@ pcode config unset model_providers   # Show all active providers
 
 Names match exactly (`openai-codex` does not match `openai` or `openai-responses`). This filters only the picker, not explicit `/model PROVIDER:MODEL`, CLI flags, or resumed sessions.
 
-`/model` sorts recently used providers first (tracked as `recent_providers` in `preferences.json`; delete that key to reset).
+`/model` lists the few models you've used most and most recently at the top (kept in `~/.local/state/pcode/model-usage.json`; delete it to start over), and searching keeps them ahead of other matches. After those it sorts recently used providers first (tracked as `recent_providers` in `preferences.json`; delete that key to reset).
 
 ## Sub-agents (`agents.json`)
 

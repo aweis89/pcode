@@ -11,7 +11,9 @@ struct ProfilesSettingsPane: View {
 
     @State private var selectedID: UUID = Profile.defaultID
     @State private var nameDraft = ""
+    @State private var nameDraftProfileID: UUID = Profile.defaultID
     @State private var pendingDelete: Profile?
+    @FocusState private var nameFieldFocused: Bool
 
     private var selectedProfile: Profile {
         store.profile(id: selectedID) ?? store.profiles.first ?? .defaultProfile
@@ -36,11 +38,23 @@ struct ProfilesSettingsPane: View {
             syncSelection(to: selectedProfile)
             refreshStatus(for: selectedProfile.id)
         }
-        .onChange(of: selectedID) { newID in
+        .onChange(of: selectedID) { _, newID in
+            if nameDraftProfileID != newID {
+                Self.commitPendingName(draft: nameDraft, for: nameDraftProfileID, in: store)
+            }
             if let profile = store.profile(id: newID) {
+                nameDraftProfileID = profile.id
                 nameDraft = profile.name
                 refreshStatus(for: profile.id)
             }
+        }
+        .onChange(of: nameFieldFocused) { wasFocused, isFocused in
+            if wasFocused && !isFocused {
+                commitName()
+            }
+        }
+        .onDisappear {
+            commitName()
         }
         .confirmationDialog(
             "Delete “\(pendingDelete?.name ?? "")”?",
@@ -77,6 +91,7 @@ struct ProfilesSettingsPane: View {
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 240)
+                        .focused($nameFieldFocused)
                         .onSubmit { commitName() }
                     if trimmedNameDraft != selectedProfile.name, !trimmedNameDraft.isEmpty {
                         Button("Save") { commitName() }
@@ -166,6 +181,7 @@ struct ProfilesSettingsPane: View {
         Section {
             LabeledContent {
                 Button("Open Providers") {
+                    commitName()
                     ProviderStore.shared.selectedProfileID = selectedProfile.id
                     SettingsController.shared.show(tab: ProvidersSettingsPane.tab)
                 }
@@ -181,8 +197,10 @@ struct ProfilesSettingsPane: View {
     // MARK: Actions
 
     private func addProfile() {
+        commitName()
         let created = store.addProfile(name: "")
         selectedID = created.id
+        nameDraftProfileID = created.id
         nameDraft = created.name
         refreshStatus(for: created.id)
     }
@@ -195,15 +213,31 @@ struct ProfilesSettingsPane: View {
 
     private func syncSelection(to profile: Profile) {
         selectedID = profile.id
+        nameDraftProfileID = profile.id
         nameDraft = profile.name
     }
 
-    private func commitName() {
-        let trimmed = trimmedNameDraft
+    /// Commits a non-empty pending rename draft for `profileID` if it still exists and changed.
+    /// Returns the resulting profile name, or `nil` if the profile was deleted.
+    @MainActor
+    @discardableResult
+    static func commitPendingName(draft: String, for profileID: UUID, in store: ProfileStore) -> String? {
+        guard let profile = store.profile(id: profileID) else { return nil }
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            nameDraft = selectedProfile.name
-        } else {
-            store.renameProfile(selectedProfile.id, to: trimmed)
+            return profile.name
+        }
+        if trimmed != profile.name {
+            store.renameProfile(profileID, to: trimmed)
+        }
+        return trimmed
+    }
+
+    private func commitName() {
+        if let resolved = Self.commitPendingName(draft: nameDraft, for: nameDraftProfileID, in: store),
+           nameDraftProfileID == selectedID
+        {
+            nameDraft = resolved
         }
     }
 

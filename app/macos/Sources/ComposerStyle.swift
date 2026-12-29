@@ -137,9 +137,11 @@ enum ComposerStyle: String, CaseIterable, Identifiable {
     }
 
     /// Opacity of the resting outline, drawn in the foreground color.
-    func borderOpacity(focused: Bool) -> Double {
+    /// Light mode uses a stronger hairline for Classic so the unfocused card stays
+    /// legible against a light canvas while keeping focused state clearly distinct.
+    func borderOpacity(focused: Bool, isDark: Bool = true) -> Double {
         switch self {
-        case .classic: focused ? 0.12 : 0.04
+        case .classic: isDark ? (focused ? 0.12 : 0.04) : (focused ? 0.24 : 0.13)
         case .slim, .pill: focused ? 0.18 : 0.09
         case .studio: focused ? 0.15 : 0.08
         case .line: 0.16
@@ -166,7 +168,7 @@ struct ComposerSurface: View {
         // Line has no outline to strengthen, so its rule marks the keyboard.
         if ruleTakesAccent { return Color(nsColor: theme.accent) }
         return Color(nsColor: theme.foreground)
-            .opacity(increasedContrast ? 0.5 : style.borderOpacity(focused: focused))
+            .opacity(increasedContrast ? 0.5 : style.borderOpacity(focused: focused, isDark: theme.isDark))
     }
 
     private var shape: RoundedRectangle {

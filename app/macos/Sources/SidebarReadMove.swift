@@ -49,11 +49,16 @@ final class SidebarReadMove {
         recent = [key] + recent.prefix(19)
     }
 
+    /// Pure lookup of the row folded Read displays without updating arrival-transition state.
+    func peekFoldedRow(of read: [SidebarRowList.FolderRow], open: String?) -> SidebarRowList.FolderRow? {
+        ([open].compactMap { $0 } + recent).lazy
+            .compactMap { key in read.first { $0.row.key == key } }.first ?? read.first
+    }
+
     /// The one row of Read to show while it is folded: the open session, else the last one read,
     /// else (after a launch) the newest.
     func foldedRow(of read: [SidebarRowList.FolderRow], open: String?) -> SidebarRowList.FolderRow? {
-        let row = ([open].compactMap { $0 } + recent).lazy
-            .compactMap { key in read.first { $0.row.key == key } }.first ?? read.first
+        let row = peekFoldedRow(of: read, open: open)
         // Only a change made by a move is a handoff; one made later swaps at once.
         if row?.row.key != shown {
             shown = row?.row.key
@@ -61,6 +66,32 @@ final class SidebarReadMove {
         }
         shownArrivals = arrivals
         return row
+    }
+
+    /// Whether an expanded Read tray should scroll to reveal the row that just arrived
+    /// from Unread: only when the tray is open, not under an active user drag/scroll,
+    /// and the arrived row is the currently selected session.
+    static func shouldRevealExpandedArrival(
+        arrivedKey: String?,
+        selectedKey: String?,
+        trayExpanded: Bool,
+        isUserDragging: Bool
+    ) -> Bool {
+        guard trayExpanded, !isUserDragging, let arrivedKey, let selectedKey else { return false }
+        return arrivedKey == selectedKey
+    }
+
+    func shouldRevealExpandedArrival(
+        selectedKey: String?,
+        trayExpanded: Bool,
+        isUserDragging: Bool
+    ) -> Bool {
+        Self.shouldRevealExpandedArrival(
+            arrivedKey: key,
+            selectedKey: selectedKey,
+            trayExpanded: trayExpanded,
+            isUserDragging: isUserDragging
+        )
     }
 }
 

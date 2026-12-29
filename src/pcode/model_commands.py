@@ -10,7 +10,10 @@ to is `pcode.model_completions`, which an attached terminal runs too.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from typing import TYPE_CHECKING
+
+from filelock import Timeout
 
 from pcode.preferences import SAVE_FLAG, SETTINGS
 
@@ -40,6 +43,18 @@ class ModelCommands:
         """Read the catalog again next time: a chain, team or account changed."""
         self._suggestions = None
         self._auto_choice = None
+
+    def record_use(self) -> None:
+        """Count a use of the current choice, which the pickers list the most used of first."""
+        from pcode import model_usage
+
+        choice = self.choice
+        # A Conductor has one model of its own, used however much it is.
+        if not choice or self.controller.conductor_mode:
+            return
+        # Best effort: it only orders lists.
+        with suppress(OSError, ValueError, Timeout):
+            model_usage.record(choice)
 
     @property
     def choice(self) -> str | None:
@@ -105,7 +120,7 @@ class ModelCommands:
         from pcode.teams import TEAM_PREFIX, list_teams
 
         providers = await asyncio.to_thread(active_providers, self.session_model.model)
-        await asyncio.to_thread(self.refresh_grok)
+        await asyncio.to_thread(self.refresh_offered)
         chains = await asyncio.to_thread(list_chains)
         chain_entries = [f"{CHAIN_PREFIX}{name}" for name in chains]
         if teams:
@@ -127,7 +142,9 @@ class ModelCommands:
                 "If model_providers is set, check that it allows an active provider."
             )
             return None
-        values = [*chain_entries, *model_catalog(providers, current)]
+        from pcode.model_usage import frequent_first
+
+        values = frequent_first([*chain_entries, *model_catalog(providers, current)], providers)
         picker_providers = set(providers) | {"chain"}
         if teams:
             picker_providers.add("team")
@@ -422,12 +439,14 @@ class ModelCommands:
     def suggestions(self) -> list[str]:
         """The /model picker's catalog plus configured teams and chains, kept briefly.
 
-        Teams lead; a choice that needs one model (`$MODEL`, /advisor, chain
-        members) leaves them out with `teams.single_models`.
+        The ones used most lead, then teams; a choice that needs one model
+        (`$MODEL`, /advisor, chain members) leaves teams out with
+        `teams.single_models`.
         """
         from time import monotonic
 
         from pcode.fallback_chains import CHAIN_PREFIX, list_chains
+        from pcode.model_usage import frequent_first
         from pcode.models import active_providers, model_catalog
         from pcode.teams import TEAM_PREFIX, list_teams
 
@@ -435,22 +454,16 @@ class ModelCommands:
         if cached is None or cached[0] != self.session_model.model or monotonic() - cached[1] > 30:
             teams = [f"{TEAM_PREFIX}{name}" for name in list_teams()]
             chains = [f"{CHAIN_PREFIX}{name}" for name in list_chains()]
-            models = [
-                *teams,
-                *chains,
-                *model_catalog(
-                    active_providers(self.session_model.model), self.session_model.model
-                ),
-            ]
+            providers = active_providers(self.session_model.model)
+            catalog = model_catalog(providers, self.session_model.model)
+            models = frequent_first([*teams, *chains, *catalog], providers)
             cached = self._suggestions = (self.session_model.model, monotonic(), models)
         return cached[2]
 
-    def refresh_grok(self) -> None:
-        """Learn what the Grok Build account offers, unless that is known. Blocks."""
+    def refresh_offered(self) -> None:
+        """Learn what the Antigravity and Grok Build accounts offer, unless known. Blocks."""
+        from pcode import account_models
         from pcode.models import active_providers
 
-        if "grok" in active_providers(self.session_model.model):
-            from pcode import grok_models
-
-            grok_models.refresh()
-            self.forget_suggestions()
+        account_models.refresh(active_providers(self.session_model.model))
+        self.forget_suggestions()

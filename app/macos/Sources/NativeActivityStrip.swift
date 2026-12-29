@@ -40,11 +40,14 @@ struct NativeActivityStrip: View {
     var onOpenJobsPill: (() -> Void)? = nil
     /// Context window usage (`42k/200k`) when the composer shows it on this row; empty otherwise.
     var context = ""
+    var contextPopoverShown: Binding<Bool> = .constant(false)
     var controlScale: CGFloat = 1
     /// The transcript has scrolled away from its end (`TranscriptLatestReader`).
     var showsLatest = false
     /// The MCP card was opened from the overflow menu, so it stays anchored there.
     @State private var mcpOpenedFromMenu = false
+    /// The same for the context card.
+    @State private var contextOpenedFromMenu = false
     @Environment(\.pcodeStripDensity) private var density
 
     private var stripColorScheme: ColorScheme {
@@ -86,7 +89,9 @@ struct NativeActivityStrip: View {
     }
 
     private var contextShown: Bool {
-        !context.isEmpty && density.showsContext(fill: SessionMetadataDisplay.contextFillRatio(context))
+        // As the MCP pill: an open card keeps its anchor while the row gets tighter.
+        if contextPopoverShown.wrappedValue { return !context.isEmpty && !contextOpenedFromMenu }
+        return !context.isEmpty && density.showsContext(fill: SessionMetadataDisplay.contextFillRatio(context))
     }
 
     private var pendingMessages: [String] {
@@ -110,11 +115,19 @@ struct NativeActivityStrip: View {
         let sideHidden = showsBtwPill && !sideShown
         let jobsHidden = hasJobs && !showsJobsPill
         let contextHidden = !context.isEmpty && !contextShown
-        if interactive, density.hasOverflow || mcpHidden,
+        // The menu stays while the context card hangs from it, however wide the row gets.
+        let anchorsContext = contextPopoverShown.wrappedValue && contextOpenedFromMenu
+        if interactive, density.hasOverflow || mcpHidden || anchorsContext,
            mcpHidden || sideHidden || jobsHidden || contextHidden || offersThinking {
             Menu {
                 if contextHidden {
                     Text(NativeSessionPaneContent.contextUsageHelp(context))
+                    if session.state.contextLimit != nil {
+                        Button("Context Limit…") {
+                            contextOpenedFromMenu = true
+                            contextPopoverShown.wrappedValue = true
+                        }
+                    }
                     Divider()
                 }
                 if jobsHidden {
@@ -147,6 +160,11 @@ struct NativeActivityStrip: View {
             .accessibilityLabel("More session controls")
             .floatingCard(isPresented: mcpHidden ? $mcpPopoverShown : .constant(false), alignment: .trailing) {
                 MCPPopover(session: session)
+            }
+            .floatingCard(
+                isPresented: contextHidden ? contextPopoverShown : .constant(false), alignment: .trailing
+            ) {
+                ContextLimitPopover(session: session)
             }
         }
     }
@@ -257,7 +275,9 @@ struct NativeActivityStrip: View {
 
             // Also left of Thinking: the count's width changes as a turn streams.
             if contextShown {
-                ContextUsageIndicator(raw: context, scale: controlScale)
+                ContextUsageButton(
+                    session: session, raw: context, scale: controlScale, interactive: interactive,
+                    popoverShown: contextPopoverShown)
                     .layoutPriority(0.85)
             }
 
@@ -278,6 +298,9 @@ struct NativeActivityStrip: View {
         .environment(\.colorScheme, stripColorScheme)
         .onChange(of: mcpPopoverShown) { _, shown in
             if !shown { mcpOpenedFromMenu = false }
+        }
+        .onChange(of: contextPopoverShown.wrappedValue) { _, shown in
+            if !shown { contextOpenedFromMenu = false }
         }
     }
 }

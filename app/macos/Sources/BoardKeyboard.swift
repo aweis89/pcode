@@ -20,6 +20,9 @@ final class BoardKeyboard: ObservableObject {
     private var place: (column: TaskColumn, index: Int)?
     private var project: String?
     fileprivate(set) weak var view: BoardKeyView.KeyView?
+    /// Anchor covering the `Filter cards…` pill so clicks inside it keep the caret while
+    /// clicks on empty lane/board space return focus to `BoardKeyView`.
+    fileprivate(set) weak var filterView: NSView?
 
     func focusFilter() { filterRequest += 1 }
 
@@ -28,13 +31,60 @@ final class BoardKeyboard: ObservableObject {
     /// too, and the field keeps the caret.
     func takeFocus(politely: Bool = false) {
         DispatchQueue.main.async { [weak self] in
-            guard let view = self?.view, let window = view.window, window.attachedSheet == nil else { return }
+            guard let view = self?.view, let window = view.window, window.attachedSheet == nil,
+                  !(window.childWindows?.contains(where: { $0.isVisible && $0.isKeyWindow }) ?? false)
+            else { return }
             // Focus moved on again before this ran.
             if politely, !view.active { return }
             if politely, let text = window.firstResponder as? NSTextView,
                view.bounds.intersects(view.convert(text.bounds, from: text)) { return }
             window.makeFirstResponder(view)
         }
+    }
+
+    /// Resigns focus from the Board's filter field when a click lands elsewhere in the Board
+    /// (such as empty lane or background space), restoring Board keyboard shortcuts.
+    @discardableResult
+    func resignFilterForClick(_ event: NSEvent) -> Bool {
+        guard let view, let window = view.window, event.window === window,
+              window.attachedSheet == nil,
+              Self.shouldResignFilter(
+                  forClickAt: event.locationInWindow,
+                  in: view,
+                  firstResponder: window.firstResponder,
+                  filterView: filterView
+              )
+        else { return false }
+        takeFocus()
+        return true
+    }
+
+    static func shouldResignFilter(
+        forClickAt windowPoint: NSPoint,
+        in boardView: NSView,
+        firstResponder: NSResponder?,
+        filterView: NSView?
+    ) -> Bool {
+        guard let window = boardView.window else { return false }
+        let boardPoint = boardView.convert(windowPoint, from: nil)
+        guard boardView.bounds.contains(boardPoint) else { return false }
+        // Only act when a text view inside the Board (i.e. the filter field) holds focus.
+        guard let text = firstResponder as? NSTextView,
+              text.window === window,
+              boardView.bounds.intersects(boardView.convert(text.bounds, from: text))
+        else { return false }
+        if let filterView, filterView.window === window,
+           filterView.bounds.contains(filterView.convert(windowPoint, from: nil)) {
+            return false
+        }
+        if text.bounds.contains(text.convert(windowPoint, from: nil)) {
+            return false
+        }
+        if let owner = text.delegate as? NSView, owner.window === window,
+           owner.bounds.contains(owner.convert(windowPoint, from: nil)) {
+            return false
+        }
+        return true
     }
 
     /// The Board redrew with these cards. A selected card that left hands over to the one now
@@ -242,6 +292,31 @@ struct BoardKeyView: NSViewRepresentable {
     }
 }
 
+/// Marks the Board's filter pill so clicks inside it keep the caret while clicks elsewhere
+/// in the Board return keyboard focus to `BoardKeyView`.
+struct BoardFilterAnchor: NSViewRepresentable {
+    let keyboard: BoardKeyboard
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.keyboard = keyboard
+        return view
+    }
+
+    func updateNSView(_ view: AnchorView, context: Context) {
+        view.keyboard = keyboard
+    }
+
+    static func dismantleNSView(_ view: AnchorView, coordinator: ()) {
+        if view.keyboard?.filterView === view { view.keyboard?.filterView = nil }
+    }
+
+    final class AnchorView: NSView {
+        weak var keyboard: BoardKeyboard? { didSet { keyboard?.filterView = self } }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
 /// The ring on the selected card. Its own view, so moving the selection redraws two rings
 /// rather than the whole Board.
 struct BoardSelectionRing: View {
@@ -298,5 +373,27 @@ struct BoardKeyLine: View {
             Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .fixedSize()
+    }
+}
+
+/// Accepts dragged Backlog cards (`task:<id>` plain text) for droppable lanes.
+struct BoardLaneDropTarget: ViewModifier {
+    let enabled: Bool
+    @Binding var isTargeted: Bool
+    let onDrop: ([NSItemProvider]) -> Bool
+
+    /// Only Backlog (reopen), Running (start), and Done (complete) accept card drops;
+    /// Inbox (`needsYou`) is derived from live session state and must not advertise drop targeting.
+    static func acceptsDrop(on column: TaskColumn) -> Bool {
+        column != .needsYou
+    }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrop(of: [.plainText], isTargeted: $isTargeted, perform: onDrop)
+        } else {
+            content
+        }
     }
 }

@@ -1000,6 +1000,10 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
   The stamp on the history's last response therefore has to be the session's
   newest turn, which a file-locked ledger in pcode's state directory records
   (it also catches a fork that moved the session on from another process).
+- Another model's replies *before* the session's first one don't stop a resume:
+  the session was given them as a replay when it started. Requiring every reply
+  to be its own replayed (and trimmed) the whole conversation after each restart
+  or idle stop, once `/model` had switched to Antigravity partway through.
 - A cancelled turn leaves the session one turn ahead of the history: pcode
   keeps the request (with `live.CANCELLED_MARKER`) but not the partial reply,
   and Pydantic AI merges the next prompt into that request. `user_prompt`

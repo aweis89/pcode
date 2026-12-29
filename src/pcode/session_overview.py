@@ -74,7 +74,7 @@ class SessionOverview:
             *self.overhead(),
             (
                 "Automatic compaction",
-                controller.autocompact_state()
+                controller.context_limit.describe()
                 + " · /compact [focus] · /autocompact on|off|200k|auto",
             ),
         ]
@@ -117,7 +117,7 @@ class SessionOverview:
             window = context_window(resolved or self.controller.model)
         except ContextWindowError:
             window = None
-        if window and (cap := self.controller.compact_cap()):
+        if window and (cap := self.controller.context_limit.cap()):
             # Measured against the budget compaction actually leaves, as the footer is.
             window = min(window, cap)
         rows = overhead_rows(parameters, window=window)

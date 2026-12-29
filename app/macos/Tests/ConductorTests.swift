@@ -1406,4 +1406,56 @@ struct ConductorTests {
             profileName: { _ in nil }
         ) == "Conductor")
     }
+
+    @Test @MainActor
+    func clearingConductorModelPropagatesEffectiveDefaultToRunningConductor() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-conductor-clear-model-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let env = ["PCODE_CONFIG_DIR": dir.path, "XDG_STATE_HOME": dir.path]
+        Preferences.set("model", value: "anthropic:claude-sonnet-4-6", environment: env)
+        Conductor.saveModel("antigravity:gemini-4-neon", environment: env)
+
+        #expect(
+            Workspace.effectiveConductorModel("antigravity:gemini-4-neon", environment: env)
+                == "antigravity:gemini-4-neon"
+        )
+        #expect(
+            Workspace.effectiveConductorModel("", environment: env)
+                == "anthropic:claude-sonnet-4-6"
+        )
+
+        // Non-default profile with its own default model resolves that profile's model.
+        let workID = UUID()
+        let workDir = dir.appendingPathComponent("profiles/\(workID.uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        try Data(#"{"model": "openai-codex:gpt-5.4"}"#.utf8)
+            .write(to: workDir.appendingPathComponent("preferences.json"))
+        #expect(
+            Workspace.effectiveConductorModel("", profileID: workID, environment: env)
+                == "openai-codex:gpt-5.4"
+        )
+
+        // Clearing Conductor's model updates an already-running Conductor composer to the default
+        // session model without overwriting the cleared `conductor_model` preference.
+        let seed = SessionSeed(model: "antigravity:gemini-4-neon", effort: "high")
+        let session = ComposerSession(
+            directory: Conductor.ensureDirectoryExists(environment: env),
+            resumeSessionID: nil,
+            launchHostID: "conductor-clear-model",
+            seed: seed,
+            isConductor: true
+        )
+        defer { session.stop() }
+        #expect(session.state.model == "antigravity:gemini-4-neon")
+
+        Conductor.saveModel("", environment: env)
+        Workspace.applyConductorDefaults(to: session, model: "", environment: env)
+
+        #expect(session.state.model == "anthropic:claude-sonnet-4-6")
+        #expect(session.pendingModel == "anthropic:claude-sonnet-4-6")
+        #expect(Conductor.loadModel(environment: env).isEmpty)
+    }
 }

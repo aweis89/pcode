@@ -20,10 +20,43 @@ struct Session: Decodable, Identifiable, Hashable {
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
 }
 
-/// What a session is listed by, in the order they are shown. The Mac's Status view has the same
-/// groups, but with running after unread.
-enum SessionGroup: CaseIterable {
-    case needs, running, unread, read
+/// What a session is listed by, in the order they are shown (matching the Mac's Status view).
+enum SessionGroup: String, CaseIterable, Identifiable {
+    case needs, unread, running, read
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .needs: "Needs You"
+        case .unread: "Unread"
+        case .running: "Running"
+        case .read: "Read"
+        }
+    }
+}
+
+/// One non-empty group of sessions in `SessionListView`.
+struct SessionSection: Identifiable, Equatable {
+    let group: SessionGroup
+    let sessions: [Session]
+
+    var id: SessionGroup { group }
+
+    static func sections(
+        from sessions: [Session], matching search: String = "", group: (Session) -> SessionGroup
+    ) -> [SessionSection] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = query.isEmpty ? sessions : sessions.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || $0.project.localizedCaseInsensitiveContains(query)
+        }
+        let grouped = Dictionary(grouping: matches, by: group)
+        return SessionGroup.allCases.compactMap { kind in
+            guard let items = grouped[kind], !items.isEmpty else { return nil }
+            return SessionSection(group: kind, sessions: items)
+        }
+    }
 }
 
 /// A folder on the Mac where a session can start.
@@ -48,7 +81,7 @@ struct Row: Decodable, Identifiable, Equatable {
     let id: String
     /// `prompt`, `answer`, `tool` or `note`. Text, so a newer server's kind still decodes.
     let kind: String
-    let text: String
+    var text: String
     var title: String?
     var state: String?
     /// A tool call in words.
@@ -93,14 +126,15 @@ struct MediaFile: Decodable, Equatable, Identifiable {
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
 enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
-    /// takes none.
-    case hello(version: Int, uploadLimit: Int? = nil)
+    /// takes none. Without `pings` it doesn't answer a "ping" message.
+    case hello(version: Int, uploadLimit: Int? = nil, pings: Bool = false)
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
     case model(session: String, choice: ModelChoice)
     case transcript(session: String, rows: [Row], truncated: Bool)
-    case rows(session: String, rows: [Row])
+    /// `appended` is what to add to the text of rows sent before, by their id.
+    case rows(session: String, rows: [Row], appended: [String: String] = [:])
     case status(session: String, working: Bool, queued: [String])
     case ended(session: String, message: String)
     /// The answer to a request; `error` is empty when the session took it. Starting one
@@ -127,7 +161,7 @@ enum ServerMessage: Decodable, Equatable {
 
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
-        case models, efforts, choice, effort, file, patch, cut, data, bytes, media
+        case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended
         case uploadLimit = "upload_limit"
     }
 
@@ -137,7 +171,8 @@ enum ServerMessage: Decodable, Equatable {
         case "hello":
             self = .hello(
                 version: try values.decode(Int.self, forKey: .version),
-                uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit))
+                uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit),
+                pings: try values.decodeIfPresent(Bool.self, forKey: .pings) ?? false)
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
         case "projects":
@@ -160,7 +195,8 @@ enum ServerMessage: Decodable, Equatable {
         case "rows":
             self = .rows(
                 session: try values.decode(String.self, forKey: .session),
-                rows: try values.decode([Row].self, forKey: .rows))
+                rows: try values.decode([Row].self, forKey: .rows),
+                appended: try values.decodeIfPresent([String: String].self, forKey: .appended) ?? [:])
         case "status":
             self = .status(
                 session: try values.decode(String.self, forKey: .session),
@@ -217,7 +253,11 @@ struct Transcript: Equatable {
             self.truncated = truncated
             isLoaded = true
             ended = nil
-        case .rows(session, let changed):
+        case .rows(session, let changed, let appended):
+            // Before new rows. One that isn't here is of the conversation this replaces.
+            for (id, text) in appended {
+                if let index = rows.lastIndex(where: { $0.id == id }) { rows[index].text += text }
+            }
             for row in changed {
                 // Changes are nearly always to the newest rows.
                 if let index = rows.lastIndex(where: { $0.id == row.id }) {

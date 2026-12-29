@@ -2,6 +2,46 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// Compact, fixed-width Vi mode badge (`INSERT` / `NORMAL` / `VISUAL` / `V-LINE`)
+/// shown in the live composer when Vi keybindings are enabled.
+struct ComposerViModeBadge: View {
+    let mode: ViEngine.Mode
+    let accent: NSColor
+    let isDark: Bool
+    var scale: CGFloat = 1
+
+    private var foreground: Color {
+        switch mode {
+        case .insert: .secondary
+        case .normal: Color(nsColor: accent)
+        case .visual, .visualLine: .orange
+        }
+    }
+
+    private var fill: Color {
+        switch mode {
+        case .insert: Color.primary.opacity(isDark ? 0.10 : 0.07)
+        case .normal: Color(nsColor: accent).opacity(isDark ? 0.22 : 0.16)
+        case .visual, .visualLine: Color.orange.opacity(isDark ? 0.22 : 0.16)
+        }
+    }
+
+    var body: some View {
+        Text(mode.badgeLabel)
+            .font(.system(size: 9 * scale, weight: .bold, design: .monospaced))
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 2.5)
+            .background(Capsule(style: .continuous).fill(fill))
+            .help(mode.accessibilityName)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(mode.accessibilityName)
+            .accessibilityValue(mode.badgeLabel)
+    }
+}
+
 /// The toolbar badge for a `/word` draft that names no command. A recognized command gets
 /// none: its tinted word and the card's border already show it. Observes only the draft's
 /// command word, so typing redraws the badge rather than the whole pane.
@@ -9,19 +49,32 @@ struct ComposerUnknownCommandBadge: View {
     @ObservedObject var draft: ComposerDraftCommand
     let catalog: CommandCatalog
     let isDark: Bool
+    @Environment(\.pcodeStripDensity) private var density
+
+    /// Compacts cleanly across strip densities so narrow splits never clip the badge.
+    static func label(excluded: Bool, density: ComposerStripDensity) -> String? {
+        switch density {
+        case .full: excluded ? "Not available here" : "Unknown command"
+        case .compact, .tight: excluded ? "Unavailable" : "Unknown"
+        case .snug, .minimal: nil
+        }
+    }
 
     var body: some View {
         let word = draft.word ?? "/"
         let excluded = catalog.excludedCommands.contains(word)
+        let title = Self.label(excluded: excluded, density: density)
         HStack(spacing: 3.5) {
             Image(systemName: "questionmark.circle")
                 .font(.system(size: 9.5, weight: .semibold))
-            Text(excluded ? "Not available here" : "Unknown command")
-                .font(.system(size: ComposerToolbarLayout.labelSize, weight: .semibold))
-                .lineLimit(1)
+            if let title {
+                Text(title)
+                    .font(.system(size: ComposerToolbarLayout.labelSize, weight: .semibold))
+                    .lineLimit(1)
+            }
         }
         .foregroundStyle(Color.red.opacity(0.95))
-        .padding(.horizontal, 7)
+        .padding(.horizontal, title == nil ? 5.5 : 7)
         .padding(.vertical, 3)
         .background(Capsule(style: .continuous).fill(Color.red.opacity(isDark ? 0.16 : 0.12)))
         .fixedSize(horizontal: true, vertical: false)
@@ -34,7 +87,8 @@ struct ComposerUnknownCommandBadge: View {
 }
 
 /// The toolbar's context window usage: the token counts (`42k/200k`) with a thin fill
-/// bar hanging under them. Without a known window size it reads the token count alone.
+/// bar hanging under them, on a faint capsule that says it can be clicked
+/// (`ContextUsageButton`). Without a known window size it reads the token count alone.
 /// Its width matches `ComposerToolbarLayout.requiredWidth`'s context item.
 struct ContextUsageIndicator: View {
     let raw: String
@@ -42,6 +96,8 @@ struct ContextUsageIndicator: View {
     /// The closed-session tray draws its controls a touch fainter than the live ones.
     var dormant = false
     @Environment(\.pcodeStripDensity) private var density
+
+    static let inset: CGFloat = 9
 
     var body: some View {
         let ratio = SessionMetadataDisplay.contextFillRatio(raw)
@@ -77,12 +133,15 @@ struct ContextUsageIndicator: View {
                         }
                     }
                     .frame(height: barHeight)
-                    .offset(y: barHeight + scale)
+                    .offset(y: barHeight - 0.5 * scale)
                 }
             }
             .opacity(dormant ? 0.85 : 1)
-            .padding(.horizontal, 4 * scale)
-            .contentShape(Rectangle())
+            .padding(.horizontal, Self.inset * scale)
+            // Room for the bar inside the capsule, and as much above to keep the text centred.
+            .padding(.vertical, 4 * scale)
+            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+            .contentShape(Capsule())
             .help(NativeSessionPaneContent.contextUsageHelp(raw))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Context window usage")
@@ -244,6 +303,75 @@ struct ComposerControl: ViewModifier {
     }
 }
 
+/// Places leading content and trailing actions side-by-side when both fit comfortably,
+/// or stacks the actions below the leading content in narrow splits so neither crowds nor clips.
+struct AdaptiveActionRowLayout: Layout {
+    var horizontalSpacing: CGFloat = 12
+    var verticalSpacing: CGFloat = 8
+    var minLeadingWidth: CGFloat = 160
+
+    private func shouldStack(width: CGFloat, trailingIdealWidth: CGFloat) -> Bool {
+        width < minLeadingWidth + horizontalSpacing + trailingIdealWidth
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else {
+            return subviews.first?.sizeThatFits(proposal) ?? .zero
+        }
+        let leading = subviews[0]
+        let trailing = subviews[1]
+        guard let width = proposal.width, width.isFinite else {
+            let l = leading.sizeThatFits(.unspecified)
+            let t = trailing.sizeThatFits(.unspecified)
+            return CGSize(width: l.width + horizontalSpacing + t.width, height: max(l.height, t.height))
+        }
+        let trailingIdeal = trailing.sizeThatFits(.unspecified)
+        let trailingWidth = ceil(trailingIdeal.width)
+        if shouldStack(width: width, trailingIdealWidth: trailingWidth) {
+            let l = leading.sizeThatFits(.init(width: width, height: nil))
+            let t = trailing.sizeThatFits(.init(width: width, height: nil))
+            return CGSize(width: width, height: l.height + verticalSpacing + t.height)
+        }
+        let leadingWidth = max(0, width - horizontalSpacing - trailingWidth)
+        let l = leading.sizeThatFits(.init(width: leadingWidth, height: nil))
+        return CGSize(width: width, height: max(l.height, trailingIdeal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else {
+            subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
+            return
+        }
+        let leading = subviews[0]
+        let trailing = subviews[1]
+        let trailingIdeal = trailing.sizeThatFits(.unspecified)
+        let trailingWidth = ceil(trailingIdeal.width)
+        if shouldStack(width: bounds.width, trailingIdealWidth: trailingWidth) {
+            let l = leading.sizeThatFits(.init(width: bounds.width, height: nil))
+            let t = trailing.sizeThatFits(.init(width: bounds.width, height: nil))
+            leading.place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: .init(width: bounds.width, height: l.height))
+            trailing.place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + l.height + verticalSpacing),
+                anchor: .topLeading,
+                proposal: .init(width: bounds.width, height: t.height))
+            return
+        }
+        let leadingWidth = max(0, bounds.width - horizontalSpacing - trailingWidth)
+        let l = leading.sizeThatFits(.init(width: leadingWidth, height: nil))
+        leading.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: .init(width: leadingWidth, height: l.height))
+        trailing.place(
+            at: CGPoint(x: bounds.maxX, y: bounds.minY),
+            anchor: .topTrailing,
+            proposal: .init(width: trailingWidth, height: trailingIdeal.height))
+    }
+}
+
 /// Inline approval card above the composer, laid out like a macOS alert: the reason as
 /// prose under the title, then the exact command (`code`) verbatim in monospace, then a
 /// short note and an optional Settings link. Long text scrolls; short text is only as
@@ -316,7 +444,7 @@ struct ApprovalCard: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        AdaptiveActionRowLayout(horizontalSpacing: 12, verticalSpacing: 8, minLeadingWidth: 160) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(approval.title)
                     .font(.system(size: 13, weight: .semibold))
@@ -331,35 +459,36 @@ struct ApprovalCard: View {
                         .help(server)
                 }
             }
-            .layoutPriority(1)
-            Spacer(minLength: 12)
-            HStack(spacing: 8) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ChipFlowLayout(spacing: 8) {
                 if approval.mcpServer != nil {
                     Button("Cancel") { choose(.cancel) }
                         .buttonStyle(.bordered)
+                        .fixedSize()
                 }
                 Button(approval.denyLabel) { choose(.decline) }
                     .buttonStyle(.bordered)
+                    .fixedSize()
                 Button(approval.allowLabel) { choose(.accept) }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
+                    .fixedSize()
             }
             .controlSize(.small)
-            .fixedSize()
         }
     }
 
     @ViewBuilder private var footer: some View {
         if !approval.detail.isEmpty || approval.settingsEntry != nil {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            AdaptiveActionRowLayout(horizontalSpacing: 12, verticalSpacing: 4, minLeadingWidth: 140) {
                 if !approval.detail.isEmpty {
                     Text(verbatim: approval.detail)
                         .font(.system(size: 11))
                         .foregroundStyle(foreground.opacity(0.6))
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer(minLength: 0)
                 if let entry = approval.settingsEntry {
                     Button {
                         SettingsController.shared.show(tab: entry)
@@ -368,6 +497,7 @@ struct ApprovalCard: View {
                             .font(.system(size: 11))
                     }
                     .buttonStyle(.link)
+                    .fixedSize()
                     .help("Open the setting that controls this prompt")
                 }
             }
@@ -472,15 +602,27 @@ struct SandboxPopover: View {
         }
     }
 
+    /// Persistent grants in `sandbox.json` (`project` or `global`) can be revoked immediately:
+    /// `pcode.sandbox` reloads `sandbox.json` on every tool call. Built-in roots, locked
+    /// sandboxes (remote/read-only), and session-only in-memory grants are non-removable here.
+    static func removableGrantScope(for root: String, in sandbox: SandboxState) -> SandboxGrantScope? {
+        guard !sandbox.locked else { return nil }
+        if sandbox.projectGrants.contains(root) { return .project }
+        if sandbox.globalGrants.contains(root) { return .global }
+        return nil
+    }
+
     private func grantBadge(
         for root: String,
         sessionGrants: Set<String>,
         projectGrants: Set<String>,
         globalGrants: Set<String>
-    ) -> (label: String, color: Color)? {
-        if sessionGrants.contains(root) { return ("session", .green) }
-        if projectGrants.contains(root) { return ("project", .blue) }
-        if globalGrants.contains(root) { return ("global", .purple) }
+    ) -> (label: String, color: Color, help: String)? {
+        if sessionGrants.contains(root) {
+            return ("session", .green, "Granted for this session only (clears when the session restarts)")
+        }
+        if projectGrants.contains(root) { return ("project", .blue, "Saved for this project") }
+        if globalGrants.contains(root) { return ("global", .purple, "Saved for every session") }
         return nil
     }
 
@@ -571,12 +713,15 @@ struct SandboxPopover: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 3) {
                                 ForEach(sandbox.writable, id: \.self) { root in
+                                    let removableScope = Self.removableGrantScope(for: root, in: sandbox)
                                     HStack(spacing: 4) {
                                         Text(displayPath(root))
                                             .cardFont(.mono)
                                             .foregroundStyle(.primary.opacity(0.85))
                                             .lineLimit(1)
                                             .truncationMode(.middle)
+                                            .help(root)
+                                        Spacer(minLength: 4)
                                         if let badge = grantBadge(
                                             for: root,
                                             sessionGrants: sGrants,
@@ -591,6 +736,21 @@ struct SandboxPopover: View {
                                                 .background(
                                                     Capsule(style: .continuous)
                                                         .fill(badge.color.opacity(0.14)))
+                                                .help(badge.help)
+                                        }
+                                        if let removableScope {
+                                            Button {
+                                                session.revokeSandboxWrite(root, scope: removableScope)
+                                            } label: {
+                                                Image(systemName: "xmark")
+                                                    .font(.system(size: 8.5, weight: .semibold))
+                                                    .foregroundStyle(.secondary)
+                                                    .frame(width: 16, height: 16)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help(sGrants.contains(root) ? "Remove persistent access" : "Remove access")
+                                            .accessibilityLabel("Remove access for \(displayPath(root))")
                                         }
                                     }
                                 }

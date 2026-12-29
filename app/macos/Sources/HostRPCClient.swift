@@ -657,6 +657,8 @@ struct HostClientState: Equatable {
     var autoChoice: AutoPickInfo? = nil
     var effort = ""
     var context = ""
+    /// Nil when it can't be changed (an unknown window), or from an older host.
+    var contextLimit: ContextLimitState? = nil
     /// Whether the model takes images; nil when unknown (or from an older host).
     var imageInput: Bool? = nil
     var workspace = ""
@@ -729,6 +731,8 @@ struct HostClientState: Equatable {
         startupError = (state["startup_error"] as? String) ?? ""
         tips = StripIdle.nativeTips((state["tips"] as? [String]) ?? [])
         thinkingMode = (state["thinking_mode"] as? String) ?? thinkingMode
+        // A host still starting doesn't know it yet: an open card keeps what it shows.
+        if !startupPending { contextLimit = ContextLimitState.decode(state["context_limit"]) }
         if let decoded = SandboxState.decode(state["sandbox"]) {
             sandbox = decoded
         }

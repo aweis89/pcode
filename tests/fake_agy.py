@@ -33,6 +33,7 @@ MODELS: dict[str, tuple[str | None, tuple[str, ...]]] = {
     "fake-neon": ("high", ("low", "medium", "high", "xhigh")),
     "fake-flash": ("medium", ("low", "medium", "high")),
     "fake-fixed": (None, ()),
+    "fake-lead-neon": (None, ()),
 }
 DEFAULT_MODEL = "fake-neon"
 session_models: dict[str, str] = {}
@@ -748,6 +749,16 @@ def prompt(request):
 def main():
     google = sorted(k for k in os.environ if k.startswith(("GEMINI", "GOOGLE")))
     log({"env": google, "argv": sys.argv[1:]})
+    if sys.argv[1:] == ["models"]:
+        print("Fetching available models...", file=sys.stderr)
+        if os.environ.get("FAKE_AGY_SIGNED_OUT"):
+            sys.exit("Error: Please sign in to view available models.")
+        for name, (_, levels) in MODELS.items():
+            for level in levels:
+                print(f"{name}-{level}\tFake ({'XHigh' if level == 'xhigh' else level.title()})")
+            if not levels:
+                print(f"{name}\tFake ({name.rpartition('-')[2].title()})")
+        return
     for line in sys.stdin:
         message = json.loads(line)
         log(message)

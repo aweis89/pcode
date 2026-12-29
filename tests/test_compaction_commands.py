@@ -14,8 +14,9 @@ from rich.console import Console
 from pcode.app import PreviewApp
 from pcode.compaction import CompactionResult
 from pcode.live import AgentRuntime
-from pcode.preferences import load_preferences
+from pcode.preferences import load_preferences, save_preferences, set_project_root
 from pcode.runtime import Message
+from pcode.sessions import SavedSession, read_info
 from pcode.ui import create_prompt
 
 
@@ -149,14 +150,14 @@ def test_manual_command_preview_rejection_and_autocompact_preference(monkeypatch
     assert runtime.auto_compact
     monkeypatch.delenv("PCODE_CONTEXT_WINDOW", raising=False)
     with pytest.raises(ValueError, match="Unknown context window"):
-        app.controller.autocompact("on")
+        app.controller.context_limit.command("on")
     assert load_preferences().get("autocompact") is None
     monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "128000")
-    app.controller.autocompact("on")
+    app.controller.context_limit.command("on")
     assert runtime.auto_compact
     assert load_preferences()["autocompact"] == "on"
     assert AgentRuntime(Agent(TestModel())).auto_compact
-    app.controller.autocompact("off")
+    app.controller.context_limit.command("off")
     assert not runtime.auto_compact
     assert load_preferences()["autocompact"] == "off"
     app.controller.start_compact = Mock()
@@ -174,25 +175,122 @@ def test_autocompact_token_cap_sets_threshold_footer_and_preference(monkeypatch)
     app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
     assert runtime.auto_compact_limit is None
     assert app.controller.context_label().endswith("/128k")
-    app.controller.autocompact("off")
+    app.controller.context_limit.command("off")
     app.registry.dispatch("/autocompact 60K")
     assert runtime.auto_compact and runtime.auto_compact_limit == 60_000
     assert load_preferences()["autocompact_tokens"] == "60000"
     assert load_preferences()["autocompact"] == "on"
     assert app.controller.context_label().endswith("/60k")
-    assert app.controller.autocompact_state() == "on at 60k"
+    assert app.controller.context_limit.describe() == "on at 60k"
     assert AgentRuntime(Agent(TestModel())).auto_compact_limit == 60_000
     # A cap above the window never raises the footer's budget.
-    app.controller.autocompact("1m")
+    app.controller.context_limit.command("1m")
     assert app.controller.context_label().endswith("/128k")
     for bad in ("lots", "20k", "inf"):
         with pytest.raises(ValueError):
-            app.controller.autocompact(bad)
+            app.controller.context_limit.command(bad)
     assert runtime.auto_compact_limit == 1_000_000
-    app.controller.autocompact("auto")
+    app.controller.context_limit.command("auto")
     assert runtime.auto_compact and runtime.auto_compact_limit is None
     assert "autocompact_tokens" not in load_preferences()
     # Off hides the cap from the footer, since nothing will compact there.
-    app.controller.autocompact("200k")
-    app.controller.autocompact("off")
+    app.controller.context_limit.command("200k")
+    app.controller.context_limit.command("off")
     assert app.controller.context_label().endswith("/128k")
+
+
+def test_context_limit_is_the_sessions_own_until_saved_as_the_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "1000000")
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    runtime = AgentRuntime(Agent(TestModel()), saved)
+    app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
+    controller = app.controller
+    assert controller.context_limit.state() == {
+        "limit": 400_000,
+        "minimum": 50_000,
+        "maximum": 1_000_000,
+        "own": False,
+        "saved_default": {},
+        "project_default": False,
+        "default_limit": 400_000,
+    }
+
+    controller.context_limit.set(250_000)
+    assert runtime.auto_compact_limit == 250_000
+    assert controller.context_label().endswith("/250k")
+    assert "autocompact_tokens" not in load_preferences()
+    state = controller.context_limit.state()
+    assert (state["limit"], state["own"], state["default_limit"]) == (250_000, True, 400_000)
+    # It is in the manifest already, so the session's next host has it; others don't.
+    info = read_info(saved.directory)
+    assert info.context_limit == 250_000
+    saved.close()
+    resumed = SavedSession.open(saved.info.id, tmp_path / "sessions")
+    assert AgentRuntime(Agent(TestModel()), resumed).auto_compact_limit == 250_000
+    resumed.close()
+    assert AgentRuntime(Agent(TestModel())).auto_compact_limit is None
+
+    controller.context_limit.set_default(300_000)
+    assert load_preferences()["autocompact_tokens"] == "300000"
+    assert controller.context_limit.state()["limit"] == 250_000
+    controller.context_limit.set(None)
+    assert controller.context_limit.state()["limit"] == 300_000
+    controller.context_limit.restore_default({})
+    assert not {"autocompact", "autocompact_tokens"} & load_preferences().keys()
+
+
+def test_context_limit_ends_with_the_session_and_yields_to_the_command(monkeypatch):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "1000000")
+    runtime = AgentRuntime(Agent(TestModel()))
+    app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
+    controller = app.controller
+    # A limit of its own turns compaction on here, though new sessions have it off.
+    save_preferences(autocompact="off", autocompact_tokens="300000")
+    runtime.set_context_limit(None)
+    assert not runtime.auto_compact
+    controller.context_limit.set(200_000)
+    assert runtime.auto_compact
+    state = controller.context_limit.state()
+    assert state["default_limit"] == 1_000_000
+    # Saving a default and undoing it brings back both settings, the unused cap too.
+    controller.context_limit.set_default(200_000)
+    assert controller.context_limit.state()["default_limit"] == 200_000
+    controller.context_limit.restore_default(state["saved_default"])
+    assert load_preferences()["autocompact"] == "off"
+    assert load_preferences()["autocompact_tokens"] == "300000"
+    with pytest.raises(ValueError):
+        controller.context_limit.restore_default({"autocompact": "sometimes"})
+    runtime.reset()  # /new
+    assert not runtime.auto_compact and runtime.context_limit is None
+
+    controller.context_limit.set(200_000)
+    controller.context_limit.command("on")
+    assert runtime.auto_compact and runtime.auto_compact_limit == 300_000
+    assert not controller.context_limit.state()["own"]
+    with pytest.raises(ValueError):
+        controller.context_limit.set(20_000)
+
+
+def test_context_limit_is_not_offered_without_room_to_choose(monkeypatch):
+    runtime = AgentRuntime(Agent(TestModel()))
+    app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
+    monkeypatch.delenv("PCODE_CONTEXT_WINDOW", raising=False)
+    assert app.controller.context_limit.state() is None
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "50000")
+    assert app.controller.context_limit.state() is None
+
+
+def test_a_projects_context_limit_never_becomes_the_users_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "1000000")
+    settings = tmp_path / ".pcode" / "preferences.json"
+    settings.parent.mkdir()
+    settings.write_text('{"autocompact_tokens": "150000"}')
+    set_project_root(tmp_path)
+    try:
+        runtime = AgentRuntime(Agent(TestModel()))
+        app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
+        state = app.controller.context_limit.state()
+    finally:
+        set_project_root(None)
+    assert state["project_default"]
+    assert (state["default_limit"], state["saved_default"]) == (150_000, {})

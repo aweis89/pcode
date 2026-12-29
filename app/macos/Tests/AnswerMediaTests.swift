@@ -332,4 +332,43 @@ import Testing
         #expect(MarkdownImage.timestamp(3725) == "1:02:05")
         #expect(MarkdownImage.timestamp(.nan) == "0:00")
     }
+
+    @Test func viewerHeaderClearsTitlebarAndHidesDetailInNarrowWidths() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try sound("very-long-recording-name-from-narrow-split-audit-session.wav")
+        let second = try sound("second-recording-name.wav")
+        let viewer = MediaViewer(files: [first, second], index: 0, player: nil, ask: { _ in })
+        defer { viewer.close() }
+        viewer.player?.isMuted = true
+
+        // Wide layout keeps title and detail visible with proper top clearance.
+        viewer.frame = CGRect(x: 0, y: 0, width: 920, height: 600)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.headerFrame.minY >= MediaViewer.headerTopInset)
+        #expect(!viewer.isDetailHidden)
+
+        // Narrow split hides secondary detail caption so title and action controls never crowd.
+        viewer.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.headerFrame.minY >= MediaViewer.headerTopInset)
+        #expect(viewer.isDetailHidden)
+    }
+
+    @Test func workspacePreviewDoneButtonClearsWindowTitlebarChrome() throws {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 700, height: 500),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        let source = NSView(frame: CGRect(x: 0, y: 0, width: 700, height: 500))
+        window.contentView = source
+        defer { _ = WorkspacePreview.dismissActive(in: window) }
+
+        WorkspacePreview.show(NSAttributedString(string: "preview body"), background: .black, from: source)
+        let preview = try #require(WorkspacePreview.active(in: window))
+        preview.layoutSubtreeIfNeeded()
+        let done = try #require(preview.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Done" })
+        // In non-flipped coordinates, top distance from overlay's top edge is `bounds.maxY - done.frame.maxY`.
+        let topDistance = preview.bounds.maxY - done.frame.maxY
+        #expect(topDistance >= WorkspacePreview.topControlClearance - 0.5)
+    }
 }

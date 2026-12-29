@@ -25,6 +25,8 @@ Anywhere in a prompt (or in `/side`), type `$` to complete a `$provider:model` I
 
 To switch the session's model across every connected provider (Claude Code, OpenAI Codex, Antigravity, Anthropic, OpenAI, Google, Bedrock, OpenRouter, Ollama, plus [model teams](../model-teams.md#model-teams) and fallback chains), press `⌘L` or click the model pill. The catalog is cached locally, so `⌘L` works immediately on a brand-new session before it attaches, and you can type any custom `provider:model-id`, `team:NAME`, or `chain:...` directly.
 
+The models you use most and most recently are listed first, under **Frequent**, so switching back and forth between a few takes a couple of keys. Searching keeps them ahead of other matches too.
+
 With two or more subscriptions, the list starts with **Auto**, which picks a model by how much of each plan is left. Its row says what it would choose now. While Auto is choosing, the pill reads `Auto · …`; hover it to see why. Pick any model to override it for this session. **Use for New Sessions** is the only thing that changes your default. See [Auto](../providers.md#auto-pick-by-remaining-budget).
 
 ![Model popover listing Antigravity, Claude Code, and OpenAI Codex models together](../assets/screenshots/app/model-picker-light.png#only-light){ .shot-compact }
@@ -49,6 +51,12 @@ Workers start as **Same as lead**, which follows the session's model when you sw
 `Return` or a click changes **this session only**. When that differs from what new sessions start with, the bottom of the picker shows both and offers **Use for New Sessions**. To pick a model and make it the default in one go, press `⌥Return`. Sessions that are already open never change.
 
 When workers run on a different model than the lead, the model pill shows both, like `Fable 5.2 → Opus 5.5`. Hover it to see where the worker came from: this session, your default, or quota spill when the lead's plan is running hot. Model teams (`team:NAME`) name their own worker, so there's nothing to set under Workers.
+
+## Context limit
+
+The pill above the editor shows how much context the session uses out of its limit, like `42k/400k`. Click it to change the limit: drag the slider, click a preset (**Max** is the model's whole window), or type a number such as `300k`. A smaller limit keeps requests quicker and cheaper; a larger one keeps more of the conversation word for word. When the session nears the limit, older messages are [summarized](../context.md#context-compaction).
+
+Changes apply to **This session**, even mid-turn, and stay with it when you reopen it. Pick **New sessions too** to also make the limit your default; the card always says what new sessions start at. **Reset** takes the session back to that default.
 
 ## Live mid-turn send modes: steer, queue, interrupt
 
@@ -118,6 +126,10 @@ Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Inser
 The first file is highlighted automatically. Press `Return` or `Tab` to insert it, or use `↑` and `↓` to choose another match. To send the literal `@` text instead, press `Escape` and then `Return`.
 
 ## Dictation
+
+On **iPhone (iOS 26 or later)**, tap the microphone beside Send or **Dictate** in New Session. Tap the checkmark to append what you said to your draft, or hold the microphone and release to finish. The first time, allow microphone access and wait for the waveform; the phone may need to download a language model. Tap the wand to toggle developer-name corrections and, when Apple Intelligence is available, on-device cleanup.
+
+Tap **×** to discard the recording and keep your original draft. To skip review, tap the send arrow or **Finish and Start** while listening. Only the message goes to your computer, not the audio.
 
 On macOS 26 or later, you can talk instead of type. Start in whichever way suits you:
 

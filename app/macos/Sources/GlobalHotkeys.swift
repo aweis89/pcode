@@ -117,10 +117,39 @@ final class GlobalHotkeys: ObservableObject {
 
     func hotkey(for action: GlobalAction) -> GlobalHotkey? { hotkeys[action] }
 
+    /// Whether `action` differs from its built-in default hotkey.
+    func isCustomized(_ action: GlobalAction) -> Bool {
+        hotkeys[action] != action.defaultHotkey
+    }
+
+    /// Whether any global hotkey differs from its built-in default.
+    var hasCustomizations: Bool {
+        GlobalAction.allCases.contains { isCustomized($0) }
+    }
+
     /// Bind `action` to `hotkey` (nil unbinds it) and register the change at once.
     func set(_ hotkey: GlobalHotkey?, for action: GlobalAction) {
         hotkeys[action] = hotkey
         save()
+        apply()
+    }
+
+    /// Return `action` to its built-in default hotkey and register the change at once.
+    func reset(_ action: GlobalAction) {
+        set(action.defaultHotkey, for: action)
+    }
+
+    /// Return every global hotkey to its built-in default and re-register.
+    func resetAll() {
+        var defaultsMap: [GlobalAction: GlobalHotkey] = [:]
+        for action in GlobalAction.allCases {
+            if let hotkey = action.defaultHotkey {
+                defaultsMap[action] = hotkey
+            }
+        }
+        hotkeys = defaultsMap
+        defaults.removeObject(forKey: Self.defaultsKey)
+        defaults.removeObject(forKey: Self.removedKey)
         apply()
     }
 
@@ -155,6 +184,9 @@ final class GlobalHotkeys: ObservableObject {
         extensionsObserver = ExtensionStore.shared.$added.dropFirst().receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.apply() } }
     }
+
+    /// Try again for chords another copy of Pcode held until it quit.
+    func retry() { apply() }
 
     /// Re-register everything: simpler than diffing a handful of hotkeys.
     private func apply() {

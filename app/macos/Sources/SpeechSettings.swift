@@ -63,31 +63,8 @@ final class SpeechPreferences: ObservableObject {
         corrections.removeAll { $0 == correction }
     }
 
-    /// Whether every heard word is an ordinary dictionary word, so the fix must be
-    /// contextual (`SpeechCorrection.contextual`). Main thread: it asks the spell checker.
     static func isOrdinary(_ heard: String, locale: Locale = .current) -> Bool {
-        heard.replacingOccurrences(of: "’", with: "'").split(separator: " ").allSatisfy { word in
-            let letters = String(word.filter { $0.isLetter || $0 == "'" || $0 == "-" })
-            guard letters.count > 1 else { return true }
-            return isWord(letters, locale: locale)
-        }
-    }
-
-    /// Left to guess the language, the spell checker takes "gosti" for a word of another one,
-    /// so English is asked for by name. A name is only a word with its capital ("Monday",
-    /// "Paul"), and an acronym always counts: the checker knows few of them ("AWS").
-    /// Other languages keep the guess.
-    private static func isWord(_ word: String, locale: Locale) -> Bool {
-        let checker = NSSpellChecker.shared
-        guard locale.language.languageCode == .english else {
-            return checker.checkSpelling(of: word, startingAt: 0).location == NSNotFound
-        }
-        if word == word.uppercased() { return true }
-        return [word.lowercased(), word.capitalized].contains {
-            checker.checkSpelling(
-                of: $0, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil
-            ).location == NSNotFound
-        }
+        SpeechVocabulary.isOrdinary(heard, locale: locale)
     }
 
     /// Remembers a fix the user made to dictated text. A name that isn't listed yet also joins
@@ -129,13 +106,8 @@ final class SpeechPreferences: ObservableObject {
         }
     }
 
-    /// The keys of the words in `heard` that aren't in the dictionary, leaving out "2nd",
-    /// "and/or" and other tokens that aren't plain letters. Main thread.
     static func unknownWords(in heard: String, locale: Locale = .current) -> Set<String> {
-        Set(SpeechGuard.tokens(heard).filter {
-            $0.text.trimmingCharacters(in: .punctuationCharacters).allSatisfy { $0.isLetter || "'’".contains($0) }
-                && !isOrdinary($0.text, locale: locale)
-        }.map(\.key))
+        SpeechVocabulary.unknownWords(in: heard, locale: locale)
     }
 
     /// Adds `term` unless it is blank or already listed (case-insensitively). True when added.
@@ -160,6 +132,20 @@ final class SpeechPreferences: ObservableObject {
         customTerms.removeAll { $0 == term }
     }
 
+    /// Whether any configurable speech preference differs from its default (excluding user terms and corrections).
+    var hasCustomPreferences: Bool {
+        !enabled || !cleanup || waveformStyle != .bars || !useBuiltInTerms || keepDictations
+    }
+
+    /// Return configurable speech preferences to defaults while keeping custom terms and learned corrections.
+    func resetPreferences() {
+        enabled = true
+        cleanup = true
+        waveformStyle = .bars
+        useBuiltInTerms = true
+        keepDictations = false
+    }
+
     /// The names cleanup may spell: the user's first, then the built-in list, without duplicates.
     /// (Project folder names stay out: "server" or "docs" would let common words be replaced.)
     func terms() -> [String] {
@@ -172,6 +158,7 @@ final class SpeechPreferences: ObservableObject {
 /// Settings › Speech: dictation on or off, cleanup, and the custom terms list.
 struct SpeechSettingsPane: View {
     @ObservedObject private var prefs = SpeechPreferences.shared
+    @ObservedObject private var holdPrefs = DictationHoldKeyPreferences.shared
     @ObservedObject private var shortcuts = ShortcutStore.shared
     @State private var newTerm = ""
 
@@ -292,8 +279,30 @@ struct SpeechSettingsPane: View {
             .disabled(!prefs.enabled || !Dictation.isSupported)
 
             DictationLogSettings()
+
+            Section {
+                SettingsResetRow(
+                    title: "Reset speech settings",
+                    detail: "Return dictation, hold-to-talk, and log preferences to their defaults. Custom terms, learned corrections, and saved recordings are kept.",
+                    disabled: Self.isAtDefaults(prefs: prefs, holdPrefs: holdPrefs)
+                ) {
+                    Self.resetDefaults(prefs: prefs, holdPrefs: holdPrefs)
+                }
+            }
         }
         .formStyle(.grouped)
+    }
+
+    @MainActor
+    static func isAtDefaults(prefs: SpeechPreferences, holdPrefs: DictationHoldKeyPreferences) -> Bool {
+        !prefs.hasCustomPreferences && holdPrefs.holdKey == .quickKeys && !holdPrefs.everywhere
+    }
+
+    @MainActor
+    static func resetDefaults(prefs: SpeechPreferences, holdPrefs: DictationHoldKeyPreferences) {
+        prefs.resetPreferences()
+        holdPrefs.holdKey = .quickKeys
+        holdPrefs.everywhere = false
     }
 
     private var dictationDetail: String {

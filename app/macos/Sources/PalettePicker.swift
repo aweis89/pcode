@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Settings › Appearance › Theme: the colours of light and of dark windows. The ones on screen
@@ -107,7 +108,7 @@ private struct PalettePicker: View {
     }
 }
 
-private struct PaletteCard: View {
+struct PaletteCard: View {
     let palette: AppPalette
     let canvas: AppCanvas
     let isSelected: Bool
@@ -115,22 +116,24 @@ private struct PaletteCard: View {
 
     @State private var hovered = false
 
+    private var isDark: Bool { !canvas.tone.isLight }
+
     var body: some View {
         Button(action: select) {
             VStack(spacing: 6) {
                 SettingsPreviewChrome(
-                    theme: .make(background: canvas.background.nsColor, foreground: canvas.foreground.nsColor),
+                    theme: Self.previewTheme(for: canvas),
                     frame: Color(nsColor: ChromeStyle.frameNSColor(
                         for: canvas.background.nsColor, recessed: canvas.tone.recessesFrame)),
                     content: sample)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(color(.accent), lineWidth: 2)
+                        .strokeBorder(cardColor(.accent), lineWidth: 2)
                         .padding(.vertical, 2)
                         .opacity(isSelected ? 1 : hovered ? 0.45 : 0))
                 HStack(spacing: 4) {
                     if isSelected {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(color(.accent))
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(nsColor: palette.color(.accent)))
                     }
                     Text(palette.name).fontWeight(isSelected ? .semibold : .regular)
                 }
@@ -146,7 +149,32 @@ private struct PaletteCard: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func color(_ role: AppPalette.Role) -> Color { Color(nsColor: palette.color(role)) }
+    static func previewTheme(for canvas: AppCanvas) -> TranscriptTheme {
+        TranscriptTheme.make(
+            background: canvas.background.nsColor,
+            foreground: canvas.foreground.nsColor,
+            palette: canvas.palette)
+    }
+
+    /// Resolves `role` in the card's own light/dark appearance so an opposite-appearance card
+    /// never inherits the host window's appearance.
+    static func resolvedNSColor(_ role: AppPalette.Role, palette: AppPalette, isDark: Bool) -> NSColor {
+        let pair = palette.pair(role)
+        return ThemeRGB(hex: isDark ? pair.dark : pair.light).nsColor
+    }
+
+    /// Foreground color on top of an accent fill in the card's own appearance.
+    static func onAccentNSColor(isDark: Bool) -> NSColor {
+        isDark ? ThemeRGB(hex: AppPalette.inkOnAccent).nsColor : .white
+    }
+
+    private func cardNSColor(_ role: AppPalette.Role) -> NSColor {
+        Self.resolvedNSColor(role, palette: palette, isDark: isDark)
+    }
+
+    private func cardColor(_ role: AppPalette.Role) -> Color {
+        Color(nsColor: cardNSColor(role))
+    }
 
     /// A prompt, a working row, then the marks for needs-you, done, failed and `/btw`.
     private func sample(_ theme: TranscriptTheme) -> some View {
@@ -157,28 +185,28 @@ private struct PaletteCard: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3.5)
                 .background(
-                    Capsule().fill(Color(nsColor: theme.promptFill(.rightPill, accent: palette.color(.accent)))))
+                    Capsule().fill(Color(nsColor: theme.promptFill(.rightPill, accent: cardNSColor(.accent)))))
                 .frame(maxWidth: .infinity, alignment: .trailing)
             HStack(spacing: 5) {
                 Circle()
                     .trim(from: 0.12, to: 0.88)
                     .stroke(
-                        AngularGradient(colors: [color(.runningTrail), color(.running)], center: .center),
+                        AngularGradient(colors: [cardColor(.runningTrail), cardColor(.running)], center: .center),
                         style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                     .frame(width: 9, height: 9)
                 Capsule().fill(Color(nsColor: theme.foreground).opacity(0.22)).frame(height: 4)
-                Capsule().fill(color(.link)).frame(width: 22, height: 4)
+                Capsule().fill(cardColor(.link)).frame(width: 22, height: 4)
             }
             HStack(spacing: 6) {
                 ForEach([AppPalette.Role.attention, .success, .error, .sideThread], id: \.self) { role in
-                    Circle().fill(color(role)).frame(width: 7, height: 7)
+                    Circle().fill(cardColor(role)).frame(width: 7, height: 7)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.up")
                     .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(.pcodeOnAccent)
+                    .foregroundStyle(Color(nsColor: Self.onAccentNSColor(isDark: isDark)))
                     .frame(width: 15, height: 15)
-                    .background(Circle().fill(color(.accent)))
+                    .background(Circle().fill(cardColor(.accent)))
             }
         }
     }

@@ -162,11 +162,21 @@ struct CompletionList: View {
     let rowStyle: RowStyle
     /// Show native scroll indicators when the list has more rows than fit in view.
     var showsScrollIndicators = false
+    /// Show the compact keyboard hint footer strip at the bottom of the popup.
+    var showsFooter = true
     let onAccept: (Int) -> Void
 
     /// Names cut in the middle, so a long `@` path keeps its file name and extension
     /// (`src/deep/a_very…_purposes.txt`), which is what tells sibling files apart.
     static let nameTruncation: Text.TruncationMode = .middle
+
+    /// Keyboard hints from widest to most compact so narrow completion cards never clip.
+    static let keyboardHintForms: [String] = [
+        "↑↓ Move · ↵ / Tab Insert · Esc Close",
+        "↑↓ · ↵ / Tab Insert · Esc Close",
+        "↵ / Tab Insert · Esc Close",
+        "↵ / Tab · Esc",
+    ]
 
     @State private var hovered: Int?
     @State private var pointer = CardPointer()
@@ -175,56 +185,86 @@ struct CompletionList: View {
 
     var body: some View {
         let hasMeta = rows.contains { !$0.meta.isEmpty }
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
-                        row(item, chosen: index == selected, hovered: hovered == index, alignColumns: hasMeta)
-                            .frame(height: rowHeight)
-                            .id(index)
-                            .onTapGesture { onAccept(index) }
-                            .onContinuousHover { phase in
-                                switch phase {
-                                case .active:
-                                    guard pointer.moved(to: NSEvent.mouseLocation) else { return }
-                                    if hovered != index { hovered = index }
-                                case .ended:
-                                    if hovered == index { hovered = nil }
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
+                            row(item, chosen: index == selected, hovered: hovered == index, alignColumns: hasMeta)
+                                .frame(height: rowHeight)
+                                .id(index)
+                                .onTapGesture { onAccept(index) }
+                                .onContinuousHover { phase in
+                                    switch phase {
+                                    case .active:
+                                        guard pointer.moved(to: NSEvent.mouseLocation) else { return }
+                                        if hovered != index { hovered = index }
+                                    case .ended:
+                                        if hovered == index { hovered = nil }
+                                    }
                                 }
-                            }
-                            // The whole description, where the column cuts it short.
-                            .help(item.meta)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(CardAccessibility.label(item.text, item.meta))
-                            .accessibilityAddTraits(index == selected ? [.isButton, .isSelected] : .isButton)
-                            .accessibilityAction { onAccept(index) }
+                                // The whole description, where the column cuts it short.
+                                .help(item.meta)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(CardAccessibility.label(item.text, item.meta))
+                                .accessibilityAddTraits(index == selected ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction { onAccept(index) }
+                        }
+                    }
+                    .padding(CompletionLayer.listPadding)
+                    .animation(
+                        Motion.selectionGlide(reduceMotion: reduceMotion),
+                        value: selected)
+                }
+                .scrollIndicators(showsScrollIndicators ? .automatic : .never)
+                .onAppear {
+                    pointer.reset(to: NSEvent.mouseLocation)
+                    proxy.scrollTo(selected ?? 0)
+                }
+                // Keep the selected row in view; with none (a fresh or refiltered list), show the top.
+                .onChange(of: revision) {
+                    hovered = nil
+                    pointer.reset(to: NSEvent.mouseLocation)
+                    proxy.scrollTo(selected ?? 0)
+                }
+                .onChange(of: rowStyle) { proxy.scrollTo(selected ?? 0) }
+                .onChange(of: selected) {
+                    proxy.scrollTo(selected ?? 0)
+                    if let selected, rows.indices.contains(selected) {
+                        CardAccessibility.announceHighlight(
+                            CardAccessibility.label(rows[selected].text, rows[selected].meta))
                     }
                 }
-                .padding(CompletionLayer.listPadding)
-                .animation(
-                    Motion.selectionGlide(reduceMotion: reduceMotion),
-                    value: selected)
             }
-            .scrollIndicators(showsScrollIndicators ? .automatic : .never)
-            .onAppear {
-                pointer.reset(to: NSEvent.mouseLocation)
-                proxy.scrollTo(selected ?? 0)
-            }
-            // Keep the selected row in view; with none (a fresh or refiltered list), show the top.
-            .onChange(of: revision) {
-                hovered = nil
-                pointer.reset(to: NSEvent.mouseLocation)
-                proxy.scrollTo(selected ?? 0)
-            }
-            .onChange(of: rowStyle) { proxy.scrollTo(selected ?? 0) }
-            .onChange(of: selected) {
-                proxy.scrollTo(selected ?? 0)
-                if let selected, rows.indices.contains(selected) {
-                    CardAccessibility.announceHighlight(
-                        CardAccessibility.label(rows[selected].text, rows[selected].meta))
-                }
+            .frame(maxHeight: .infinity)
+            if showsFooter {
+                hintFooter
             }
         }
+    }
+
+    private var hintFooter: some View {
+        VStack(spacing: 0) {
+            CardDivider()
+            ViewThatFits(in: .horizontal) {
+                ForEach(Self.keyboardHintForms, id: \.self) { form in
+                    Text(form)
+                        .cardFont(.caption)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Text(Self.keyboardHintForms.last ?? "")
+                    .cardFont(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CompletionLayer.listPadding + CompletionLayer.textInset)
+            .padding(.vertical, CompletionLayer.footerVerticalPadding)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Up or down to move, Return or Tab to insert, Escape to close")
     }
 
     private func row(
@@ -308,6 +348,7 @@ struct CompletionLayer: View {
     static let stackedLineSpacing: CGFloat = 2
     static let listPadding: CGFloat = FloatingCard.listPadding
     static let textInset: CGFloat = FloatingCard.rowHorizontalPadding
+    static let footerVerticalPadding: CGFloat = 4
     static let columnGap: CGFloat = 14
     static let cornerRadius: CGFloat = FloatingCard.cornerRadius
     static let minCardWidth: CGFloat = 160
@@ -351,8 +392,11 @@ struct CompletionLayer: View {
                         let style = completion.style(config: ghostty.config)
                         let frame = Self.frame(menu, cursor: cursor, fonts: style.fonts, in: size)
                         let isAbove = frame.maxY <= cursor.minY + 1
-                        list(menu, rowHeight: Self.rowHeight(cursor: cursor),
-                             textWidth: Self.textWidth(menu.items.map(\.text), fonts: style.fonts, cursor: cursor))
+                        let rowH = Self.rowHeight(cursor: cursor)
+                        let showsFooter = frame.height >= rowH + 2 * Self.listPadding + Self.footerHeight(fonts: style.fonts)
+                        list(menu, rowHeight: rowH,
+                             textWidth: Self.textWidth(menu.items.map(\.text), fonts: style.fonts, cursor: cursor),
+                             showsFooter: showsFooter)
                             .frame(width: frame.width, height: frame.height)
                             .pcodeCardSurface(style)
                             .simultaneousGesture(TapGesture().onEnded { completion.restoreFocus() })
@@ -373,7 +417,7 @@ struct CompletionLayer: View {
     }
 
     private func list(_ menu: CompletionPopup.Menu, rowHeight: CGFloat,
-                      textWidth: CGFloat) -> some View
+                      textWidth: CGFloat, showsFooter: Bool) -> some View
     {
         CompletionList(
             rows: menu.items.map { ($0.text, $0.meta) },
@@ -381,6 +425,7 @@ struct CompletionLayer: View {
             revision: menu.seq,
             rowHeight: rowHeight,
             rowStyle: .inline(textWidth: textWidth),
+            showsFooter: showsFooter,
             onAccept: { completion.accept($0) })
     }
 
@@ -423,13 +468,20 @@ struct CompletionLayer: View {
         cursor.height + 2 * rowPadding
     }
 
+    /// Compact keyboard hint footer height: a 1pt hairline plus one caption line and vertical padding.
+    static func footerHeight(fonts: CardFonts?) -> CGFloat {
+        let lineHeight = fonts.map { ceil(NSLayoutManager().defaultLineHeight(for: $0.nsFont(.caption))) } ?? 13
+        return 1 + lineHeight + 2 * footerVerticalPadding
+    }
+
     /// Where the list goes in a view of `size`: above the editor box, starting
     /// under the completed word's first cell, kept inside the view.
     static func frame(_ menu: CompletionPopup.Menu, cursor: CGRect, fonts: CardFonts?, in size: CGSize) -> CGRect {
         let width = min(
             Self.width(texts: menu.items.map(\.text), metas: menu.items.map(\.meta), fonts: fonts, cursor: cursor),
             size.width - 2 * margin)
-        let wanted = CGFloat(min(menu.items.count, maxRows)) * rowHeight(cursor: cursor) + 2 * listPadding
+        let rowH = rowHeight(cursor: cursor)
+        let footerH = Self.footerHeight(fonts: fonts)
         let left = cursor.minX + CGFloat(menu.dx) * cursor.width - textInset - listPadding
         let x = min(max(left, margin), size.width - width - margin)
         // Above the editor box's top row, else below the cursor's.
@@ -437,6 +489,10 @@ struct CompletionLayer: View {
         let below = cursor.maxY + margin
         let roomAbove = above - margin
         let roomBelow = size.height - below - margin
+        let bestRoom = max(roomAbove, roomBelow)
+        let includesFooter = bestRoom >= rowH + 2 * listPadding + footerH
+        let wanted = CGFloat(min(menu.items.count, maxRows)) * rowH + 2 * listPadding
+            + (includesFooter ? footerH : 0)
         if wanted <= roomAbove || roomAbove >= roomBelow {
             let height = max(0, min(wanted, roomAbove))
             return CGRect(x: x, y: above - height, width: width, height: height)

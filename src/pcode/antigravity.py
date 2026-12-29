@@ -103,6 +103,10 @@ COMPACT_COMMAND = "/compact"
 PLAN_MODE = "plan"
 AUTH_REQUIRED = -32000
 LOGIN_HINT = "Run `/login antigravity` (or `agy acp --login` in a terminal) to sign in."
+MISSED_INTRO = (
+    "These messages were sent in this conversation but never reached you, and got no reply. "
+    "Treat them as earlier context for the message that follows."
+)
 REPLAY_INTRO = (
     "This conversation started elsewhere; its earlier messages are replayed below as a "
     "transcript. Treat them as having happened and continue from the final message."
@@ -318,15 +322,33 @@ def _remember_models(result: dict, system: str = SYSTEM) -> None:
     remember_model_names(_offered(result), system)
 
 
-def remember_model_names(names: list[str], system: str = SYSTEM) -> None:
-    """Cache the model IDs an agent offers, for `cached_models`."""
-    if not names or list(cached_models(system)) == names:
+def models_listed_at(system: str = SYSTEM) -> float:
+    """When the CLI itself last listed the cached models; 0 if a session has since
+    offered others, so that the list is asked for again."""
+    listed = _read_models_cache(system).get("listed_at")
+    return listed if isinstance(listed, (int, float)) else 0.0
+
+
+def remember_model_names(names: list[str], system: str = SYSTEM, *, listed: bool = False) -> None:
+    """Cache the model IDs an agent offers, for `cached_models`. `listed` when they are
+    from its CLI's own list rather than a session."""
+    if not names or (not listed and list(cached_models(system)) == names):
         return
     path = models_cache(system)
     with _locked(path):
         stored = _read_json(path, dict)
         stored["models"] = names
+        stored["listed_at"] = time.time() if listed else 0
         _write_json(path, stored)
+
+
+def forget_listing(system: str = SYSTEM) -> None:
+    """Have the CLI asked for its models again, keeping the ones known until then."""
+    path = models_cache(system)
+    with _locked(path):
+        stored = _read_json(path, dict)
+        if stored.pop("listed_at", None):
+            _write_json(path, stored)
 
 
 def _remember_thought_levels(
@@ -1641,6 +1663,14 @@ class AcpModel(Model):
         earlier_responses = sum(1 for m in earlier if isinstance(m, ModelResponse))
         session = self._session
         current_tools = self.tools.signature() if self.tools is not None else None
+        # What to send a session whose newest turn is the history's last reply:
+        # prompts after that never reached it (another model was asked, or the
+        # agent refused them), or the session would be ahead of the history.
+        missed: list[dict] = []
+        if interrupted and prompt_text is not None and not self._side:
+            budget = min(REPLAY_MAX_BYTES, PROMPT_BUDGET_BYTES - prompt_bytes)
+            text = replay_text(redact_value(earlier[-1:]), intro=MISSED_INTRO, max_bytes=budget)
+            missed = [{"type": "text", "text": text}] if text else []
         if session is not None:
             current = (session.session_id, session.turns)
             # The session's extra turns are the interrupted requests this
@@ -1682,12 +1712,13 @@ class AcpModel(Model):
                     session.interrupted = []
                     session.retry_turns = 0
                     session.retryable_interrupted = False
+                    return session, missed, False
                 return session, [], retrying_last
             await self._drop()
         resumable = (
             not (self._side or self._worker)
             and stamp is not None
-            and _all_from(earlier, stamp[0], self.system)
+            and _holds(stamp[0], earlier, self.system)
             and newest_turn(stamp[0]) == stamp[1]
         )
         connection = Connection(cwd, self.backend)
@@ -1778,7 +1809,7 @@ class AcpModel(Model):
                 if current != PLAN_MODE
                 else next((m for m in available if m != PLAN_MODE), None)
             )
-        blocks: list[dict] = []
+        blocks: list[dict] = [] if replay else missed
         if replay and earlier:
             budget = min(REPLAY_MAX_BYTES, PROMPT_BUDGET_BYTES - prompt_bytes)
             intro = SIDE_REPLAY_INTRO if self._side else REPLAY_INTRO
@@ -1810,12 +1841,19 @@ class AcpModel(Model):
         )
 
 
-def _all_from(earlier: list[ModelMessage], session_id: str, system: str = SYSTEM) -> bool:
-    """Whether every response in `earlier` came from this one agent session."""
-    responses = [m for m in earlier if isinstance(m, ModelResponse)]
-    return bool(responses) and all(
-        (_parse_stamp(m, system) or ("",))[0] == session_id for m in responses
-    )
+def _holds(session_id: str, earlier: list[ModelMessage], system: str = SYSTEM) -> bool:
+    """Whether this one agent session has seen all of `earlier`.
+
+    Responses before its first are fine, even another model's: a session that
+    joins a conversation partway is given them as a replay. One after that, which
+    the session didn't write, is a turn it never saw.
+    """
+    ours = [
+        (_parse_stamp(m, system) or ("",))[0] == session_id
+        for m in earlier
+        if isinstance(m, ModelResponse)
+    ]
+    return True in ours and all(ours[ours.index(True) :])
 
 
 def _markers() -> tuple[str, ...]:

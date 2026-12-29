@@ -512,6 +512,11 @@ async def stream_child_activity(_ctx, events):
         if worker is not None:
             # Any child event, streamed text and thinking included, shows it is alive.
             worker.mark_progress()
+        # A bridged `delegate_task` reads as an ordinary call, as in `stream_events`.
+        if isinstance(event, BridgedToolStarted):
+            event = FunctionToolCallEvent(event.call)
+        elif isinstance(event, BridgedToolFinished):
+            event = FunctionToolResultEvent(event.result)
         if isinstance(event, FileChangeEvent):
             parent_id = parent.tool_call_id or ""
             child_parent = (
@@ -556,56 +561,6 @@ async def stream_child_activity(_ctx, events):
                     execution="background",
                 )
                 await parent.emit(ChildActivity(activity=phase, child=delivered))
-            continue
-        if isinstance(event, BridgedToolStarted):
-            parent_id = parent.tool_call_id or ""
-            tools[event.call_id] = (event.tool_name, event.args, monotonic())
-            called[event.call_id] = event.tool_name
-            agent, task = assignment(event.tool_name, event.args)
-            command, purpose = subject(event.tool_name, event.args, registry())
-            bridged_start = ToolStarted(
-                event.tool_name,
-                target(event.tool_name, event.args, stored_source(event.args, called)),
-                f"{parent_id}:{event.call_id}",
-                arguments=capture(event.args),
-                run_id=parent.run_id or "",
-                started_at=datetime.now(timezone.utc).isoformat(),
-                parent_call_id=parent_id,
-                command=command,
-                purpose=purpose,
-                execution=execution_mode(event.tool_name, event.args),
-                agent=agent,
-                task=task,
-            )
-            await parent.emit(ChildActivity(activity="Working", child=bridged_start))
-            phase = "Working"
-            continue
-        if isinstance(event, BridgedToolFinished):
-            name, args, started = tools.pop(event.call_id, (event.tool_name, {}, monotonic()))
-            if event.call_id in detached or event.call_id in settled_detached:
-                settled_detached.discard(event.call_id)
-                continue
-            parent_id = parent.tool_call_id or ""
-            outcome = "error" if event.failed else "success"
-            detail, failed = result_detail(
-                name, args, event.result, outcome, stored_source(args, called)
-            )
-            bridged_end = ToolSummary(
-                name,
-                detail,
-                failed=event.failed or failed,
-                call_id=f"{parent_id}:{event.call_id}",
-                elapsed_seconds=max(0, monotonic() - started),
-                command=invocation(name, args),
-                purpose=stated_purpose(args),
-                result=capture(event.result),
-                run_id=parent.run_id or "",
-                outcome=outcome,
-                parent_call_id=parent_id,
-            )
-            activity = "Working" if tools else "Waiting for model"
-            await parent.emit(ChildActivity(activity=activity, child=bridged_end))
-            phase = activity
             continue
         if isinstance(event, CacheBustEvent):
             await parent.emit(CacheBustEvent(text=f"Sub-agent: {event.text}"))

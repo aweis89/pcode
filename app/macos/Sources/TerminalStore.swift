@@ -553,12 +553,27 @@ extension Workspace {
 
     func lastShellTabClosed(in spaceID: UUID, hadFocus: Bool) {
         for workspace in presentations where workspace.activeSpaceID == spaceID {
-            if workspace.spaceLayout.visible.contains(.terminal) {
+            if workspace.spaceLayout.contains(.terminal) {
                 workspace.spaceLayout.remove(.terminal)
             }
             workspace.shellDrawerVisible = false
+            workspace.syncOcclusion()
             if hadFocus && workspace.spaceLayout.focused == .sessions {
                 workspace.selectedPane?.focusInput()
+            }
+        }
+        if var saved = resources.spacePresentations[spaceID] {
+            var changed = false
+            if saved.layout.contains(.terminal) {
+                saved.layout.remove(.terminal)
+                changed = true
+            }
+            if saved.shellDrawerVisible {
+                saved.shellDrawerVisible = false
+                changed = true
+            }
+            if changed {
+                resources.spacePresentations[spaceID] = saved
             }
         }
     }

@@ -167,7 +167,19 @@ struct NativePickerView: View {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         // Indices, not an enumerated copy of a list that can be thousands long.
                         ForEach(picker.rows.indices, id: \.self) { index in
-                            rowView(picker.rows[index], index: index, checks: checks).id(index)
+                            VStack(alignment: .leading, spacing: 1) {
+                                if let heading = Self.heading(at: index, in: picker.rows, query: picker.query) {
+                                    Text(heading)
+                                        .cardFont(.caption, weight: .semibold)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.top, index == 0 ? 0 : 8)
+                                        .padding(.bottom, 2)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                rowView(picker.rows[index], index: index, checks: checks)
+                            }
+                            .id(index)
                         }
                     }
                     .animation(Motion.selectionGlide(reduceMotion: reduceMotion), value: picker.selected)
@@ -197,6 +209,14 @@ struct NativePickerView: View {
                 }
             }
         }
+    }
+
+    /// The heading over a row that starts the models used most, or the rest after them.
+    /// A search lists its matches flat.
+    static func heading(at index: Int, in rows: [TerminalPicker.Row], query: String) -> String? {
+        let pinned = rows[index].pinned
+        guard query.isEmpty, pinned != (index > 0 && rows[index - 1].pinned) else { return nil }
+        return pinned ? "Frequent" : "All models"
     }
 
     private var fills: Bool {

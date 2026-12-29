@@ -643,7 +643,7 @@ enum SessionMetadataDisplay {
         return min(max(used / limit, 0), 1)
     }
 
-    private static func parseCompactTokens(_ raw: String) -> Double? {
+    static func parseCompactTokens(_ raw: String) -> Double? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("~") { text.removeFirst() }
         guard !text.isEmpty else { return nil }

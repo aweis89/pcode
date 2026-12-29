@@ -108,9 +108,25 @@ struct BrowserSettingsPane: View {
                         + "its rules and extensions apply there; Automatic doesn't switch away from it.")
                     .settingsFooter()
             }
+
+            Section {
+                SettingsResetRow(
+                    title: "Reset browser settings",
+                    detail: "Return the browser choice to Automatic.",
+                    disabled: choice == .automatic || checking != nil
+                ) {
+                    save(.automatic)
+                }
+            }
         }
         .formStyle(.grouped)
-        .onAppear { choice = BrowserChoice(path: Preferences.load()[BrowserChoice.key] as? String) }
+        .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: Preferences.didChange)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: SettingsChanges.didReset)) { _ in reload() }
+    }
+
+    private func reload() {
+        choice = BrowserChoice(path: Preferences.load()[BrowserChoice.key] as? String)
     }
 
     private func save(_ next: BrowserChoice) {

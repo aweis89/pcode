@@ -198,7 +198,7 @@ struct ComposerToolbarLayout: Equatable {
         // The spacer between the leading and trailing groups.
         items.append(spacerMinLength)
         if !content.context.isEmpty, layout.contextInline {
-            items.append(8 * scale + textWidth(content.context, size: labelSize * scale, monospacedDigits: true))
+            items.append(2 * ContextUsageIndicator.inset * scale + textWidth(content.context, size: labelSize * scale, monospacedDigits: true))
         }
         if let access = content.access, layout.access != .menu {
             items.append(pillWidth(label: layout.access == .full ? access : nil, padding: 8, scale: scale))

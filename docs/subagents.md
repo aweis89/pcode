@@ -41,7 +41,7 @@ When the lead delegates, pcode picks the first of these that applies:
 
 In a session running a [model team](model-teams.md#model-teams), the team's worker takes the place of the session's own model.
 
-The lead is told to name a different model for a delegation only when you ask for one ("have Neon review this"). To limit which models it can use at all, set `allowed_models`. When the lead sends a finished worker a follow-up without naming a model, the worker stays on the model it was already using. `/agents status` shows which step decided and why.
+The lead is told to name a different model for a delegation only when you ask for one ("have Neon review this"). To limit which models it can use at all, set `allowed_models`. If the model workers get by default isn't on that list, pcode refuses to start one on it and tells the lead to name a model that is. When the lead sends a finished worker a follow-up without naming a model, the worker stays on the model it was already using. `/agents status` shows which step decided and why.
 
 ### Quota spill (optional)
 

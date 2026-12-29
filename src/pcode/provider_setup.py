@@ -246,16 +246,17 @@ def _google_cloud_status(sources: Mapping[str, str]) -> dict:
 def _grok_status() -> dict:
     import shutil
 
-    from pcode import grok_models
+    from pcode import account_models
+    from pcode.grok import COMMAND
 
-    if shutil.which(grok_models.COMMAND) is None:
+    if shutil.which(COMMAND) is None:
         return {
             "signed_in": False,
             "detail": "Grok Build CLI not installed",
             "can_sign_out": False,
             "missing_cli": True,
         }
-    signed_in = bool(grok_models.fetch())
+    signed_in = bool(account_models.fetch("grok"))
     # The CLI keeps one login for the whole machine, so it isn't a profile's to remove.
     detail = "Signed in, shared by every profile" if signed_in else "Not signed in"
     return {"signed_in": signed_in, "detail": detail, "can_sign_out": False}

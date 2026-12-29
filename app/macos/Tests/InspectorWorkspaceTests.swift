@@ -210,4 +210,103 @@ struct InspectorWorkspaceTests {
         #expect(!second.composer.btwDrawer.isOpen)
         #expect(second.inspectorState.isOpen && second.inspectorState.activeTab == .gui)
     }
+
+    @Test func expandedInspectorResignsHiddenComposerAndRestoresFocus() {
+        let composer = ComposerSession(
+            directory: "/tmp", resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { composer.stop() }
+        let pane = SessionPane(composer: composer, directory: "/tmp", projectPath: "/tmp", sessionID: "expanded-focus")
+
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 500, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let container = NSView(frame: CGRect(x: 0, y: 0, width: 500, height: 300))
+        composer.editor.frame = CGRect(x: 0, y: 0, width: 400, height: 80)
+        container.addSubview(composer.editor)
+        window.contentView = container
+
+        let textView = composer.editor.textView
+        #expect(window.makeFirstResponder(textView))
+        #expect(window.firstResponder === textView)
+
+        // Expanding over the conversation resigns the hidden composer so keystrokes cannot leak.
+        let resigned = InspectorExpandedFocus.resignHiddenConversationFocus(for: pane)
+        #expect(resigned)
+        #expect(window.firstResponder !== textView)
+        #expect(!(window.firstResponder is ComposerTextView))
+
+        // Un-expanding restores focus when nothing inside the inspector took it.
+        InspectorExpandedFocus.restoreConversationFocusIfAppropriate(for: pane, previouslyResigned: resigned)
+        #expect(window.firstResponder === textView)
+
+        // If the user focused a control inside the inspector, neither resign nor restore steals it.
+        let inspectorField = NSTextView(frame: CGRect(x: 0, y: 100, width: 200, height: 24))
+        inspectorField.isEditable = true
+        container.addSubview(inspectorField)
+        #expect(window.makeFirstResponder(inspectorField))
+        #expect(!InspectorExpandedFocus.resignHiddenConversationFocus(for: pane))
+        #expect(window.firstResponder === inspectorField)
+        InspectorExpandedFocus.restoreConversationFocusIfAppropriate(for: pane, previouslyResigned: true)
+        #expect(window.firstResponder === inspectorField)
+    }
+
+    @Test func escapeMonitorHandlesHiddenComposerWhenExpandedButYieldsToInspectorEditors() {
+        let hiddenComposer = ComposerTextView(frame: .zero)
+        #expect(hiddenComposer.isEditable)
+
+        // When expanded over the composer, Escape still dismisses the expanded inspector.
+        #expect(InspectorEscapeMonitor.shouldHandleEscape(
+            firstResponder: hiddenComposer,
+            allowInTextView: false,
+            allowInWebView: true,
+            allowInHiddenComposer: true
+        ))
+
+        // When not expanded (e.g. narrow overlay where composer stays visible), composer keeps Escape.
+        #expect(!InspectorEscapeMonitor.shouldHandleEscape(
+            firstResponder: hiddenComposer,
+            allowInTextView: false,
+            allowInWebView: true,
+            allowInHiddenComposer: false
+        ))
+
+        // Editable text inputs inside the inspector (browser URL bar, search/agent draft) keep Escape
+        // unless a transient popover like the file-list dropdown sits above them.
+        let inspectorEditor = NSTextView(frame: .zero)
+        inspectorEditor.isEditable = true
+        #expect(!InspectorEscapeMonitor.shouldHandleEscape(
+            firstResponder: inspectorEditor,
+            allowInTextView: false,
+            allowInWebView: true,
+            allowInHiddenComposer: true
+        ))
+        #expect(InspectorEscapeMonitor.shouldHandleEscape(
+            firstResponder: inspectorEditor,
+            allowInTextView: true,
+            allowInWebView: true,
+            allowInHiddenComposer: true
+        ))
+
+        // Non-editable views and window-level focus allow Escape to un-expand.
+        let readOnly = NSTextView(frame: .zero)
+        readOnly.isEditable = false
+        #expect(InspectorEscapeMonitor.shouldHandleEscape(
+            firstResponder: readOnly,
+            allowInTextView: false,
+            allowInWebView: true,
+            allowInHiddenComposer: true
+        ))
+        #expect(InspectorEscapeMonitor.shouldHandleEscape(
+            firstResponder: nil,
+            allowInTextView: false,
+            allowInWebView: true,
+            allowInHiddenComposer: true
+        ))
+    }
 }

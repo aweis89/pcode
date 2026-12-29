@@ -43,6 +43,7 @@ from pcode.aside import (
 from pcode.auth_retry import AuthRetry, reauth_provider_for_error
 from pcode.command_jobs import CommandJobs
 from pcode.commands import Command, CommandRegistry
+from pcode.context_limit import ContextLimit
 from pcode.error_report import error_message, workspace_gone
 from pcode.jobs import OUTPUT_TAIL_BYTES, WATCHED_PREFIX, format_duration
 from pcode.logins import Logins
@@ -236,6 +237,9 @@ INTENTS = frozenset(
         "set_thinking",
         "set_sandbox",
         "set_sandbox_default",
+        "set_context_limit",
+        "set_context_limit_default",
+        "restore_context_limit_default",
         "set_mcp_enabled",
         "set_mcp_default",
         "mcp_logout",
@@ -556,6 +560,8 @@ class SessionController:
         self.session_model = SessionModel(self)
         self.effort = SessionEffort(self)
         self.model_commands = ModelCommands(self)
+        # `/autocompact`, and Pcode.app's context card.
+        self.context_limit = ContextLimit(self)
         self.agents_commands = AgentsCommands(self)
         self.model_completions = ModelCompletions(self)
         # True for the global Conductor host: file/shell tools for investigation, independent
@@ -934,7 +940,7 @@ class SessionController:
                 "/autocompact",
                 "Compact automatically near the context limit: on / off / TOKENS (e.g. 200k) "
                 "/ auto",
-                self.autocompact,
+                self.context_limit.command,
                 ("on", "off", "auto"),
                 free_arguments=True,
                 group="Session",
@@ -1019,7 +1025,9 @@ class SessionController:
         if history is None:
             history = getattr(self.runtime, "history", ())
         try:
-            return context_label(resolved or self.model, history, compact_at=self.compact_cap())
+            return context_label(
+                resolved or self.model, history, compact_at=self.context_limit.cap()
+            )
         except Exception:  # noqa: BLE001 - a footer label must not break anything.
             return ""
 
@@ -1106,6 +1114,8 @@ class SessionController:
             "effort": self.current_effort(),
             "reasoning_deadline": self.reasoning_deadline(),
             "context": self.context_label(),
+            # The limit behind that label, for Pcode.app's context card.
+            "context_limit": self.context_limit.state(),
             # False warns when an image is pasted, before the prompt is sent.
             "image_input": self.image_input(),
             "workspace": str(self.workspace),
@@ -1692,6 +1702,8 @@ class SessionController:
             self.set_cancel_policy("detach")
             self.turns.cancel()
         self.queue.put(text, mode, owner=owner, source=source)
+        if mode not in ("shell", "provider_wake") and not source:
+            self.model_commands.record_use()
         # At once, so Enter + Ctrl+C in one input batch cancels the pending
         # request rather than clearing the user's draft.
         self.refresh_busy()
@@ -3017,58 +3029,6 @@ class SessionController:
             raise ValueError("/compact is unavailable while working. Cancel or wait, then retry.")
         self.start_compact(argument)
 
-    def autocompact(self, argument: str) -> None:
-        """`on`/`off` toggle; `200k` caps when it fires; `auto` drops the cap."""
-        if not self.model or not hasattr(self.runtime, "auto_compact"):
-            raise ValueError("/autocompact requires a live model session.")
-        argument = argument.lower()
-        # Allowed mid-turn: AutoCompaction reads both settings before each request.
-        if argument:
-            from pcode.compaction import effective_window
-            from pcode.preferences import parse_token_count
-
-            limit = None if argument in {"on", "off", "auto"} else parse_token_count(argument)
-            enabling = argument == "on" or limit is not None
-            if enabling and effective_window(self.runtime.agent.model) is None:
-                raise ValueError(
-                    "Unknown context window. Set PCODE_CONTEXT_WINDOW to the deployment's "
-                    "token limit before enabling automatic compaction."
-                )
-            if argument == "auto":
-                self.runtime.auto_compact_limit = None
-                self.forget_defaults("autocompact_tokens")
-            elif limit is not None:
-                self.runtime.auto_compact_limit = limit
-                self.persist_defaults(autocompact_tokens=str(limit))
-            if enabling:
-                # Setting a cap means you want compaction, so it also turns it on.
-                self.runtime.auto_compact = True
-                self.persist_defaults(autocompact="on")
-            elif argument == "off":
-                self.runtime.auto_compact = False
-                self.persist_defaults(autocompact="off")
-            self._persist_session_context()
-        self.view.flash(
-            f"Automatic compaction: {self.autocompact_state()}. "
-            "Usage: /autocompact on|off|200k|auto"
-        )
-
-    def compact_cap(self) -> int | None:
-        """The token cap automatic compaction honors right now, if any."""
-        if not getattr(self.runtime, "auto_compact", False):
-            return None
-        from pcode.compaction import DEFAULT_COMPACT_AT
-
-        return getattr(self.runtime, "auto_compact_limit", None) or DEFAULT_COMPACT_AT
-
-    def autocompact_state(self) -> str:
-        from pcode.context_usage import compact_tokens
-
-        if not getattr(self.runtime, "auto_compact", False):
-            return "off"
-        cap = getattr(self.runtime, "auto_compact_limit", None)
-        return f"on at {compact_tokens(cap)}" if cap else "on (auto threshold)"
-
     def continue_turn(self, argument: str, *, before_queue: bool = False) -> None:
         """Ask again from the settled checkpoint instead of typing "continue"."""
         if argument:
@@ -3586,6 +3546,7 @@ class SessionController:
     def _record_settings(self, info) -> None:
         """Copy the session's /advisor, /effort, team and Auto choices into its manifest."""
         info.effort = self.effort.recorded
+        info.context_limit = getattr(self.runtime, "context_limit", None)
         record_advisor(self.advisor, info)
         info.team = self.team.as_dict() if self.team else None
         info.auto = self.auto.as_dict() if self.auto else None
@@ -4135,7 +4096,7 @@ class SessionController:
         self.session_model.expand_team()
         if self._needs_runtime:
             # Beside startup, not in it: completions pick the list up when it lands.
-            threading.Thread(target=self.model_commands.refresh_grok, daemon=True).start()
+            threading.Thread(target=self.model_commands.refresh_offered, daemon=True).start()
             # A cancelled to_thread await does not stop its thread. Keep ownership
             # until it finishes so a late-created runtime cannot leak on exit.
             task = asyncio.create_task(asyncio.to_thread(self._create_runtime))

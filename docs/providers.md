@@ -271,8 +271,8 @@ pcode -m antigravity:gemini-4-neon
 ```
 
 Sign in with `/login antigravity` (or `agy acp --login`). Whenever `agy` is on
-`PATH`, `antigravity:` appears in `/model` with the models your account offered
-on the last launch.
+`PATH`, `antigravity:` appears in `/model` and the phone app's model picker,
+with the models your account offers (checked once a day and after `/login`).
 
 Unlike other providers, pcode runs Google's unmodified `agy acp` server as a
 front end, the setup Google

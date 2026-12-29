@@ -786,6 +786,21 @@ def check_model_allowed(
     return True, resolved, ""
 
 
+def refusal(policy: AgentPolicy, error: str, *, default: bool) -> str:
+    """`check_model_allowed`'s `error` for the lead; `default` when the call named no model.
+
+    The lead is told to leave `model` to the user, so a refused default has to say
+    that naming an allowed one is the way out.
+    """
+    if not default or policy.invalid_allowed_models:
+        return error
+    return (
+        f"{error} The call named no `model`, so it got the default worker model, and would "
+        "again: retry with `model` set to an allowed one. The allowlist is the user's choice, "
+        "so any model on it is fine to name."
+    )
+
+
 # --- Default worker resolution (shared by status and runtime) ---
 
 
@@ -968,12 +983,22 @@ def format_policy_status(
 ASK_FIRST = "Pass `model` only when the user asks for a specific one."
 
 
+def blocked_default_note(worker: str | None) -> str:
+    """The lead's note when `allowed_models` refuses the model workers get by default."""
+    return (
+        f"- Default worker model: {worker or 'the session model'}, which is not an allowed "
+        "worker model, so a new worker without `model` is refused. Name an allowed one in "
+        "`model` for every new worker."
+    )
+
+
 def _policy_notes(
     policy: AgentPolicy,
     *,
     effective_worker: str | None = None,
     model_source: str = "",
     spent_tokens: int = 0,
+    default_blocked: bool = False,
 ) -> list[str]:
     notes: list[str] = []
     if policy.invalid_model is not None:
@@ -981,6 +1006,8 @@ def _policy_notes(
             f"- Configured worker model {policy.invalid_model!r} is invalid; "
             "default worker delegations will be refused until fixed."
         )
+    elif default_blocked and not policy.invalid_allowed_models:
+        notes.append(blocked_default_note(effective_worker))
     elif model_source == "policy" and effective_worker:
         notes.append(f"- Default worker model: {effective_worker}, the user's choice. {ASK_FIRST}")
     elif model_source == "session":
@@ -1008,6 +1035,7 @@ def reminder(
     effective_worker: str | None = None,
     model_source: str = "",
     spent_tokens: int = 0,
+    default_blocked: bool = False,
 ) -> str:
     """Adaptive `<sub-agents>` lead reminder for one user turn."""
     if policy.usage == "off":
@@ -1059,6 +1087,7 @@ def reminder(
             effective_worker=effective_worker,
             model_source=model_source,
             spent_tokens=spent_tokens,
+            default_blocked=default_blocked,
         )
     )
     lines.append("</sub-agents>")

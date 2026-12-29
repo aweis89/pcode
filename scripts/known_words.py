@@ -1,4 +1,4 @@
-"""Rebuild the words dictation leaves as heard (app/macos/Sources/SpeechKnownWords.swift).
+"""Rebuild the words dictation leaves as heard (app/shared/Speech/SpeechKnownWords.swift).
 
 Run on a Mac after changing the built-in names (`builtInTerms`, `popular`) or the matching rules:
 
@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = ROOT / "app/macos/Sources"
+APP = ROOT / "app/shared/Speech"
 OUTPUT = APP / "SpeechKnownWords.swift"
 
 BREW = "https://formulae.brew.sh/api/analytics/install-on-request/365d.json"

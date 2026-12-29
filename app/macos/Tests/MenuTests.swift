@@ -691,4 +691,74 @@ struct MenuTests {
         #expect(Self.item(withAction: "showTerminal:", in: menu) == nil)
         #expect(Self.item(withAction: "splitTerminal:", in: menu) == nil)
     }
+
+    @Test @MainActor
+    func editFindMenuItemsValidateAndDispatchOnNativeTranscript() throws {
+        let pb = NSPasteboard(name: .find)
+        let savedPasteboard = pb.string(forType: .string)
+        defer {
+            pb.clearContents()
+            if let savedPasteboard { pb.setString(savedPasteboard, forType: .string) }
+        }
+        pb.clearContents()
+
+        let menu = Self.makeMainMenu()
+        AppMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+        let findItem = try #require(Self.item(withAction: "find:", in: menu))
+        let findNextItem = try #require(Self.item(withAction: "findNext:", in: menu))
+        let findPreviousItem = try #require(Self.item(withAction: "findPrevious:", in: menu))
+        let findHideItem = try #require(Self.item(withAction: "findHide:", in: menu))
+        let useSelectionItem = try #require(Self.item(withAction: "selectionForFind:", in: menu))
+        let jumpSelectionItem = try #require(Self.item(withAction: "scrollToSelection:", in: menu))
+
+        let scroll = TranscriptScrollView(
+            typography: .shared,
+            theme: .make(background: .black, foreground: .white))
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 800, height: 500),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = scroll
+        scroll.layoutSubtreeIfNeeded()
+        let doc = scroll.transcriptDocumentView
+        doc.setItems([
+            TranscriptItem(id: "p0", payload: .prompt(label: "", text: "Find alpha here", isSide: false)),
+            TranscriptItem(id: "m0", payload: .prose(markdown: "Another alpha match.", referenceDefinitions: "", copyMarkdown: nil)),
+        ], pinToBottom: false)
+        scroll.layoutSubtreeIfNeeded()
+
+        // Both document view and scroll view validate Find actions consistently.
+        #expect(doc.validateUserInterfaceItem(findItem))
+        #expect(scroll.validateUserInterfaceItem(findItem))
+        #expect(!doc.validateUserInterfaceItem(findHideItem))
+        #expect(!scroll.validateUserInterfaceItem(findHideItem))
+        #expect(!doc.validateUserInterfaceItem(useSelectionItem))
+        #expect(!doc.validateUserInterfaceItem(jumpSelectionItem))
+
+        // Select "alpha" -> Use Selection for Find and Jump to Selection become enabled.
+        let p0Text = doc.plainTextForCopy(at: 0) as NSString
+        let alphaRange = p0Text.range(of: "alpha")
+        #expect(alphaRange.location != NSNotFound)
+        doc.textSelection.select(TranscriptSelection(
+            anchor: .init(itemIndex: 0, utf16Offset: alphaRange.location),
+            focus: .init(itemIndex: 0, utf16Offset: NSMaxRange(alphaRange))))
+        #expect(doc.validateUserInterfaceItem(useSelectionItem))
+        #expect(doc.validateUserInterfaceItem(jumpSelectionItem))
+
+        // Use Selection for Find loads "alpha" and enables Find Next / Previous.
+        doc.selectionForFind(useSelectionItem)
+        #expect(pb.string(forType: .string) == "alpha")
+        #expect(doc.validateUserInterfaceItem(findNextItem))
+        #expect(doc.validateUserInterfaceItem(findPreviousItem))
+
+        // Find... opens the find bar and enables Hide Find Bar; Hide Find Bar closes it.
+        scroll.find(findItem)
+        scroll.layoutSubtreeIfNeeded()
+        #expect(scroll.isFindBarVisible)
+        #expect(doc.validateUserInterfaceItem(findHideItem))
+        #expect(scroll.validateUserInterfaceItem(findHideItem))
+
+        scroll.findHide(findHideItem)
+        #expect(!scroll.isFindBarVisible)
+        #expect(!scroll.validateUserInterfaceItem(findHideItem))
+    }
 }

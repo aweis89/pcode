@@ -26,8 +26,10 @@ class ModelOutputLimits(AbstractCapability):
     async def before_model_request(self, ctx, request_context):
         # Looked up, not imported: an Anthropic model has loaded its module
         # already, and importing it for any other model costs ~80 MB.
+        # Another thread may be part way through that import, before the class exists.
         anthropic = sys.modules.get("pydantic_ai.models.anthropic")
-        if anthropic is None or not isinstance(request_context.model, anthropic.AnthropicModel):
+        anthropic_model = getattr(anthropic, "AnthropicModel", None)
+        if anthropic_model is None or not isinstance(request_context.model, anthropic_model):
             return request_context
         settings = request_context.model_settings or {}
         if settings.get("max_tokens") is not None:

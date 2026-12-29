@@ -27,6 +27,8 @@ final class TerminalPicker: ObservableObject {
         let depth: Int
         let search: [String]
         let confirm: String
+        /// One of the models used most, listed first under a heading (`ModelUsage`).
+        let pinned: Bool?
     }
 
     struct Action: Decodable {
@@ -102,6 +104,7 @@ final class TerminalPicker: ObservableObject {
         let marker: String
         let guide: String
         let confirm: String
+        var pinned = false
     }
 
     static let hello = Data("pcode-pick 1\n".utf8)
@@ -390,9 +393,10 @@ final class TerminalPicker: ObservableObject {
         where terms.isEmpty || PickMatch.matches(item.search, terms: terms, fuzzy: fuzzy) {
             let row = Row(
                 id: item.id, label: item.label, detail: item.detail, marker: item.marker,
-                guide: nested ? guides[index] : "", confirm: item.confirm)
+                guide: nested ? guides[index] : "", confirm: item.confirm, pinned: item.pinned == true)
             // A layer orders its own rows (the Workers list starts with Same as lead).
-            if layer == nil, !terms.isEmpty, let preferredPrefix, !item.id.hasPrefix(preferredPrefix),
+            // Models used often come before the current provider's others.
+            if layer == nil, !terms.isEmpty, !row.pinned, let preferredPrefix, !item.id.hasPrefix(preferredPrefix),
                item.id != trimmed {
                 otherProviders.append(row)
             } else {
@@ -506,13 +510,24 @@ final class TerminalPicker: ObservableObject {
         }
     }
 
+    /// Whether a key event matches `closeChord`, handling unshifted punctuation keys when Shift is held.
+    func matchesCloseChord(
+        characters: String?, modifiers: NSEvent.ModifierFlags, shortcutKey: String? = nil
+    ) -> Bool {
+        guard let closeChord else { return false }
+        let mods = modifiers.intersection([.command, .option, .control, .shift])
+        guard mods == closeChord.modifiers else { return false }
+        if let shortcutKey, shortcutKey.lowercased() == closeChord.key { return true }
+        return characters?.lowercased() == closeChord.key
+    }
+
     private func handleKey(_ event: NSEvent) -> NSEvent? {
         guard let field, field.hasKeyboard, event.window === field.window,
               let key = event.charactersIgnoringModifiers?.lowercased() else { return event }
         if onKey?(event) == true { return nil }
         // Not `.deviceIndependentFlagsMask`, which has Caps Lock and the function key.
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if let closeChord, key == closeChord.key, modifiers == closeChord.modifiers {
+        if matchesCloseChord(characters: key, modifiers: event.modifierFlags, shortcutKey: Shortcut.key(of: event)) {
             cancel()
             return nil
         }

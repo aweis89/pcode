@@ -89,8 +89,16 @@ final class SessionUITests: XCTestCase {
         // Its screen first: the list behind the sheet has sessions named after this reply.
         XCTAssertTrue(field.waitForExistence(timeout: 120))
         XCTAssertTrue(app.buttons["Start"].waitForNonExistence(timeout: 10))
-        let reply = NSPredicate(format: "label MATCHES %@", "Started from a phone\\.?")
-        XCTAssertTrue(app.staticTexts.matching(reply).firstMatch.waitForExistence(timeout: 120))
+        let reply = transcriptText(matching: "Started from a phone\\.?").firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 120))
+        reply.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 12, dy: 10)).press(forDuration: 1)
+        let add = app.descendants(matching: .any)["Add to Message"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        XCTAssertTrue(app.staticTexts["Started"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Remove quote"].tap()
+        XCTAssertFalse(app.buttons["Remove quote"].exists)
         openPicker()
         attach("model picker")
         pick("claude:claude-sonnet-5-6")
@@ -113,6 +121,46 @@ final class SessionUITests: XCTestCase {
         attach("sessions")
     }
 
+    func testSearchSessions() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        let field = app.textFields["Title or project"]
+        XCTAssertFalse(field.exists)
+        app.buttons["Search"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("unlikelysessionname")
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        attach("filtered sessions")
+        app.buttons["Close Search"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(field.exists)
+    }
+
+    func testTheTranscriptPutsTheKeyboardAway() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText("Not sent yet")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        attach("typing")
+        let text = app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3))
+        text.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Not sent yet")
+        attach("tapped the transcript")
+
+        field.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        text.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.98)))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        attach("dragged the transcript")
+    }
+
     func testSendAMessageThenStopALongReply() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
@@ -121,8 +169,7 @@ final class SessionUITests: XCTestCase {
 
         send("Reply with exactly: Hello from the Mac")
         // The prompt has these words too, so look for the reply alone.
-        let reply = NSPredicate(format: "label MATCHES %@", "Hello from the Mac\\.?")
-        XCTAssertTrue(app.staticTexts.matching(reply).firstMatch.waitForExistence(timeout: 90))
+        XCTAssertTrue(transcriptText(matching: "Hello from the Mac\\.?").firstMatch.waitForExistence(timeout: 90))
         let stop = app.buttons["Stop"]
         XCTAssertTrue(stop.waitForNonExistence(timeout: 30))
 
@@ -150,7 +197,7 @@ final class SessionUITests: XCTestCase {
             latest.tap()
         }
         if stop.exists { stop.tap() }
-        XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 30))
+        XCTAssertTrue(transcriptText(matching: "Stopped").firstMatch.waitForExistence(timeout: 30))
         XCTAssertTrue(stop.waitForNonExistence(timeout: 30))
 
         // What was typed is still there after leaving and coming back.
@@ -232,8 +279,7 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(sending.waitForNonExistence(timeout: 30))
         XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 90))
         for text in ["one", "two"] {
-            XCTAssertEqual(app.staticTexts.matching(
-                NSPredicate(format: "label == %@", "Reply with exactly: \(text)")).count, 1)
+            XCTAssertEqual(transcriptText(matching: "Reply with exactly: \(text)").count, 1)
         }
         attach("both arrived")
 
@@ -266,6 +312,12 @@ final class SessionUITests: XCTestCase {
     }
 
     private var row: XCUIElement { app.buttons.matching(identifier: "session").firstMatch }
+
+    /// Read-only text views expose the words as their value on some iOS versions.
+    private func transcriptText(matching pattern: String) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "label MATCHES %@ OR value MATCHES %@", pattern, pattern))
+    }
 
     private func openPicker() {
         // The models come after the projects, a while after on a server just started.
