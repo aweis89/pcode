@@ -573,9 +573,18 @@ final class DiffCardView: NSView, TranscriptRowHosting {
 /// streams. No label; the rule and the tone say what it is. It is meant to be read while
 /// the work happens (`dev/session-display.md`), so it is set back from the answer, not
 /// muted. pcode's `show_thinking` decides whether these rows show at all.
+///
+/// A thought that is only a title (`ThinkingPayload.caption`) names the calls under it, so it
+/// is set as their heading instead: a label's size, no rule, close to the row below and apart
+/// from the one above.
 final class ThinkingCardView: NSView, TranscriptRowHosting {
     static let verticalPadding: CGFloat = 4
     static let bodyScale: CGFloat = 0.94
+    /// A caption's space above it; it has none below, where its calls start.
+    static let captionTopPadding: CGFloat = 3
+    static let captionScale: CGFloat = ToolRowHeader.lineScale
+    /// Clearer than the settled calls it heads, quieter than a thought written out.
+    private static let captionAlpha: CGFloat = 0.82
     /// How much of the answer's ink thinking keeps (the secondary colour keeps 0.68).
     static let foregroundAlpha: CGFloat = 0.84
     /// Matches `ProseRowView`'s left inset so thinking lines up with the answer.
@@ -588,9 +597,10 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     let textView = TextKit2BlockView()
     private let rule = NSView()
     private var pulseController: RepeatingAnimationController?
+    /// A caption has no rule, so its text pulses.
+    private var captionPulseController: RepeatingAnimationController?
     private var lastTheme: TranscriptTheme?
     private var lastIsStreaming = false
-    private var isCaption = false
 
     var primaryTextView: TextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -602,25 +612,29 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         addSubview(textView)
         rule.wantsLayer = true
         addSubview(rule)
-        if let ruleLayer = rule.layer {
-            pulseController = RepeatingAnimationController(
-                layer: ruleLayer,
-                key: Self.pulseKey,
-                activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15),
-                inactiveFrameRate: nil,
-                makeAnimation: { _ in
-                    let pulse = CABasicAnimation(keyPath: "opacity")
-                    pulse.fromValue = 1.0
-                    pulse.toValue = 0.25
-                    pulse.duration = Motion.scaled(Motion.pulseDuration)
-                    pulse.autoreverses = true
-                    pulse.repeatCount = .infinity
-                    pulse.isRemovedOnCompletion = false
-                    pulse.timingFunction = Motion.easeInOut
-                    return pulse
-                }
-            )
-        }
+        textView.wantsLayer = true
+        pulseController = rule.layer.map { Self.pulse($0, to: 0.25) }
+        captionPulseController = textView.layer.map { Self.pulse($0, to: 0.55) }
+    }
+
+    private static func pulse(_ layer: CALayer, to opacity: Double) -> RepeatingAnimationController {
+        RepeatingAnimationController(
+            layer: layer,
+            key: pulseKey,
+            activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15),
+            inactiveFrameRate: nil,
+            makeAnimation: { _ in
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 1.0
+                pulse.toValue = opacity
+                pulse.duration = Motion.scaled(Motion.pulseDuration)
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.isRemovedOnCompletion = false
+                pulse.timingFunction = Motion.easeInOut
+                return pulse
+            }
+        )
     }
 
     @available(*, unavailable)
@@ -629,10 +643,10 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     }
 
     deinit {
-        let controller = pulseController
+        let controllers = [pulseController, captionPulseController]
         if Thread.isMainThread {
             MainActor.assumeIsolated {
-                controller?.detach()
+                for controller in controllers { controller?.detach() }
             }
         }
     }
@@ -640,6 +654,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         pulseController?.attach(to: window)
+        captionPulseController?.attach(to: window)
     }
 
     func setSelectedRange(_ range: NSRange?) {
@@ -663,28 +678,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         return rest == 0 ? "Thought for \(minutes)m" : "Thought for \(minutes)m \(rest)s"
     }
 
-    private static let captionKey = NSAttributedString.Key("PCodeThinkingCaption")
-
-    /// A whole thought that's just a title is a progress caption. Require an explicit
-    /// heading or strong span, not merely a short sentence. Keep richer Markdown intact.
-    private static func caption(_ text: String) -> String? {
-        guard text.hasPrefix("**") || text.hasPrefix("__") || text.hasPrefix("#"),
-              text.utf8.count <= 400, !text.contains(where: \.isNewline) else { return nil }
-        let blocks = Array(Document(parsing: text).children)
-        guard blocks.count == 1, let block = blocks.first else { return nil }
-        let title: any Markup
-        if let heading = block as? Heading {
-            title = heading
-        } else if block is Paragraph, block.childCount == 1, let strong = Array(block.children).first as? Strong {
-            title = strong
-        } else {
-            return nil
-        }
-        guard title.childCount == 1, let label = Array(title.children).first as? Markdown.Text,
-              label.string.count <= 96 else { return nil }
-        return label.string
-    }
-
     /// The selectable body: muted Markdown once settled, plain text while streaming
     /// (re-parsing Markdown on every delta would be quadratic in the block's length).
     static func attributedText(
@@ -694,9 +687,18 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     ) -> NSAttributedString {
         let trimmed = thinking.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return NSAttributedString() }
+        if let caption = thinking.caption {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = typography.lineHeight(scale: captionScale)
+            style.maximumLineHeight = style.minimumLineHeight
+            return NSAttributedString(string: caption, attributes: [
+                .font: ToolRowHeader.labelFont(typography, weight: .medium),
+                .foregroundColor: theme.foreground.withAlphaComponent(captionAlpha),
+                .paragraphStyle: style,
+            ])
+        }
         let muted = thinkingTheme(theme)
-        let caption = caption(trimmed)
-        if caption == nil && !thinking.isStreaming {
+        if !thinking.isStreaming {
             return TranscriptMarkdown.attributedString(
                 forProse: trimmed,
                 typography: typography,
@@ -708,14 +710,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         style.minimumLineHeight = lh
         style.maximumLineHeight = lh
         style.paragraphSpacing = 6
-        if let caption {
-            return NSAttributedString(string: caption, attributes: [
-                captionKey: true,
-                .font: typography.proseNSFont(scale: bodyScale, weight: .regular, italic: true),
-                .foregroundColor: muted.foreground,
-                .paragraphStyle: style,
-            ])
-        }
         return NSAttributedString(
             string: trimmed.replacingOccurrences(of: "\n\n", with: "\n"),
             attributes: [
@@ -774,28 +768,25 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     ) -> CGFloat {
         lastTheme = theme
         lastIsStreaming = thinking.isStreaming
-        setPulsing(thinking.isStreaming)
+        let isCaption = thinking.caption != nil
+        setPulsing(thinking.isStreaming, isCaption: isCaption)
 
         let inset = Self.leadingInset
-        let textWidth = max(1, width - inset - Self.bodyIndent - inset)
+        let indent = isCaption ? 0 : Self.bodyIndent
+        let textWidth = max(1, width - inset - indent - inset)
         let textHeight = attributedText.length > 0
             ? textView.configure(attributedText: attributedText, width: textWidth)
             : 0
         textView.isHidden = attributedText.length == 0
-        rule.isHidden = textView.isHidden
+        rule.isHidden = textView.isHidden || isCaption
         textView.selectedRange = selectedRange
-        let top = Self.verticalPadding
-        textView.frame = CGRect(x: inset + Self.bodyIndent, y: top, width: textWidth, height: textHeight)
-        // Keep the pulse and text alignment, but use a small dot instead of a quote rail.
-        isCaption = attributedText.length > 0
-            && attributedText.attribute(Self.captionKey, at: 0, effectiveRange: nil) != nil
-        rule.layer?.cornerRadius = isCaption ? 2 : 0.75
-        rule.frame = isCaption
-            ? CGRect(x: inset, y: top + floor(typography.lineHeight(scale: Self.bodyScale) / 2) - 2, width: 4, height: 4)
-            : CGRect(x: inset + 1, y: top + 2, width: 1.5, height: max(0, textHeight - 4))
+        let top = isCaption ? Self.captionTopPadding : Self.verticalPadding
+        textView.frame = CGRect(x: inset + indent, y: top, width: textWidth, height: textHeight)
+        rule.layer?.cornerRadius = 0.75
+        rule.frame = CGRect(x: inset + 1, y: top + 2, width: 1.5, height: max(0, textHeight - 4))
 
         applyLayerColors()
-        return textHeight + Self.verticalPadding * 2
+        return textHeight + (isCaption ? top : Self.verticalPadding * 2)
     }
 
     func resetForTranscriptReuse() {
@@ -804,15 +795,17 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         setCurtainRevealProgress(nil)
         textView.inkSweepFrontier = nil
         layer?.removeAllAnimations()
-        setPulsing(false)
+        setPulsing(false, isCaption: false)
     }
 
     func setEnvironmentVisible(_ visible: Bool) {
         pulseController?.setEnvironmentVisible(visible)
+        captionPulseController?.setEnvironmentVisible(visible)
     }
 
-    private func setPulsing(_ pulsing: Bool) {
-        pulseController?.setRequested(pulsing)
+    private func setPulsing(_ pulsing: Bool, isCaption: Bool) {
+        pulseController?.setRequested(pulsing && !isCaption)
+        captionPulseController?.setRequested(pulsing && isCaption)
     }
 
     private func applyLayerColors() {
@@ -821,8 +814,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
             let ruleColor: NSColor
             if lastIsStreaming {
                 ruleColor = theme.accent.withAlphaComponent(theme.isDark ? 0.55 : 0.45)
-            } else if isCaption {
-                ruleColor = theme.foreground.withAlphaComponent(0.36)
             } else {
                 ruleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.24 : 0.2)
             }
