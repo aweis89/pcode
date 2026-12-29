@@ -75,7 +75,7 @@ Pending messages float above the composer as preview bubbles. `Ctrl+C` is two-st
 
 When sandboxed, writes are restricted to the workspace, caches, and temp directories, credential files are unreadable, and network access stays open. You can grant extra writable roots right inside the popover (scoped to `session`, `project`, or `global`) without typing `/allow-writes`.
 
-Beside the access pill, the context meter tracks input tokens against the model's working window, turning orange at 75% and red at 90% ahead of compaction (see [context](../context.md)).
+Above the editor, the context meter tracks input tokens against the model's working window, turning orange at 75% and red at 90% ahead of compaction (see [context](../context.md)).
 
 ## Session Agents override
 
@@ -164,6 +164,6 @@ Paste screenshots with `⌘V` (use `/paste-image` if the clipboard holds both te
 
 Each image shows as a thumbnail above the editor and as a small icon where you put it in the text. With several, the icons and thumbnails are numbered, so you can tell which is which in "make 1 look like 2". Click a thumbnail to enlarge it, or its **×** to take it out. The sent message shows the pictures below its text, and names one in the text only when it is part of a sentence.
 
-Above the composer, the status strip surfaces live state without shifting the transcript: the turn's time in the **Stop** button, a clickable badge when a sub-agent needs your answer, a clickable **Jobs** pill that jumps straight to running or failed background jobs in [Activity](activity.md), the **`Plan n/m`** progress checklist (`⇧⌘K`). [MCP servers](../mcp.md) and the **Thinking** switch are in the title bar's **ⓘ** card (`⌃⌘I`); in Peek they stay above the composer. Repository trust prompts and turn-recovery actions (such as **Sign in & Continue** on expired logins) appear inline right above the strip; pending approvals appear here in Activity and under **Needs you** in Results.
+Above the composer, the status strip surfaces live state without shifting the transcript: the turn's time in the **Stop** button, a clickable badge when a sub-agent needs your answer, a clickable **Jobs** pill that jumps straight to running or failed background jobs in [Activity](activity.md), and the **`Plan n/m`** progress checklist (`⇧⌘K`). [MCP servers](../mcp.md) and the **Thinking** switch are in the title bar's **ⓘ** card (`⌃⌘I`); in Peek they stay above the composer. Repository trust prompts and turn-recovery actions (such as **Sign in & Continue** on expired logins) appear inline right above the strip; pending approvals appear here in Activity and under **Needs you** in Results.
 
 For all composer keys (`Shift+Return` newlines, completion navigation, `Ctrl` shortcuts), see [keyboard shortcuts](shortcuts.md). To enable Vi editing and leader bindings in the native composer, see [Vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp).

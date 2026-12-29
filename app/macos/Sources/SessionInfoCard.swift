@@ -33,7 +33,14 @@ struct SessionInfoCard: View {
                     }
                 }
                 SessionInfoRow(label: "Access") {
-                    value(session.sandboxState.label)
+                    HStack(spacing: 5) {
+                        value(session.sandboxState.label)
+                        if session.sandboxState.locked {
+                            Image(systemName: "lock.fill").cardFont(.caption).foregroundStyle(.secondary)
+                                .help("Set by this remote profile")
+                                .accessibilityLabel("Locked")
+                        }
+                    }
                 } action: {
                     CardLink("Change", help: "Change session access (/sandbox)", action: onAccess)
                 }

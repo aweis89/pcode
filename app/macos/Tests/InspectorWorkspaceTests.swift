@@ -165,7 +165,15 @@ struct InspectorWorkspaceTests {
         store.selectFile(path: try #require(store.activeFilePath))
         read("b.txt")
         #expect(shown() == "a.txt")
-        // So does turning it on again.
+        // Editing the followed file makes it the user's, saved or not.
+        store.closeFile(path: try #require(store.activeFilePath))
+        read("a.txt")
+        let edited = try #require(store.activeFilePath)
+        store.updateText("mine\n", for: edited)
+        #expect(store.saveFile(path: edited))
+        read("b.txt")
+        #expect(shown() == "a.txt")
+        // Turning it on again moves on.
         store.followReads = true
         read("b.txt")
         #expect(shown() == "b.txt")

@@ -530,6 +530,7 @@ final class InspectorFilesStore: ObservableObject {
         guard let idx = openBuffers.firstIndex(where: { $0.path == path }) else { return }
         guard openBuffers[idx].text != newText else { return }
         openBuffers[idx].text = newText
+        followedPaths.remove(path)  // Edited, it is the user's.
     }
 
     func updateSelection(_ lineRange: ClosedRange<Int>?, for path: String) {
@@ -612,6 +613,8 @@ final class InspectorFilesStore: ObservableObject {
                 let nextIdx = min(idx, openBuffers.count - 1)
                 let nextPath = openBuffers[nextIdx].path
                 activeFilePath = nextPath
+                // Closing their file lets go of it, whoever opened the one behind it.
+                if followReads { followedPaths.insert(nextPath) }
                 recheckFileOnDisk(path: nextPath)
             }
         }

@@ -456,7 +456,7 @@ struct InspectorFilesTabView: View {
                     ) {
                         state.isFileListDropdownPresented.toggle()
                     }
-                } else {
+                } else if viewerMode == .diff {  // With no file open, the list is the page.
                     listDropdownButton
                 }
             } else {

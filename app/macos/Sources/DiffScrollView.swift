@@ -72,6 +72,9 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
     private var isAnimatingScrollToFile = false
     private var isFollowPinnedToBottom = false
     private var lastDocumentHeight: CGFloat = 0
+    private var lastClipY: CGFloat = 0
+    /// The view moved up or down, not by our doing, since `handleLiveScrolled` last looked.
+    private var movedByUser = false
 
     // Callbacks wired by Coordinator
     var onToggleCollapse: ((String, String) -> Void)?
@@ -244,8 +247,9 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
             stopDisplayLink()
         }
 
-        // An animated jump to a file, or a bounce past the top, is already going somewhere.
-        if !keptBottom, !isAnimatingScrollToFile, previousClipY >= 0, let scrollView = enclosingScrollView,
+        // An animated jump to a file, or a bounce past either end, is already going somewhere.
+        let oldMaxY = max(0, oldHeight - viewportH)
+        if !keptBottom, !isAnimatingScrollToFile, (0...oldMaxY + 0.5).contains(previousClipY), let scrollView = enclosingScrollView,
            let anchoredY = rowAnchor.flatMap({ newSnapshot.y(of: $0) })
                ?? viewportAnchor.flatMap({ newSnapshot.y(of: $0) })
         {
@@ -397,6 +401,7 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
     // MARK: - Scroll Notifications & 120Hz CADisplayLink
 
     func handleLiveScrollBegan() {
+        movedByUser = false
         if smoothGlide.isActive {
             // Let user take over immediately without fighting their fingers.
             resetToStreamingGlide()
@@ -404,8 +409,19 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
         }
     }
 
+    /// The user's own scrolling moved something. A sideways swipe posts this too.
+    func handleLiveScrolled() {
+        guard movedByUser else { return }
+        movedByUser = false
+        onUserScrolled?()
+    }
+
     func handleClipBoundsDidChange() {
+        let clipY = enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        let moved = abs(clipY - lastClipY) > 0.5
+        lastClipY = clipY
         guard programmaticScrollDepth == 0 else { return }
+        if moved { movedByUser = true }
         mountViews(in: viewportRect)
         (enclosingScrollView as? DiffScrollView)?.updateStickyHeader()
 
@@ -814,7 +830,7 @@ final class DiffScrollView: VirtualizedScrollView {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.diffDocumentView.onUserScrolled?()
+                self?.diffDocumentView.handleLiveScrolled()
             }
         })
     }

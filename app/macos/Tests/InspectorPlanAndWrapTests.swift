@@ -171,7 +171,15 @@ struct InspectorPlanAndWrapTests {
         doc.onUserScrolled = { scrolls += 1 }
         apply(before)
         #expect(scrolls == 0)
-        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scrollView)
+        func liveScroll(to y: CGFloat) {
+            scrollView.contentView.setBoundsOrigin(NSPoint(x: 0, y: y))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scrollView)
+        }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        let y = scrollView.contentView.bounds.origin.y
+        liveScroll(to: y)  // Sideways only.
+        #expect(scrolls == 0)
+        liveScroll(to: y + 40)
         #expect(scrolls == 1)
     }
 
