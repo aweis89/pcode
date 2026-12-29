@@ -15,19 +15,30 @@ struct Session: Decodable, Identifiable, Hashable {
     var group: String?
     /// Changes with each turn, so it says which one this phone has seen.
     var mark: String?
+    /// Whether this session is pinned. Nil from an older pcode that doesn't sync pins.
+    var pinned: Bool? = nil
+    /// The session this one was forked from, when it is a fork.
+    var forkedFrom: String? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, project, model, state, unseen, updated, host, group, mark, pinned
+        case forkedFrom = "forked_from"
+    }
 
     func isNamed(_ name: String) -> Bool { id == name || host == name }
+    var isFork: Bool { forkedFrom?.isEmpty == false }
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
 }
 
 /// What a session is listed by, in the order they are shown (matching the Mac's Status view).
 enum SessionGroup: String, CaseIterable, Identifiable {
-    case needs, unread, running, read
+    case pinned, needs, unread, running, read
 
     var id: Self { self }
 
     var title: String {
         switch self {
+        case .pinned: "Pinned"
         case .needs: "Needs You"
         case .unread: "Unread"
         case .running: "Running"
@@ -95,6 +106,8 @@ struct Row: Decodable, Identifiable, Equatable {
     /// The files a finished answer shows. Nil when it shows none, and from a pcode that
     /// can't send them: only ask for what is listed here.
     var media: [MediaFile]?
+    /// The turn ID (`run_id`) a finished answer belongs to, for forking from it.
+    var turn: String? = nil
 }
 
 /// A file on the Mac, before the phone has it (`mobile_files.py`).
@@ -149,11 +162,12 @@ struct UsagePlan: Decodable, Identifiable, Equatable {
 enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
     /// takes none. Without `pings` it doesn't answer a "ping" message, without `usage` a
-    /// "usage" one, and without `readSync` read state stays on this phone. `addresses` is
-    /// where the computer is, empty when it doesn't say.
+    /// "usage" one, without `fork` a "fork" one, without `readSync` read state stays on
+    /// this phone, and without `pinSync` pins aren't synced. `addresses` is where the
+    /// computer is, empty when it doesn't say.
     case hello(
         version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
-        readSync: Bool = false, addresses: [String] = [])
+        fork: Bool = false, readSync: Bool = false, pinSync: Bool = false, addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
@@ -163,14 +177,14 @@ enum ServerMessage: Decodable, Equatable {
     case rows(session: String, rows: [Row], appended: [String: String] = [:])
     case status(session: String, working: Bool, queued: [String])
     case ended(session: String, message: String)
-    /// The answer to a request; `error` is empty when the session took it. Starting one
-    /// also gives its id.
+    /// The answer to a request; `error` is empty when the session took it. Starting or
+    /// forking one also gives its id (and `draft` when a tip fork hands back a running prompt).
     /// For the end of an upload, `file` is how a message's text names it.
     /// For a piece of a file, `piece`; for one that changed since, `media` is what it is now.
     case done(
         tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil,
         piece: Piece? = nil, media: MediaFile? = nil, plans: [UsagePlan]? = nil,
-        profile: String? = nil, profiles: [UsageProfile]? = nil)
+        draft: String? = nil, profile: String? = nil, profiles: [UsageProfile]? = nil)
     case changes(session: String, Changes)
     case unknown
 
@@ -189,8 +203,9 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
-        case usage, plans, profile, profiles
+        case usage, plans, fork, draft, profile, profiles
         case readSync = "read_sync"
+        case pinSync = "pin_sync"
         case uploadLimit = "upload_limit"
     }
 
@@ -203,7 +218,9 @@ enum ServerMessage: Decodable, Equatable {
                 uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit),
                 pings: try values.decodeIfPresent(Bool.self, forKey: .pings) ?? false,
                 usage: try values.decodeIfPresent(Bool.self, forKey: .usage) ?? false,
+                fork: try values.decodeIfPresent(Bool.self, forKey: .fork) ?? false,
                 readSync: try values.decodeIfPresent(Bool.self, forKey: .readSync) ?? false,
+                pinSync: try values.decodeIfPresent(Bool.self, forKey: .pinSync) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
@@ -248,6 +265,7 @@ enum ServerMessage: Decodable, Equatable {
                 },
                 media: try values.decodeIfPresent(MediaFile.self, forKey: .media),
                 plans: try values.decodeIfPresent([UsagePlan].self, forKey: .plans),
+                draft: try values.decodeIfPresent(String.self, forKey: .draft),
                 profile: try values.decodeIfPresent(String.self, forKey: .profile),
                 profiles: try values.decodeIfPresent([UsageProfile].self, forKey: .profiles))
         case "changes":

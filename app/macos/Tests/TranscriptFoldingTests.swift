@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QuartzCore
 import Testing
 @testable import Pcode
 
@@ -156,5 +157,69 @@ extension TranscriptTests {
         #expect(!doc.isItemExpanded(id: group))
         #expect(doc.indexOfItem(id: "call-a") == nil)
         #expect(doc.item(withID: "job").map(doc.eventIsExpanded) == jobStartsOpen)
+    }
+
+    /// Leaving and re-entering a window (e.g. switching from Sessions to Board/Terminal and
+    /// back) must keep an expanded disclosure chevron rotated down rather than resetting to `>`.
+    @Test @MainActor func expandedDisclosureChevronSurvivesWindowReparenting() throws {
+        func rotationAngle(of glyph: RowDisclosureGlyph) throws -> CGFloat {
+            let transform = try #require(glyph.chevronContainer.layer?.transform)
+            return atan2(transform.m12, transform.m11)
+        }
+
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let glyph = RowDisclosureGlyph(frame: CGRect(x: 0, y: 0, width: 12, height: ToolRowHeader.height))
+        glyph.configure(
+            status: .none, canExpand: true, isExpanded: true, hovered: false, theme: theme, animated: false)
+
+        var glyphWindow = Self.foldingWindow(glyph)
+        #expect(glyph.isExpanded)
+        #expect(abs((try rotationAngle(of: glyph)) - (.pi / 2)) < 0.001)
+
+        // Detach from window and simulate AppKit clearing the layer transform on reparent.
+        glyphWindow.contentView = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glyph.chevronContainer.layer?.anchorPoint = .zero
+        glyph.chevronContainer.layer?.transform = CATransform3DIdentity
+        CATransaction.commit()
+
+        glyphWindow = Self.foldingWindow(glyph)
+        glyph.layoutSubtreeIfNeeded()
+        defer { glyphWindow.contentView = nil }
+        #expect(abs((try rotationAngle(of: glyph)) - (.pi / 2)) < 0.001)
+        #expect(glyph.chevronContainer.layer?.anchorPoint == CGPoint(x: 0.5, y: 0.5))
+        #expect(glyph.chevronContainer.layer?.animation(forKey: "pcode.row.chevron") == nil)
+
+        // Same reparenting cycle on a mounted expanded ToolGroupCardView inside a transcript.
+        let (scrollView, doc) = Self.foldingDoc()
+        var scrollWindow = Self.foldingWindow(scrollView)
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.setItems([Self.foldingCall("a"), Self.foldingCall("b"), Self.foldingProse("p")], pinToBottom: true)
+        let groupID = "tool-group-call-a"
+        doc.toggleExpansionForAccessibility(id: groupID)
+        scrollView.layoutSubtreeIfNeeded()
+
+        let groupView = try #require(doc.mountedRow(forItemID: groupID) as? ToolGroupCardView)
+        #expect(groupView.glyphView.isExpanded)
+        #expect(abs((try rotationAngle(of: groupView.glyphView)) - (.pi / 2)) < 0.001)
+        #expect(doc.indexOfItem(id: "call-a") != nil)
+
+        scrollWindow.contentView = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        groupView.glyphView.chevronContainer.layer?.anchorPoint = .zero
+        groupView.glyphView.chevronContainer.layer?.transform = CATransform3DIdentity
+        CATransaction.commit()
+
+        scrollWindow = Self.foldingWindow(scrollView)
+        scrollView.layoutSubtreeIfNeeded()
+        defer { scrollWindow.contentView = nil }
+
+        let remountedGroup = try #require(doc.mountedRow(forItemID: groupID) as? ToolGroupCardView)
+        #expect(remountedGroup.glyphView.isExpanded)
+        #expect(abs((try rotationAngle(of: remountedGroup.glyphView)) - (.pi / 2)) < 0.001)
+        #expect(remountedGroup.glyphView.chevronContainer.layer?.animation(forKey: "pcode.row.chevron") == nil)
+        #expect(doc.indexOfItem(id: "call-a") != nil)
     }
 }

@@ -17,7 +17,9 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
     {"type": "hello", "version": 2, "upload_limit": int,   # bytes in one attached file
      "pings": true,                                     # it answers a "ping"
      "usage": true,                                     # and a "usage"
+     "fork": true,                                      # and a "fork"
      "read_sync": true,                                 # and syncs read/unread with the Mac
+     "pin_sync": true,                                  # and syncs pinned sessions with the Mac
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
@@ -36,7 +38,9 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "state": str, "base": str, "files": [...], "pulls": [...]}     # `pcode.mobile_changes`,
                                                         # and again as that changes
     {"type": "done", "tag": str, "error": str}          # "" when the host took it;
-                                                        # for a start, "session": id too;
+                                                        # for a start or fork, "session": id too
+                                                        # (and "draft": str if a running turn's
+                                                        # prompt was handed back on a tip fork);
                                                         # for an upload's end, "file": how
                                                         # a message's text names it;
                                                         # for a diff, "patch": str and
@@ -59,6 +63,8 @@ From the app:
     {"type": "stop", "session": id, "tag": str}
     {"type": "start", "project": path, "tag": str, "text": str}   # its first message;
                                                         # "model" and "effort" are optional
+    {"type": "fork", "session": id, "tag": str}         # optional "turn", "text",
+                                                        # "model" and "effort"
     {"type": "tune", "session": id, "tag": str, "model": str, "effort": str}
                                                         # either may be left out
     {"type": "upload", "file": id, "tag": str, "data": base64}    # its pieces in order;
@@ -70,6 +76,7 @@ From the app:
                                                         # as last read, or read again first;
                                                         # "profile" is optional (default profile)
     {"type": "read", "session": id, "unread": bool, "tag": str}   # sync read/unread to the Mac
+    {"type": "pin", "session": id, "pinned": bool, "tag": str}    # sync pin/unpin to the Mac
 
 The files an answer shows stay on the Mac until the phone asks for them. Once it is
 finished, an `answer` row that shows any has `media`, one entry for each:
@@ -325,11 +332,9 @@ def model_message(state: dict) -> dict:
     }
 
 
-async def tune(entry: HostEntry, model: str = "", effort: str = "") -> str:
-    """Change a session's model, effort or both; why it did not work, or ""."""
-    from pcode.auto_model import is_auto
+def _validate_tune(model: str = "", effort: str = "") -> str:
+    """Why `model` or `effort` cannot be sent to a host, or ""."""
     from pcode.preferences import EFFORTS
-    from pcode.remote import request_host
     from pcode.teams import is_team_spec, list_teams
 
     # They become a command line, so nothing else may come along.
@@ -337,6 +342,17 @@ async def tune(entry: HostEntry, model: str = "", effort: str = "") -> str:
         return "That is not a model or effort pcode knows."
     if is_team_spec(model) and model not in {team.spec for team in list_teams().values()}:
         return f"There is no {model} on your Mac any more."
+    return ""
+
+
+async def tune(entry: HostEntry, model: str = "", effort: str = "") -> str:
+    """Change a session's model, effort or both; why it did not work, or ""."""
+    from pcode.auto_model import is_auto
+    from pcode.remote import request_host
+    from pcode.teams import is_team_spec
+
+    if problem := _validate_tune(model, effort):
+        return problem
     refused = "This session is busy with something else. Try again in a moment."
     if model:
         if not await request_host(entry, "run", f"/model {model}", timeout=TUNE_SECONDS):
@@ -469,8 +485,38 @@ async def resume_session(found: Found) -> HostEntry:
     return entry
 
 
-async def _started(spawned: dict) -> tuple[HostEntry, str]:
-    """The host `_spawn_host` started, once it has finished, and why it can't answer if so."""
+async def fork_session(
+    found: Found,
+    *,
+    turn: str = "",
+    keep_turn: bool = False,
+    allows_startup_error: bool = False,
+) -> tuple[HostEntry, str]:
+    """A new session forked from `found`, and any running-turn prompt handed back as a draft.
+
+    Copies lock-free via `pcode --fork`, so `found` can be running a turn right now.
+    """
+    from pcode.remote import HostError, stop_entry
+    from pcode.rpc import RemoteError
+
+    folders = Path(found.info.workspace), Path(found.info.project or found.info.workspace)
+    folder = next((folder for folder in folders if folder.is_dir()), Path.home())
+    options = ["-c", found.info.id, "--fork", "--worktree"]
+    if turn:
+        options += ["--fork-turn", turn]
+    if keep_turn:
+        options.append("--fork-keep-turn")
+    entry, state = await _started_state(await _spawn_host(folder, *options))
+    error = state.get("startup_error") or ""
+    if error and not allows_startup_error:
+        with contextlib.suppress(HostError, RemoteError, OSError):
+            await stop_entry(entry)
+        raise StartError(f"This session could not start: {error}")
+    return entry, str(state.get("fork_draft") or "")
+
+
+async def _started_state(spawned: dict) -> tuple[HostEntry, dict]:
+    """The host `_spawn_host` started, once it has finished, and its `peek` state."""
     from pcode.remote import HostError, request_host
     from pcode.rpc import RemoteError
 
@@ -486,11 +532,17 @@ async def _started(spawned: dict) -> tuple[HostEntry, str]:
             except HostError, RemoteError, OSError:
                 state = {"startup_pending": True}  # Its socket comes after its entry.
             if not state.get("startup_pending"):
-                return entry, state.get("startup_error") or ""
+                return entry, state
         elif listed or not alive(spawned["pid"]):
             raise StartError(f"The session stopped while starting. See {spawned['log']}")
         await asyncio.sleep(0.1)
     raise StartError(f"The session is taking too long to start. See {spawned['log']}")
+
+
+async def _started(spawned: dict) -> tuple[HostEntry, str]:
+    """The host `_spawn_host` started, once it has finished, and why it can't answer if so."""
+    entry, state = await _started_state(spawned)
+    return entry, state.get("startup_error") or ""
 
 
 class _Keeper:
@@ -596,7 +648,7 @@ class _Connection:
         self._following_changes: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
-        self._reading: asyncio.Task | None = None
+        self._syncing: asyncio.Task | None = None
         self._sessions_lock = asyncio.Lock()
         self._sent_sessions: list[dict] | None = None
         self._uploads = Uploads()
@@ -629,7 +681,7 @@ class _Connection:
     async def run(self) -> None:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
-            usage=True, read_sync=True, addresses=self._addresses,
+            usage=True, fork=True, read_sync=True, pin_sync=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -657,6 +709,8 @@ class _Connection:
                     self._following_changes = self._spawn(self._follow_changes(identity))
                 elif message.get("type") == "start":
                     self._keeper.run(self._start(message, projects))
+                elif message.get("type") == "fork":
+                    self._keeper.run(self._fork(message))
                 elif message.get("type") == "diff":
                     self._spawn(self._send_diff(message))
                 elif message.get("type") == "file":
@@ -664,7 +718,9 @@ class _Connection:
                 elif message.get("type") == "usage":
                     self._spawn(self._send_usage(message))
                 elif message.get("type") == "read":
-                    self._reading = self._spawn(self._set_unread(message, self._reading))
+                    self._syncing = self._spawn(self._set_unread(message, self._syncing))
+                elif message.get("type") == "pin":
+                    self._syncing = self._spawn(self._set_pinned(message, self._syncing))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") in ("send", "stop", "tune"):
@@ -740,6 +796,56 @@ class _Connection:
         tag = str(message.get("tag", ""))
         with contextlib.suppress(ConnectionClosed):
             await self.send(type="done", tag=tag, error=error, session=identity)
+
+    async def _fork(self, message: dict) -> None:
+        """Fork a session (optionally from a turn, with a model change and/or first message).
+
+        Runs on `_keeper` so it outlives the phone's connection, as `_start` does.
+        """
+        identity, draft, error = "", "", ""
+        text = message.get("text") if isinstance(message.get("text"), str) else ""
+        has_text = bool(text.strip())
+        turn = str(message.get("turn") or "").strip()
+        model = str(message.get("model") or "").strip()
+        effort = str(message.get("effort") or "").strip()
+        try:
+            found = await asyncio.to_thread(self._index.find, str(message.get("session", "")))
+            if found.info is None:
+                error = (
+                    "This session has nothing to fork yet."
+                    if found.entry is not None
+                    else "This session isn't on your Mac any more."
+                )
+            elif turn and (turn.startswith("-") or len(turn.split()) > 1):
+                error = "That turn cannot be forked."
+            elif problem := _validate_tune(model, effort):
+                error = problem
+            else:
+                entry, draft = await fork_session(
+                    found,
+                    turn=turn,
+                    keep_turn=has_text and not turn,
+                    allows_startup_error=bool(model),
+                )
+                identity = entry.session_id or entry.id
+                self._keeper.keep(entry)
+                if model or effort:
+                    error = await self._act(
+                        {"type": "tune", "session": identity, "model": model, "effort": effort}
+                    )
+                if not error and has_text:
+                    error = await self._act({"type": "send", "session": identity, "text": text})
+        except StartError as failure:
+            error = str(failure)
+        except Exception:
+            logger.exception("Could not fork a session")
+            error = "pcode could not fork this session."
+        tag = str(message.get("tag", ""))
+        reply = {"type": "done", "tag": tag, "error": error, "session": identity}
+        if draft and not has_text:
+            reply["draft"] = draft
+        with contextlib.suppress(ConnectionClosed):
+            await self.send(**reply)
 
     async def _answer(self, message: dict, previous: asyncio.Task | None) -> None:
         """Do what `message` asks, after the session's `previous` one: messages arrive in
@@ -821,13 +927,34 @@ class _Connection:
         try:
             identity = str(message.get("session", ""))
             unread = message.get("unread") is True
-            await asyncio.to_thread(self._index.set_unread, identity, unread)
-            await self._push_sessions()
+            if await asyncio.to_thread(self._index.set_unread, identity, unread):
+                await self._push_sessions()
+            else:
+                error = "This session isn't saved yet."
         except ConnectionClosed:
             raise
         except Exception:
             logger.exception("Could not update unread state for %s", message.get("session"))
             error = "Your Mac could not update unread state."
+        await self.send(type="done", tag=str(message.get("tag", "")), error=error)
+
+    async def _set_pinned(self, message: dict, previous: asyncio.Task | None) -> None:
+        """Apply a phone's pin/unpin choice in order, push the updated list, then reply."""
+        if previous is not None:
+            await asyncio.wait([previous])
+        error = ""
+        try:
+            identity = str(message.get("session", ""))
+            pinned = message.get("pinned") is True
+            if await asyncio.to_thread(self._index.set_pinned, identity, pinned):
+                await self._push_sessions()
+            else:
+                error = "This session isn't saved yet."
+        except ConnectionClosed:
+            raise
+        except Exception:
+            logger.exception("Could not update pin state for %s", message.get("session"))
+            error = "Your Mac could not update pin state."
         await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
     async def _follow(self, identity: str) -> None:
@@ -947,6 +1074,9 @@ class _Connection:
             transcript.load(welcome["history"])
             for method, args, kwargs in welcome["calls"]:
                 transcript.call(method, args, kwargs)
+            if transcript.needs_turn_id():
+                if turn_id := await asyncio.to_thread(self._active_turn_id, identity):
+                    transcript.set_turn_id(turn_id)
             transcript.caught_up()
             await self._send_transcript(identity, transcript)
             working, queued = (
@@ -971,6 +1101,9 @@ class _Connection:
                     await self.send(type="model", session=identity, **model_message(args[0]))
                 elif transcript.call(method, args, message["kwargs"]):
                     await self._send_transcript(identity, transcript)
+                elif method in ("after_turn", "cancelled") and transcript.needs_turn_id():
+                    if turn_id := await asyncio.to_thread(self._active_turn_id, identity):
+                        transcript.set_turn_id(turn_id)
             await self._send_changed(identity, transcript)
             return ""
         finally:
@@ -978,6 +1111,18 @@ class _Connection:
                 flusher.cancel()
                 await asyncio.gather(flusher, return_exceptions=True)
             writer.close()
+
+    def _active_turn_id(self, identity: str) -> str:
+        """The active turn ID of `identity` from its journal, as a fallback for older hosts."""
+        from pcode.sessions import SessionError, SessionJournal
+
+        found = self._index.find(identity)
+        if found.info is None:
+            return ""
+        try:
+            return SessionJournal.read(found.directory).tree.active or ""
+        except OSError, SessionError:
+            return ""
 
     async def _send_transcript(self, identity: str, transcript: Transcript) -> None:
         self._files = AnswerFiles(identity)

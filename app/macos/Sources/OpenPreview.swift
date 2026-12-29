@@ -213,9 +213,17 @@ struct PeekHeader<Title: View, Status: View>: View {
     /// The status drops its words before the name has less than this.
     private static var minTitleWidth: CGFloat { 180 }
 
+    /// Hide the "Open alongside" button when there is no open session to open beside, since
+    /// `previewOpeningAlongside` falls back to the same `.show` action as the primary button.
+    static func showsAlongsideButton(hasSelectedPane: Bool) -> Bool {
+        hasSelectedPane
+    }
+
     var body: some View {
         let open = workspace.previewOpening(target)
-        let alongside = workspace.previewOpeningAlongside(target)
+        let showsAlongside = Self.showsAlongsideButton(hasSelectedPane: workspace.selectedPane != nil)
+        let alongside = showsAlongside ? workspace.previewOpeningAlongside(target) : open
+        let activeHover: Choice? = (hovered == .alongside && !showsAlongside) ? nil : hovered
         // Centered like the window's title. Both sides keep the buttons' width clear, so the
         // name stays centered on the card and is cut off before it reaches them. A status
         // wider than that moves it over.
@@ -224,7 +232,7 @@ struct PeekHeader<Title: View, Status: View>: View {
                 .frame(maxWidth: .infinity)
                 .padding(.leading, max(Self.buttonsClearance, leadingWidth + 10))
                 .padding(.trailing, Self.buttonsClearance)
-                .opacity(hovered == nil ? 1 : 0)
+                .opacity(activeHover == nil ? 1 : 0)
             // Makes way for a button's caption, like the name.
             HStack(spacing: 6) {
                 if showsBadge { PeekBadge().allowsHitTesting(false) }
@@ -233,10 +241,10 @@ struct PeekHeader<Title: View, Status: View>: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { leadingWidth = $0 }
             .frame(maxWidth: Self.leadingMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .opacity(hovered == nil ? 1 : 0)
-            .allowsHitTesting(hovered == nil)
-            if let hovered {
-                Text((hovered == .open ? open : alongside).caption(title: workspace.openPreviewTitle))
+            .opacity(activeHover == nil ? 1 : 0)
+            .allowsHitTesting(activeHover == nil)
+            if let activeHover {
+                Text((activeHover == .open ? open : alongside).caption(title: workspace.openPreviewTitle))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -248,7 +256,9 @@ struct PeekHeader<Title: View, Status: View>: View {
             }
             HStack(spacing: 6) {
                 button(.open, open, label: target.isOpen ? "Switch to session" : "Open session", action: onOpen)
-                button(.alongside, alongside, label: "Open alongside", action: onOpenAlongside)
+                if showsAlongside {
+                    button(.alongside, alongside, label: "Open alongside", action: onOpenAlongside)
+                }
                 if pinned {
                     PeekIconButton(
                         help: "Close Peek (Esc)", accessibilityLabel: "Close Peek",
@@ -260,9 +270,12 @@ struct PeekHeader<Title: View, Status: View>: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onChange(of: showsAlongside) { _, shown in
+            if !shown, hovered == .alongside { hovered = nil }
+        }
         // Outline the column that goes off screen, and keep up if focus or the split changes
         // while the pointer rests on a button.
-        .onChange(of: hovered.flatMap { ($0 == .open ? open : alongside).displaced }) { _, leaving in
+        .onChange(of: activeHover.flatMap { ($0 == .open ? open : alongside).displaced }) { _, leaving in
             if let leaving {
                 workspace.columnSpotlight.show(leaving, .replacing)
             } else {

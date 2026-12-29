@@ -29,6 +29,25 @@ final class HistoryStore: ObservableObject {
 
     typealias Page = (limit: Int, scope: ProjectScope)
 
+    private let defaults: UserDefaults
+    private let sharedPinned: URL?
+    private let mobilePinWatcher: MobileFileWatcher?
+    private var isSharingPinned = false
+    private var batchingPinShare = false
+    private var pinSharePending = false
+
+    init(defaults: UserDefaults = .standard, sharedPinned: URL? = nil) {
+        self.defaults = defaults
+        self.sharedPinned = sharedPinned
+        starredSessionIDs = Set(defaults.stringArray(forKey: Self.starredKey) ?? [])
+        mobilePinnedApplied = defaults.double(forKey: Self.mobilePinnedAppliedKey)
+        mobilePinWatcher = sharedPinned.map {
+            MobileFileWatcher(
+                fileURL: $0.deletingLastPathComponent().appendingPathComponent("mobile-pinned.json"),
+                label: "com.pcode.mobile-pinned-watch")
+        }
+    }
+
     /// Set once by the workspace that owns the shared services.
     var inputs: () -> Inputs = { Inputs() }
     /// Runs after the slices are published, before the folder order follows them.
@@ -479,15 +498,23 @@ final class HistoryStore: ObservableObject {
     // MARK: Stars
 
     private static let starredKey = "PCodeWorkspaceStarredSessions"
+    private static let mobilePinnedAppliedKey = "PCodeWorkspaceMobilePinnedApplied"
 
     /// Starred session IDs (always float to the top of their folder).
-    @Published private(set) var starredSessionIDs: Set<String> = Set(
-        UserDefaults.standard.stringArray(forKey: starredKey) ?? []
-    ) {
+    @Published private(set) var starredSessionIDs: Set<String> {
         didSet {
             if starredSessionIDs != oldValue {
-                UserDefaults.standard.set(Array(starredSessionIDs), forKey: Self.starredKey)
+                defaults.set(Array(starredSessionIDs), forKey: Self.starredKey)
+                sharePinned()
                 publish()
+            }
+        }
+    }
+    /// Highest `updated` timestamp from `mobile-pinned.json` already applied here.
+    private(set) var mobilePinnedApplied: Double {
+        didSet {
+            if mobilePinnedApplied != oldValue {
+                defaults.set(mobilePinnedApplied, forKey: Self.mobilePinnedAppliedKey)
             }
         }
     }
@@ -507,6 +534,128 @@ final class HistoryStore: ObservableObject {
 
     func pruneStarred(gone: Set<String>) {
         if let kept = Unread.pruning(starredSessionIDs, gone: gone) { starredSessionIDs = kept }
+    }
+
+    // MARK: Sharing pins with the phone
+
+    /// `src/pcode/mobile_sessions.py` reads it for the phone's Pinned section.
+    struct SharedPinned: Codable, Equatable {
+        let updated: Double
+        let sessions: [String]
+        var mobileApplied: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case updated, sessions
+            case mobileApplied = "mobile_applied"
+        }
+
+        static func read(_ url: URL) -> Self? {
+            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+        }
+    }
+
+    /// Written by `pcode mobile` (`src/pcode/mobile_sessions.py`) when a phone pins or unpins.
+    struct MobilePinned: Codable, Equatable {
+        struct Entry: Codable, Equatable {
+            let pinned: Bool
+            let updated: Double
+        }
+
+        let sessions: [String: Entry]
+
+        static func read(_ url: URL) -> Self? {
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawSessions = root["sessions"] as? [String: Any]
+            else { return nil }
+            var decoded: [String: Entry] = [:]
+            for (id, value) in rawSessions {
+                guard let dict = value as? [String: Any],
+                      let pinned = dict["pinned"] as? Bool,
+                      let updated = (dict["updated"] as? NSNumber)?.doubleValue
+                else { continue }
+                decoded[id] = Entry(pinned: pinned, updated: updated)
+            }
+            return Self(sessions: decoded)
+        }
+    }
+
+    /// Nil in tests and in any other build of the app, whose pins are its own.
+    static func sharedPinnedURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> URL? {
+        guard environment["XCTestConfigurationFilePath"] == nil,
+              AppIdentity.sanitizedBundleSuffix(bundleIdentifier) == nil else { return nil }
+        return SessionInfo.root.deletingLastPathComponent().appendingPathComponent("app-pinned.json")
+    }
+
+    var mobilePinnedURL: URL? {
+        sharedPinned?.deletingLastPathComponent().appendingPathComponent("mobile-pinned.json")
+    }
+
+    func startSharingPinned() {
+        guard !isSharingPinned, let sharedPinned else { return }
+        isSharingPinned = true
+        let existing = SharedPinned.read(sharedPinned)
+        if existing.map({ Set($0.sessions) }) != starredSessionIDs
+            || (existing?.mobileApplied ?? 0) < mobilePinnedApplied {
+            sharePinned()
+        }
+    }
+
+    /// Phone pin/unpin changes newer than `mobilePinnedApplied`, oldest first.
+    func pendingMobilePins() -> [(id: String, entry: MobilePinned.Entry)] {
+        guard let url = mobilePinnedURL, let saved = MobilePinned.read(url) else { return [] }
+        return saved.sessions
+            .filter { $0.value.updated > mobilePinnedApplied }
+            .sorted { $0.value.updated < $1.value.updated }
+            .map { (id: $0.key, entry: $0.value) }
+    }
+
+    /// Batch a set of phone pin changes into one `app-pinned.json` write that advances `mobilePinnedApplied`.
+    func batchMobilePinApply(_ maxUpdated: Double, apply: () -> Void) {
+        let wasBatching = batchingPinShare
+        batchingPinShare = true
+        defer {
+            batchingPinShare = wasBatching
+            if !wasBatching {
+                let advanced = maxUpdated > mobilePinnedApplied
+                if advanced { mobilePinnedApplied = maxUpdated }
+                if pinSharePending || advanced {
+                    pinSharePending = false
+                    sharePinned()
+                }
+            }
+        }
+        apply()
+    }
+
+    func startWatchingMobilePinned(onChange: @escaping () -> Void) {
+        mobilePinWatcher?.start(onChange: onChange)
+    }
+
+    func pollMobilePinned() {
+        mobilePinWatcher?.poll()
+    }
+
+    private func sharePinned() {
+        guard isSharingPinned, let sharedPinned else { return }
+        if batchingPinShare {
+            pinSharePending = true
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: sharedPinned.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(SharedPinned(
+                updated: Date().timeIntervalSince1970,
+                sessions: starredSessionIDs.sorted(),
+                mobileApplied: mobilePinnedApplied > 0 ? mobilePinnedApplied : nil
+            )).write(to: sharedPinned, options: .atomic)
+        } catch {
+            NSLog("pcode: could not share pinned sessions: %@", error.localizedDescription)
+        }
     }
 
     // MARK: Done
@@ -634,5 +783,40 @@ final class HistoryStore: ObservableObject {
 
     func forgetDone(_ ids: Set<String>) {
         if let kept = Unread.pruning(doneMarks, gone: ids) { doneMarks = kept }
+    }
+}
+
+extension Workspace {
+    /// Fold pin/unpin changes recorded by `pcode mobile` (`mobile-pinned.json`) into the Mac app.
+    func applyMobilePinned() {
+        if serviceOwner !== self { return serviceOwner.applyMobilePinned() }
+        let history = resources.sessionHistory
+        let pending = history.pendingMobilePins()
+        guard !pending.isEmpty else { return }
+        let maxUpdated = pending.map(\.entry.updated).max() ?? history.mobilePinnedApplied
+        var needsReload = false
+        history.batchMobilePinApply(maxUpdated) {
+            for (id, mark) in pending {
+                let diskState = SessionInfo.diskReadState(sessionID: id)
+                if diskState?.archived
+                    ?? history.archivedHistory.contains(where: { $0.id == id }) {
+                    continue
+                }
+                let pane = panes.first(where: { $0.sessionID == id })
+                let liveHost = HostStatus.liveStatus(forSessionID: id)
+                let known = history.historyByID[id] != nil
+                guard diskState != nil || pane != nil || liveHost != nil || known else { continue }
+                guard history.isStarred(id) != mark.pinned else { continue }
+                for workspace in presentations {
+                    workspace.peek.clearHover(sessionID: id)
+                    if workspace.selectedPane?.sessionID == id {
+                        workspace.sidebarList.releasePosition()
+                    }
+                }
+                history.setStarred(mark.pinned, sessionID: id)
+                if !known, pane == nil { needsReload = true }
+            }
+        }
+        if needsReload { history.scheduleReload() }
     }
 }

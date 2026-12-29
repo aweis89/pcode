@@ -131,6 +131,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     var primaryTextView: TextKit2BlockView? { textView.isHidden ? nil : textView }
     var selectableTextLength: Int { primaryTextView?.textContentStorage.attributedString?.length ?? 0 }
     var hasVisibleSurface: Bool { !surfaceLayer.isHidden && surfaceLayer.backgroundColor != nil }
+    var surfaceFrame: CGRect { surfaceLayer.frame }
+    var actionBarFrame: CGRect { actionBarView.frame }
+    var hasOpaqueActionBackdrop: Bool { needsOpaqueActionBackdrop }
     var isActionBarVisible: Bool { !actionBarView.isHidden && actionBarView.alphaValue > 0.5 }
     var isBranchSwitcherVisible: Bool { !branchSwitcherView.isHidden }
     override var isFlipped: Bool { true }
@@ -944,33 +947,29 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             switch style {
             case .rightPill:
                 let outsideX = surfaceRect.minX - pillWidth - 6
+                needsOpaqueActionBackdrop = false
+                let compact = layoutActionButtons(insetY: 0)
                 if outsideX >= 0 {
-                    needsOpaqueActionBackdrop = false
-                    let compact = layoutActionButtons(insetY: 0)
                     let y = max(0, min(promptHeight - compact.height, floor((promptHeight - compact.height) * 0.5)))
                     actionBarView.frame = CGRect(x: surfaceRect.minX - compact.width - 6, y: y, width: compact.width, height: compact.height)
                 } else {
-                    needsOpaqueActionBackdrop = true
-                    let x = max(0, surfaceRect.maxX - pillWidth - 4)
-                    actionBarView.frame = CGRect(x: x, y: 4, width: pillWidth, height: pillHeight)
+                    actionBarView.frame = CGRect(
+                        x: max(0, surfaceRect.maxX - compact.width), y: promptHeight,
+                        width: compact.width, height: compact.height)
+                    return promptHeight + compact.height
                 }
-            case .leftWash where isRelay && surfaceRect.maxX + 6 + pillWidth > width:
-                needsOpaqueActionBackdrop = false
-                let compact = layoutActionButtons(insetY: 0)
-                actionBarView.frame = CGRect(x: max(0, surfaceRect.maxX - compact.width), y: promptHeight,
-                                             width: compact.width, height: compact.height)
-                return promptHeight + compact.height
             case .leftWash:
                 let outsideX = surfaceRect.maxX + 6
+                needsOpaqueActionBackdrop = false
+                let compact = layoutActionButtons(insetY: 0)
                 if outsideX + pillWidth <= width {
-                    needsOpaqueActionBackdrop = false
-                    let compact = layoutActionButtons(insetY: 0)
                     let y = max(0, min(promptHeight - compact.height, floor((promptHeight - compact.height) * 0.5)))
                     actionBarView.frame = CGRect(x: outsideX, y: y, width: compact.width, height: compact.height)
                 } else {
-                    needsOpaqueActionBackdrop = true
-                    let x = max(0, surfaceRect.maxX - pillWidth - 4)
-                    actionBarView.frame = CGRect(x: x, y: 4, width: pillWidth, height: pillHeight)
+                    actionBarView.frame = CGRect(
+                        x: max(0, surfaceRect.maxX - compact.width), y: promptHeight,
+                        width: compact.width, height: compact.height)
+                    return promptHeight + compact.height
                 }
             case .band:
                 let x = max(contentMinX, contentMaxX - pillWidth)

@@ -53,11 +53,6 @@ struct RenderedBlock: View, Equatable {
     let block: MarkdownBlock
     let isFirst: Bool
     let isGrowing: Bool
-    @Environment(\.answerFiles) private var files
-
-    nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.isFirst == b.isFirst && a.isGrowing == b.isGrowing && a.block == b.block
-    }
 
     var body: some View {
         switch block {
@@ -78,12 +73,8 @@ struct RenderedBlock: View, Equatable {
                 ChartBlock(spec: spec, source: code)
             } else if language.lowercased() == "compare", isOpen && isGrowing {
                 MediaPlaceholder(caption: "Comparison", kind: .image)
-            } else if language.lowercased() == "compare", let spec = ComparisonSpec(lines: ChartSpec.lines(of: code)),
-                      let place = files.place(of: spec) {
-                switch place {
-                case .files(let files): ComparisonBlock(spec: spec, files: files)
-                case .expected: MediaPlaceholder(caption: spec.title, kind: .image)
-                }
+            } else if language.lowercased() == "compare", let spec = ComparisonSpec(lines: ChartSpec.lines(of: code)) {
+                AnswerComparison(spec: spec, language: language, code: code)
             } else if Drawing.isNamed(by: language), isOpen && isGrowing {
                 DrawingPlaceholder()
             } else if !isOpen || language.lowercased() == "svg", let drawing = Drawing.of(language: String(language), code: code) {
@@ -97,6 +88,22 @@ struct RenderedBlock: View, Equatable {
             AnswerFile(reference: reference, isAlone: isAlone)
         case .rule:
             Divider()
+        }
+    }
+}
+
+/// Keep file updates from invalidating unrelated blocks when media arrives or streaming ends.
+private struct AnswerComparison: View {
+    let spec: ComparisonSpec
+    let language: String
+    let code: String
+    @Environment(\.answerFiles) private var files
+
+    var body: some View {
+        switch files.place(of: spec) {
+        case .files(let files): ComparisonBlock(spec: spec, files: files)
+        case .expected: MediaPlaceholder(caption: spec.title, kind: .image)
+        case nil: CodeBlock(language: language, code: code)
         }
     }
 }

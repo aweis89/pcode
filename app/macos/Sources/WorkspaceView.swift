@@ -200,52 +200,6 @@ enum SidebarLayout {
     }
 }
 
-/// The workspace's app-wide shortcuts as hidden buttons, each on its `ShortcutStore`
-/// chord. Several also back a menu item, whose key equivalent alone misses the chord once
-/// the composer has the keyboard.
-private struct WorkspaceShortcutKeys: View {
-    let workspace: Workspace
-    let boardEnabled: Bool
-    let terminalOffered: Bool
-    @ObservedObject private var shortcuts = ShortcutStore.shared
-
-    /// Back/Forward, Next/Previous Unread, and Insert File are caught by
-    /// the navigation monitor, their menu items, or the composer instead.
-    static let actions: [ShortcutAction] = [
-        .showSessions, .splitSessions,
-        .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
-        .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
-        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .sessionInfo, .reviewChanges,
-        .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .inspectorApps, .toggleLiveBrowser, .conversationTree,
-        .previousAgent, .nextAgent, .toggleConductor, .quickOpenFile,
-        .expandInspector, .modelPicker, .effortUp, .effortDown, .toggleThinking, .togglePlan, .usage, .toggleUnread,
-        .dictate,
-    ]
-
-    var body: some View {
-        ForEach(Self.actions, id: \.self) { key($0) }
-        // Not while the page can't be shown: the chord may be another action's by then.
-        if terminalOffered {
-            key(.showTerminal)
-            key(.splitTerminal)
-        }
-        if boardEnabled {
-            key(.showBoard)
-            key(.splitBoard)
-            key(.toggleBoard)
-            key(.quickAddTask)
-        }
-    }
-
-    private func key(_ action: ShortcutAction) -> some View {
-        Button("") { MainActor.assumeIsolated { workspace.performShortcut(action) } }
-            .pcodeShortcut(action, store: shortcuts)
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
 /// What the title bar lines up with below it, and whether the sidebar is there.
 private struct TitleAnchors: Equatable {
     let cardMinX: CGFloat

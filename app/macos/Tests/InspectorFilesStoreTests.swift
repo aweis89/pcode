@@ -1,5 +1,9 @@
 import AppKit
+import CodeEditLanguages
+import CodeEditSourceEditor
+import CodeEditTextView
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -565,5 +569,122 @@ struct InspectorFilesStoreTests {
         #expect(!SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 300, visibleMaxX: 300, wrapLines: false))
         #expect(SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 305, visibleMaxX: 300, wrapLines: false))
         #expect(!SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 305, visibleMaxX: 300, wrapLines: true))
+    }
+
+    @Test @MainActor func realCodeEditSourceViewerExpandsUnwrappedWideLineAndQuiescesLayout() throws {
+        let wideLine = "let longUnwrappedLine = " + String(repeating: "\"discount_percentage_item_\", ", count: 16)
+        let coordinator = SourceEditorClipCoordinator()
+        var reported: [Bool] = []
+        coordinator.onOverflowChanged = { reported.append($0) }
+
+        let fg = NSColor(srgbRed: 0.9, green: 0.9, blue: 0.9, alpha: 1)
+        let bg = NSColor(srgbRed: 0.1, green: 0.1, blue: 0.12, alpha: 1)
+        let muted = NSColor(srgbRed: 0.5, green: 0.5, blue: 0.55, alpha: 1)
+        let lineHi = NSColor(srgbRed: 0.16, green: 0.16, blue: 0.2, alpha: 1)
+        let sel = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.8, alpha: 1)
+        let appearance = SourceEditorConfiguration.Appearance(
+            theme: EditorTheme(
+                text: .init(color: fg),
+                insertionPoint: fg,
+                invisibles: .init(color: muted),
+                background: bg,
+                lineHighlight: lineHi,
+                selection: sel,
+                keywords: .init(color: fg),
+                commands: .init(color: fg),
+                types: .init(color: fg),
+                attributes: .init(color: fg),
+                variables: .init(color: fg),
+                values: .init(color: fg),
+                numbers: .init(color: fg),
+                strings: .init(color: fg),
+                characters: .init(color: fg),
+                comments: .init(color: muted)
+            ),
+            useThemeBackground: true,
+            font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+            lineHeightMultiple: 1.38,
+            wrapLines: false,
+            tabWidth: 4,
+            bracketPairEmphasis: .flash
+        )
+        let peripherals = SourceEditorConfiguration.Peripherals(
+            showGutter: true,
+            showMinimap: false,
+            showReformattingGuide: false,
+            showFoldingRibbon: false
+        )
+        let controller = TextViewController(
+            string: wideLine,
+            language: .default,
+            configuration: SourceEditorConfiguration(appearance: appearance, peripherals: peripherals),
+            cursorPositions: [],
+            highlightProviders: [],
+            coordinators: [coordinator]
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        controller.view.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+        window.contentView = controller.view
+        controller.view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        defer { window.contentView = nil }
+
+        let scrollView = try #require(controller.scrollView)
+        let textView = try #require(controller.textView)
+
+        coordinator.controllerDidAppear(controller: controller)
+        controller.view.layoutSubtreeIfNeeded()
+        coordinator.syncOverflow(forceNotify: true, resetTrackedWidth: true)
+
+        // Expanded past the 320pt viewport and showing the trailing overflow cue.
+        #expect(scrollView.hasHorizontalScroller == true)
+        #expect(textView.frame.width > 360)
+        #expect(coordinator.hasTrailingOverflow == true)
+        #expect(reported.last == true)
+
+        // Critical quiescence check: calling updateFrameIfNeeded() on this short, wide file
+        // must return false so TextLayoutManager height updates never trigger a layout loop.
+        #expect(textView.updateFrameIfNeeded() == false)
+        let settledWidth = textView.frame.width
+
+        // Scrolling horizontally preserves origin.x and clears the fade at the trailing edge.
+        scrollView.contentView.scroll(to: NSPoint(x: 150, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        textView.updatedViewport(scrollView.contentView.bounds)
+        coordinator.syncOverflow()
+        #expect(abs(scrollView.contentView.bounds.origin.x - 150) < 0.5)
+        #expect(abs(textView.frame.width - settledWidth) < 0.5)
+        #expect(coordinator.hasTrailingOverflow == true)
+
+        let rightEndX = max(0, textView.frame.width - scrollView.contentView.bounds.width)
+        scrollView.contentView.scroll(to: NSPoint(x: rightEndX, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        textView.updatedViewport(scrollView.contentView.bounds)
+        coordinator.syncOverflow()
+        #expect(abs(scrollView.contentView.bounds.origin.x - rightEndX) < 0.5)
+        #expect(coordinator.hasTrailingOverflow == false)
+
+        // Enabling line wrap restores normal wrapped width and turns off overflow.
+        controller.configuration.appearance.wrapLines = true
+        coordinator.syncOverflow(forceNotify: true, resetTrackedWidth: true)
+        #expect(scrollView.hasHorizontalScroller == false)
+        #expect(abs(textView.frame.width - scrollView.contentSize.width) < 1.0)
+        #expect(coordinator.hasTrailingOverflow == false)
+    }
+
+    @Test @MainActor func untrustedLSPBannerWrapsFullWarningAtNarrowInspectorWidth() {
+        #expect(UntrustedLSPBanner.message.contains("untrusted"))
+        let banner = UntrustedLSPBanner(scopePath: "/tmp/untrusted-repo", isDark: true, onTrust: {})
+        let narrow = NSHostingController(rootView: banner)
+            .sizeThatFits(in: CGSize(width: 320, height: 120))
+        let wide = NSHostingController(rootView: banner)
+            .sizeThatFits(in: CGSize(width: 540, height: 120))
+        #expect(narrow.height > wide.height)
     }
 }

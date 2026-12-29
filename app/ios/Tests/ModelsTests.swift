@@ -592,6 +592,7 @@ struct ModelsTests {
         }
         #expect(try decode(#"{"type": "hello", "version": 2, "usage": true}"#) == .hello(version: 2, usage: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "read_sync": true}"#) == .hello(version: 2, readSync: true))
+        #expect(try decode(#"{"type": "hello", "version": 2, "pin_sync": true}"#) == .hello(version: 2, pinSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2}"#) == .hello(version: 2))
         // As `plan_usage` in `src/pcode/auto_model.py` writes it.
         let message = try decode(#"""
@@ -602,7 +603,7 @@ struct ModelsTests {
                   "used_amount": 5.0, "limit_amount": 10.0, "currency": "USD"}]},
               {"provider": "grok", "name": "Grok", "at": 0, "error": "No answer.", "windows": [], "groups": []}]}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let plans?, let profile, let profiles) = message else {
+        guard case .done(_, _, _, _, _, _, _, let plans?, _, let profile, let profiles) = message else {
             Issue.record("no plans"); return
         }
         #expect(plans.map(\.name) == ["Claude", "Grok"])
@@ -616,7 +617,7 @@ struct ModelsTests {
              "profiles": [{"id": "DEF", "name": "Default"}, {"id": "WORK", "name": "Work"}],
              "plans": []}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let emptyPlans?, let returnedProfile, let returnedProfiles) = withProfiles else {
+        guard case .done(_, _, _, _, _, _, _, let emptyPlans?, _, let returnedProfile, let returnedProfiles) = withProfiles else {
             Issue.record("no profile payload"); return
         }
         #expect(emptyPlans.isEmpty && returnedProfile == "DEF")
@@ -792,5 +793,74 @@ struct ModelsTests {
             updated: 70, host: nil, group: nil, mark: nil)
         #expect(SessionSection.sections(from: [legacyRunning, legacyUnread, legacyNeeds], group: reloaded.group(of:))
             .map(\.group) == [.needs, .unread, .running])
+
+        // Pinned read/unread sessions go in Pinned above Needs You; active status (Needs You, Running) wins over pins.
+        let pinnedRead = Session(
+            id: "p1", title: "Pinned read", project: "pcode", model: "", state: "idle", unseen: false,
+            updated: 90, host: nil, group: "read", mark: "1:complete", pinned: true)
+        let pinnedUnread = Session(
+            id: "p2", title: "Pinned unread", project: "pcode", model: "", state: "idle", unseen: true,
+            updated: 95, host: nil, group: "unread", mark: "2:complete", pinned: true)
+        let pinnedRunning = Session(
+            id: "p3", title: "Pinned running", project: "pcode", model: "", state: "working", unseen: false,
+            updated: 99, host: nil, group: "running", mark: "1:running", pinned: true)
+        let pinnedNeeds = Session(
+            id: "p4", title: "Pinned waiting", project: "pcode", model: "", state: "waiting", unseen: false,
+            updated: 98, host: nil, group: "needs", mark: "1:waiting", pinned: true)
+        let pinnedSections = SessionSection.sections(
+            from: [read, pinnedRead, pinnedUnread, pinnedRunning, pinnedNeeds], group: gateway.group(of:))
+        #expect(pinnedSections.map(\.group) == [.pinned, .needs, .running, .read])
+        #expect(pinnedSections[0].sessions.map(\.id) == ["p1", "p2"])
+        #expect(gateway.isUnread(pinnedUnread) && !gateway.isUnread(pinnedRead))
+        #expect(gateway.isPinned(pinnedRunning) && gateway.isPinned(pinnedNeeds))
+
+        // A pinned failed session moves from Needs You to Pinned once seen, without unread styling.
+        let pinnedFailed = Session(
+            id: "pf1", title: "Pinned failed", project: "pcode", model: "", state: "failed", unseen: false,
+            updated: 97, host: nil, group: "needs", mark: "1:failed:97", pinned: true)
+        #expect(reloaded.group(of: pinnedFailed) == .needs)
+        reloaded.markRead(pinnedFailed)
+        #expect(reloaded.group(of: pinnedFailed) == .pinned && !reloaded.isUnread(pinnedFailed))
+
+        // Legacy active sessions with unseen=true are never styled as unread.
+        let legacyActiveUnseen = Session(
+            id: "la1", title: "Old working", project: "pcode", model: "", state: "working", unseen: true,
+            updated: 61, host: nil, group: nil, mark: nil)
+        #expect(reloaded.group(of: legacyActiveUnseen) == .running && !reloaded.isUnread(legacyActiveUnseen))
+    }
+
+    @Test func aMacSaysWhetherItCanForkAndAnswersCarryTheirTurnID() throws {
+        #expect(try decode(#"{"type": "hello", "version": 2, "fork": true}"#) == .hello(version: 2, fork: true))
+        #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "session": "s2", "draft": "edit me"}"#)
+            == .done(tag: "t", error: "", session: "s2", draft: "edit me"))
+        var transcript = Transcript(session: "s")
+        transcript.apply(try decode("""
+            {"type": "transcript", "session": "s", "truncated": false,
+             "rows": [{"id": "r0", "kind": "prompt", "text": "hi"},
+                      {"id": "r1", "kind": "answer", "text": "hello", "state": "done", "final": true, "turn": "t1"}]}
+            """))
+        #expect(transcript.rows[1].turn == "t1")
+        guard case .sessions(let sessions) = try decode("""
+            {"type": "sessions", "sessions": [
+             {"id": "s2", "title": "Forked", "project": "p", "model": "m", "state": "idle",
+              "unseen": false, "updated": 1, "forked_from": "s1"}]}
+            """) else { throw CancellationError() }
+        #expect(sessions[0].isFork && sessions[0].forkedFrom == "s1")
+    }
+
+    @Test func forkTargetKeepsUnchangedModelAndExcerptsFirstReadableLine() {
+        let initial = ModelChoice(model: "team:pair", effort: "high")
+        #expect(ForkTarget.modelDelta(from: initial, to: initial) == ModelChoice())
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "team:pair", effort: "low"))
+            == ModelChoice(model: "", effort: "low"))
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "team:pair", effort: ""))
+            == ModelChoice(model: "", effort: "default"))
+        #expect(ForkTarget.modelDelta(from: ModelChoice(model: "team:pair", effort: "default"),
+                                      to: ModelChoice(model: "team:pair", effort: "")) == ModelChoice())
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "claude:claude-opus-5-6", effort: ""))
+            == ModelChoice(model: "claude:claude-opus-5-6", effort: ""))
+        #expect(ForkTarget.excerpt(from: "\n```swift\nlet x = 1\n```\n## Real summary\nMore") == "let x = 1")
+        #expect(ForkTarget.excerpt(from: "\n## \n## Heading summary\nBody") == "Heading summary")
+        #expect(ForkTarget.excerpt(from: "   \n") == nil)
     }
 }

@@ -76,6 +76,8 @@ struct SourceViewer: View {
         )
         .onAppear {
             clipCoordinator.onOverflowChanged = { hasTrailingOverflow = $0 }
+            hasTrailingOverflow = clipCoordinator.hasTrailingOverflow
+            clipCoordinator.scheduleOverflowSync(forceNotify: true)
             syncJumpIfNeeded()
         }
         .onDisappear {
@@ -86,19 +88,24 @@ struct SourceViewer: View {
             hasTrailingOverflow = false
             jumpCoordinator.clearPendingIfNotMatching(path: newPath)
             syncJumpIfNeeded()
+            clipCoordinator.scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
         }
         .onChange(of: store.effectiveSourceWrap) { _ in
-            DispatchQueue.main.async {
-                clipCoordinator.syncOverflow()
-            }
+            clipCoordinator.syncOverflow(forceNotify: true, resetTrackedWidth: true)
+            clipCoordinator.scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
         }
         .onChange(of: store.reloadGeneration) { _ in
             LSPCompletionPopup.dismiss()
+            hasTrailingOverflow = false
+            clipCoordinator.scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
         }
         .onChange(of: store.markdownReaderMode) { isReader in
             LSPCompletionPopup.dismiss()
-            if !isReader {
+            if isReader {
+                hasTrailingOverflow = false
+            } else {
                 syncJumpIfNeeded()
+                clipCoordinator.scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
             }
         }
         .onChange(of: store.openBuffers.map(\.path)) { openPaths in
@@ -190,30 +197,9 @@ struct SourceViewer: View {
     // MARK: - Untrusted Folder LSP Banner
 
     private func untrustedLSPBanner(scopePath: String) -> some View {
-        let displayScope = (scopePath as NSString).abbreviatingWithTildeInPath
-        return HStack(spacing: 8) {
-            Image(systemName: "lock.shield")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            Text("Code intelligence paused in untrusted folder")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help("Language servers are paused until \(displayScope) is trusted.")
-            Spacer(minLength: 4)
-            Button("Trust Folder") {
-                _ = store.trustLSPFolder(scopePath: scopePath)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Trust \(displayScope) and enable language servers")
+        UntrustedLSPBanner(scopePath: scopePath, isDark: isDark) {
+            _ = store.trustLSPFolder(scopePath: scopePath)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(Color.primary.opacity(isDark ? 0.05 : 0.035))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Code intelligence paused in untrusted folder")
     }
 
     // MARK: - Editor Area
@@ -491,6 +477,43 @@ struct SourceViewer: View {
             return
         }
         actions.openInEditor(buffer.path, buffer.preferredExternalEditorLine)
+    }
+}
+
+/// Banner shown over a source file whose workspace folder is not yet trusted for LSPs.
+/// Wraps up to 2 lines so "untrusted" remains visible in a 320pt Inspector.
+struct UntrustedLSPBanner: View {
+    let scopePath: String
+    let isDark: Bool
+    let onTrust: () -> Void
+
+    static let message = "Code intelligence paused in untrusted folder"
+
+    var body: some View {
+        let displayScope = (scopePath as NSString).abbreviatingWithTildeInPath
+        HStack(spacing: 8) {
+            Image(systemName: "lock.shield")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(Self.message)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help("Language servers are paused until \(displayScope) is trusted.")
+            Button("Trust Folder", action: onTrust)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+                .help("Trust \(displayScope) and enable language servers")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(isDark ? 0.05 : 0.035))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Self.message)
     }
 }
 

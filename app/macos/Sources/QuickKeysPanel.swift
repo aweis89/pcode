@@ -116,7 +116,7 @@ private extension QuickItem {
     var repeats: Bool { if case .command(let command) = target { command.repeats && enabled } else { false } }
 }
 
-private struct QuickKeysPanel: View {
+struct QuickKeysPanel: View {
     let state: QuickState
     let menu: QuickMenu
     let store: QuickKeysStore
@@ -244,9 +244,18 @@ private struct QuickKeysPanel: View {
         return WorkspaceSurface.allCases.first { $0.showAction == action || $0.splitAction == action } ?? .sessions
     }
 
+    /// Avoids reserving empty columns in 1- or 2-item submenus so long action labels don't truncate.
+    static func gridColumnCount(for itemCount: Int) -> Int {
+        min(QuickMenu.columns, max(1, itemCount))
+    }
+
     private func grid(_ items: [QuickItem], offset: Int) -> some View {
         LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: QuickMenu.columns), spacing: 1
+            columns: Array(
+                repeating: GridItem(.flexible(), spacing: 4),
+                count: Self.gridColumnCount(for: items.count)
+            ),
+            spacing: 1
         ) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 QuickRow(item: item, selected: state.selection == offset + index) { choose(item) }

@@ -52,4 +52,9 @@ struct ModelUsageTests {
             NativePickerView.heading(at: $0, in: picker.rows, query: "") == nil
         })
     }
+
+    @Test @MainActor func usagePopoverAllowsTwoLinesForProviderErrorsOnly() {
+        #expect(UsagePopoverView.captionLineLimit(isError: true) == 2)
+        #expect(UsagePopoverView.captionLineLimit(isError: false) == 1)
+    }
 }

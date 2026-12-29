@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -167,5 +168,144 @@ struct KeyboardShortcutsTests {
         #expect(ComposerSession.filePickerCloseChord(shortcuts: store) == nil)
         picker.closeChord = nil
         #expect(!picker.matchesCloseChord(characters: "a", modifiers: [.command, .shift]))
+    }
+
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String,
+        ignoringModifiers: String? = nil,
+        modifiers: NSEvent.ModifierFlags,
+        windowNumber: Int = 0
+    ) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: ignoringModifiers ?? characters,
+            isARepeat: false,
+            keyCode: keyCode))
+    }
+
+    @Test func keyEquivalentUppercasesShiftedLettersOnly() {
+        #expect(Shortcut("f", [.command, .shift]).keyEquivalent.character == "F")
+        #expect(Shortcut("u", [.command, .shift]).keyEquivalent.character == "U")
+        #expect(Shortcut("b", [.command, .shift]).keyEquivalent.character == "B")
+        #expect(Shortcut("u", [.command, .control, .shift]).keyEquivalent.character == "U")
+
+        #expect(Shortcut("f", .command).keyEquivalent.character == "f")
+        #expect(Shortcut("k", .command).keyEquivalent.character == "k")
+        #expect(Shortcut(";", .command).keyEquivalent.character == ";")
+        #expect(Shortcut("[", [.command, .shift]).keyEquivalent.character == "[")
+        #expect(Shortcut("\\", [.command, .control]).keyEquivalent.character == "\\")
+        #expect(Shortcut(Shortcut.returnKey, [.command, .shift]).keyEquivalent.character == KeyEquivalent.return.character)
+    }
+
+    @Test func exactModifierMatchingRejectsUnshiftedAndExtraModifiers() throws {
+        let expandInspector = ShortcutAction.expandInspector.defaultShortcut // ⇧⌘F
+        let usage = ShortcutAction.usage.defaultShortcut // ⇧⌘U
+        let forkSession = ShortcutAction.forkSession.defaultShortcut // ⇧⌘B
+        let shiftedBracket = Shortcut("[", [.command, .shift])
+
+        let cmdF = try makeKeyEvent(keyCode: 3, characters: "f", modifiers: .command)
+        let cmdFCaps = try makeKeyEvent(keyCode: 3, characters: "F", modifiers: [.command, .capsLock])
+        let shiftCmdF = try makeKeyEvent(keyCode: 3, characters: "F", modifiers: [.command, .shift])
+        let optShiftCmdF = try makeKeyEvent(keyCode: 3, characters: "F", modifiers: [.command, .option, .shift])
+
+        let cmdU = try makeKeyEvent(keyCode: 32, characters: "u", modifiers: .command)
+        let shiftCmdU = try makeKeyEvent(keyCode: 32, characters: "U", modifiers: [.command, .shift])
+
+        let cmdB = try makeKeyEvent(keyCode: 11, characters: "b", modifiers: .command)
+        let shiftCmdB = try makeKeyEvent(keyCode: 11, characters: "B", modifiers: [.command, .shift])
+
+        let cmdBracket = try makeKeyEvent(keyCode: 33, characters: "[", modifiers: .command)
+        let shiftCmdBracket = try makeKeyEvent(keyCode: 33, characters: "{", modifiers: [.command, .shift])
+
+        #expect(!expandInspector.matches(cmdF))
+        #expect(!expandInspector.allowsActionDispatch(for: cmdF))
+        #expect(!expandInspector.matches(cmdFCaps))
+        #expect(!expandInspector.allowsActionDispatch(for: cmdFCaps))
+        #expect(!expandInspector.matches(optShiftCmdF))
+        #expect(!expandInspector.allowsActionDispatch(for: optShiftCmdF))
+        #expect(expandInspector.matches(shiftCmdF))
+        #expect(expandInspector.allowsActionDispatch(for: shiftCmdF))
+
+        #expect(!usage.matches(cmdU))
+        #expect(!usage.allowsActionDispatch(for: cmdU))
+        #expect(usage.matches(shiftCmdU))
+        #expect(usage.allowsActionDispatch(for: shiftCmdU))
+
+        #expect(!forkSession.matches(cmdB))
+        #expect(!forkSession.allowsActionDispatch(for: cmdB))
+        #expect(forkSession.matches(shiftCmdB))
+        #expect(forkSession.allowsActionDispatch(for: shiftCmdB))
+
+        // Punctuation keys with Shift reject unshifted ⌘[ and accept ⇧⌘[.
+        #expect(!shiftedBracket.matches(cmdBracket))
+        #expect(!shiftedBracket.allowsActionDispatch(for: cmdBracket))
+        #expect(shiftedBracket.matches(shiftCmdBracket))
+        #expect(shiftedBracket.allowsActionDispatch(for: shiftCmdBracket))
+
+        // Non-keyDown and nil events do not block programmatic dispatch.
+        let other = try #require(NSEvent.otherEvent(
+            with: .applicationDefined, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0))
+        #expect(expandInspector.allowsActionDispatch(for: nil))
+        #expect(expandInspector.allowsActionDispatch(for: other))
+    }
+
+    @MainActor @Test func workspaceShortcutKeysRejectUnshiftedCommandAndFireShifted() throws {
+        let store = ShortcutStore(defaults: freshDefaults())
+        var fired: [ShortcutAction] = []
+        let host = NSHostingView(rootView: WorkspaceShortcutKeys(
+            boardEnabled: true,
+            terminalOffered: true,
+            shortcuts: store
+        ) { fired.append($0) })
+        host.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let window = NSWindow(
+            contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date())
+        defer { window.contentView = nil }
+
+        // Unshifted ⌘F, ⌘U, ⌘B must not trigger ⇧⌘F, ⇧⌘U, ⇧⌘B or swallow the events.
+        #expect(!window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 3, characters: "f", modifiers: .command, windowNumber: window.windowNumber)))
+        #expect(!window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 32, characters: "u", modifiers: .command, windowNumber: window.windowNumber)))
+        #expect(!window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 11, characters: "b", modifiers: .command, windowNumber: window.windowNumber)))
+        #expect(fired.isEmpty)
+
+        // Shifted ⇧⌘F, ⇧⌘U, ⇧⌘B still fire their workspace shortcuts.
+        #expect(window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 3, characters: "F", modifiers: [.command, .shift], windowNumber: window.windowNumber)))
+        #expect(window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 32, characters: "U", modifiers: [.command, .shift], windowNumber: window.windowNumber)))
+        #expect(window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 11, characters: "B", modifiers: [.command, .shift], windowNumber: window.windowNumber)))
+        #expect(fired == [.expandInspector, .usage, .forkSession])
+
+        // Unshifted vs shifted siblings, Caps Lock, and punctuation keys keep working.
+        fired.removeAll()
+        #expect(!window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 3, characters: "F", modifiers: [.command, .capsLock], windowNumber: window.windowNumber)))
+        #expect(window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 3, characters: "F", modifiers: [.command, .shift, .capsLock], windowNumber: window.windowNumber)))
+        #expect(window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 40, characters: "k", modifiers: .command, windowNumber: window.windowNumber)))
+        #expect(window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 40, characters: "K", modifiers: [.command, .shift], windowNumber: window.windowNumber)))
+        #expect(window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 42, characters: "\u{1c}", ignoringModifiers: "\\", modifiers: [.command, .control],
+            windowNumber: window.windowNumber)))
+        #expect(fired == [.expandInspector, .commandPalette, .togglePlan, .toggleSpaceSplit])
     }
 }

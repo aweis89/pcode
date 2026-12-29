@@ -193,7 +193,17 @@ struct NativePickerView: View {
                 }
                 .frame(height: fittedHeight)
                 .frame(maxHeight: fills ? .infinity : nil)
-                .onAppear { proxy.scrollTo(picker.selected, anchor: .center) }
+                .onAppear {
+                    if let target = Self.initialScrollTarget(
+                        selected: picker.selected,
+                        rowCount: picker.rows.count
+                    ) {
+                        // Minimal scroll (anchor: nil): keeps row 0 uncropped when the selection
+                        // is already visible near the top, while still bringing offscreen rows
+                        // into view at any typography size.
+                        proxy.scrollTo(target)
+                    }
+                }
                 .onChange(of: picker.selected) { _, index in
                     if index == hovered {
                         hovered = nil
@@ -222,6 +232,13 @@ struct NativePickerView: View {
     private var fills: Bool {
         if case .fill = sizing { return true }
         return false
+    }
+
+    /// Returns the row index to scroll minimally into view on appear, or `nil` when row 0 is
+    /// selected or the list is empty.
+    static func initialScrollTarget(selected: Int, rowCount: Int) -> Int? {
+        guard rowCount > 0, selected > 0, selected < rowCount else { return nil }
+        return selected
     }
 
     /// A popover's list height: its rows', up to the cap. Nil fills.

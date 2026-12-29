@@ -30,6 +30,7 @@ final class Gateway {
         var piece: ServerMessage.Piece?
         var media: MediaFile?
         var plans: [UsagePlan]?
+        var draft: String?
         var profile: String?
         var profiles: [UsageProfile]?
         /// The connection went before the answer came.
@@ -76,8 +77,12 @@ final class Gateway {
     var plans: [UsagePlan] { plansByProfile[selectedUsageProfile ?? ""] ?? [] }
     /// Whether this Mac's pcode is new enough to say.
     private(set) var hasUsage = false
+    /// Whether this Mac's pcode can fork sessions.
+    private(set) var canFork = false
     /// Whether this Mac syncs read/unread state both ways.
     private(set) var syncsRead = false
+    /// Whether this Mac syncs pinned sessions both ways.
+    private(set) var syncsPins = false
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
     /// What is attached to them.
@@ -97,15 +102,16 @@ final class Gateway {
 
     /// The turn last seen on this phone (`Session.mark`), by session.
     private var seen: [String: String]
-    /// Optimistic read/unread changes sent to the Mac and waiting for its updated list.
-    private var pendingUnread: [String: PendingUnread] = [:]
+    /// Optimistic read/unread and pin/unpin changes sent to the Mac and waiting for its updated list.
+    private var pendingUnread: [String: PendingToggle] = [:]
+    private var pendingPinned: [String: PendingToggle] = [:]
     /// The `Session.mark` already auto-read for the open transcript, so an explicit Mark as
     /// Unread from the Mac (same mark) is not immediately undone while the transcript stays open.
     private var openReadMark: String?
     private let defaults: UserDefaults
 
-    private struct PendingUnread: Equatable {
-        let unread: Bool
+    private struct PendingToggle: Equatable {
+        let value: Bool
         let tag: UUID
     }
 
@@ -259,8 +265,11 @@ final class Gateway {
         usageSelectionVersion = 0
         plansByProfile = [:]
         hasUsage = false
+        canFork = false
         syncsRead = false
+        syncsPins = false
         pendingUnread = [:]
+        pendingPinned = [:]
         openReadMark = nil
         uploadLimit = nil
         transcript = nil
@@ -278,20 +287,45 @@ final class Gateway {
         send(["type": "open", "session": session, "appends": true])
     }
 
-    /// Which group `session` is in, given what was read here.
+    /// Whether `session` is pinned, including optimistic in-flight changes.
+    func isPinned(_ session: Session) -> Bool {
+        pendingPinned[session.id]?.value ?? (session.pinned == true)
+    }
+
+    /// Whether `session` is unread (independent of whether it's pinned), including optimistic changes.
+    func isUnread(_ session: Session) -> Bool {
+        if let pending = pendingUnread[session.id], session.group == "unread" || session.group == "read" {
+            return pending.value
+        }
+        let isSeen = session.mark != nil && seen[session.id] == session.mark
+        switch session.group {
+        case "unread": return (!syncsRead && isSeen) ? false : true
+        case "read", "needs", "running": return false
+        default:
+            if session.state == "waiting" || session.state == "working" || session.state == "starting" {
+                return false
+            }
+            return session.unseen
+        }
+    }
+
+    /// Which group `session` is in, given what was read or pinned here.
     func group(of session: Session) -> SessionGroup {
         let isSeen = session.mark != nil && seen[session.id] == session.mark
-        if let pending = pendingUnread[session.id], session.group == "unread" || session.group == "read" {
-            return pending.unread ? .unread : .read
-        }
+        let pinned = isPinned(session)
         switch session.group {
-        case "needs": return session.state == "failed" && isSeen ? .read : .needs
-        case "running": return .running
-        case "unread": return (!syncsRead && isSeen) ? .read : .unread
-        case "read": return .read
+        case "needs":
+            if session.state == "failed", isSeen { return pinned ? .pinned : .read }
+            return .needs
+        case "running":
+            return .running
+        case "unread", "read":
+            if pinned { return .pinned }
+            return isUnread(session) ? .unread : .read
         default:
             if session.state == "waiting" { return .needs }
             if session.state == "working" || session.state == "starting" { return .running }
+            if pinned { return .pinned }
             return session.unseen ? .unread : .read
         }
     }
@@ -309,22 +343,37 @@ final class Gateway {
             }
         }
         guard syncsRead else { return }
-        let isUnread = pendingUnread[session.id]?.unread ?? (session.group == "unread" || session.unseen)
-        guard isUnread else { return }
+        let unread = pendingUnread[session.id]?.value ?? (session.group == "unread" || session.unseen)
+        guard unread else { return }
         sendUnread(false, for: session.id)
     }
 
     func markUnread(_ session: Session) {
         guard syncsRead else { return }
-        let isUnread = pendingUnread[session.id]?.unread ?? (session.group == "unread")
-        guard !isUnread else { return }
+        let unread = pendingUnread[session.id]?.value ?? (session.group == "unread")
+        guard !unread else { return }
         sendUnread(true, for: session.id)
+    }
+
+    func setPinned(_ pinned: Bool, for session: Session) {
+        guard syncsPins, status == .connected else { return }
+        guard isPinned(session) != pinned else { return }
+        let tag = UUID()
+        pendingPinned[session.id] = PendingToggle(value: pinned, tag: tag)
+        deliveries += 1
+        Task {
+            defer { delivered() }
+            _ = await request(["type": "pin", "session": session.id, "pinned": pinned])
+            if pendingPinned[session.id]?.tag == tag {
+                pendingPinned.removeValue(forKey: session.id)
+            }
+        }
     }
 
     private func sendUnread(_ unread: Bool, for sessionID: String) {
         guard status == .connected else { return }
         let tag = UUID()
-        pendingUnread[sessionID] = PendingUnread(unread: unread, tag: tag)
+        pendingUnread[sessionID] = PendingToggle(value: unread, tag: tag)
         deliveries += 1
         Task {
             defer { delivered() }
@@ -644,6 +693,24 @@ final class Gateway {
         ])
     }
 
+    /// Fork `session` (optionally from a specific `turn`), with an optional model change and
+    /// first message.
+    func fork(
+        _ session: String, from turn: String? = nil, sending text: String = "",
+        attaching files: [Attachment] = [], on choice: ModelChoice = ModelChoice()
+    ) async -> Reply {
+        deliveries += 1
+        defer { delivered() }
+        let (message, problem) = await upload(files, with: text)
+        guard let message else { return Reply(error: problem) }
+        var payload: [String: Any] = ["type": "fork", "session": key(session)]
+        if let turn, !turn.isEmpty { payload["turn"] = turn }
+        if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { payload["text"] = message }
+        if !choice.model.isEmpty { payload["model"] = choice.model }
+        if !choice.effort.isEmpty { payload["effort"] = choice.effort }
+        return await request(payload)
+    }
+
     private func request(_ message: [String: Any]) async -> Reply {
         guard status == .connected else { return Reply(error: "Not connected to your Mac.", wasDropped: true) }
         let tag = UUID().uuidString
@@ -823,7 +890,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let readSync, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let readSync, let pinSync, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -832,7 +899,9 @@ final class Gateway {
             self.uploadLimit = uploadLimit
             answersPings = pings
             hasUsage = usage
+            canFork = fork
             syncsRead = readSync
+            syncsPins = pinSync
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
@@ -859,12 +928,13 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let profile, let profiles):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft, let profile, let profiles):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
                 patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
-                plans: plans, profile: profile, profiles: profiles))
+                plans: plans, draft: draft?.isEmpty == false ? draft : nil,
+                profile: profile, profiles: profiles))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true

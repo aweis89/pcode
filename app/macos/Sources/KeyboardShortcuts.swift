@@ -43,8 +43,20 @@ struct Shortcut: Codable, Equatable, Hashable {
         return flags
     }
 
+    /// The SwiftUI key equivalent for this chord.
+    ///
+    /// macOS SwiftUI's `NSHostingView.performKeyEquivalent` relies on an uppercase character
+    /// to enforce Shift for letters (a lowercase letter paired with `.shift` can match
+    /// unshifted `⌘<key>`). Uppercasing when `shift` is set keeps `⇧⌘<key>` distinct from
+    /// unshifted `⌘<key>` while leaving Return and non-letter keys unchanged.
     var keyEquivalent: KeyEquivalent {
-        key == Self.returnKey ? .return : KeyEquivalent(Character(key))
+        if key == Self.returnKey { return .return }
+        let upper = shift ? key.uppercased() : key
+        return KeyEquivalent(Character(upper.count == 1 ? upper : key))
+    }
+
+    var keyboardShortcut: SwiftUI.KeyboardShortcut {
+        SwiftUI.KeyboardShortcut(keyEquivalent, modifiers: eventModifiers)
     }
 
     /// The glyph for the key alone (`K`, `↩`, `[`).
@@ -61,18 +73,30 @@ struct Shortcut: Codable, Equatable, Hashable {
         (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "") + (command ? "⌘" : "") + keyLabel
     }
 
+    /// Whether `modifiers` matches this chord's Command/Option/Control/Shift flags exactly.
+    func matchesModifiers(_ modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.intersection([.command, .option, .control, .shift]) == modifierFlags
+    }
+
+    /// Whether a SwiftUI `.keyboardShortcut` button firing for `event` has matching modifier
+    /// flags. Guards shifted non-letter keys (such as `⇧⌘[`) and Caps Lock when AppKit
+    /// dispatches through `NSApp.sendEvent`; nil or non-keyDown events return `true` so
+    /// direct programmatic calls aren't blocked.
+    func allowsActionDispatch(for event: NSEvent?) -> Bool {
+        guard let event, event.type == .keyDown else { return true }
+        return matchesModifiers(event.modifierFlags)
+    }
+
     /// Whether a key event with these characters and modifiers is this chord.
     /// `characters` may be shifted (`charactersIgnoringModifiers` keeps Shift);
     /// letters compare case-insensitively.
     func matches(characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
-        let mods = modifiers.intersection([.command, .option, .control, .shift])
-        guard mods == modifierFlags, let characters else { return false }
+        guard matchesModifiers(modifiers), let characters else { return false }
         return characters.lowercased() == key
     }
 
     func matches(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard mods == modifierFlags else { return false }
+        guard matchesModifiers(event.modifierFlags) else { return false }
         return Self.key(of: event) == key
     }
 
@@ -487,7 +511,7 @@ extension View {
     @ViewBuilder
     func pcodeShortcut(_ action: ShortcutAction, store: ShortcutStore = .shared) -> some View {
         if let shortcut = store.shortcut(for: action) {
-            keyboardShortcut(shortcut.keyEquivalent, modifiers: shortcut.eventModifiers)
+            keyboardShortcut(shortcut.keyboardShortcut)
         } else {
             self
         }

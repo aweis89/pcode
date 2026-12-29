@@ -742,7 +742,78 @@ def test_mobile_websocket_handles_read_and_unread(tmp_path, host_dir):
                 assert frames[0]["sessions"][0]["group"] == "read"
                 assert frames[1] == {"type": "done", "tag": "r1", "error": ""}
 
+                # Pin: updated sessions arrives before done.
+                await socket.send(
+                    json.dumps({"type": "pin", "session": identity, "pinned": True, "tag": "p1"})
+                )
+                frames = await read_until_done(socket, "p1")
+                assert [f["type"] for f in frames] == ["sessions", "done"]
+                assert frames[0]["sessions"][0]["pinned"] is True
+                assert frames[1] == {"type": "done", "tag": "p1", "error": ""}
+
+                # Unpin: updated sessions arrives before done.
+                await socket.send(
+                    json.dumps({"type": "pin", "session": identity, "pinned": False, "tag": "p2"})
+                )
+                frames = await read_until_done(socket, "p2")
+                assert [f["type"] for f in frames] == ["sessions", "done"]
+                assert frames[0]["sessions"][0]["pinned"] is False
+                assert frames[1] == {"type": "done", "tag": "p2", "error": ""}
+
     asyncio.run(run())
+
+
+def test_phone_pin_and_unpin_sync_with_pcode_app(tmp_path, host_dir):
+    saved = {
+        name: saved_session(tmp_path, title=name, turns=2, status="complete", updated=now())
+        for name in ("a", "b")
+    }
+    ids = {name: session.info.id for name, session in saved.items()}
+    app_path = tmp_path / "app-pinned.json"
+    app_path.write_text(json.dumps({"updated": time.time() - 10, "sessions": [ids["a"]]}))
+    index = mobile.SessionIndex()
+
+    def pins() -> dict[str, bool]:
+        return {row["title"]: row["pinned"] for row in index.rows()}
+
+    assert pins() == {"a": True, "b": False}
+
+    # Unpinning a on the phone takes effect immediately and survives stale app-pinned.json writes.
+    assert index.set_pinned(ids["a"], False)
+    assert pins() == {"a": False, "b": False}
+    app_path.write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["a"]], "mobile_applied": 0})
+    )
+    assert pins()["a"] is False
+
+    # Pinning b on the phone takes effect immediately.
+    assert index.set_pinned(ids["b"], True)
+    assert pins() == {"a": False, "b": True}
+
+    # Once Pcode.app absorbs mobile-pinned.json and advances mobile_applied, it wins again.
+    mobile_saved = json.loads((tmp_path / "mobile-pinned.json").read_text())
+    applied = max(item["updated"] for item in mobile_saved["sessions"].values())
+    app_path.write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["a"]], "mobile_applied": applied})
+    )
+    assert pins() == {"a": True, "b": False}
+
+    # One malformed entry in mobile-pinned.json does not wipe valid ones.
+    mobile_saved["sessions"]["bad"] = {"pinned": True, "updated": "not-a-number"}
+    (tmp_path / "mobile-pinned.json").write_text(json.dumps(mobile_saved))
+    assert index.set_pinned(ids["a"], False)
+    reloaded = json.loads((tmp_path / "mobile-pinned.json").read_text())["sessions"]
+    assert ids["a"] in reloaded and ids["b"] in reloaded and "bad" not in reloaded
+    assert index.set_pinned("no-such-session", True) is False
+
+    # A pinned stopped session older than SESSION_LIMIT still appears in rows().
+    oldest = saved_session(
+        tmp_path, title="old", turns=1, status="complete", updated="2020-01-01T00:00:00+00:00"
+    )
+    assert index.set_pinned(oldest.info.id, True)
+    # Limit check with a tiny monkeypatch-free slice: verify pinned flag is preserved even when old.
+    row_by_id = {row["id"]: row for row in index.rows()}
+    assert row_by_id[oldest.info.id]["pinned"] is True
 
 
 def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host_dir, monkeypatch):
@@ -1009,3 +1080,266 @@ def test_usage_websocket_returns_profiles_and_routes_by_profile(tmp_path, host_d
     monkeypatch.setattr(mobile, "list_models", lambda: [])
     asyncio.run(run())
     assert refreshed == [DEFAULT_PROFILE_ID, work_id]
+
+
+def test_finished_answers_carry_their_turn_id_and_fork_markers_show():
+    transcript = Transcript()
+    transcript.load(
+        [
+            {"kind": "turn_started", "run_id": "t1", "prompt": "first"},
+            {"kind": "Message", "run_id": "t1", "markdown": "answer 1"},
+            {"kind": "turn_completed", "run_id": "t1"},
+            {"kind": "forked", "source": "parent", "title": "Parent session", "run_id": "t1"},
+            {"kind": "turn_started", "run_id": "t2", "prompt": "second"},
+            {"kind": "Message", "run_id": "t2", "markdown": "answer 2"},
+            {"kind": "turn_completed", "run_id": "t2"},
+        ]
+    )
+    answers = [(row["text"], row.get("turn")) for row in transcript.rows if row["kind"] == "answer"]
+    assert answers == [("answer 1", "t1"), ("answer 2", "t2")]
+    notes = [row["text"] for row in transcript.rows if row["kind"] == "note"]
+    assert notes == ["Forked from Parent session"]
+
+    # A live turn with tools picks up its run_id from ToolStarted; one without tools gets it
+    # backfilled via set_turn_id without mutating streaming rows.
+    transcript.call("turn_started", ["third"], {})
+    transcript.call(*event(TextDelta("working")))
+    assert "turn" not in transcript.rows[-1]
+    transcript.call(*event(ToolStarted("shell", "ls", "c1", run_id="t3")))
+    transcript.call(*event(Message("answer 3")))
+    transcript.call("after_turn", [], {})
+    assert transcript.rows[-1]["turn"] == "t3"
+    assert not transcript.needs_turn_id()
+
+    # Older hosts omit run_id on after_turn, so needs_turn_id / set_turn_id still backfill.
+    transcript.call("turn_started", ["fourth"], {})
+    transcript.call(*event(Message("answer 4")))
+    transcript.call("after_turn", [], {})
+    assert transcript.needs_turn_id()
+    transcript.set_turn_id("t4")
+    assert transcript.rows[-1]["turn"] == "t4" and not transcript.needs_turn_id()
+
+    # Mid-turn answers (message_user / steering replies) wait for the turn to settle before
+    # receiving `turn`, so the phone never forks from an unfinished in-flight turn node.
+    transcript.call("turn_started", ["fifth"], {})
+    transcript.call(*event(ToolStarted("shell", "ls", "c2", run_id="t5")))
+    transcript.call(*event(Message("progress note", phase="to_user")))
+    assert "turn" not in transcript.rows[-1]
+    transcript.call("user", ["steering question"], {})
+    transcript.call(*event(TextDelta("mid-turn reply")))
+    transcript.call(*event(Message("mid-turn reply")))
+    assert "turn" not in transcript.rows[-1]
+    transcript.call(*event(Message("answer 5")))
+    transcript.call("after_turn", [], {"run_id": "t5"})
+    assert [row.get("turn") for row in transcript.rows[-4:] if row["kind"] == "answer"] == [
+        "t5",
+        "t5",
+        "t5",
+    ]
+
+
+def test_observe_delivers_turn_ids_for_live_and_catchup_no_tool_turns(tmp_path, host_dir):
+    saved = SavedSession.create("function:script", tmp_path, tmp_path / "sessions")
+    saved.info.title = "Live"
+    saved.info.turns = 1
+    saved.info.status = "complete"
+    saved.info.updated = now()
+    saved.save_info()
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script(), saved)
+        try:
+            # First turn settled on disk; second turn buffered in `welcome["calls"]` (catch-up).
+            saved.append("turn_started", run_id="t1", prompt="first")
+            saved.append("Message", run_id="t1", markdown="first answer")
+            saved.append("turn_completed", run_id="t1")
+            host.reset_buffer()
+            host.emit("turn_started", ("second",), {"echo": True})
+            host.emit("turn_event", (Message("second answer"),), {})
+            host.emit("after_turn", (), {"run_id": "t2"})
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
+                    await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
+                    shown_rows = (await receive(socket, "transcript"))["rows"]
+                    answers = [
+                        (row["text"], row.get("turn"))
+                        for row in shown_rows
+                        if row["kind"] == "answer"
+                    ]
+                    assert answers == [("first answer", "t1"), ("second answer", "t2")]
+
+                    # Live no-tool turn finishing while open delivers its turn ID via after_turn.
+                    host.emit("turn_started", ("third",), {"echo": True})
+                    host.emit("turn_event", (Message("third answer"),), {})
+                    host.emit("after_turn", (), {"run_id": "t3"})
+                    updated = await receive(socket, "rows")
+                    assert any(
+                        row["text"] == "third answer" and row.get("turn") == "t3"
+                        for row in updated["rows"]
+                    )
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_fork_model_recovery_partial_failure_and_unsaved_host(tmp_path, host_dir, monkeypatch):
+    saved = saved_session(tmp_path, title="Main", turns=1, status="complete", updated=now())
+    source_id = saved.info.id
+    fork_hosts: list[tuple] = []
+
+    async def spawn(folder: Path, *options: str) -> dict:
+        forked = SavedSession.create("function:script", tmp_path, tmp_path / "sessions")
+        forked.info.forked_from = source_id
+        forked.info.turns = 1
+        forked.save_info()
+        forked.fork_draft = "recovering draft"
+        host_id = f"r{len(fork_hosts):07d}"
+        fork_host = await start_host(host_id, tmp_path, Script(), forked)
+        # Simulate a failing source model during startup while `_saved_session` holds `fork_draft`.
+        orig_runtime = fork_host.controller.runtime
+        fork_host.controller.startup_error = RuntimeError("bad source model")
+        fork_host.controller._saved_session = forked
+        fork_host.controller.runtime = None
+        fork_hosts.append((fork_host, orig_runtime))
+        return {"id": host_id, "pid": os.getpid(), "log": ""}
+
+    monkeypatch.setattr(mobile, "_spawn_host", spawn)
+
+    async def run():
+        unsaved_host = await start_host("bbbb2222", tmp_path, Script())
+        try:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
+                    await receive(socket, "hello")
+                    # 1. Running host with no saved session yet says so cleanly.
+                    ask_new = {"type": "fork", "session": "bbbb2222", "tag": "u1"}
+                    await socket.send(json.dumps(ask_new))
+                    assert "nothing to fork yet" in (await receive(socket, "done"))["error"]
+
+                    # 2. Forking with a replacement model when startup failed still returns
+                    #    the forked session and its handed-back `draft` even if `tune` fails.
+                    ask_tune = {
+                        "type": "fork",
+                        "session": source_id,
+                        "model": "function:missing",
+                        "tag": "u2",
+                    }
+                    await socket.send(json.dumps(ask_tune))
+                    done = await receive(socket, "done")
+                    assert done["session"] and done["error"]
+                    assert done["draft"] == "recovering draft"
+        finally:
+            await stop_host(unsaved_host)
+            for fork_host, orig_runtime in fork_hosts:
+                fork_host.controller.runtime = orig_runtime
+                await stop_host(fork_host)
+
+    asyncio.run(run())
+
+
+def test_a_phone_forks_from_an_earlier_turn_or_live_tip_while_working(
+    tmp_path, host_dir, monkeypatch
+):
+    saved = saved_session(tmp_path, title="Main", turns=2, status="complete", updated=now())
+    source_id = saved.info.id
+    spawned_calls: list[tuple[Path, tuple[str, ...]]] = []
+    fork_hosts: list = []
+
+    async def spawn(folder: Path, *options: str) -> dict:
+        spawned_calls.append((folder, options))
+        turn = options[options.index("--fork-turn") + 1] if "--fork-turn" in options else None
+        keep_turn = "--fork-keep-turn" in options
+        forked = SavedSession.create("function:script", tmp_path, tmp_path / "sessions")
+        forked.info.forked_from = source_id
+        forked.info.title = "Main"
+        forked.info.turns = 1
+        forked.save_info()
+        if not turn and not keep_turn:
+            forked.fork_draft = "in-flight prompt"
+        host_id = f"f{len(fork_hosts):07d}"
+        fork_host = await start_host(host_id, tmp_path, Script(), forked)
+        fork_hosts.append(fork_host)
+        return {"id": host_id, "pid": os.getpid(), "log": ""}
+
+    monkeypatch.setattr(mobile, "_spawn_host", spawn)
+
+    async def run():
+        source_host = await start_host("aaaa1111", tmp_path, Script(), saved)
+        try:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
+                    hello = await receive(socket, "hello")
+                    assert hello["fork"] is True
+                    # Put the source session into an active working turn.
+                    send = {"type": "send", "session": source_id, "tag": "s0", "text": "hang on"}
+                    await socket.send(json.dumps(send))
+                    assert (await receive(socket, "done"))["error"] == ""
+
+                    # 1. Fork from an earlier turn while the source is still running.
+                    ask = {"type": "fork", "session": source_id, "turn": "t1", "tag": "f1"}
+                    await socket.send(json.dumps(ask))
+                    done1 = await receive(socket, "done")
+                    assert done1["error"] == "" and done1["session"]
+                    assert "draft" not in done1
+                    assert spawned_calls[-1] == (
+                        tmp_path,
+                        ("-c", source_id, "--fork", "--worktree", "--fork-turn", "t1"),
+                    )
+                    # Forked session shows up in the index with `forked_from`.
+                    rows = {row["id"]: row for row in mobile.SessionIndex().rows()}
+                    assert rows[done1["session"]]["forked_from"] == source_id
+
+                    # 2. Fork from the live tip with no message hands back the running draft.
+                    tip = {"type": "fork", "session": source_id, "tag": "f2"}
+                    await socket.send(json.dumps(tip))
+                    done2 = await receive(socket, "done")
+                    assert done2["error"] == "" and done2["draft"] == "in-flight prompt"
+                    assert spawned_calls[-1] == (
+                        tmp_path,
+                        ("-c", source_id, "--fork", "--worktree"),
+                    )
+
+                    # 3. Fork from the live tip with a message passes --fork-keep-turn and sends it.
+                    await socket.send(
+                        json.dumps(
+                            {
+                                "type": "fork",
+                                "session": source_id,
+                                "text": "try another way",
+                                "tag": "f3",
+                            }
+                        )
+                    )
+                    done3 = await receive(socket, "done")
+                    assert done3["error"] == "" and "draft" not in done3
+                    assert spawned_calls[-1] == (
+                        tmp_path,
+                        ("-c", source_id, "--fork", "--worktree", "--fork-keep-turn"),
+                    )
+
+                    # 4. Validation errors fail fast without spawning.
+                    before = len(spawned_calls)
+                    await socket.send(
+                        json.dumps({"type": "fork", "session": "missing", "tag": "bad1"})
+                    )
+                    assert "isn't on your Mac" in (await receive(socket, "done"))["error"]
+                    await socket.send(
+                        json.dumps(
+                            {"type": "fork", "session": source_id, "turn": "--evil", "tag": "bad2"}
+                        )
+                    )
+                    assert "cannot be forked" in (await receive(socket, "done"))["error"]
+                    await socket.send(
+                        json.dumps(
+                            {"type": "fork", "session": source_id, "model": "--bad", "tag": "bad3"}
+                        )
+                    )
+                    assert "not a model" in (await receive(socket, "done"))["error"]
+                    assert len(spawned_calls) == before
+        finally:
+            await stop_host(source_host)
+            for fork_host in fork_hosts:
+                await stop_host(fork_host)
+
+    asyncio.run(run())

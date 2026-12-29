@@ -23,6 +23,33 @@ struct EditorSettingsPane: View {
         let isError: Bool
     }
 
+    /// Adaptive Light/Dark colors for Vi validation captions (>= 4.5:1 on grouped form cards).
+    static func validationColor(isError: Bool) -> Color {
+        isError ? .pcodeError : .pcodeAttention
+    }
+
+    /// A segmented-picker form row whose outer `LabeledContent` spans the full row width so
+    /// `.settingsAnchor(...)` highlights reach the trailing card border while only the picker
+    /// itself stays at its intrinsic size.
+    struct SegmentedRow<Selection: Hashable, Content: View>: View {
+        let title: String
+        let detail: String
+        @Binding var selection: Selection
+        @ViewBuilder let options: () -> Content
+
+        var body: some View {
+            LabeledContent {
+                Picker(title, selection: $selection, content: options)
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+            } label: {
+                SettingLabel(title, detail: detail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     static func leaderValidation(choice: LeaderChoice, customLeader: String) -> ValidationMessage? {
         guard choice == .custom else { return nil }
         if customLeader.isEmpty {
@@ -90,17 +117,15 @@ struct EditorSettingsPane: View {
     var body: some View {
         Form {
             Section {
-                Picker(selection: $enabled) {
+                SegmentedRow(
+                    title: "Key bindings",
+                    detail: "For the composer and the terminal prompt (editing_mode). Open composers "
+                        + "switch now; the terminal prompt on its next launch.",
+                    selection: $enabled
+                ) {
                     Text("Emacs").tag(false)
                     Text("Vi").tag(true)
-                } label: {
-                    SettingLabel(
-                        "Key bindings",
-                        detail: "For the composer and the terminal prompt (editing_mode). Open composers "
-                            + "switch now; the terminal prompt on its next launch.")
                 }
-                .pickerStyle(.segmented)
-                .fixedSize()
                 .settingsAnchor("editor.keyBindings")
 
                 EditorPreview(settings: requested ?? saved)
@@ -114,14 +139,14 @@ struct EditorSettingsPane: View {
                 ComposerStylePicker(selection: $composerStyle)
                     .settingsAnchor("editor.composerStyle")
 
-                Picker(selection: $placement) {
+                SegmentedRow(
+                    title: "Model and effort",
+                    detail: "Panes without a dedicated title bar keep these controls with the editor.",
+                    selection: $placement
+                ) {
                     Text(ModelPlacement.aboveEditor.label).tag(ModelPlacement.aboveEditor)
                     Text(ModelPlacement.titleBar.label).tag(ModelPlacement.titleBar)
-                } label: {
-                    SettingLabel("Model and effort", detail: "Panes without a dedicated title bar keep these controls with the editor.")
                 }
-                .pickerStyle(.segmented)
-                .fixedSize()
                 .settingsAnchor("editor.modelPlacement")
             } header: {
                 Text("Composer")
@@ -148,7 +173,7 @@ struct EditorSettingsPane: View {
                     }
                 } label: {
                     if enabled, let warning = Self.leaderValidation(choice: leaderChoice, customLeader: customLeader) {
-                        SettingLabel("Leader", detail: warning.text, detailColor: warning.isError ? .red : .orange)
+                        SettingLabel("Leader", detail: warning.text, detailColor: Self.validationColor(isError: warning.isError))
                     } else {
                         SettingLabel(
                             "Leader",
@@ -177,7 +202,7 @@ struct EditorSettingsPane: View {
                     }
                 } label: {
                     if enabled, let warning = Self.escapeSequenceValidation(useSequence: useSequence, sequence: sequence) {
-                        SettingLabel("Leave insert mode", detail: warning.text, detailColor: warning.isError ? .red : .orange)
+                        SettingLabel("Leave insert mode", detail: warning.text, detailColor: Self.validationColor(isError: warning.isError))
                     } else {
                         SettingLabel(
                             "Leave insert mode",
