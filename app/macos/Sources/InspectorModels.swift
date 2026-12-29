@@ -1211,6 +1211,15 @@ final class InspectorState: ObservableObject {
         reveal()
     }
 
+    /// The Files tab's `Diff | Source` choice. In the tree, a file without changes (or none
+    /// open) has no diff of its own, so Diff goes to the list of what did change.
+    func selectViewerMode(_ mode: FileViewerMode, selectedFileHasDiff: Bool) {
+        if mode == .diff, !InspectorFiles.isDiffAvailable(filter: fileListFilter, selectedFileHasDiff: selectedFileHasDiff) {
+            fileListFilter = .changed
+        }
+        viewerMode = mode
+    }
+
     /// Open the Files tab on one commit's diff.
     func openCommit(_ hash: String) {
         focusedFilePath = nil
