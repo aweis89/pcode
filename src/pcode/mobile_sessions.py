@@ -386,7 +386,8 @@ class SessionIndex:
         else:
             state = host.state if host else "working" if working else "idle"
         project = Path(info.project or info.workspace if info else host.workspace)
-        return {
+        forked_from = (host.forked_from if host else "") or (info.forked_from if info else "") or ""
+        row = {
             "id": (info.id if info else host.session_id) or host.id,
             "host": host.id if host else "",
             "title": self._title(host, info),
@@ -401,6 +402,9 @@ class SessionIndex:
             "pinned": pinned,
             "updated": updated,
         }
+        if forked_from:
+            row["forked_from"] = forked_from
+        return row
 
     def _title(self, host: HostEntry | None, info: SessionInfo | None) -> str:
         if host is not None and host.title:

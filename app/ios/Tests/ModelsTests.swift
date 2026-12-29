@@ -603,7 +603,7 @@ struct ModelsTests {
                   "used_amount": 5.0, "limit_amount": 10.0, "currency": "USD"}]},
               {"provider": "grok", "name": "Grok", "at": 0, "error": "No answer.", "windows": [], "groups": []}]}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let plans?) = message else { Issue.record("no plans"); return }
+        guard case .done(_, _, _, _, _, _, _, let plans?, _) = message else { Issue.record("no plans"); return }
         #expect(plans.map(\.name) == ["Claude", "Grok"])
         #expect(plans[0].windows.map { $0.titleBarValue(verbose: true) } == ["24%", "$5/$10"])
         #expect(plans[0].readAt == Date(timeIntervalSince1970: 100.5) && plans[1].readAt == nil)
@@ -713,5 +713,40 @@ struct ModelsTests {
             id: "la1", title: "Old working", project: "pcode", model: "", state: "working", unseen: true,
             updated: 61, host: nil, group: nil, mark: nil)
         #expect(reloaded.group(of: legacyActiveUnseen) == .running && !reloaded.isUnread(legacyActiveUnseen))
+    }
+
+    @Test func aMacSaysWhetherItCanForkAndAnswersCarryTheirTurnID() throws {
+        #expect(try decode(#"{"type": "hello", "version": 2, "fork": true}"#) == .hello(version: 2, fork: true))
+        #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "session": "s2", "draft": "edit me"}"#)
+            == .done(tag: "t", error: "", session: "s2", draft: "edit me"))
+        var transcript = Transcript(session: "s")
+        transcript.apply(try decode("""
+            {"type": "transcript", "session": "s", "truncated": false,
+             "rows": [{"id": "r0", "kind": "prompt", "text": "hi"},
+                      {"id": "r1", "kind": "answer", "text": "hello", "state": "done", "final": true, "turn": "t1"}]}
+            """))
+        #expect(transcript.rows[1].turn == "t1")
+        guard case .sessions(let sessions) = try decode("""
+            {"type": "sessions", "sessions": [
+             {"id": "s2", "title": "Forked", "project": "p", "model": "m", "state": "idle",
+              "unseen": false, "updated": 1, "forked_from": "s1"}]}
+            """) else { throw CancellationError() }
+        #expect(sessions[0].isFork && sessions[0].forkedFrom == "s1")
+    }
+
+    @Test func forkTargetKeepsUnchangedModelAndExcerptsFirstReadableLine() {
+        let initial = ModelChoice(model: "team:pair", effort: "high")
+        #expect(ForkTarget.modelDelta(from: initial, to: initial) == ModelChoice())
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "team:pair", effort: "low"))
+            == ModelChoice(model: "", effort: "low"))
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "team:pair", effort: ""))
+            == ModelChoice(model: "", effort: "default"))
+        #expect(ForkTarget.modelDelta(from: ModelChoice(model: "team:pair", effort: "default"),
+                                      to: ModelChoice(model: "team:pair", effort: "")) == ModelChoice())
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "claude:claude-opus-5-6", effort: ""))
+            == ModelChoice(model: "claude:claude-opus-5-6", effort: ""))
+        #expect(ForkTarget.excerpt(from: "\n```swift\nlet x = 1\n```\n## Real summary\nMore") == "let x = 1")
+        #expect(ForkTarget.excerpt(from: "\n## \n## Heading summary\nBody") == "Heading summary")
+        #expect(ForkTarget.excerpt(from: "   \n") == nil)
     }
 }

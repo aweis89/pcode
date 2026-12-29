@@ -899,7 +899,9 @@ class HostView:
 
     async def after_turn(self) -> None:
         self._host.turn_finished()
-        self._host.emit("after_turn", (), {})
+        session = getattr(self._host.controller.runtime, "session", None)
+        run_id = session.tree.active if session is not None else ""
+        self._host.emit("after_turn", (), {"run_id": run_id} if run_id else {})
 
     async def after_command(self, tag=None) -> None:
         self._host.push_state()
@@ -1831,16 +1833,7 @@ class SessionHost:
         # Ahead of this reply, which names the journal the terminal reads.
         client.flush_mirror()
         session = getattr(self.controller.runtime, "session", None)
-        # The prompt a fork left unanswered, for this terminal's editor. Read from
-        # the session being resumed while the agent is still starting (never
-        # later: `/new` leaves that one behind). Offered once, so a reconnect
-        # does not put back what the user deleted.
-        holder = session
-        if holder is None and self.controller.startup_pending:
-            holder = getattr(self.controller, "_saved_session", None)
-        draft = getattr(holder, "fork_draft", "")
-        if draft:
-            holder.fork_draft = ""
+        draft = self._fork_draft(clear=True)
         return {
             "id": self.entry.id,
             "pid": os.getpid(),
@@ -1910,6 +1903,7 @@ class SessionHost:
             "unseen": self.entry.unseen,
             "held": self.entry.held,
             "busy_with": self.busy_with(),
+            "fork_draft": self._fork_draft(),
             "startup_pending": controller.startup_pending,
             "startup_error": (
                 error_message(controller.startup_error) if controller.startup_error else ""
@@ -2230,6 +2224,17 @@ class SessionHost:
         self.settled_end = session.journal_size() if session is not None else None
         self._calls = []
         self._fragments.clear()
+
+    def _fork_draft(self, *, clear: bool = False) -> str:
+        """Unanswered prompt from a fork; falls back to `_saved_session` before runtime boots."""
+        controller = self.controller
+        holder = getattr(controller.runtime, "session", None)
+        if holder is None and (controller.startup_pending or controller.startup_error is not None):
+            holder = getattr(controller, "_saved_session", None)
+        draft = getattr(holder, "fork_draft", "") or ""
+        if clear and draft:
+            holder.fork_draft = ""
+        return draft
 
     def aside_state(self, aside) -> dict:
         """A side question as a terminal needs it: everything but the reply it continues from."""
@@ -2804,35 +2809,7 @@ def remote_resume_workspace(info, workspace: Path, profile) -> Path:
     return created.resolve()
 
 
-def fork_worktree(saved, workspace: Path) -> Path:
-    """A forked session's own worktree, started from the commit its original is on.
-
-    Named after the copy's ID, as any session worktree is, so `pcode -c PREFIX`
-    finds it. Outside git there is nothing to branch, so the copy shares the
-    original's directory as `--fork` always has.
-    """
-    from pcode import worktree
-    from pcode.app import _enter_worktree
-
-    base = worktree.head_commit(workspace)
-    if base is None:
-        return workspace
-    created, _ = _enter_worktree(
-        workspace, saved.info.id[:8], always=True, base=base, owner=saved.info.id
-    )
-    created = created.resolve()
-    saved.info.workspace = str(created)
-    # Its own work starts here: /diffs and tidying on exit measure from it.
-    saved.info.start_commit = base
-    try:
-        saved.save_info(touch=False)
-    except BaseException:
-        linked = worktree.describe(created)
-        if linked is not None:
-            worktree.remove(linked, force=True)
-            worktree.delete_branch(linked, force=True)
-        raise
-    return created
+from pcode.worktree_recovery import fork_worktree as fork_worktree  # noqa: E402
 
 
 def plan_startup(controller: SessionController, model: str | None, saved) -> None:
