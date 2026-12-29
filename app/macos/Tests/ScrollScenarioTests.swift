@@ -89,7 +89,7 @@ struct ScrollScenarioTests {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    event("y" + Self.text(clip.bounds.origin.y))
+                    self.event("y" + Self.text(self.clip.bounds.origin.y))
                 }
             })
             doc.postsFrameChangedNotifications = true
@@ -98,7 +98,7 @@ struct ScrollScenarioTests {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    event("h" + Self.text(doc.frame.height))
+                    self.event("h" + Self.text(self.doc.frame.height))
                 }
             })
             let showsPill = doc.onJumpToBottomVisibilityChanged

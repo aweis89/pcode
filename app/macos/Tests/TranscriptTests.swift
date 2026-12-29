@@ -7710,8 +7710,8 @@ struct TranscriptTests {
             width: 500,
             theme: darkTheme,
             selectedRange: nil)
-        let expectedScale = max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
-        let expectedHairline = 1.0 / expectedScale
+        // Not NSScreen.main's, which changes as other tests' windows take the focus.
+        let expectedHairline = 1.0 / DisplayScale.of(promptView)
         #expect(abs(promptView.topDivider.frame.height - expectedHairline) < 0.001)
         #expect(abs(promptView.bottomDivider.frame.height - expectedHairline) < 0.001)
 
