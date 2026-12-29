@@ -56,8 +56,21 @@ struct TranscriptView: View {
                     ItemView(
                         item: item,
                         canFork: gateway.canFork && gateway.status == .connected && transcript?.ended == nil,
+                        canEdit: gateway.canEdit && gateway.status == .connected
+                            && transcript?.ended == nil && !gateway.isSubmittingEdit(for: session),
+                        canQuote: transcript?.ended == nil,
                         open: { opened = $0 },
-                        fork: { row in forkTarget = makeForkTarget(turn: row.turn, excerpt: row.text) })
+                        fork: { row in forkTarget = makeForkTarget(turn: row.turn, excerpt: row.text) },
+                        edit: { row in
+                            guard let turn = row.turn, !turn.isEmpty else { return }
+                            gateway.beginEdit(turn: turn, prompt: row.text, in: session)
+                            isTyping = true
+                        },
+                        quote: { text in
+                            guard let quote = MessageQuote(text, from: .prompt) else { return }
+                            gateway.addQuote(quote, to: session)
+                            isTyping = true
+                        })
                         .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id))
                 }
                 ForEach(Array((transcript?.queued ?? []).enumerated()), id: \.offset) { _, text in
@@ -309,12 +322,20 @@ struct TranscriptView: View {
 private struct ItemView: View {
     let item: TranscriptItem
     let canFork: Bool
+    let canEdit: Bool
+    let canQuote: Bool
     let open: (Work) -> Void
     let fork: (Row) -> Void
+    let edit: (Row) -> Void
+    let quote: (String) -> Void
 
     var body: some View {
         switch item {
-        case .prompt(let row): PromptBubble(text: row.text)
+        case .prompt(let row):
+            PromptBubble(
+                text: row.text,
+                onEdit: canEdit && row.turn?.isEmpty == false ? { edit(row) } : nil,
+                onQuote: canQuote ? quote : nil)
         case .work(let work): WorkLine(work: work) { open(work) }
         case .answer(let row):
             VStack(alignment: .leading, spacing: 2) {
@@ -379,13 +400,17 @@ struct PromptBubble: View {
 
     private let text: String
     private let files: [SentMessage.File]
+    private let onEdit: (() -> Void)?
+    private let onQuote: ((String) -> Void)?
     @State private var isOpen = false
     @Environment(\.colorScheme) private var scheme
 
-    init(text: String) {
+    init(text: String, onEdit: (() -> Void)? = nil, onQuote: ((String) -> Void)? = nil) {
         let message = SentMessage(text)
         self.text = message.text
         files = message.files
+        self.onEdit = onEdit
+        self.onQuote = onQuote
     }
 
     /// About what fits in the folded lines. Exact is not worth measuring for.
@@ -393,11 +418,15 @@ struct PromptBubble: View {
         text.count > 320 || text.components(separatedBy: "\n").count > Self.foldedLines
     }
 
+    private var hasActions: Bool {
+        onEdit != nil || !text.isEmpty
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !text.isEmpty {
-                TranscriptText(text: AttributedString(text))
-                    .environment(\.quoteSource, .prompt)
+                Text(text)
+                    .font(.body)
                     .lineLimit(isLong && !isOpen ? Self.foldedLines : nil)
             }
             if isLong {
@@ -414,6 +443,22 @@ struct PromptBubble: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color.accentColor.opacity(scheme == .dark ? 0.3 : 0.14), in: .rect(cornerRadius: 18))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
+        .contextMenu {
+            if hasActions {
+                if let onEdit {
+                    Button("Edit", systemImage: "square.and.pencil", action: onEdit)
+                }
+                if !text.isEmpty {
+                    Button("Copy", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = text
+                    }
+                    if let onQuote {
+                        Button("Add to Message", systemImage: "text.quote") { onQuote(text) }
+                    }
+                }
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 44)
     }

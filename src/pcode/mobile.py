@@ -18,6 +18,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "pings": true,                                     # it answers a "ping"
      "usage": true,                                     # and a "usage"
      "fork": true,                                      # and a "fork"
+     "edit": true,                                      # and an "edit"
      "read_sync": true,                                 # and syncs read/unread with the Mac
      "pin_sync": true,                                  # and syncs pinned sessions with the Mac
      "addresses": [url]}                                # where else it is, the best first
@@ -60,6 +61,7 @@ From the app:
     {"type": "open", "session": id, "appends": bool}    # replaces the one open before
     {"type": "close"}
     {"type": "send", "session": id, "tag": str, "text": str}
+    {"type": "edit", "session": id, "turn": id, "tag": str, "text": str}
     {"type": "stop", "session": id, "tag": str}
     {"type": "start", "project": path, "tag": str, "text": str}   # its first message;
                                                         # "model" and "effort" are optional
@@ -681,7 +683,8 @@ class _Connection:
     async def run(self) -> None:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
-            usage=True, fork=True, read_sync=True, pin_sync=True, addresses=self._addresses,
+            usage=True, fork=True, edit=True, read_sync=True, pin_sync=True,
+            addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -723,7 +726,7 @@ class _Connection:
                     self._syncing = self._spawn(self._set_pinned(message, self._syncing))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
-                elif message.get("type") in ("send", "stop", "tune"):
+                elif message.get("type") in ("send", "edit", "stop", "tune"):
                     identity = str(message.get("session", ""))
                     previous = self._acting.get(identity)
                     # Not dropped with the connection: a phone is pocketed right after Send.
@@ -861,24 +864,41 @@ class _Connection:
             await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
     async def _act(self, message: dict) -> str:
-        """Send, stop or change the model, and why it failed ("" if it did not)."""
+        """Send, edit, stop or change the model, and why it failed ("" if it did not)."""
         from pcode.gateway import send_nowait
         from pcode.remote import HostError, request_host
         from pcode.rpc import RemoteError
 
+        kind = message["type"]
+        if kind == "edit":
+            turn = str(message.get("turn") or "").strip()
+            text = message.get("text")
+            if not turn:
+                return "That prompt cannot be edited."
+            if not isinstance(text, str) or not text.strip():
+                return "There was nothing to send."
         found = await asyncio.to_thread(self._index.find, str(message.get("session", "")))
         entry = found.entry
         try:
             if entry is None:
-                if found.info is None or message["type"] == "stop":
+                if found.info is None or kind == "stop":
                     return "This session isn't running any more."
                 entry = await self._keeper.resume(found)
-            if message["type"] == "stop":
+            if kind == "stop":
                 await request_host(entry, "cancel")
-            elif message["type"] == "tune":
+            elif kind == "tune":
                 return await tune(
                     entry, str(message.get("model") or ""), str(message.get("effort") or "")
                 )
+            elif kind == "edit":
+                if startup_error := (await request_host(entry, "peek")).get("startup_error"):
+                    return f"This session could not start: {startup_error}"
+                reply = await request_host(
+                    entry, "edit_prompt", turn, text.strip(), "queue", timeout=TUNE_SECONDS
+                )
+                if not isinstance(reply, dict) or not reply.get("ok"):
+                    return str((reply or {}).get("message") or "The prompt could not be edited.")
+                self._keeper.keep(entry)
             elif isinstance(text := message.get("text"), str) and text.strip():
                 # A session that failed to start takes messages only to drop them.
                 if startup_error := (await request_host(entry, "peek")).get("startup_error"):
@@ -890,7 +910,11 @@ class _Connection:
                     return f"{error} Your message may still arrive, so check before resending."
             else:
                 return "There was nothing to send."
-        except (HostError, RemoteError, StartError) as error:
+        except RemoteError as error:
+            if "may not be called remotely" in str(error):
+                return "This session started on an older pcode. Restart it on your Mac to edit."
+            return str(error)
+        except (HostError, StartError) as error:
             return str(error)
         except OSError:
             return "This session could not be reached."
@@ -1077,6 +1101,11 @@ class _Connection:
             if transcript.needs_turn_id():
                 if turn_id := await asyncio.to_thread(self._active_turn_id, identity):
                     transcript.set_turn_id(turn_id)
+            elif prompt := transcript.needs_prompt_turn_id():
+                if turn_id := await asyncio.to_thread(
+                    self._active_prompt_turn_id, identity, prompt
+                ):
+                    transcript.set_prompt_turn_id(turn_id)
             transcript.caught_up()
             await self._send_transcript(identity, transcript)
             working, queued = (
@@ -1099,6 +1128,12 @@ class _Connection:
                         )
                 elif method == "session_metadata":
                     await self.send(type="model", session=identity, **model_message(args[0]))
+                elif method == "session_changed":
+                    if prompt := transcript.needs_prompt_turn_id():
+                        if turn_id := await asyncio.to_thread(
+                            self._active_prompt_turn_id, identity, prompt
+                        ):
+                            transcript.set_prompt_turn_id(turn_id)
                 elif transcript.call(method, args, message["kwargs"]):
                     await self._send_transcript(identity, transcript)
                 elif method in ("after_turn", "cancelled") and transcript.needs_turn_id():
@@ -1111,6 +1146,27 @@ class _Connection:
                 flusher.cancel()
                 await asyncio.gather(flusher, return_exceptions=True)
             writer.close()
+
+    def _active_prompt_turn_id(self, identity: str, prompt: str) -> str:
+        """The active turn ID if its journaled prompt matches `prompt` (for live edits)."""
+        from pcode.sessions import SessionError, SessionJournal
+
+        found = self._index.find(identity)
+        if found.info is None:
+            return ""
+        try:
+            tree = SessionJournal.read(found.directory).tree
+        except OSError, SessionError:
+            return ""
+        node = tree.nodes.get(tree.active) if tree.active else None
+        if (
+            node is not None
+            and node.kind == "turn"
+            and not node.continuation
+            and node.prompt.strip() == prompt.strip()
+        ):
+            return node.id
+        return ""
 
     def _active_turn_id(self, identity: str) -> str:
         """The active turn ID of `identity` from its journal, as a fallback for older hosts."""

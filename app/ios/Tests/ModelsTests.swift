@@ -863,4 +863,39 @@ struct ModelsTests {
         #expect(ForkTarget.excerpt(from: "\n## \n## Heading summary\nBody") == "Heading summary")
         #expect(ForkTarget.excerpt(from: "   \n") == nil)
     }
+
+    @MainActor @Test func editingAPromptPreservesUnsentDraftAndRestoresOnFailure() async throws {
+        #expect(try decode(#"{"type": "hello", "version": 2, "edit": true}"#) == .hello(version: 2, edit: true))
+        let gateway = Gateway(machines: Machines(defaults: try #require(UserDefaults(suiteName: UUID().uuidString))))
+        let quote = try #require(MessageQuote("earlier reply", from: .reply))
+        gateway.drafts["s"] = "unsent thought"
+        gateway.addQuote(quote, to: "s")
+
+        // Begin edit loads the sent prompt while keeping the original draft safe.
+        gateway.beginEdit(turn: "t1", prompt: "old prompt", in: "s")
+        #expect(gateway.drafts["s"] == "old prompt")
+        #expect(gateway.quotes["s"]?.isEmpty == true)
+        #expect(gateway.promptEdit(for: "s")?.turn == "t1")
+
+        // Switching to edit another prompt keeps the true original unsent draft.
+        gateway.drafts["s"] = "half edited"
+        gateway.beginEdit(turn: "t2", prompt: "second prompt", in: "s")
+        #expect(gateway.drafts["s"] == "second prompt")
+        #expect(gateway.promptEdit(for: "s")?.savedDraft == "unsent thought")
+
+        // Cancelling restores the original draft and quotes.
+        gateway.cancelEdit(in: "s")
+        #expect(gateway.promptEdit(for: "s") == nil)
+        #expect(gateway.drafts["s"] == "unsent thought")
+        #expect(gateway.quotes["s"] == [quote])
+
+        // Submitting while disconnected fails cleanly and restores the edited prompt in edit mode.
+        gateway.beginEdit(turn: "t1", prompt: "old prompt", in: "s")
+        gateway.drafts["s"] = "revised prompt"
+        let ok = await gateway.submitEdit(in: "s")
+        #expect(!ok)
+        #expect(gateway.promptEdit(for: "s")?.turn == "t1")
+        #expect(gateway.drafts["s"] == "revised prompt")
+        #expect(gateway.problems["s"] != nil)
+    }
 }

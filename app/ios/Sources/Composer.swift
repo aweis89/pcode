@@ -41,6 +41,14 @@ struct Composer: View {
         attachments.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var promptEdit: PromptEdit? { gateway.promptEdit(for: session) }
+    private var isSubmittingEdit: Bool { gateway.isSubmittingEdit(for: session) }
+
+    private var placeholder: String {
+        if promptEdit != nil { return "Edit message" }
+        return isWorking ? "Add to this turn" : "Message"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let problem = voice.problem ?? problem {
@@ -49,6 +57,11 @@ struct Composer: View {
                     .foregroundStyle(.red)
             }
             VStack(alignment: .leading, spacing: 10) {
+                if promptEdit != nil {
+                    PromptEditBanner(isWorking: isWorking) {
+                        gateway.cancelEdit(in: session)
+                    }
+                }
                 if !quotes.isEmpty {
                     QuoteStrip(quotes: Binding { quotes } set: { quotes = $0 })
                 }
@@ -56,7 +69,7 @@ struct Composer: View {
                     AttachmentStrip(files: Binding { attachments } set: { attachments = $0 })
                 }
                 TextField(
-                    isWorking ? "Add to this turn" : "Message",
+                    placeholder,
                     text: Binding { voice.preview(draft) } set: { if !voice.active { draft = $0 } }, axis: .vertical)
                     .disabled(voice.active)
                     .font(.body)
@@ -85,17 +98,22 @@ struct Composer: View {
                             .tint(.red)
                         }
                         // Without a connection too: it goes once there is one.
-                        Button(voice.active ? "Finish and send" : "Send", systemImage: "arrow.up.circle.fill") {
-                            if voice.active {
-                                Task {
-                                    await voice.finish(cleanup: cleanup) { complete in
-                                        draft = voice.preview(draft)
-                                        if complete { send() }
+                        if isSubmittingEdit {
+                            ProgressView()
+                                .frame(width: 30, height: 30)
+                        } else {
+                            Button(voice.active ? "Finish and send" : "Send", systemImage: "arrow.up.circle.fill") {
+                                if voice.active {
+                                    Task {
+                                        await voice.finish(cleanup: cleanup) { complete in
+                                            draft = voice.preview(draft)
+                                            if complete { send() }
+                                        }
                                     }
-                                }
-                            } else { send() }
+                                } else { send() }
+                            }
+                            .disabled((voice.active ? !voice.listening : isEmpty) || isAttaching || hasEnded)
                         }
-                        .disabled((voice.active ? !voice.listening : isEmpty) || isAttaching || hasEnded)
                     }
                     .labelStyle(.iconOnly)
                     .font(.title)
@@ -115,7 +133,46 @@ struct Composer: View {
 
     private func send() {
         voice.problem = nil
-        gateway.sendDraft(to: session)
-        onSent()
+        if promptEdit != nil {
+            Task {
+                if await gateway.submitEdit(in: session) { onSent() }
+            }
+        } else {
+            gateway.sendDraft(to: session)
+            onSent()
+        }
+    }
+}
+
+private struct PromptEditBanner: View {
+    let isWorking: Bool
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "square.and.pencil")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Editing prompt")
+                    .font(.caption.weight(.semibold))
+                Text(isWorking
+                    ? "Sending stops this turn and branches from here"
+                    : "Sending branches from here")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button("Cancel Edit", systemImage: "xmark.circle.fill", action: cancel)
+                .labelStyle(.iconOnly)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("cancel edit")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12))
     }
 }

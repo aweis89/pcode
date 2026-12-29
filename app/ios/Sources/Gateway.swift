@@ -2,6 +2,16 @@ import Foundation
 import Observation
 import UIKit
 
+/// A sent prompt currently loaded back into the composer to edit.
+/// Nothing changes in the conversation until the user taps Send.
+struct PromptEdit: Equatable {
+    let turn: String
+    let original: String
+    let savedDraft: String
+    let savedAttachments: [Attachment]
+    let savedQuotes: [MessageQuote]
+}
+
 /// The connection to `pcode mobile` on the Mac, and what it has sent so far.
 @MainActor @Observable
 final class Gateway {
@@ -79,6 +89,8 @@ final class Gateway {
     private(set) var hasUsage = false
     /// Whether this Mac's pcode can fork sessions.
     private(set) var canFork = false
+    /// Whether this Mac's pcode can edit sent prompts.
+    private(set) var canEdit = false
     /// Whether this Mac syncs read/unread state both ways.
     private(set) var syncsRead = false
     /// Whether this Mac syncs pinned sessions both ways.
@@ -88,6 +100,10 @@ final class Gateway {
     /// What is attached to them.
     var attachments: [String: [Attachment]] = [:]
     var quotes: [String: [MessageQuote]] = [:]
+    /// Sent prompts currently being edited in the composer, by session.
+    private(set) var editing: [String: PromptEdit] = [:]
+    /// Sessions with an `edit` request currently in flight.
+    private(set) var submittingEdit: Set<String> = []
     /// Messages sent and not yet in the conversation, by session. Kept here, as its screen can
     /// go meanwhile.
     private(set) var outbox: [String: [Outgoing]] = [:]
@@ -266,6 +282,7 @@ final class Gateway {
         plansByProfile = [:]
         hasUsage = false
         canFork = false
+        canEdit = false
         syncsRead = false
         syncsPins = false
         pendingUnread = [:]
@@ -408,6 +425,84 @@ final class Gateway {
         quotes[key, default: []].append(quote)
     }
 
+    func promptEdit(for session: String) -> PromptEdit? { editing[key(session)] }
+
+    func isSubmittingEdit(for session: String) -> Bool { submittingEdit.contains(key(session)) }
+
+    /// Load a sent prompt back into the composer to edit, saving any unsent draft to restore
+    /// on cancel or after sending.
+    func beginEdit(turn: String, prompt: String, in session: String) {
+        let key = key(session)
+        if editing[key] != nil { cancelEdit(in: key) }
+        editing[key] = PromptEdit(
+            turn: turn, original: prompt, savedDraft: drafts[key] ?? "",
+            savedAttachments: attachments[key] ?? [], savedQuotes: quotes[key] ?? [])
+        drafts[key] = prompt
+        attachments[key] = []
+        quotes[key] = []
+        problems[key] = nil
+    }
+
+    /// Leave edit mode and put back whatever was in the composer before.
+    func cancelEdit(in session: String) {
+        let key = key(session)
+        guard let edit = editing.removeValue(forKey: key) else { return }
+        drafts[key] = edit.savedDraft
+        attachments[key] = edit.savedAttachments
+        quotes[key] = edit.savedQuotes
+        problems[key] = nil
+    }
+
+    /// Submit the prompt edit in `session`'s composer. Restores the edit if the Mac refuses it
+    /// and nothing else was typed since.
+    func submitEdit(in session: String) async -> Bool {
+        let startKey = key(session)
+        guard let edit = editing[startKey], !submittingEdit.contains(startKey) else { return false }
+        let text = drafts[startKey] ?? ""
+        let files = attachments[startKey] ?? []
+        let editQuotes = quotes[startKey] ?? []
+        guard !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+
+        editing.removeValue(forKey: startKey)
+        drafts[startKey] = edit.savedDraft
+        attachments[startKey] = edit.savedAttachments
+        quotes[startKey] = edit.savedQuotes
+        problems[startKey] = nil
+        submittingEdit.insert(startKey)
+        deliveries += 1
+        defer {
+            submittingEdit.remove(startKey)
+            submittingEdit.remove(key(session))
+            delivered()
+        }
+
+        let prompt = MessageQuote.prompt(text, about: editQuotes)
+        let (message, uploadProblem) = await upload(files, with: prompt)
+        let current = key(session)
+        let error: String?
+        if let message {
+            error = await request([
+                "type": "edit", "session": current, "turn": edit.turn, "text": message,
+            ]).error
+        } else {
+            error = uploadProblem ?? "The prompt could not be edited."
+        }
+        guard let error else { return true }
+
+        let untouched = editing[current] == nil
+            && (drafts[current] ?? "") == edit.savedDraft
+            && (attachments[current] ?? []) == edit.savedAttachments
+            && (quotes[current] ?? []) == edit.savedQuotes
+        if untouched {
+            editing[current] = edit
+            drafts[current] = text
+            attachments[current] = files
+            quotes[current] = editQuotes
+        }
+        problems[current] = error
+        return false
+    }
+
     /// Send `session` its draft and what is attached to it. Returns at once: the message is
     /// in `outbox` until the conversation has it.
     func sendDraft(to session: String) {
@@ -454,6 +549,7 @@ final class Gateway {
         let key = key(session)
         let isLeft = outbox[key]?.contains { $0.id == item.id && $0.state != .sending && $0.state != .sent }
         guard isLeft == true else { return }
+        if editing[key] != nil { cancelEdit(in: key) }
         outbox[key]?.removeAll { $0.id == item.id }
         drafts[key] = [item.text, drafts[key] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments[key] = item.files + (attachments[key] ?? [])
@@ -890,7 +986,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let readSync, let pinSync, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -900,6 +996,7 @@ final class Gateway {
             answersPings = pings
             hasUsage = usage
             canFork = fork
+            canEdit = edit
             syncsRead = readSync
             syncsPins = pinSync
             learn(addresses)
@@ -917,6 +1014,8 @@ final class Gateway {
                 if let picked = quotes.removeValue(forKey: host) { quotes[session.id] = picked }
                 if let items = outbox.removeValue(forKey: host) { outbox[session.id, default: []] += items }
                 if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
+                if let edit = editing.removeValue(forKey: host) { editing[session.id] = edit }
+                if submittingEdit.remove(host) != nil { submittingEdit.insert(session.id) }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
             }
             // Read as new turns arrive, while it is on screen.

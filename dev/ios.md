@@ -188,6 +188,12 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   `--fork-keep-turn` when a first message is sent, or handing back the running prompt as
   a draft in `done` when empty). `ForkSessionView` mirrors `NewSessionView` so the user
   can change the model or start typing before waiting on worktree creation.
+- **Long-pressing a sent prompt opens Copy, Add to Message, and Edit** (`edit` message,
+  advertised as `"edit": true` in `hello`). Main turn prompts carry their `turn` ID
+  (backfilled on live turns via `session_changed`), and tapping Edit loads the prompt into
+  the composer with an "Editing prompt" banner while preserving any unsent draft. Sending
+  calls the host's `edit_prompt` RPC (cancelling any running turn, branching from before
+  that turn, and queuing the revised prompt).
 - **A project in `~/Desktop`, `~/Documents` or `~/Downloads` is tried before a host starts there**
   (`mac_privacy.py`). macOS judges the service as its own Python, not as Pcode.app, and a read it
   hasn't been allowed hangs until someone answers on the Mac. Trying raises that prompt, which
