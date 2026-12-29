@@ -371,7 +371,7 @@ final class QuickKeys: ObservableObject {
             guard let self, self.state?.jumping == true else { return }
             guard let early else {
                 self.end()
-                return NSSound.beep()
+                return AlertSound.play()
             }
             for character in early where self.state?.jumping == true { _ = self.press(.character(character)) }
         }
@@ -438,7 +438,7 @@ final class QuickKeys: ObservableObject {
         let found = QuickClick(in: target.window)
         guard paging || !found.isEmpty else {
             end()
-            return NSSound.beep()
+            return AlertSound.play()
         }
         click = found
         found.announce(in: target.window)
@@ -587,7 +587,7 @@ final class QuickKeys: ObservableObject {
 
     private func perform(_ command: QuickCommand, in workspace: Workspace) {
         let card = workspace.quickSurface == .board ? workspace.selectedBoardCard : nil
-        if workspace.canPerformQuick(command, card: card) { workspace.performQuick(command) } else { NSSound.beep() }
+        if workspace.canPerformQuick(command, card: card) { workspace.performQuick(command) } else { AlertSound.play() }
     }
 }
 

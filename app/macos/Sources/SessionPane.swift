@@ -1178,7 +1178,7 @@ final class SessionPane: ObservableObject, Identifiable {
     @MainActor
     func stepAgent(forward: Bool) {
         let agents = switchableAgents
-        guard agents.isVisible else { return NSSound.beep() }
+        guard agents.isVisible else { return AlertSound.play() }
         showActiveAgent(agents.adjacentID(forward: forward))
     }
 

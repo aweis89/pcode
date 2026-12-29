@@ -618,7 +618,7 @@ extension Workspace {
         let cards = boardColumns(for: item.project).values.joined()
         guard let card = cards.first(where: { $0.canMarkDone(item) }) else {
             // It started another turn, or something tracked is still open.
-            NSSound.beep()
+            AlertSound.play()
             refreshSessionWork()
             return
         }

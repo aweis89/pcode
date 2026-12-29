@@ -151,7 +151,7 @@ struct ShortcutsSettingsPane: View {
                     onRecord: { shortcut, keyCode in
                         guard let shortcut, let keyCode else { return globals.set(nil, for: action) }
                         let hotkey = GlobalHotkey(shortcut: shortcut, keyCode: keyCode)
-                        guard hotkey.isSafe else { return NSSound.beep() }
+                        guard hotkey.isSafe else { return AlertSound.play() }
                         globals.set(hotkey, for: action)
                     })
                 // Same slot as the other rows' reset button, so the keycaps line up.
@@ -328,7 +328,7 @@ private struct ShortcutRecorder: View {
             } else if let chord = Shortcut.recorded(from: event) {
                 finish(recording: chord, keyCode: event.keyCode)
             } else {
-                NSSound.beep()
+                AlertSound.play()
             }
             return nil
         }

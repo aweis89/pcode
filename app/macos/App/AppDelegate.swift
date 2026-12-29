@@ -186,6 +186,8 @@ class AppDelegate: NSObject,
             "ApplePressAndHoldEnabled": false,
         ])
 
+        AlertSound.muteIfUnattended()
+
         // A socket for scripts to inspect and drive the app, if one is asked for.
         DebugSocket.startIfRequested()
 
@@ -506,7 +508,7 @@ class AppDelegate: NSObject,
 
     @objc private func ghosttyBellDidRing(_ notification: Notification) {
         if ghostty.config.bellFeatures.contains(.system) {
-            NSSound.beep()
+            AlertSound.play()
         }
 
         if ghostty.config.bellFeatures.contains(.audio) {

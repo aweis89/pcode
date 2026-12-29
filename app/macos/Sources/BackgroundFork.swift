@@ -134,7 +134,7 @@ extension Workspace {
     func followFork(_ pane: SessionPane, from composer: ComposerSession) {
         let fork = BackgroundFork(
             open: { [weak self, weak pane] in
-                guard let self, let pane, self.panes.contains(where: { $0 === pane }) else { return NSSound.beep() }
+                guard let self, let pane, self.panes.contains(where: { $0 === pane }) else { return AlertSound.play() }
                 self.select(pane)
             },
             dismiss: { [weak composer] fork in

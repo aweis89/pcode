@@ -876,7 +876,7 @@ final class MediaViewer: NSView {
         let file = file
         onDismiss()
         if let showSource { return showSource(file) }
-        if !ExternalEditor.open(fileURL: file) { NSSound.beep() }
+        if !ExternalEditor.open(fileURL: file) { AlertSound.play() }
     }
 
     private func showMenu() {

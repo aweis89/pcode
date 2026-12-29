@@ -411,7 +411,7 @@ extension Workspace {
         }
         // Sheets don't stack: behind another one the request would sit unshown until it closes.
         guard window?.attachedSheet == nil else {
-            NSSound.beep()
+            AlertSound.play()
             return
         }
         peek.dismiss(restoreFocus: false)
@@ -502,7 +502,7 @@ extension Workspace {
         case .expandInspector: toggleInspectorExpanded()
         case .inspectorFiles: togglePanel(.files)
         case .inspectorActivity: togglePanel(.activity)
-        case .inspectorApps: if canPerform(action) { togglePanel(.gui) } else { NSSound.beep() }
+        case .inspectorApps: if canPerform(action) { togglePanel(.gui) } else { AlertSound.play() }
         case .previousAgent: selectedPane?.stepAgent(forward: false)
         case .nextAgent: selectedPane?.stepAgent(forward: true)
         case .toggleLiveBrowser: togglePanel(.live)
@@ -534,7 +534,7 @@ extension Workspace {
     @MainActor
     func performShortcut(_ action: ShortcutAction) {
         // A page whose extension is off can only be asked for by name (`SystemURLHandler`).
-        guard action.pageExtension == nil || canPerform(action) else { return NSSound.beep() }
+        guard action.pageExtension == nil || canPerform(action) else { return AlertSound.play() }
         if action == .showTerminal {
             toggleTerminalSpace()
         } else {

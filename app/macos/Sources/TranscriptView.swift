@@ -6425,7 +6425,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         {
             onInspectFile(target.path, target.startLine, target.endLine)
         } else if !ExternalEditor.open(fileURL: url) {
-            NSSound.beep()
+            AlertSound.play()
         }
     }
 

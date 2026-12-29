@@ -158,7 +158,7 @@ struct QuickControl {
             // Recheck right before acting: a control may have moved, changed or been covered
             // since the last `follow()`.
             guard let content, let window = content.window, let shown = liveFrame(in: content, window: window) else {
-                return NSSound.beep()
+                return AlertSound.play()
             }
             guard role != .textField, element.quickPress() else {
                 // It takes only a real click: a gesture, or a field to type in.

@@ -49,7 +49,7 @@ final class SystemURLHandler: NSObject {
         if ["http", "https"].contains(url.scheme?.lowercased()) { return openInBrowser(url) }
         guard let destination = Self.destination(from: url) else {
             NSLog("pcode: unknown app URL %@", url.absoluteString)
-            NSSound.beep()
+            AlertSound.play()
             return
         }
         if let workspace = workspace() {
@@ -65,11 +65,11 @@ final class SystemURLHandler: NSObject {
         let apps = NSWorkspace.shared.urlsForApplications(toOpen: url)
         guard let app = apps.first(where: {
             Bundle(url: $0)?.bundleIdentifier?.hasPrefix("com.pcode.terminal") != true
-        }) else { return NSSound.beep() }
+        }) else { return AlertSound.play() }
         NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
             guard let error else { return }
             NSLog("pcode: could not pass a link to %@: %@", app.lastPathComponent, error.localizedDescription)
-            Task { @MainActor in NSSound.beep() }
+            Task { @MainActor in AlertSound.play() }
         }
     }
 
@@ -106,7 +106,7 @@ final class SystemURLHandler: NSObject {
         // Terminal can be asked for by name whether or not it is in the sidebar; the Board needs
         // its extension.
         guard space == .terminal || workspace.canPerform(action) else {
-            NSSound.beep()
+            AlertSound.play()
             return
         }
         workspace.perform(action)
@@ -140,7 +140,7 @@ final class SystemURLHandler: NSObject {
               let pane = workspace.openSessionFromNotification(sessionID: sessionID, allowWorkspaceFallback: false)
         else {
             bringForward(workspace)
-            NSSound.beep()
+            AlertSound.play()
             workspace.selectedPane?.composer.showToast("Session \(id.prefix(8)) not found.")
             return
         }

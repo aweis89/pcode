@@ -1008,7 +1008,7 @@ final class LiveBrowser: ObservableObject {
         Task {
             let draft = await LiveBrowserPoint(page: page, point: point, url: url).draft { self.troubles }
             describing = false
-            if let draft { onPicked?(draft) } else { NSSound.beep() }
+            if let draft { onPicked?(draft) } else { AlertSound.play() }
         }
     }
 

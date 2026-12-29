@@ -1893,7 +1893,7 @@ final class Workspace: ObservableObject {
               let pane = selectedPane,
               ExternalEditor.openDirectory(path: pane.directory)
         else {
-            NSSound.beep()
+            AlertSound.play()
             return
         }
     }
@@ -2388,7 +2388,7 @@ final class Workspace: ObservableObject {
         promptExcerpt: String
     ) {
         guard let info = target.info ?? target.sessionID.flatMap({ resources.sessionHistory.historyByID[$0] }) else {
-            NSSound.beep()
+            AlertSound.play()
             return
         }
         let base = forkTarget(for: info)
@@ -2502,7 +2502,7 @@ final class Workspace: ObservableObject {
                 followFork(pane, from: composer)
             } else {
                 forkOrigin(sessionID: target.sourceSessionID)?.composer.showToast("Forked in the background.", action: .init(title: "Open Fork") { [weak self, weak pane] in
-                    guard let self, let pane, self.panes.contains(where: { $0 === pane }) else { return NSSound.beep() }
+                    guard let self, let pane, self.panes.contains(where: { $0 === pane }) else { return AlertSound.play() }
                     self.select(pane)
                 })
             }
@@ -3886,7 +3886,7 @@ final class Workspace: ObservableObject {
             MainActor.assumeIsolated {
                 Unread.announceNothingUnread()
                 // The sidebar's notice can't be seen while it is hidden.
-                if !sidebar.visible { NSSound.beep() }
+                if !sidebar.visible { AlertSound.play() }
             }
             return
         }
