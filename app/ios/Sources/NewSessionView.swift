@@ -67,7 +67,10 @@ struct NewSessionView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     // Closing it now would lose the text if the start fails.
-                    Button("Cancel") { dismiss() }.disabled(isStarting)
+                    Button("Cancel") {
+                        voice.cancel()
+                        dismiss()
+                    }.disabled(isStarting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(voice.active ? "Finish and Start" : "Start") {

@@ -71,6 +71,19 @@ struct VoiceDraftTests {
         #expect(voice.problem != nil)
     }
 
+    @Test func cancellingDuringFinishPreventsSubmission() async {
+        let voice = VoiceDraft()
+        await voice.record { events in
+            let recorder = Recorder(events)
+            recorder.final = "discard me"
+            recorder.onFinish = voice.cancel
+            return recorder
+        }
+        await voice.finish(cleanup: false) { _ in Issue.record("Sent after Cancel") }
+        #expect(!voice.active)
+        #expect(voice.problem == nil)
+    }
+
     @Test func silenceDoesNotSendAnExistingDraft() async {
         let voice = VoiceDraft()
         await voice.record { Recorder($0) }

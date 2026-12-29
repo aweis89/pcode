@@ -68,6 +68,7 @@ final class SpeechEngine: SpeechTranscribing {
     private var sessionActive = false
     #endif
     private var tapInstalled = false
+    private var finishing = false
     private var cancelled = false
     private var routeObserver: NSObjectProtocol?
     private let events: SpeechEvents
@@ -90,6 +91,7 @@ final class SpeechEngine: SpeechTranscribing {
 
     private func run() async throws {
         try checkCancelled()
+        guard !finishing else { return }
         var (audio, natural) = try openMicrophone()
         var locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current)
         if locale == nil { locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) }
@@ -98,9 +100,12 @@ final class SpeechEngine: SpeechTranscribing {
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             // First use: this can take minutes, so don't record through it.
             stopAudio()
+            try checkCancelled()
+            guard !finishing else { return }
             events.listening(false)
             try await request.downloadAndInstall()
             try checkCancelled()
+            guard !finishing else { return }
             (audio, natural) = try openMicrophone()
         }
         try checkCancelled()
@@ -176,13 +181,16 @@ final class SpeechEngine: SpeechTranscribing {
     /// up with what was said. Callers bound the wait with a deadline and keep what was on
     /// screen as a fallback.
     func finish() async -> String {
+        finishing = true
         stopAudio()
         guard let startup, (try? await startup.value) != nil else { return "" }
         await pump?.value
         do {
             try await analyzer?.finalizeAndFinishThroughEndOfInput()
         } catch {
+            // A cancelled results stream can return a prefix. Never mark it complete.
             results?.cancel()
+            return ""
         }
         return (try? await results?.value) ?? ""
     }
