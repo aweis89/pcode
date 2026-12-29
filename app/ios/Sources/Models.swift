@@ -20,10 +20,43 @@ struct Session: Decodable, Identifiable, Hashable {
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
 }
 
-/// What a session is listed by, in the order they are shown. The Mac's Status view has the same
-/// groups, but with running after unread.
-enum SessionGroup: CaseIterable {
-    case needs, running, unread, read
+/// What a session is listed by, in the order they are shown (matching the Mac's Status view).
+enum SessionGroup: String, CaseIterable, Identifiable {
+    case needs, unread, running, read
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .needs: "Needs You"
+        case .unread: "Unread"
+        case .running: "Running"
+        case .read: "Read"
+        }
+    }
+}
+
+/// One non-empty group of sessions in `SessionListView`.
+struct SessionSection: Identifiable, Equatable {
+    let group: SessionGroup
+    let sessions: [Session]
+
+    var id: SessionGroup { group }
+
+    static func sections(
+        from sessions: [Session], matching search: String = "", group: (Session) -> SessionGroup
+    ) -> [SessionSection] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = query.isEmpty ? sessions : sessions.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || $0.project.localizedCaseInsensitiveContains(query)
+        }
+        let grouped = Dictionary(grouping: matches, by: group)
+        return SessionGroup.allCases.compactMap { kind in
+            guard let items = grouped[kind], !items.isEmpty else { return nil }
+            return SessionSection(group: kind, sessions: items)
+        }
+    }
 }
 
 /// A folder on the Mac where a session can start.
