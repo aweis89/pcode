@@ -237,4 +237,23 @@ struct AppCanvasTests {
         scratch.defaults.set("light", forKey: "PcodeDarkCanvas")
         #expect(Typography(defaults: scratch.defaults, codeFamilyAvailable: true).darkCanvas == .hardDark)
     }
+
+    @Test func togglingSystemLightSystemReturnsToDefaultAppearance() {
+        let scratch = ScratchDefaults("canvas-system-reset")
+        defer { scratch.remove() }
+        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        #expect(AppearanceSettingsPane.isAtDefaults(typography))
+
+        typography.canvasMode = .light
+        #expect(typography.windowAppearance == .light)
+        #expect(!AppearanceSettingsPane.isAtDefaults(typography))
+
+        typography.canvasMode = .system
+        #expect(typography.windowAppearance == nil)
+        #expect(AppearanceSettingsPane.isAtDefaults(typography))
+
+        // Legacy saved `.system` is also treated as default so Reset stays disabled.
+        typography.windowAppearance = .system
+        #expect(AppearanceSettingsPane.isAtDefaults(typography))
+    }
 }

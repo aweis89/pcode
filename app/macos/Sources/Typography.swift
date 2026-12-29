@@ -738,8 +738,99 @@ final class Typography: ObservableObject {
 
     // MARK: - System font discovery
 
-    /// Discovers all user-facing font families and fixed-pitch (monospace) families in a single pass.
+    struct DiscoveredFontFamilies: Equatable, Sendable {
+        let all: [String]
+        let monospace: [String]
+    }
+
+    /// Thread-safe, one-shot cache for system font discovery so Settings › Appearance scans once
+    /// per launch and concurrent callers share the same in-flight scan.
+    final class SystemFontCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cachedValue: DiscoveredFontFamilies?
+        private var inFlightTask: Task<DiscoveredFontFamilies, Never>?
+
+        var cached: DiscoveredFontFamilies? {
+            lock.withLock { cachedValue }
+        }
+
+        func invalidate() {
+            lock.withLock {
+                cachedValue = nil
+                inFlightTask = nil
+            }
+        }
+
+        func discover(
+            scanner: () -> (all: [String], monospace: [String])
+        ) -> DiscoveredFontFamilies {
+            if let existing = lock.withLock({ cachedValue }) {
+                return existing
+            }
+            let scanned = scanner()
+            let result = DiscoveredFontFamilies(all: scanned.all, monospace: scanned.monospace)
+            return lock.withLock {
+                if let existing = cachedValue { return existing }
+                cachedValue = result
+                return result
+            }
+        }
+
+        func load(
+            scanner: @escaping @Sendable () -> (all: [String], monospace: [String])
+        ) async -> DiscoveredFontFamilies {
+            if let existing = cached {
+                return existing
+            }
+            let task: Task<DiscoveredFontFamilies, Never> = lock.withLock {
+                if let existing = inFlightTask { return existing }
+                let created = Task.detached(priority: .userInitiated) { [weak self] in
+                    let scanned = scanner()
+                    let result = DiscoveredFontFamilies(all: scanned.all, monospace: scanned.monospace)
+                    guard let self else { return result }
+                    return self.lock.withLock {
+                        if let existing = self.cachedValue {
+                            self.inFlightTask = nil
+                            return existing
+                        }
+                        self.cachedValue = result
+                        self.inFlightTask = nil
+                        return result
+                    }
+                }
+                inFlightTask = created
+                return created
+            }
+            return await task.value
+        }
+    }
+
+    private static let systemFontCache = SystemFontCache()
+
+    /// Cached font families if already scanned, or `nil` before the first scan completes.
+    static var cachedSystemFontFamilies: DiscoveredFontFamilies? {
+        systemFontCache.cached
+    }
+
+    /// Clears the cached system font list (for tests or after font registration changes).
+    static func invalidateSystemFontFamiliesCache() {
+        systemFontCache.invalidate()
+    }
+
+    /// Discovers all user-facing font families and fixed-pitch (monospace) families in a single pass,
+    /// caching the result so revisiting Settings › Appearance does not rescan system fonts.
     static func discoverSystemFontFamilies() -> (all: [String], monospace: [String]) {
+        let result = systemFontCache.discover(scanner: scanSystemFontFamilies)
+        return (all: result.all, monospace: result.monospace)
+    }
+
+    /// Returns cached system font families immediately if available, or scans once off the main
+    /// thread and caches the result for all future callers.
+    static func loadSystemFontFamilies() async -> DiscoveredFontFamilies {
+        await systemFontCache.load(scanner: scanSystemFontFamilies)
+    }
+
+    private static func scanSystemFontFamilies() -> (all: [String], monospace: [String]) {
         let manager = NSFontManager.shared
         let fixedPitchMask = NSFontTraitMask.fixedPitchFontMask.rawValue
         let all = manager.availableFontFamilies

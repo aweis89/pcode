@@ -73,6 +73,7 @@ struct ProviderSetupView: View {
     @State private var filter = ""
     @State private var error: String?
     @State private var continuing = false
+    @State private var advanceTask: Task<Void, Never>?
 
     private let profileID = Profile.defaultID
     /// API providers shown before "Show all".
@@ -98,6 +99,11 @@ struct ProviderSetupView: View {
         // Back from installing a CLI or signing in elsewhere.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if store.activeSignIn == nil { store.refresh(profileID) }
+        }
+        .onDisappear {
+            advanceTask?.cancel()
+            advanceTask = nil
+            continuing = false
         }
     }
 
@@ -139,8 +145,7 @@ struct ProviderSetupView: View {
             Text(title).font(.headline)
             VStack(spacing: 0) {
                 if searchable {
-                    TextField("Find a provider", text: $filter, prompt: Text("Find a provider"))
-                        .textFieldStyle(.roundedBorder)
+                    ProviderSearchField(text: $filter)
                         .padding(10)
                 }
                 ForEach(providers) { provider in
@@ -242,9 +247,17 @@ struct ProviderSetupView: View {
     private var footer: some View {
         HStack(spacing: 12) {
             if ready {
-                Button("Back") { ready = false }
+                Button("Back") {
+                    advanceTask?.cancel()
+                    advanceTask = nil
+                    continuing = false
+                    ready = false
+                }
             } else {
                 Button("Skip for Now") {
+                    advanceTask?.cancel()
+                    advanceTask = nil
+                    continuing = false
                     store.cancelSignIn()
                     setup.skip()
                 }
@@ -273,11 +286,17 @@ struct ProviderSetupView: View {
             ready = true
             return
         }
+        advanceTask?.cancel()
         continuing = true
-        Task { @MainActor in
-            error = await store.setDefaultModel(model, profileID: profileID)
+        let store = store
+        let profileID = profileID
+        advanceTask = Task { @MainActor in
+            let result = await store.setDefaultModel(model, profileID: profileID)
+            guard !Task.isCancelled else { return }
+            error = result
             continuing = false
-            ready = error == nil
+            advanceTask = nil
+            ready = result == nil
         }
     }
 }
