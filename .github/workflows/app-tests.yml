@@ -2,17 +2,11 @@ name: app-tests
 
 # Pcode.app's and the iPhone app's Swift tests, on GitHub's Macs.
 #
-# - On master, after a change under app/. This also keeps the caches warm: a
-#   branch's run can read master's caches, but not another branch's.
-# - On request, for uncommitted work: build.sh and `make ios-test` push a snapshot and
-#   start this workflow on it, so compiling doesn't load the machine asking
-#   (app/scripts/remote_mac.py).
+# Run the full Mac suite weekly while hosted capacity is limited. Manual requests
+# also support iOS and builds of a checkout snapshot (app/scripts/remote_mac.py).
 on:
-  push:
-    branches: [master]
-    paths: ["app/**", "tests/data/**", "scripts/swift_boundaries.py", ".github/workflows/app-tests.yml"]
-  pull_request:
-    paths: ["app/**", "tests/data/**", "scripts/swift_boundaries.py", ".github/workflows/app-tests.yml"]
+  schedule:
+    - cron: "37 7 * * 1"
   workflow_dispatch:
     inputs:
       target:
@@ -28,12 +22,6 @@ on:
 permissions:
   contents: read
 
-# As in macos.yml: master's current run finishes, and then the newest commit's runs.
-# Requested runs wait for nothing: one may replace another that got no Mac.
-concurrency:
-  group: app-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 env:
   # What pcode is developed with. The image's default is older. Selected with
   # xcode-select: DEVELOPER_DIR alone breaks /usr/bin/git, which the tests run.
@@ -43,7 +31,7 @@ env:
 
 jobs:
   app:
-    if: github.event_name != 'workflow_dispatch' || inputs.target != 'ios-test'
+    if: inputs.target != 'ios-test'
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -148,7 +136,7 @@ jobs:
           key: ${{ steps.cas.outputs.cache-primary-key }}
 
   ios:
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'ios-test'
+    if: inputs.target == 'ios-test'
     runs-on: xcode-27
     # It takes 4 to 8 minutes, or hangs: a booted simulator can overload this image for good
     # (github.com/actions/runner-images/issues/15553). Don't hold up the next run for that.

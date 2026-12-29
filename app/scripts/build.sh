@@ -34,11 +34,10 @@
 # compete for the machine, and a new worktree starts from a warm build instead
 # of compiling everything. Edits made while a build runs don't reach it.
 #
-# Except with --clean, one of GitHub's Macs compiles or tests instead when one is
-# free, and this one only signs and installs the result (remote_mac.py).
+# Remote builds are opt-in (remote_mac.py). Signing and installation stay here.
 #
 # Env:
-#   PCODE_BUILD_ON           "local" to compile here, "github" to never do so
+#   PCODE_BUILD_ON           local (default), github (remote only), auto (try GitHub first)
 #   APP_NAME, BUNDLE_ID      the bundle's name and ID (brand.sh): a test build
 #                            needs its own ID to stay apart from the real app
 #                            (--dev defaults them to "Pcode Dev" and
@@ -55,7 +54,7 @@
 #   PCODE_CLEAN_BUILD        "1" to delete the slot's DerivedData first (same
 #                            as --clean)
 #   PCODE_BUILD_SLOTS        how many builds may run at once on this machine
-#                            (default 2)
+#                            (default 1)
 #   PCODE_BUILD_JOBS         max concurrent jobs for xcodebuild/zig (default:
 #                            min(4, max(2, ncpu/2)) locally, unthrottled in CI;
 #                            "0" disables the cap)

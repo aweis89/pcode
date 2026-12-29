@@ -5,8 +5,8 @@
     remote_mac.py build debug|release [DEST.app] Pcode.app, put at DEST, not yet signed
     remote_mac.py ios-test                       the iPhone app's tests
 
-build.sh and ios.sh ask it first, since compiling loads a machine for minutes and several
-sessions want it at once. The checkout's app sources, uncommitted edits included, go to a
+build.sh and ios.sh default to this Mac. When asked to build remotely, the checkout's
+app sources, uncommitted edits included, go to a
 throwaway branch, and the `app-tests` workflow runs on that. It prints the build's output
 and exits with its result, or with 75 when the caller should build on this Mac: GitHub has
 no Mac within a short wait, can't be reached, takes far longer than usual, or failed at
@@ -16,7 +16,7 @@ The repository is public, so the branch is too, until it is deleted at the end. 
 only `PATHS`, on top of origin/master: nothing else of the checkout leaves this machine.
 
 Env:
-  PCODE_BUILD_ON        "local" to build here, "github" to never do so (default: either)
+  PCODE_BUILD_ON        "local" (default), "github" (remote only), or "auto" (try GitHub first)
   PCODE_REMOTE_WAIT     seconds to try for a Mac before building here (default 90)
   PCODE_REMOTE_LIMIT    seconds a run may then take before building here (default 900, or
                         300 for ios-test)
@@ -329,7 +329,7 @@ def main(arguments: list[str]) -> int:
         target, only = "ios-test", ""
     else:
         raise SystemExit(__doc__)
-    where = os.environ.get("PCODE_BUILD_ON", "auto")
+    where = os.environ.get("PCODE_BUILD_ON", "local")
     if where not in ("auto", "local", "github"):
         raise SystemExit("error: PCODE_BUILD_ON must be auto, local or github")
     if where == "local" or os.environ.get("CI"):

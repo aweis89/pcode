@@ -4,7 +4,7 @@
 #   ios.sh run    build, install and launch it, connected to `pcode mobile` on this Mac
 #   ios.sh device   sign it, install it on a paired iPhone and launch it, connected to
 #                 `pcode mobile` through `tailscale serve` (dev/ios.md)
-#   ios.sh test   run its unit tests, on one of GitHub's Macs if one is free (remote_mac.py)
+#   ios.sh test   run its unit tests, locally unless PCODE_BUILD_ON requests GitHub
 #   ios.sh ui-test   tap through it against PCODE_MOBILE_URL. It sends messages to
 #                 the first session listed: use a throwaway one (dev/ios.md)
 #

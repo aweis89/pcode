@@ -2,7 +2,7 @@
 # Sourced by build.sh and ios.sh with $repo set to the checkout root.
 cache_root="$HOME/Library/Caches/pcode"
 slots_root="$cache_root/build-slots"
-slot_count="${PCODE_BUILD_SLOTS:-2}"
+slot_count="${PCODE_BUILD_SLOTS:-1}"
 case "$slot_count" in
     *[!0-9]* | 0*) echo "error: PCODE_BUILD_SLOTS must be a positive integer" >&2; exit 2 ;;
 esac

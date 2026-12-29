@@ -205,6 +205,7 @@ def test_a_run_that_hangs_is_cancelled_so_the_caller_can_build(github):
 def test_how_long_a_run_may_take(arguments, env, limit, monkeypatch):
     for name in ("CI", "PCODE_BUILD_ON", "PCODE_REMOTE_LIMIT"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PCODE_BUILD_ON", "auto")
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     limits = []
@@ -273,3 +274,13 @@ def test_invalid_build_config_shows_usage():
     with pytest.raises(SystemExit) as error:
         remote_mac.main(["build", "typo"])
     assert "remote_mac.py" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "args", [["test"], ["ios-test"], ["build", "debug"], ["build", "release", "out.app"]]
+)
+def test_default_never_contacts_github(args, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("PCODE_BUILD_ON", raising=False)
+    monkeypatch.setattr(remote_mac, "on_github", lambda *_: pytest.fail("unexpected remote build"))
+    assert remote_mac.main(args) == remote_mac.BUILD_HERE

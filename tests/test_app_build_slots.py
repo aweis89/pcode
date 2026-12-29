@@ -127,6 +127,11 @@ class TestBuildScript:
         fakes.mkdir()
         for name, body in {
             "xcodebuild": FAKE_XCODEBUILD,
+            "xcrun": """#!/bin/sh
+if [ "$2" = list ]; then
+    echo '{"devices":{"ios":[{"name":"iPhone","udid":"test","state":"Booted"}]}}'
+fi
+""",
             "xcode-select": "#!/bin/sh\necho /Applications/Xcode.app/Contents/Developer\n",
         }.items():
             (fakes / name).write_text(body)
@@ -228,27 +233,29 @@ class TestBuildScript:
         assert f"{one.resolve()}/app/macos/Sources/A.swift:1: error: nope" in result.stdout
         assert "build-slots/1/src" not in result.stdout
 
-    def test_only_as_many_builds_run_as_there_are_slots(self, tmp_path, env):
+    @pytest.mark.parametrize("slots", [1, 2])
+    def test_only_as_many_builds_run_as_there_are_slots(self, tmp_path, env, slots):
         log, hold = tmp_path / "log", tmp_path / "hold"
         hold.touch()
-        env["PCODE_BUILD_SLOTS"] = "2"
+        if slots != 1:
+            env["PCODE_BUILD_SLOTS"] = str(slots)
         running = [
             subprocess.Popen(
-                [self.checkout(tmp_path, f"w{n}") / "app/scripts/build.sh", "--test"],
+                [self.checkout(tmp_path, f"w{n}") / "app/scripts" / script, arg],
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            for n in range(4)
+            for n, (script, arg) in enumerate([("build.sh", "--test"), ("ios.sh", "test")] * 2)
         ]
         try:
             deadline = time.monotonic() + 40
-            while not log.exists() or len(log.read_text().splitlines()) < 2:
+            while not log.exists() or len(log.read_text().splitlines()) < slots:
                 assert time.monotonic() < deadline
                 time.sleep(0.1)
             time.sleep(3)  # longer than a waiting build sleeps between attempts
-            assert len(set(log.read_text().splitlines())) == 2
-            assert len(log.read_text().splitlines()) == 2
+            assert len(set(log.read_text().splitlines())) == slots
+            assert len(log.read_text().splitlines()) == slots
         finally:
             hold.unlink()
         assert [build.wait(timeout=60) for build in running] == [0] * 4
