@@ -21,6 +21,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "edit": true,                                      # and an "edit"
      "read_sync": true,                                 # and syncs read/unread with the Mac
      "pin_sync": true,                                  # and syncs pinned sessions with the Mac
+     "reports": true,                                   # and takes a "report"
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
@@ -81,6 +82,8 @@ From the app:
                                                         # "profile" is optional (default profile)
     {"type": "read", "session": id, "unread": bool, "tag": str}   # sync read/unread to the Mac
     {"type": "pin", "session": id, "pinned": bool, "tag": str}    # sync pin/unpin to the Mac
+    {"type": "report", "file": str, "name": str, "tag": str}      # a crash of the app: what was
+                                                        # sent as an "upload" without a name
 
 Files stay on the Mac until the phone asks for them. A finished `answer` showing files
 or a `prompt` with pasted pictures has `media`, one entry for each:
@@ -115,14 +118,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
 
 from websockets.exceptions import ConnectionClosed
 
-from pcode import mac_privacy, mobile_access, mobile_relay
+from pcode import mac_privacy, mobile_access, mobile_relay, mobile_reports
 from pcode.host_protocol import (
     LINE_LIMIT,
     HostEntry,
@@ -137,6 +139,7 @@ from pcode.mobile_changes import SessionChanges, follow
 from pcode.mobile_channel import Broken, Channel
 from pcode.mobile_files import AnswerFiles, describe
 from pcode.mobile_network import CHALLENGE, MAX_CHALLENGE, REFUSAL
+from pcode.mobile_phones import Phones
 from pcode.mobile_sessions import Found, SessionIndex
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
@@ -161,16 +164,12 @@ KEEP_SECONDS = 3600.0
 KEEP_CHECK_SECONDS = 30.0
 # How often the background service looks for a newer pcode.
 UPDATE_SECONDS = 60.0
-# How soon a phone that was removed is cut off.
-ACCESS_SECONDS = 1.0
 # How many connections may be about to say who they are.
 MAX_STRANGERS = 16
 # Making a worktree and running its setup script can take minutes.
 START_SECONDS = 300.0
 # Switching to a model builds its agent, which can mean a first import of its SDK.
 TUNE_SECONDS = 60.0
-# How often a phone that stays connected is noted as seen.
-SEEN_SECONDS = 60.0
 # How long an answer waits for what is known of its files. A disk can be asleep.
 LOOK_SECONDS = 1.0
 # After this a disk isn't going to answer.
@@ -179,78 +178,6 @@ READ_SECONDS = 20.0
 PONG_SECONDS = 60.0
 # How long a new session waits for the list of projects: a folder on a lost disk never answers.
 PROJECT_SECONDS = 30.0
-
-
-def _seen_path() -> Path:
-    return mobile_access.state_dir() / "mobile-phones.json"
-
-
-def seen_phones() -> dict:
-    """By phone ID, how many connections it has now and when it last had one. The counts are
-    only right while a server runs."""
-    try:
-        saved = json.loads(_seen_path().read_text())
-        return {
-            "connected": {str(phone): int(n) for phone, n in saved["connected"].items()},
-            "last_seen": {str(phone): float(at) for phone, at in saved["last_seen"].items()},
-        }
-    except OSError, ValueError, KeyError, TypeError, AttributeError:
-        return {"connected": {}, "last_seen": {}}
-
-
-class _Phones:
-    """The phones connected to one server. With `noted`, Settings shows them."""
-
-    def __init__(self, noted: bool) -> None:
-        self._noted = noted
-        self._connections: dict = {}  # Phone IDs by socket.
-        self._handlers: dict[object, asyncio.Task] = {}
-        self.note()  # A server that was killed left its count behind.
-
-    @contextlib.contextmanager
-    def connected(self, socket, phone: str) -> Iterator[None]:
-        self._handlers[socket] = asyncio.current_task()
-        self._connections[socket] = phone
-        self.note()
-        try:
-            yield
-        finally:
-            del self._handlers[socket]
-            self.note(left=self._connections.pop(socket))
-
-    def note(self, left: str = "") -> None:
-        if not self._noted:
-            return
-        connected = Counter(self._connections.values())
-        seen = {phone: time.time() for phone in (*connected, left) if phone}
-        path = _seen_path()
-        new = path.with_name(f"{path.name}.new")
-        try:
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            last_seen = seen_phones()["last_seen"] | seen
-            new.write_text(json.dumps({"connected": connected, "last_seen": last_seen}))
-            new.replace(path)  # Whole: the Mac's Settings may be reading it.
-        except OSError:
-            logger.exception("Could not note the connected phones")
-
-    async def watch(self) -> None:
-        """Cut off phones as they are removed, and keep the times right for when this is
-        killed with one connected."""
-        noted = time.monotonic()
-        while True:
-            await asyncio.sleep(ACCESS_SECONDS)
-            if self._connections and time.monotonic() - noted >= SEEN_SECONDS:
-                noted = time.monotonic()
-                self.note()
-            try:
-                allowed = mobile_access.allowed()
-            except OSError, ValueError:
-                continue
-            for socket, phone in self._connections.items():
-                if phone not in allowed:
-                    # Not `close`, which waits for the phone to agree and takes messages meanwhile.
-                    self._handlers[socket].cancel()
-                    socket.transport.abort()
 
 
 def list_projects() -> list[dict]:
@@ -640,13 +567,17 @@ class _Connection:
         index: SessionIndex,
         addresses: list[str] | None = None,
         usage: UsageReader | None = None,
+        phone: str = "",
     ) -> None:
         self.channel = channel
+        self._phone = phone
         self._addresses = addresses or []
         self._index = index
         self._keeper = keeper
         self._usage = usage or UsageReader()
         self._following: asyncio.Task | None = None
+        # When the phone asked for the open session, until it has the conversation.
+        self._asked: float | None = None
         # What the open session changed, once that was looked up.
         self._changes: SessionChanges | None = None
         self._following_changes: asyncio.Task | None = None
@@ -687,7 +618,7 @@ class _Connection:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
             usage=True, fork=True, edit=True, read_sync=True, pin_sync=True,
-            addresses=self._addresses,
+            reports=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -711,6 +642,7 @@ class _Connection:
                 elif message.get("type") == "open":
                     self._appends = message.get("appends") is True
                     identity = str(message.get("session", ""))
+                    self._asked = time.monotonic()
                     self._following = self._spawn(self._follow(identity))
                     self._following_changes = self._spawn(self._follow_changes(identity))
                 elif message.get("type") == "start":
@@ -731,6 +663,8 @@ class _Connection:
                     self._syncing = self._spawn(self._set_pinned(message, self._syncing))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
+                elif message.get("type") == "report":
+                    await self._receive_report(message)
                 elif message.get("type") in ("send", "edit", "stop", "tune"):
                     identity = str(message.get("session", ""))
                     previous = self._acting.get(identity)
@@ -783,10 +717,25 @@ class _Connection:
         # Not waited for, as for a ping.
         self._spawn(self.send(type="done", tag=str(message.get("tag", "")), error=error, file=file))
 
+    async def _receive_report(self, message: dict) -> None:
+        error = ""
+        try:
+            data = self._uploads.take(str(message.get("file", "")))
+            name = str(message.get("name", ""))
+            path = await asyncio.to_thread(mobile_reports.save, self._phone, name, data)
+            logger.warning("The phone app sent a report: %s", path)
+        except mobile_reports.ReportError as failure:
+            error = str(failure)
+        except OSError:
+            logger.exception("Could not save a report from the phone")
+            error = "Your Mac could not save the report."
+        self._spawn(self.send(type="done", tag=str(message.get("tag", "")), error=error))
+
     async def _start(self, message: dict, projects: asyncio.Task[list[dict]]) -> None:
         """Start a session with its first message. A phone that goes away meanwhile
         finds it in its list, so this outlives the connection."""
         identity, error = "", ""
+        started = time.monotonic()
         text = message.get("text")
         model, effort = str(message.get("model") or ""), str(message.get("effort") or "")
         try:
@@ -810,6 +759,10 @@ class _Connection:
         except Exception:
             logger.exception("Could not start a session")
             error = "pcode could not start a session."
+        logger.info(
+            "Started session %s in %.1f s%s", identity or "none",
+            time.monotonic() - started, f": {error}" if error else "",
+        )  # fmt: skip
         tag = str(message.get("tag", ""))
         with contextlib.suppress(ConnectionClosed):
             await self.send(type="done", tag=tag, error=error, session=identity)
@@ -820,6 +773,7 @@ class _Connection:
         Runs on `_keeper` so it outlives the phone's connection, as `_start` does.
         """
         identity, draft, error = "", "", ""
+        started = time.monotonic()
         text = message.get("text") if isinstance(message.get("text"), str) else ""
         has_text = bool(text.strip())
         turn = str(message.get("turn") or "").strip()
@@ -857,6 +811,10 @@ class _Connection:
         except Exception:
             logger.exception("Could not fork a session")
             error = "pcode could not fork this session."
+        logger.info(
+            "Forked session %r into %s in %.1f s%s", message.get("session"), identity or "none",
+            time.monotonic() - started, f": {error}" if error else "",
+        )  # fmt: skip
         tag = str(message.get("tag", ""))
         reply = {"type": "done", "tag": tag, "error": error, "session": identity}
         if draft and not has_text:
@@ -1217,6 +1175,10 @@ class _Connection:
         self._written = {}  # Another conversation can have rows of the same names.
         self._note_written(rows)
         await self.send(type="transcript", session=identity, rows=rows, truncated=truncated)
+        if self._asked is not None:
+            seconds = time.monotonic() - self._asked
+            logger.info("Sent session %s, %d rows, after %.2f s", identity, len(rows), seconds)
+            self._asked = None
 
     async def _send_changed(self, identity: str, transcript: Transcript) -> None:
         if rows := transcript.take_changed():
@@ -1351,7 +1313,7 @@ async def listen(
     """The server, as an async context manager. `noted` when Settings shows its phones."""
     from websockets.asyncio.server import serve
 
-    keeper, index, phones = keeper or _Keeper(), SessionIndex(), _Phones(noted)
+    keeper, index, phones = keeper or _Keeper(), SessionIndex(), Phones(noted)
     usage = usage or UsageReader()
     strangers: list = []  # Connections that have not said who they are, the oldest first.
 
@@ -1374,7 +1336,10 @@ async def listen(
                 with phones.connected(socket, phone.id):
                     # One run beside the service, on another port, is not at these.
                     addresses = mobile_relay.addresses() if noted else []
-                    await _Connection(channel, keeper, index, addresses, usage=usage).run()
+                    connection = _Connection(
+                        channel, keeper, index, addresses, usage=usage, phone=phone.id
+                    )
+                    await connection.run()
         except ConnectionClosed:
             pass
         except Broken as error:
@@ -1414,8 +1379,9 @@ async def _serve(port: int, service: bool = False) -> None:
     mobile_access.public_key()  # Made here, so a problem with it is told at once.
     # Settings shows the service's phones, not those of one run beside it on another port.
     async with listen(port, keeper, noted=port == DEFAULT_PORT) as server:
-        print(f"Serving pcode sessions on ws://127.0.0.1:{port}")
-        print("`pcode mobile link` prints what connects a phone.", flush=True)
+        logger.info("Serving pcode sessions on ws://127.0.0.1:%d", port)
+        if not service:
+            print("`pcode mobile link` prints what connects a phone.", flush=True)
         if port == DEFAULT_PORT:  # A relay has one place for this Mac.
             relaying = asyncio.create_task(mobile_relay.follow(port))  # noqa: F841 (kept alive)
         if not service:
@@ -1426,7 +1392,7 @@ async def _serve(port: int, service: bool = False) -> None:
             await asyncio.sleep(UPDATE_SECONDS)
             with contextlib.suppress(OSError):  # A file replaced as it was read.
                 now = await asyncio.to_thread(code_fingerprint)
-        print("pcode was updated; restarting", flush=True)
+        logger.info("pcode was updated; restarting")
 
 
 def main(argv: list[str]) -> int:
@@ -1456,6 +1422,9 @@ def main(argv: list[str]) -> int:
         from pcode.mobile_setup import run
 
         return run(args.action, target=args.target, url=args.url)
+    # Other libraries only when something is wrong: a line for each socket is no use here.
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("pcode").setLevel(logging.INFO)
     try:
         asyncio.run(_serve(args.port, args.service))
     except KeyboardInterrupt:

@@ -20,6 +20,19 @@ final class Gateway {
         case connecting
         case connected
         case failed(Problem)
+
+        /// For the `Trail`, without what went wrong in words: that can name the computer.
+        var name: String {
+            switch self {
+            case .disconnected: "closed"
+            case .connecting: "connecting"
+            case .connected: "up"
+            case .failed(.lost): "lost"
+            case .failed(.unreachable): "unreachable"
+            case .failed(.refused): "refused"
+            case .failed(.incompatible): "incompatible"
+            }
+        }
     }
 
     enum Problem: Equatable {
@@ -64,7 +77,9 @@ final class Gateway {
     let machines: Machines
     /// The files the open session's answers show.
     let media: MediaStore
-    private(set) var status = Status.disconnected
+    private(set) var status = Status.disconnected {
+        didSet { if status != oldValue { trail.note("connection \(status.name)\(isRelayed ? " by relay" : "")") } }
+    }
     /// Whether this connection has sent its session list, and the open conversation.
     private(set) var isListCurrent = false
     private(set) var isTranscriptCurrent = false
@@ -154,6 +169,14 @@ final class Gateway {
     /// Requests the Mac has not answered yet, by tag.
     private var waiting: [String: CheckedContinuation<Reply, Never>] = [:]
 
+    /// What to tell a Mac about crashes of this app, and whether this one wants to know.
+    private let reports: Reports
+    var trail: Trail { reports.trail }
+    private var takesReports = false
+    private var isSendingReports = false
+    /// When the session on screen was asked for, until the reader sees it.
+    private var opened: ContinuousClock.Instant?
+
     private let phoneKey: () -> PhoneKey?
     /// Saves what lets this phone in on a computer when that changes. False when it could not.
     var onAccess: (Server) -> Bool = { _ in true }
@@ -161,8 +184,9 @@ final class Gateway {
     init(
         machines: Machines = Machines(), media: MediaStore = MediaStore(), answerSeconds: Double = 15,
         headStart: Double = Dialer.headStart, defaults: UserDefaults = .standard,
-        phoneKey: @escaping () -> PhoneKey? = { PhoneKey.load() }
+        reports: Reports = Reports(), phoneKey: @escaping () -> PhoneKey? = { PhoneKey.load() }
     ) {
+        self.reports = reports
         self.machines = machines
         self.answerSeconds = answerSeconds
         self.headStart = headStart
@@ -173,6 +197,7 @@ final class Gateway {
         media.fetch = { [weak self] file, offset in
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
         }
+        reports.onNew = { [weak self] in Task { await self?.sendReports() } }
     }
 
     /// Connect, and keep reconnecting until `disconnect`. `again` when it is only over another
@@ -304,6 +329,8 @@ final class Gateway {
             openReadMark = nil
         }
         isTranscriptCurrent = false
+        trail.note("open \(session)")
+        opened = .now
         autoReadOpen(session)
         send(["type": "open", "session": session, "appends": true])
     }
@@ -412,6 +439,18 @@ final class Gateway {
         guard openReadMark == nil || openReadMark != mark else { return }
         openReadMark = mark
         markRead(session)
+    }
+
+    /// The conversation of `session` is laid out and scrolled to where reading starts.
+    func shown(_ session: String) {
+        trail.note("shown \(session)\(sinceOpened)")
+        opened = nil
+    }
+
+    private var sinceOpened: String { opened.map { " after \(Self.seconds(since: $0))" } ?? "" }
+
+    private static func seconds(since start: ContinuousClock.Instant) -> String {
+        (ContinuousClock.now - start).formatted(.units(allowed: [.seconds], width: .narrow, fractionalPart: .show(length: 2)))
     }
 
     func close(_ session: String) {
@@ -809,7 +848,29 @@ final class Gateway {
         if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { payload["text"] = message }
         if !choice.model.isEmpty { payload["model"] = choice.model }
         if !choice.effort.isEmpty { payload["effort"] = choice.effort }
-        return await request(payload)
+        trail.note("fork \(key(session))")
+        let start = ContinuousClock.now
+        let reply = await request(payload)
+        let outcome = reply.session ?? (reply.wasDropped ? "dropped" : "failed")
+        trail.note("forked into \(outcome) after \(Self.seconds(since: start))")
+        return reply
+    }
+
+    /// Give the Mac what iOS said about crashes. One that didn't arrive goes the next time.
+    private func sendReports() async {
+        guard takesReports, status == .connected, !isSendingReports else { return }
+        isSendingReports = true
+        defer { isSendingReports = false }
+        while let report = reports.pending().first {
+            let id = UUID().uuidString
+            for start in stride(from: 0, to: report.data.count, by: Self.pieceBytes) {
+                let piece = report.data[start..<min(start + Self.pieceBytes, report.data.count)]
+                let reply = await request(["type": "upload", "file": id, "data": piece.base64EncodedString()])
+                guard reply.error == nil else { return }
+            }
+            guard await request(["type": "report", "file": id, "name": report.name]).error == nil else { return }
+            reports.remove(report)
+        }
     }
 
     private func request(_ message: [String: Any]) async -> Reply {
@@ -993,7 +1054,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let reports, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -1006,6 +1067,8 @@ final class Gateway {
             canEdit = edit
             syncsRead = readSync
             syncsPins = pinSync
+            takesReports = reports
+            Task { await sendReports() }
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
@@ -1043,7 +1106,8 @@ final class Gateway {
                 plans: plans, draft: draft?.isEmpty == false ? draft : nil,
                 profile: profile, profiles: profiles))
         default:
-            if case .transcript(let session, _, _) = message, session == transcript?.session {
+            if case .transcript(let session, let rows, _) = message, session == transcript?.session {
+                if !isTranscriptCurrent { trail.note("transcript \(session) \(rows.count) rows\(sinceOpened)") }
                 isTranscriptCurrent = true
             } else if case .ended(let session, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true

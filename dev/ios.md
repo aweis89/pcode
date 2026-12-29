@@ -63,6 +63,39 @@ phone to the Mac (below).
 If the phone stays `unsupported` in `xcrun devicectl list devices` after Trust, the
 CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 
+## When it crashes, freezes or shows nothing
+
+**On the Mac first.** `~/.local/state/pcode/mobile.log` has each phone connecting and leaving,
+and how long each fork, start and first transcript took. The app's own reports land in
+`~/.local/state/pcode/phone-reports/` when it next starts and connects: iOS's diagnostics
+(crashes, hangs) with `trail_before`, what the app did in the run that died, and `trail`, the run
+that sent it. In the trail, `open`, `transcript` and `shown` with the same ID say where a blank
+screen got stuck: no `transcript` is the Mac or the network, no `shown` is the phone laying it out.
+Neither has text of a conversation.
+
+**Off the phone,** which needs it paired and in reach, but not the app to start:
+
+```sh
+phone=<UDID from `xcrun devicectl list devices`>
+xcrun devicectl device info files --device $phone --domain-type systemCrashLogs | grep PcodeMobile
+xcrun devicectl device copy from --device $phone --domain-type systemCrashLogs \
+    --source PcodeMobile-<time>.ips --destination /tmp/crash.ips
+xcrun devicectl device copy from --device $phone --domain-type appDataContainer \
+    --domain-identifier com.pcode.mobile \
+    --source "Library/Application Support/Reports/trail.log" --destination /tmp/trail.log
+```
+
+An `.ips` is a line of JSON and then a JSON object. Its frames have names already; MetricKit's have
+only a binary's UUID and offsets, so take the `.ips` when there is one.
+
+**A freeze looks like a crash.** `0x8BADF00D`, "Failed to terminate gracefully", means the app was
+already stuck when the user swiped it away, and the main thread's stack says on what. A freeze
+nobody swiped away leaves no `.ips`. In a simulator the app sits at 100% CPU: `sample` its pid.
+
+**Try it under a long conversation.** SwiftUI's update loop hung only with several screens of
+Markdown on it, never with a short session. Never move the first responder, or turn off a focused
+text view, inside `updateUIView`: see `MessageField.settle`.
+
 ## Connecting a phone
 
 `src/pcode/mobile_setup.py` does it all, for Pcode.app's Settings > Phone and for the

@@ -19,7 +19,8 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from pcode import mobile_access, mobile_network, mobile_relay
-from pcode.mobile import DEFAULT_PORT, computer_name, seen_phones
+from pcode.mobile import DEFAULT_PORT, computer_name
+from pcode.mobile_phones import seen_phones
 
 LABEL = "com.pcode.mobile"
 # How long `on` waits for the service to answer.

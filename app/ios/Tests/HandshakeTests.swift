@@ -22,6 +22,7 @@ private final class FakeMac: @unchecked Sendable {
     var saysItPings = false
     var saysReadSync = false
     var saysPinSync = false
+    var saysReports = false
     var initialSessions: [[String: Any]] = []
     var isAsleep = false
     /// What phones sent once they were in.
@@ -84,7 +85,8 @@ private final class FakeMac: @unchecked Sendable {
                 lock.withLock { kept.append(answer) }
                 let hello: [String: Any] = [
                     "type": "hello", "version": Gateway.version, "pings": saysItPings,
-                    "read_sync": saysReadSync, "pin_sync": saysPinSync, "addresses": addresses,
+                    "read_sync": saysReadSync, "pin_sync": saysPinSync,
+                    "reports": saysReports, "addresses": addresses,
                 ]
                 var initial: [[String: Any]] = [["type": "welcome"], hello]
                 if !initialSessions.isEmpty {
@@ -104,7 +106,7 @@ private final class FakeMac: @unchecked Sendable {
                               let type = object["type"] as? String else { return listen() }
                         let tag = object["tag"] as? String ?? ""
                         var replies: [[String: Any]] = []
-                        if type == "ping", !isAsleep {
+                        if type == "ping" && !isAsleep || type == "upload" || type == "report" {
                             replies.append(["type": "done", "tag": tag, "error": ""])
                         } else if type == "read", let id = object["session"] as? String {
                             let unread = object["unread"] as? Bool ?? false
@@ -162,6 +164,28 @@ struct HandshakeTests {
     private func until(_ isDone: () -> Bool) async throws {
         // Long enough for a busy machine.
         for _ in 0..<1500 where !isDone() { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    @Test func aCrashReportWaitsForAMacThatWantsItAndGoesOnce() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let reports = Reports(folder: folder), key = PhoneKey()
+        reports.keep(Data(#"{"crash": 1}"#.utf8), kind: "crash")
+        for (takes, expected) in [(false, 0), (true, 1), (true, 0)] {
+            let mac = try FakeMac()
+            defer { mac.stop() }
+            mac.saysReports = takes
+            let address = try await mac.start()
+            let server = try #require(Server(address: address, access: Access(computer: mac.publicKey, code: "c")))
+            let gateway = Gateway(reports: reports, phoneKey: { key })
+            defer { gateway.disconnect() }
+            gateway.connect(to: server)
+            try await until { gateway.status == .connected && (!takes || reports.pending().isEmpty) }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(mac.requests.filter { $0.contains(#""report""#) }.count == expected)
+            #expect(reports.pending().count == (takes ? 0 : 1))
+        }
+        #expect(reports.trail.lines.contains { $0.hasSuffix("connection up") })
     }
 
     @Test func aPhoneProvesItselfWithTheCodeOnceAndThenWithItsKey() async throws {

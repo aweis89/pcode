@@ -17,7 +17,7 @@ from test_session_host import Script, start_host, stop_host, until
 from test_session_host import host_dir as host_dir
 from websockets.exceptions import ConnectionClosed
 
-from pcode import auto_model, mobile, mobile_uploads
+from pcode import auto_model, mobile, mobile_reports, mobile_uploads
 from pcode.host_protocol import HostEntry, remember_stopped
 from pcode.mobile import Transcript
 from pcode.prompt_images import attach
@@ -237,6 +237,54 @@ def test_a_phone_attaches_files_in_pieces(tmp_path, monkeypatch):
     assert path.parent == tmp_path / "state" / "pcode" / "pastes"
     assert path.name.startswith("file-") and path.name.endswith("-My-notes.txt")
     assert path.read_bytes() == b"notes" and stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_crash_report_from_the_phone_is_kept_and_what_it_opened_is_logged(
+    tmp_path, host_dir, monkeypatch, caplog
+):
+    monkeypatch.setattr(mobile_reports, "MAX_REPORTS", 2)
+    monkeypatch.setattr(mobile_reports, "MAX_REPORT_BYTES", 10)
+    saved = saved_session(tmp_path, title="Secret title", status="complete", updated=now())
+    folder = tmp_path / "state" / "pcode" / "phone-reports"
+
+    async def run():
+        async with mobile.listen(0) as server:
+            async with phone_connected(server) as socket:
+                assert (await receive(socket, "hello"))["reports"] is True
+
+                async def report(name: str, *pieces: bytes) -> str:
+                    for piece in pieces:
+                        data = base64.b64encode(piece).decode()
+                        sent = {"type": "upload", "file": name, "tag": "u", "data": data}
+                        await socket.send(json.dumps(sent))
+                        assert (await receive(socket, "done"))["error"] == ""
+                    sent = {"type": "report", "file": name, "name": name, "tag": "r"}
+                    await socket.send(json.dumps(sent))
+                    return (await receive(socket, "done"))["error"]
+
+                assert await report("../crash 1", b"{", b"}") == ""
+                [first] = folder.iterdir()
+                assert first.name.startswith("crash-1-") and first.read_bytes() == b"{}"
+                assert stat.S_IMODE(first.stat().st_mode) == 0o600
+                # Its answer was lost, so it comes again.
+                assert await report("../crash 1", b"[]") == ""
+                assert [path.read_bytes() for path in folder.iterdir()] == [b"[]"]
+                assert "too long" in await report("long", b"x" * 11)
+                assert "empty" in await report("nothing")
+                os.utime(first, (1, 1))
+                for name in ("two", "three"):
+                    assert await report(name, b"{}") == ""
+                assert not first.exists() and len(list(folder.iterdir())) == 2
+
+                await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
+                await receive(socket, "transcript")
+
+    with caplog.at_level("INFO", logger="pcode"):
+        asyncio.run(run())
+    lines = [record.getMessage() for record in caplog.records]
+    assert sum(f"Sent session {saved.info.id}, " in line for line in lines) == 1
+    assert any(line.endswith("connected") for line in lines)
+    assert "Secret title" not in caplog.text
 
 
 def test_a_session_busy_outside_a_turn_can_be_stopped_and_one_that_never_started_says_so(
