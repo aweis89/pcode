@@ -252,9 +252,9 @@ final class SidebarAutoHide: ObservableObject {
               window.isKeyWindow, window.attachedSheet == nil,
               !host.showingDirectoryPicker
         else { return }
-        let bounds = window.contentLayoutRect
-        let point = event.locationInWindow
         if !revealed {
+            let bounds = window.contentLayoutRect
+            let point = event.locationInWindow
             if event.type == .mouseMoved && NSEvent.pressedMouseButtons == 0
                 && SidebarLayout.shouldReveal(at: point, in: bounds) {
                 scheduleReveal()
@@ -263,8 +263,7 @@ final class SidebarAutoHide: ObservableObject {
             }
         } else {
             cancelReveal()
-            let width = host.effectiveSidebarWidth(in: bounds.width)
-            if SidebarLayout.isInsideRevealedZone(at: point, in: bounds, sidebarWidth: width) {
+            if isPointerInsideRevealedSidebar() {
                 cancelHide()
             } else {
                 scheduleHide()
@@ -274,7 +273,8 @@ final class SidebarAutoHide: ObservableObject {
 
     private func isPointerInsideRevealedSidebar() -> Bool {
         guard let host, let window = host.window else { return false }
-        let bounds = window.contentLayoutRect
+        // The whole window's height: Conductor and Extensions sit over the sidebar in the title bar.
+        let bounds = CGRect(origin: .zero, size: window.frame.size)
         let width = host.effectiveSidebarWidth(in: bounds.width)
         let point = window.mouseLocationOutsideOfEventStream
         return SidebarLayout.isInsideRevealedZone(at: point, in: bounds, sidebarWidth: width)
